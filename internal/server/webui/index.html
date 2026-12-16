@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LAN Deploy — Ghost PXE 1-Click</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-logo" aria-hidden="true">PXE</div>
+      <div>
+        <h1>LAN Deploy — Ghost PXE 1-Click</h1>
+        <p class="subtitle">Bảng điều khiển bung ảnh hàng loạt phòng thực hành (Offline LAN)</p>
+      </div>
+    </div>
+
+    <div class="topbar-metrics">
+      <div class="pill" title="Địa chỉ máy chủ">
+        <span class="pill-label">Server</span>
+        <strong id="server-addr">--:--</strong>
+      </div>
+      <div id="dhcp-badge" class="badge badge-proxy">ProxyDHCP</div>
+      <div class="pill" title="Trạng thái dịch vụ PXE / TFTP / DHCP">
+        <span id="pxe-dot" class="status-dot dot-off"></span>
+        <span id="pxe-status">PXE: Đang kiểm tra</span>
+      </div>
+      <div class="pill pill-slots" title="Smart Concurrency Queue">
+        <span class="pill-label">Đang bung:</span>
+        <strong id="slots-counter">0 / 4</strong>
+      </div>
+      <div class="pill" title="Kết nối SSE thời gian thực">
+        <span id="sse-dot" class="status-dot dot-warn"></span>
+        <span id="sse-status">Đang kết nối...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Config Panel -->
+    <section class="card config-card">
+      <div class="card-header">
+        <h2>Cấu hình bung ảnh</h2>
+        <span id="config-dirty-badge" class="badge badge-warn hidden">Chưa lưu</span>
+      </div>
+
+      <form id="config-form" class="config-form">
+        <div class="form-group">
+          <label for="cfg-image">File ảnh hệ điều hành (images/)</label>
+          <select id="cfg-image" name="image_name"></select>
+          <div id="image-warning" class="alert alert-danger hidden"></div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cfg-layout">Bố cục phân vùng (Clean Disk)</label>
+            <select id="cfg-layout" name="layout_mode">
+              <option value="split_cd">Chia C: 100GB + D: phần dư</option>
+              <option value="full_c">Gộp Full C:</option>
+            </select>
+          </div>
+          <div class="form-group form-group-sm">
+            <label for="cfg-csize">Dung lượng C: (GB)</label>
+            <input id="cfg-csize" name="c_size_gb" type="number" min="20" max="2000" value="100">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cfg-concurrency">Bung đồng thời tối đa (1–20)</label>
+            <input id="cfg-concurrency" name="max_concurrency" type="number" min="1" max="20" value="4">
+          </div>
+          <div class="form-group">
+            <label for="cfg-post-action">Sau khi bung xong</label>
+            <select id="cfg-post-action" name="post_action">
+              <option value="reboot">Khởi động lại (Reboot)</option>
+              <option value="shutdown">Tắt máy (Shutdown)</option>
+              <option value="idle">Giữ nguyên màn hình (Idle)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="checkbox-stack">
+          <label class="checkbox-row">
+            <input id="cfg-scaledown" type="checkbox" checked>
+            <span>Allow Scale Down (tự thu nhỏ phân vùng cho SSD 120GB)</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="cfg-sync-rtc" type="checkbox" checked>
+            <span>Sync RTC (đồng bộ giờ BIOS theo máy chủ)</span>
+          </label>
+        </div>
+
+        <div class="subpanel">
+          <label class="checkbox-row">
+            <input id="cfg-assign-host" type="checkbox" checked>
+            <span>Tự động đặt tên máy Windows (Auto Hostname)</span>
+          </label>
+          <div class="form-row mt-8">
+            <div class="form-group">
+              <label for="cfg-host-prefix">Tiền tố</label>
+              <input id="cfg-host-prefix" type="text" value="PC-" maxlength="12" placeholder="PC-">
+            </div>
+            <div class="form-group form-group-sm">
+              <label for="cfg-host-start">Số bắt đầu</label>
+              <input id="cfg-host-start" type="number" min="1" max="999" value="1">
+            </div>
+          </div>
+        </div>
+
+        <div class="subpanel safety-box">
+          <label class="checkbox-row">
+            <input id="cfg-auto-approve" type="checkbox">
+            <span>Auto-Approve (tự động duyệt máy mới vào hàng đợi)</span>
+          </label>
+          <p id="auto-approve-hint" class="help-text">
+            Chỉ khả dụng ở chế độ Standalone DHCP (mạng phòng máy cô lập).
+          </p>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" id="btn-save-config" class="btn btn-primary">Lưu cấu hình</button>
+          <span id="config-feedback" class="feedback-text"></span>
+        </div>
+      </form>
+
+      <div class="divider"></div>
+
+      <div class="status-section">
+        <h3>Engine &amp; Plugin</h3>
+        <ul id="plugin-list" class="plugin-list"></ul>
+      </div>
+
+      <div class="status-section">
+        <h3>WinPE Rescue ISO (bootassets/winpe/)</h3>
+        <div id="winpe-list" class="chip-list">
+          <span class="muted">Chưa có file .iso</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Clients Panel -->
+    <section class="card clients-card">
+      <div class="card-header clients-header">
+        <div>
+          <h2>Danh sách máy trạm PXE</h2>
+          <div id="client-stats" class="client-stats">
+            <span>Tổng: <strong>0</strong></span>
+            <span>Chờ duyệt: <strong>0</strong></span>
+            <span>Hàng đợi: <strong>0</strong></span>
+            <span>Đang bung: <strong>0</strong></span>
+            <span>Hoàn tất: <strong>0</strong></span>
+          </div>
+        </div>
+        <div class="toolbar-actions">
+          <button id="btn-approve-all" class="btn btn-success" type="button">
+            Duyệt tất cả (Approve All)
+          </button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="clients-table">
+          <thead>
+            <tr>
+              <th>Máy trạm (MAC / IP / Model)</th>
+              <th>Firmware</th>
+              <th>Ổ cứng đích (Gắn trong)</th>
+              <th>Tên máy</th>
+              <th>Trạng thái &amp; Tiến độ</th>
+              <th class="col-actions">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="clients-tbody">
+            <tr class="empty-row">
+              <td colspan="6">
+                Chưa có máy trạm nào kết nối PXE. Hãy khởi động máy phòng thực hành và bấm <strong>F12 / Network Boot</strong>.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="card log-card">
+    <div class="card-header">
+      <h2>Nhật ký hoạt động</h2>
+      <button id="btn-clear-log" class="btn btn-ghost btn-sm" type="button">Xóa log</button>
+    </div>
+    <div id="event-log" class="event-log"></div>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

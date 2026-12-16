@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Launch QEMU client VMs (Legacy BIOS and/or UEFI OVMF) on an isolated virtual
+# network to test PXE boot + dry-run/full image deployment against lan-deploy-server.
+#
+# Usage:
+#   ./scripts/vm-testbed/test-qemu-pxe.sh <legacy|uefi> [options]
+#
+# Options:
+#   --direct-boot          Boot bootassets/vmlinuz + initramfs.cpio.gz directly (no root/bridge needed)
+#   --server URL           Server URL for --direct-boot (default: http://10.0.2.2:8080)
+#   --dry-run              Append dryrun=1 to kernel cmdline (in --direct-boot mode)
+#   --bridge BR            Attach VM NIC to Linux bridge via qemu-bridge-helper (for full PXE test)
+#   --tap TAP              Attach VM NIC to an existing TAP interface (for full PXE test)
+#   --secboot              Prefer OVMF Secure Boot firmware (UEFI mode)
+#   --disk-size SIZE       Virtual qcow2 disk size (default: 120G)
+#   --ram MB               RAM size in MB (default: 2048)
+#   --cpus N               vCPU count (default: 2)
+#   --reset-disk           Delete and recreate the VM's virtual disk before booting
+#   --nographic            Use serial console instead of graphical window
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+DISK_DIR="${SCRIPT_DIR}/disks"
+BOOT_DIR="${ROOT_DIR}/bootassets"
+
+MODE="${1:-}"
+if [[ -z "${MODE}" || "${MODE}" == "-h" || "${MODE}" == "--help" ]]; then
+    sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+fi
+shift
+
+DIRECT_BOOT=0
+SERVER_URL="http://10.0.2.2:8080"
+DRY_RUN=0
+BRIDGE_IF=""
+TAP_IF=""
+SECBOOT=0
+DISK_SIZE="120G"
+RAM_MB="2048"
+CPUS="2"
+RESET_DISK=0
+NOGRAPHIC=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --direct-boot) DIRECT_BOOT=1; shift ;;
+        --server)      SERVER_URL="$2"; shift 2 ;;
+        --dry-run)     DRY_RUN=1; shift ;;
+        --bridge)      BRIDGE_IF="$2"; shift 2 ;;
+        --tap)         TAP_IF="$2"; shift 2 ;;
+        --secboot)     SECBOOT=1; shift ;;
+        --disk-size)   DISK_SIZE="$2"; shift 2 ;;
+        --ram)         RAM_MB="$2"; shift 2 ;;
+        --cpus)        CPUS="$2"; shift 2 ;;
+        --reset-disk)  RESET_DISK=1; shift ;;
+        --nographic)   NOGRAPHIC=1; shift ;;
+        *)
+            echo "Unknown option: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ "${MODE}" != "legacy" && "${MODE}" != "uefi" ]]; then
+    echo "ERROR: First argument must be 'legacy' or 'uefi' (got '${MODE}')." >&2
+    exit 1
+fi
+
+for bin in qemu-system-x86_64 qemu-img; do
+    if ! command -v "${bin}" >/dev/null 2>&1; then
+        echo "ERROR: '${bin}' not found. Install QEMU (e.g. sudo apt install qemu-system-x86 qemu-utils ovmf)." >&2
+        exit 1
+    fi
+done
+
+mkdir -p "${DISK_DIR}"
+
+DISK_FILE="${DISK_DIR}/client-${MODE}.qcow2"
+if [[ "${RESET_DISK}" -eq 1 && -f "${DISK_FILE}" ]]; then
+    echo "==> Resetting virtual disk: ${DISK_FILE}"
+    rm -f "${DISK_FILE}"
+fi
+
+if [[ ! -f "${DISK_FILE}" ]]; then
+    echo "==> Creating sparse ${DISK_SIZE} virtual disk: ${DISK_FILE}"
+    qemu-img create -f qcow2 "${DISK_FILE}" "${DISK_SIZE}" >/dev/null
+fi
+
+QEMU_ARGS=(
+    -name "lan-deploy-client-${MODE}"
+    -m "${RAM_MB}"
+    -smp "${CPUS}"
+    -drive "file=${DISK_FILE},format=qcow2,if=virtio,cache=writeback"
+)
+
+# Enable KVM hardware acceleration if available
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+    QEMU_ARGS+=(-enable-kvm -cpu host)
+else
+    echo "NOTE: /dev/kvm not accessible; running with software TCG emulation (slower)."
+    QEMU_ARGS+=(-cpu qemu64)
+fi
+
+# Configure firmware (Legacy BIOS vs UEFI OVMF)
+MAC_ADDR="52:54:00:12:34:56"
+if [[ "${MODE}" == "uefi" ]]; then
+    MAC_ADDR="52:54:00:12:34:57"
+    QEMU_ARGS+=(-machine "q35,smm=on")
+
+    OVMF_CODE=""
+    OVMF_VARS_SRC=""
+    if [[ "${SECBOOT}" -eq 1 ]]; then
+        for pair in \
+            "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd:/usr/share/OVMF/OVMF_VARS_4M.ms.fd" \
+            "/usr/share/OVMF/OVMF_CODE_4M.ms.fd:/usr/share/OVMF/OVMF_VARS_4M.ms.fd" \
+            "/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd:/usr/share/edk2/ovmf/OVMF_VARS.secboot.fd"; do
+            code="${pair%%:*}"
+            vars="${pair#*:}"
+            if [[ -f "${code}" && -f "${vars}" ]]; then
+                OVMF_CODE="${code}"
+                OVMF_VARS_SRC="${vars}"
+                break
+            fi
+        done
+    fi
+
+    if [[ -z "${OVMF_CODE}" ]]; then
+        for pair in \
+            "/usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd" \
+            "/usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd" \
+            "/usr/share/edk2/ovmf/OVMF_CODE.fd:/usr/share/edk2/ovmf/OVMF_VARS.fd" \
+            "/usr/share/qemu/OVMF.fd:"; do
+            code="${pair%%:*}"
+            vars="${pair#*:}"
+            if [[ -f "${code}" ]]; then
+                OVMF_CODE="${code}"
+                OVMF_VARS_SRC="${vars}"
+                break
+            fi
+        done
+    fi
+
+    if [[ -z "${OVMF_CODE}" ]]; then
+        echo "ERROR: OVMF UEFI firmware not found. Install 'ovmf' package (sudo apt install ovmf)." >&2
+        exit 1
+    fi
+
+    echo "==> Using UEFI firmware: ${OVMF_CODE}"
+    if [[ -n "${OVMF_VARS_SRC}" && -f "${OVMF_VARS_SRC}" ]]; then
+        OVMF_VARS_COPY="${DISK_DIR}/OVMF_VARS_${MODE}.fd"
+        if [[ ! -f "${OVMF_VARS_COPY}" || "${RESET_DISK}" -eq 1 ]]; then
+            cp -f "${OVMF_VARS_SRC}" "${OVMF_VARS_COPY}"
+        fi
+        QEMU_ARGS+=(
+            -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
+            -drive "if=pflash,format=raw,file=${OVMF_VARS_COPY}"
+        )
+    else
+        QEMU_ARGS+=(-bios "${OVMF_CODE}")
+    fi
+else
+    QEMU_ARGS+=(-machine pc)
+fi
+
+# Configure networking (TAP, Bridge, or User-mode NAT)
+if [[ -n "${TAP_IF}" ]]; then
+    echo "==> Attaching VM to TAP interface: ${TAP_IF} (Full PXE mode)"
+    QEMU_ARGS+=(
+        -netdev "tap,id=net0,ifname=${TAP_IF},script=no,downscript=no"
+        -device "e1000,netdev=net0,mac=${MAC_ADDR},bootindex=1"
+    )
+elif [[ -n "${BRIDGE_IF}" ]]; then
+    echo "==> Attaching VM to Linux bridge: ${BRIDGE_IF} (Full PXE mode)"
+    QEMU_ARGS+=(
+        -netdev "bridge,id=net0,br=${BRIDGE_IF}"
+        -device "e1000,netdev=net0,mac=${MAC_ADDR},bootindex=1"
+    )
+else
+    if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
+        echo "==> Using QEMU user-mode network (host reachable at 10.0.2.2)"
+        QEMU_ARGS+=(
+            -netdev "user,id=net0"
+            -device "e1000,netdev=net0,mac=${MAC_ADDR}"
+        )
+    else
+        echo "==> Using QEMU built-in TFTP user-mode PXE sandbox (bootassets/)"
+        BOOTFILE="undionly.kpxe"
+        if [[ "${MODE}" == "uefi" ]]; then
+            BOOTFILE="shimx64.efi"
+        fi
+        if [[ ! -f "${BOOT_DIR}/${BOOTFILE}" ]]; then
+            echo "WARN: ${BOOT_DIR}/${BOOTFILE} not found. Run ./scripts/fetch-bootassets.sh first." >&2
+        fi
+        QEMU_ARGS+=(
+            -netdev "user,id=net0,tftp=${BOOT_DIR},bootfile=${BOOTFILE}"
+            -device "e1000,netdev=net0,mac=${MAC_ADDR},bootindex=1"
+        )
+    fi
+fi
+
+# Direct kernel+initramfs boot option for quick agent testing without DHCP/TFTP
+if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
+    if [[ ! -f "${BOOT_DIR}/vmlinuz" || ! -f "${BOOT_DIR}/initramfs.cpio.gz" ]]; then
+        echo "ERROR: Direct boot requires bootassets/vmlinuz and bootassets/initramfs.cpio.gz." >&2
+        exit 1
+    fi
+    CMDLINE="console=tty0 server=${SERVER_URL}"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        CMDLINE="${CMDLINE} dryrun=1"
+    fi
+    if [[ "${NOGRAPHIC}" -eq 1 ]]; then
+        CMDLINE="console=ttyS0 server=${SERVER_URL}"
+        [[ "${DRY_RUN}" -eq 1 ]] && CMDLINE="${CMDLINE} dryrun=1"
+    fi
+    QEMU_ARGS+=(
+        -kernel "${BOOT_DIR}/vmlinuz"
+        -initrd "${BOOT_DIR}/initramfs.cpio.gz"
+        -append "${CMDLINE}"
+    )
+else
+    QEMU_ARGS+=(-boot "order=nc,menu=on")
+fi
+
+if [[ "${NOGRAPHIC}" -eq 1 ]]; then
+    QEMU_ARGS+=(-nographic)
+fi
+
+echo "==> Starting QEMU (${MODE}) | Disk: ${DISK_FILE} (${DISK_SIZE}) | MAC: ${MAC_ADDR}"
+exec qemu-system-x86_64 "${QEMU_ARGS[@]}"

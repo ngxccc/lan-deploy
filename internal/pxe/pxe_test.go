@@ -1,0 +1,681 @@
+package pxe
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"lan-deploy/internal/protocol"
+)
+
+func TestDetectClientArch(t *testing.T) {
+	tests := []struct {
+		name   string
+		opt93  []byte
+		expect ClientArch
+	}{
+		{name: "nil defaults to BIOS", opt93: nil, expect: ArchBIOSLegacy},
+		{name: "short slice defaults to BIOS", opt93: []byte{0x00}, expect: ArchBIOSLegacy},
+		{name: "BIOS legacy", opt93: []byte{0x00, 0x00}, expect: ArchBIOSLegacy},
+		{name: "UEFI 32-bit", opt93: []byte{0x00, 0x06}, expect: ArchUEFI32},
+		{name: "UEFI 64-bit", opt93: []byte{0x00, 0x07}, expect: ArchUEFI64},
+		{name: "UEFI BC", opt93: []byte{0x00, 0x09}, expect: ArchUEFIBCS},
+		{name: "UEFI HTTP 64-bit", opt93: []byte{0x00, 0x10}, expect: ArchUEFIHTTP64},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := DetectClientArch(tc.opt93)
+			if got != tc.expect {
+				t.Fatalf("DetectClientArch(%x) = %v, want %v", tc.opt93, got, tc.expect)
+			}
+		})
+	}
+}
+
+func TestSelectBootFile(t *testing.T) {
+	tests := []struct {
+		name     string
+		arch     ClientArch
+		isIPXE   bool
+		serverIP string
+		httpPort int
+		want     string
+	}{
+		{
+			name:     "iPXE chainload",
+			arch:     ArchBIOSLegacy,
+			isIPXE:   true,
+			serverIP: "192.168.1.10",
+			httpPort: 8080,
+			want:     "http://192.168.1.10:8080/boot/boot.ipxe",
+		},
+		{
+			name:     "iPXE overrides UEFI64",
+			arch:     ArchUEFI64,
+			isIPXE:   true,
+			serverIP: "10.0.0.5",
+			httpPort: 9000,
+			want:     "http://10.0.0.5:9000/boot/boot.ipxe",
+		},
+		{
+			name:     "UEFI64 Secure Boot shim",
+			arch:     ArchUEFI64,
+			isIPXE:   false,
+			serverIP: "192.168.1.10",
+			httpPort: 8080,
+			want:     "shimx64.efi",
+		},
+		{
+			name:     "UEFI BC Secure Boot shim",
+			arch:     ArchUEFIBCS,
+			isIPXE:   false,
+			serverIP: "192.168.1.10",
+			httpPort: 8080,
+			want:     "shimx64.efi",
+		},
+		{
+			name:     "UEFI32",
+			arch:     ArchUEFI32,
+			isIPXE:   false,
+			serverIP: "192.168.1.10",
+			httpPort: 8080,
+			want:     "bootia32.efi",
+		},
+		{
+			name:     "Legacy BIOS HP Compaq 6000 Pro",
+			arch:     ArchBIOSLegacy,
+			isIPXE:   false,
+			serverIP: "192.168.1.10",
+			httpPort: 8080,
+			want:     "undionly.kpxe",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SelectBootFile(tc.arch, tc.isIPXE, tc.serverIP, tc.httpPort)
+			if got != tc.want {
+				t.Fatalf("SelectBootFile(%v, %v) = %q, want %q", tc.arch, tc.isIPXE, got, tc.want)
+			}
+		})
+	}
+}
+
+func makeTestDHCPRequest(mac string, msgType byte, opts ...dhcpOption) *dhcpPacket {
+	hw, _ := net.ParseMAC(mac)
+	p := &dhcpPacket{
+		Op:     bootpOpRequest,
+		HType:  bootpHTypeEth,
+		HLen:   bootpHLenEth,
+		XID:    0x12345678,
+		Flags:  bootpFlagBcast,
+		CIAddr: net.IPv4zero.To4(),
+		YIAddr: net.IPv4zero.To4(),
+		SIAddr: net.IPv4zero.To4(),
+		GIAddr: net.IPv4zero.To4(),
+		CHAddr: hw,
+	}
+	allOpts := make([]dhcpOption, 0, len(opts)+1)
+	allOpts = append(allOpts, dhcpOption{Code: optMessageType, Value: []byte{msgType}})
+	allOpts = append(allOpts, opts...)
+	raw := marshalDHCPPacket(p, allOpts)
+	parsed, err := parseDHCPPacket(raw)
+	if err != nil {
+		panic(err)
+	}
+	return parsed
+}
+
+func TestDHCPPacketParseAndBuild(t *testing.T) {
+	req := makeTestDHCPRequest("00:11:22:33:44:55", dhcpDiscover,
+		dhcpOption{Code: optRequestedIP, Value: net.IPv4(192, 168, 10, 50).To4()},
+		dhcpOption{Code: optParamReqList, Value: []byte{optSubnetMask, optRouter, optDNS}},
+		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00007:UNDI:003016")},
+		dhcpOption{Code: optUserClass, Value: []byte("iPXE")},
+		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x07}},
+	)
+
+	if req.Op != bootpOpRequest {
+		t.Fatalf("Op = %d, want %d", req.Op, bootpOpRequest)
+	}
+	if req.XID != 0x12345678 {
+		t.Fatalf("XID = %x, want 12345678", req.XID)
+	}
+	if req.macKey() != "00:11:22:33:44:55" {
+		t.Fatalf("macKey = %q", req.macKey())
+	}
+	if req.messageType() != dhcpDiscover {
+		t.Fatalf("messageType = %d, want %d", req.messageType(), dhcpDiscover)
+	}
+	if !req.requestedIP().Equal(net.IPv4(192, 168, 10, 50)) {
+		t.Fatalf("requestedIP = %v", req.requestedIP())
+	}
+	if len(req.paramRequestList()) != 3 {
+		t.Fatalf("paramRequestList len = %d", len(req.paramRequestList()))
+	}
+	if !req.isPXEClient() {
+		t.Fatalf("expected isPXEClient() == true")
+	}
+	if !req.isIPXE() {
+		t.Fatalf("expected isIPXE() == true")
+	}
+	if req.clientArch() != ArchUEFI64 {
+		t.Fatalf("clientArch = %v, want %v", req.clientArch(), ArchUEFI64)
+	}
+
+	// Reject truncated packet and bad magic cookie.
+	if _, err := parseDHCPPacket(make([]byte, 100)); err == nil {
+		t.Fatalf("expected error for short packet")
+	}
+	badCookie := make([]byte, 300)
+	badCookie[236] = 1
+	if _, err := parseDHCPPacket(badCookie); err == nil {
+		t.Fatalf("expected error for invalid magic cookie")
+	}
+}
+
+func TestProxyDHCPOfferAndPort4011Ack(t *testing.T) {
+	srvIP := net.IPv4(192, 168, 1, 20).To4()
+	svc := NewService(Config{
+		Mode:     protocol.DHCPModeProxy,
+		ServerIP: srvIP,
+		HTTPPort: 8080,
+	}, nil)
+
+	// Non-PXE client must be ignored so we never conflict with an existing router.
+	nonPXE := makeTestDHCPRequest("aa:bb:cc:dd:ee:01", dhcpDiscover)
+	if reply := svc.handleProxyDHCP67(nonPXE); reply != nil {
+		t.Fatalf("expected nil reply for non-PXE client in ProxyDHCP mode, got %d bytes", len(reply))
+	}
+
+	// Legacy BIOS PXEClient DISCOVER on UDP 67 -> ProxyDHCPOFFER with yiaddr=0.0.0.0.
+	biosDiscover := makeTestDHCPRequest("aa:bb:cc:dd:ee:02", dhcpDiscover,
+		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00000:UNDI:002001")},
+		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x00}},
+	)
+	rawOffer := svc.handleProxyDHCP67(biosDiscover)
+	if rawOffer == nil {
+		t.Fatalf("expected ProxyDHCPOFFER, got nil")
+	}
+	offer, err := parseDHCPPacket(rawOffer)
+	if err != nil {
+		t.Fatalf("parse ProxyDHCPOFFER: %v", err)
+	}
+	if offer.Op != bootpOpReply {
+		t.Fatalf("Op = %d, want reply", offer.Op)
+	}
+	if !offer.YIAddr.Equal(net.IPv4zero) {
+		t.Fatalf("ProxyDHCP MUST keep yiaddr=0.0.0.0, got %s", offer.YIAddr.String())
+	}
+	if !offer.SIAddr.Equal(srvIP) {
+		t.Fatalf("siaddr = %s, want %s", offer.SIAddr.String(), srvIP.String())
+	}
+	if offer.messageType() != dhcpOffer {
+		t.Fatalf("Option 53 = %d, want DHCPOFFER", offer.messageType())
+	}
+	if !offer.serverID().Equal(srvIP) {
+		t.Fatalf("Option 54 = %v, want %s", offer.serverID(), srvIP.String())
+	}
+	if offer.vendorClass() != "PXEClient" {
+		t.Fatalf("Option 60 = %q, want PXEClient", offer.vendorClass())
+	}
+	if len(offer.Options[optVendorSpecific]) == 0 {
+		t.Fatalf("expected Option 43 PXE vendor options")
+	}
+	if string(offer.Options[optTFTPServerName]) != srvIP.String() {
+		t.Fatalf("Option 66 = %q, want %q", string(offer.Options[optTFTPServerName]), srvIP.String())
+	}
+	if string(offer.Options[optBootfileName]) != "undionly.kpxe" || offer.File != "undionly.kpxe" {
+		t.Fatalf("bootfile mismatch: opt67=%q file=%q", string(offer.Options[optBootfileName]), offer.File)
+	}
+
+	// UEFI64 PXE DHCPREQUEST on UDP 4011 -> PXE ACK with yiaddr=0.0.0.0, siaddr=ServerIP, bootfile=shimx64.efi.
+	uefiReq := makeTestDHCPRequest("aa:bb:cc:dd:ee:03", dhcpRequest,
+		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00007:UNDI:003016")},
+		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x07}},
+	)
+	rawAck := svc.handleProxyPort4011(uefiReq)
+	if rawAck == nil {
+		t.Fatalf("expected ProxyDHCP:4011 ACK, got nil")
+	}
+	ack, err := parseDHCPPacket(rawAck)
+	if err != nil {
+		t.Fatalf("parse port 4011 ACK: %v", err)
+	}
+	if !ack.YIAddr.Equal(net.IPv4zero) {
+		t.Fatalf("port 4011 ACK yiaddr = %s, want 0.0.0.0", ack.YIAddr.String())
+	}
+	if !ack.SIAddr.Equal(srvIP) {
+		t.Fatalf("port 4011 ACK siaddr = %s, want %s", ack.SIAddr.String(), srvIP.String())
+	}
+	if ack.messageType() != dhcpAck {
+		t.Fatalf("port 4011 Option 53 = %d, want DHCPACK", ack.messageType())
+	}
+	if ack.File != "shimx64.efi" || string(ack.Options[optBootfileName]) != "shimx64.efi" {
+		t.Fatalf("port 4011 bootfile = %q / opt67=%q, want shimx64.efi", ack.File, string(ack.Options[optBootfileName]))
+	}
+}
+
+func TestStandaloneDHCPLeaseAllocation(t *testing.T) {
+	srvIP := net.IPv4(192, 168, 50, 1).To4()
+	poolStart := net.IPv4(192, 168, 50, 100).To4()
+	poolEnd := net.IPv4(192, 168, 50, 101).To4()
+	mask := net.IPv4(255, 255, 255, 0).To4()
+	gw := net.IPv4(192, 168, 50, 1).To4()
+	dns := net.IPv4(8, 8, 8, 8).To4()
+
+	svc := NewService(Config{
+		Mode:       protocol.DHCPModeStandalone,
+		ServerIP:   srvIP,
+		HTTPPort:   8080,
+		PoolStart:  poolStart,
+		PoolEnd:    poolEnd,
+		SubnetMask: mask,
+		Gateway:    gw,
+		DNS:        dns,
+	}, nil)
+
+	pool, err := newLeasePool(poolStart, poolEnd, srvIP, time.Hour)
+	if err != nil {
+		t.Fatalf("newLeasePool: %v", err)
+	}
+	svc.pool = pool
+
+	// Client 1: DISCOVER -> OFFER -> REQUEST -> ACK.
+	disc1 := makeTestDHCPRequest("10:20:30:40:50:01", dhcpDiscover,
+		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00000:UNDI:002001")},
+		dhcpOption{Code: optUserClass, Value: []byte("iPXE")},
+		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x00}},
+	)
+	offer1, err := parseDHCPPacket(svc.handleStandaloneDHCP(disc1))
+	if err != nil {
+		t.Fatalf("parse offer1: %v", err)
+	}
+	if offer1.messageType() != dhcpOffer {
+		t.Fatalf("offer1 type = %d, want OFFER", offer1.messageType())
+	}
+	if !offer1.YIAddr.Equal(net.IPv4(192, 168, 50, 100)) {
+		t.Fatalf("offer1 yiaddr = %s, want 192.168.50.100", offer1.YIAddr.String())
+	}
+	if !net.IP(offer1.Options[optSubnetMask]).Equal(mask) {
+		t.Fatalf("subnet mask mismatch")
+	}
+	if !net.IP(offer1.Options[optRouter]).Equal(gw) {
+		t.Fatalf("router mismatch")
+	}
+	if !net.IP(offer1.Options[optDNS]).Equal(dns) {
+		t.Fatalf("dns mismatch")
+	}
+	if binary.BigEndian.Uint32(offer1.Options[optLeaseTime]) != defaultLeaseSec {
+		t.Fatalf("lease time mismatch")
+	}
+	if offer1.File != "http://192.168.50.1:8080/boot/boot.ipxe" {
+		t.Fatalf("iPXE bootfile = %q", offer1.File)
+	}
+
+	req1 := makeTestDHCPRequest("10:20:30:40:50:01", dhcpRequest,
+		dhcpOption{Code: optRequestedIP, Value: offer1.YIAddr.To4()},
+		dhcpOption{Code: optServerID, Value: srvIP},
+		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00000:UNDI:002001")},
+		dhcpOption{Code: optUserClass, Value: []byte("iPXE")},
+	)
+	ack1, err := parseDHCPPacket(svc.handleStandaloneDHCP(req1))
+	if err != nil {
+		t.Fatalf("parse ack1: %v", err)
+	}
+	if ack1.messageType() != dhcpAck || !ack1.YIAddr.Equal(net.IPv4(192, 168, 50, 100)) {
+		t.Fatalf("unexpected ack1: type=%d yiaddr=%s", ack1.messageType(), ack1.YIAddr.String())
+	}
+	if svc.Stats().ActiveLeases != 1 {
+		t.Fatalf("ActiveLeases = %d, want 1", svc.Stats().ActiveLeases)
+	}
+
+	// Client 2 requests IP already owned by Client 1 -> NAK.
+	conflictReq := makeTestDHCPRequest("10:20:30:40:50:02", dhcpRequest,
+		dhcpOption{Code: optRequestedIP, Value: net.IPv4(192, 168, 50, 100).To4()},
+		dhcpOption{Code: optServerID, Value: srvIP},
+	)
+	nak, err := parseDHCPPacket(svc.handleStandaloneDHCP(conflictReq))
+	if err != nil {
+		t.Fatalf("parse nak: %v", err)
+	}
+	if nak.messageType() != dhcpNak {
+		t.Fatalf("expected DHCPNAK for conflicting IP, got %d", nak.messageType())
+	}
+
+	// Client 2 DISCOVER -> receives second IP 192.168.50.101.
+	disc2 := makeTestDHCPRequest("10:20:30:40:50:02", dhcpDiscover)
+	offer2, err := parseDHCPPacket(svc.handleStandaloneDHCP(disc2))
+	if err != nil {
+		t.Fatalf("parse offer2: %v", err)
+	}
+	if !offer2.YIAddr.Equal(net.IPv4(192, 168, 50, 101)) {
+		t.Fatalf("offer2 yiaddr = %s, want 192.168.50.101", offer2.YIAddr.String())
+	}
+
+	// Client 3 DISCOVER -> pool exhausted (only 2 IPs in range).
+	disc3 := makeTestDHCPRequest("10:20:30:40:50:03", dhcpDiscover)
+	if reply3 := svc.handleStandaloneDHCP(disc3); reply3 != nil {
+		t.Fatalf("expected nil when pool is exhausted")
+	}
+
+	// Client 1 RELEASE frees lease.
+	rel1 := makeTestDHCPRequest("10:20:30:40:50:01", dhcpRelease)
+	svc.handleStandaloneDHCP(rel1)
+	if svc.Stats().ActiveLeases != 0 {
+		t.Fatalf("ActiveLeases after release = %d, want 0", svc.Stats().ActiveLeases)
+	}
+}
+
+func buildTestTFTPRRQ(filename, mode string, opts ...[2]string) []byte {
+	var b bytes.Buffer
+	b.Write([]byte{0, byte(tftpOpRRQ)})
+	b.WriteString(filename)
+	b.WriteByte(0)
+	b.WriteString(mode)
+	b.WriteByte(0)
+	for _, opt := range opts {
+		b.WriteString(opt[0])
+		b.WriteByte(0)
+		b.WriteString(opt[1])
+		b.WriteByte(0)
+	}
+	return b.Bytes()
+}
+
+func tftpClientFetch(t *testing.T, serverAddr *net.UDPAddr, filename string, opts [][2]string) ([]byte, map[string]string, uint16) {
+	t.Helper()
+
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("client ListenUDP: %v", err)
+	}
+	defer conn.Close()
+
+	rrq := buildTestTFTPRRQ(filename, "octet", opts...)
+	if _, err := conn.WriteToUDP(rrq, serverAddr); err != nil {
+		t.Fatalf("client WriteToUDP RRQ: %v", err)
+	}
+
+	blksize := tftpDefaultBlksize
+	oackOpts := make(map[string]string)
+	var data bytes.Buffer
+	buf := make([]byte, 4+tftpMaxBlksize)
+	var expectedBlock uint16 = 1
+
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		n, peer, err := conn.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatalf("client ReadFromUDP (%s): %v", filename, err)
+		}
+		if n < 4 {
+			t.Fatalf("short TFTP packet: %d bytes", n)
+		}
+
+		op := binary.BigEndian.Uint16(buf[0:2])
+		switch op {
+		case tftpOpERROR:
+			errCode := binary.BigEndian.Uint16(buf[2:4])
+			return nil, oackOpts, errCode
+
+		case tftpOpOACK:
+			tokens := bytes.Split(buf[2:n], []byte{0})
+			for i := 0; i+1 < len(tokens); i += 2 {
+				k := strings.ToLower(string(tokens[i]))
+				if k == "" {
+					break
+				}
+				v := string(tokens[i+1])
+				oackOpts[k] = v
+				if k == "blksize" {
+					if parsed, err := strconv.Atoi(v); err == nil {
+						blksize = parsed
+					}
+				}
+			}
+			// Send ACK(0) to transfer TID.
+			ack0 := []byte{0, byte(tftpOpACK), 0, 0}
+			if _, err := conn.WriteToUDP(ack0, peer); err != nil {
+				t.Fatalf("client send ACK(0): %v", err)
+			}
+
+		case tftpOpDATA:
+			block := binary.BigEndian.Uint16(buf[2:4])
+			if block != expectedBlock {
+				t.Fatalf("received block %d, want %d", block, expectedBlock)
+			}
+			payload := buf[4:n]
+			data.Write(payload)
+
+			ack := []byte{0, byte(tftpOpACK), byte(block >> 8), byte(block & 0xff)}
+			if _, err := conn.WriteToUDP(ack, peer); err != nil {
+				t.Fatalf("client send ACK(%d): %v", block, err)
+			}
+
+			if len(payload) < blksize {
+				return data.Bytes(), oackOpts, 0
+			}
+			expectedBlock++
+
+		default:
+			t.Fatalf("unexpected TFTP opcode %d", op)
+		}
+	}
+}
+
+func TestTFTPEndToEndTransfer(t *testing.T) {
+	tmpDir := t.TempDir()
+	assetsDir := filepath.Join(tmpDir, "bootassets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+
+	// Secret file outside BootAssetsDir to verify path traversal protection.
+	secretPath := filepath.Join(tmpDir, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("TOP_SECRET"), 0o644); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+
+	// Multi-block file (3072 bytes = exact multiple of 1024 to test zero-length trailing block!).
+	exactMultiple := bytes.Repeat([]byte("LAN-DEPLOY-PXE-BLOCK-DATA-012345"), 96) // 32 * 96 = 3072 bytes
+	if err := os.WriteFile(filepath.Join(assetsDir, "undionly.kpxe"), exactMultiple, 0o644); err != nil {
+		t.Fatalf("write undionly.kpxe: %v", err)
+	}
+
+	// Standard non-multiple file (1500 bytes).
+	nonMultiple := bytes.Repeat([]byte("A"), 1500)
+	if err := os.WriteFile(filepath.Join(assetsDir, "shimx64.efi"), nonMultiple, 0o644); err != nil {
+		t.Fatalf("write shimx64.efi: %v", err)
+	}
+
+	svc := NewService(Config{
+		Mode:          protocol.DHCPModeProxy,
+		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
+		HTTPPort:      8080,
+		BootAssetsDir: assetsDir,
+		WinPEISOs: func() []string {
+			return []string{"Win10PE_x64.iso"}
+		},
+	}, nil)
+
+	tftpConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket tftp: %v", err)
+	}
+	serverAddr := tftpConn.LocalAddr().(*net.UDPAddr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.wg.Add(1)
+	go svc.serveTFTPConn(ctx, tftpConn)
+	defer func() {
+		cancel()
+		_ = tftpConn.Close()
+		svc.wg.Wait()
+	}()
+
+	// 1. OACK transfer with blksize=1024 and tsize=0 on exact-multiple file.
+	got, oack, errCode := tftpClientFetch(t, serverAddr, "undionly.kpxe", [][2]string{
+		{"blksize", "1024"},
+		{"tsize", "0"},
+	})
+	if errCode != 0 {
+		t.Fatalf("unexpected TFTP error code %d", errCode)
+	}
+	if oack["blksize"] != "1024" {
+		t.Fatalf("OACK blksize = %q, want 1024", oack["blksize"])
+	}
+	if oack["tsize"] != strconv.Itoa(len(exactMultiple)) {
+		t.Fatalf("OACK tsize = %q, want %d", oack["tsize"], len(exactMultiple))
+	}
+	if !bytes.Equal(got, exactMultiple) {
+		t.Fatalf("downloaded bytes mismatch: got %d bytes, want %d", len(got), len(exactMultiple))
+	}
+
+	// 2. Classic RFC 1350 transfer (no options, 512-byte blocks).
+	got2, _, errCode2 := tftpClientFetch(t, serverAddr, "/shimx64.efi", nil)
+	if errCode2 != 0 || !bytes.Equal(got2, nonMultiple) {
+		t.Fatalf("classic transfer failed: errCode=%d len=%d", errCode2, len(got2))
+	}
+
+	// 3. Dynamic virtual grub/grub.cfg.
+	grubBytes, grubOACK, grubErr := tftpClientFetch(t, serverAddr, "grub/grub.cfg", [][2]string{{"tsize", "0"}})
+	if grubErr != 0 {
+		t.Fatalf("virtual grub/grub.cfg error code %d", grubErr)
+	}
+	wantGrub := GenerateGRUBConfig("127.0.0.1", 8080, []string{"Win10PE_x64.iso"})
+	if string(grubBytes) != wantGrub {
+		t.Fatalf("virtual grub.cfg mismatch:\ngot:\n%s\nwant:\n%s", string(grubBytes), wantGrub)
+	}
+	if grubOACK["tsize"] != strconv.Itoa(len(wantGrub)) {
+		t.Fatalf("virtual grub.cfg tsize = %q, want %d", grubOACK["tsize"], len(wantGrub))
+	}
+
+	// 4. Dynamic virtual boot.ipxe.
+	ipxeBytes, _, ipxeErr := tftpClientFetch(t, serverAddr, "boot.ipxe", nil)
+	if ipxeErr != 0 {
+		t.Fatalf("virtual boot.ipxe error code %d", ipxeErr)
+	}
+	wantIPXE := GenerateIPXEScript("127.0.0.1", 8080, []string{"Win10PE_x64.iso"})
+	if string(ipxeBytes) != wantIPXE {
+		t.Fatalf("virtual boot.ipxe mismatch")
+	}
+
+	// 5. Path traversal attempts must be denied.
+	for _, malicious := range []string{"../secret.txt", "..\\secret.txt", "/../secret.txt", "sub/../../secret.txt"} {
+		_, _, code := tftpClientFetch(t, serverAddr, malicious, nil)
+		if code != tftpErrAccessViolation {
+			t.Fatalf("expected AccessViolation (%d) for %q, got %d", tftpErrAccessViolation, malicious, code)
+		}
+	}
+
+	// 6. Missing file returns File Not Found.
+	_, _, nfCode := tftpClientFetch(t, serverAddr, "nonexistent.efi", nil)
+	if nfCode != tftpErrFileNotFound {
+		t.Fatalf("expected FileNotFound (%d), got %d", tftpErrFileNotFound, nfCode)
+	}
+
+	if svc.Stats().TFTPRequests < 9 {
+		t.Fatalf("expected TFTPRequests >= 9, got %d", svc.Stats().TFTPRequests)
+	}
+}
+
+func TestGenerateIPXEScript(t *testing.T) {
+	script := GenerateIPXEScript("192.168.1.50", 8080, []string{"Win10PE.iso", "Hirens Boot.iso"})
+
+	expectedSnippets := []string{
+		"#!ipxe",
+		"timeout",
+		"Linux Deploy Agent",
+		"http://192.168.1.50:8080/boot/assets/vmlinuz server=http://192.168.1.50:8080 quiet",
+		"http://192.168.1.50:8080/boot/assets/initramfs.cpio.gz",
+		"Win10PE.iso",
+		"Hirens%20Boot.iso",
+		"sanboot",
+		"wimboot",
+		"Boot Local Disk",
+	}
+
+	for _, s := range expectedSnippets {
+		if !strings.Contains(script, s) {
+			t.Errorf("GenerateIPXEScript missing expected snippet %q\nfull script:\n%s", s, script)
+		}
+	}
+}
+
+func TestGenerateGRUBConfig(t *testing.T) {
+	cfg := GenerateGRUBConfig("192.168.1.50", 8080, []string{"Win10PE.iso"})
+
+	expectedSnippets := []string{
+		"set timeout=5",
+		"linux (http,192.168.1.50:8080)/boot/assets/vmlinuz server=http://192.168.1.50:8080 quiet",
+		"initrd (http,192.168.1.50:8080)/boot/assets/initramfs.cpio.gz",
+		"Win10PE.iso",
+		"Boot Local Disk",
+	}
+
+	for _, s := range expectedSnippets {
+		if !strings.Contains(cfg, s) {
+			t.Errorf("GenerateGRUBConfig missing expected snippet %q\nfull config:\n%s", s, cfg)
+		}
+	}
+}
+
+func TestServiceLifecycle(t *testing.T) {
+	svc := NewService(Config{
+		Mode:          protocol.DHCPModeProxy,
+		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
+		HTTPPort:      8080,
+		BootAssetsDir: t.TempDir(),
+	}, nil)
+	// Use ephemeral loopback ports so tests require zero root privileges.
+	svc.bindHost = "127.0.0.1"
+	svc.dhcpPort = 0
+	svc.proxyPort = 0
+	svc.tftpPort = 0
+
+	if svc.IsRunning() {
+		t.Fatalf("expected IsRunning() == false before Start")
+	}
+
+	ctx := context.Background()
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if !svc.IsRunning() {
+		t.Fatalf("expected IsRunning() == true after Start")
+	}
+
+	// Second Start should error cleanly.
+	if err := svc.Start(ctx); err == nil {
+		t.Fatalf("expected error on duplicate Start")
+	}
+
+	if err := svc.Stop(); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if svc.IsRunning() {
+		t.Fatalf("expected IsRunning() == false after Stop")
+	}
+
+	// Idempotent Stop.
+	if err := svc.Stop(); err != nil {
+		t.Fatalf("second Stop failed: %v", err)
+	}
+
+	// Firewall no-op check on Linux.
+	if err := EnsureFirewallRules(8080); err != nil {
+		t.Fatalf("EnsureFirewallRules failed: %v", err)
+	}
+	if err := RemoveFirewallRules(); err != nil {
+		t.Fatalf("RemoveFirewallRules failed: %v", err)
+	}
+}

@@ -1,0 +1,25 @@
+# Build outputs
+dist/
+
+# OS images & commercial plugins (never commit)
+images/*
+!images/README.md
+plugins/terabyte/*
+!plugins/terabyte/README.md
+
+# Generated/fetched PXE bootassets & WinPE ISOs
+bootassets/*
+!bootassets/README.md
+!bootassets/bcd/
+bootassets/bcd/*
+bootassets/winpe/*
+
+# VM testbed disks & OVMF vars
+scripts/vm-testbed/disks/
+*.qcow2
+*.vdi
+*.fd
+
+# Temp / OS files
+*.log
+.DS_Store

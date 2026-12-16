@@ -1,0 +1,191 @@
+package pxe
+
+import (
+	"encoding/binary"
+	"fmt"
+	"net/url"
+	"strings"
+)
+
+// ClientArch represents the PXE Client System Architecture Type (DHCP Option 93, RFC 4578).
+type ClientArch uint16
+
+const (
+	ArchBIOSLegacy ClientArch = 0x0000
+	ArchUEFI32     ClientArch = 0x0006
+	ArchUEFI64     ClientArch = 0x0007
+	ArchUEFIBCS    ClientArch = 0x0009
+	ArchUEFIHTTP64 ClientArch = 0x0010
+)
+
+// String returns a human-readable label for the client architecture.
+func (a ClientArch) String() string {
+	switch a {
+	case ArchBIOSLegacy:
+		return "BIOS-x86"
+	case ArchUEFI32:
+		return "UEFI-IA32"
+	case ArchUEFI64:
+		return "UEFI-x64"
+	case ArchUEFIBCS:
+		return "UEFI-BC-x64"
+	case ArchUEFIHTTP64:
+		return "UEFI-HTTP-x64"
+	default:
+		return fmt.Sprintf("Unknown(0x%04x)", uint16(a))
+	}
+}
+
+// DetectClientArch parses DHCP Option 93 (Client System Architecture Type)
+// and returns the detected ClientArch, defaulting to ArchBIOSLegacy when
+// the option is absent or shorter than 2 bytes.
+func DetectClientArch(option93 []byte) ClientArch {
+	if len(option93) < 2 {
+		return ArchBIOSLegacy
+	}
+	return ClientArch(binary.BigEndian.Uint16(option93[:2]))
+}
+
+// SelectBootFile chooses the appropriate network boot filename or URL based on
+// client firmware architecture and whether the request originates from iPXE.
+func SelectBootFile(arch ClientArch, isIPXE bool, serverIP string, httpPort int) string {
+	if isIPXE {
+		return fmt.Sprintf("http://%s:%d/boot/boot.ipxe", serverIP, httpPort)
+	}
+	switch arch {
+	case ArchUEFI64, ArchUEFIBCS:
+		return "shimx64.efi"
+	case ArchUEFI32:
+		return "bootia32.efi"
+	case ArchUEFIHTTP64:
+		return fmt.Sprintf("http://%s:%d/boot/assets/shimx64.efi", serverIP, httpPort)
+	default:
+		return "undionly.kpxe"
+	}
+}
+
+// GenerateIPXEScript generates an iPXE boot script with a 5-second interactive menu
+// defaulting to the Linux Deploy Agent, optional WinPE ISO entries, and a local disk fallback.
+func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) string {
+	baseURL := fmt.Sprintf("http://%s:%d", serverIP, httpPort)
+
+	var b strings.Builder
+	b.WriteString("#!ipxe\n\n")
+	b.WriteString("set menu-timeout 5000\n")
+	b.WriteString("set menu-default linux-deploy\n\n")
+
+	b.WriteString(":start\n")
+	b.WriteString(fmt.Sprintf("menu LAN Deploy PXE Boot Menu (%s)\n", serverIP))
+	b.WriteString("item --gap --             ------------------------- Deployment -------------------------\n")
+	b.WriteString("item --key l linux-deploy Linux Deploy Agent (Default)\n")
+
+	if len(winpeISOs) > 0 {
+		b.WriteString("item --gap --             ------------------------- WinPE Tools ------------------------\n")
+		for i, iso := range winpeISOs {
+			cleanName := strings.TrimSpace(iso)
+			if cleanName == "" {
+				continue
+			}
+			b.WriteString(fmt.Sprintf("item winpe-%d              WinPE ISO: %s\n", i, cleanName))
+		}
+	}
+
+	b.WriteString("item --gap --             ------------------------- System -----------------------------\n")
+	b.WriteString("item --key d local        Boot Local Disk\n")
+	b.WriteString("item --key s shell        iPXE Shell\n")
+	b.WriteString("choose --timeout ${menu-timeout} --default ${menu-default} selected || goto linux-deploy\n")
+	b.WriteString("goto ${selected}\n\n")
+
+	b.WriteString(":linux-deploy\n")
+	b.WriteString("echo Booting Linux Deploy Agent...\n")
+	b.WriteString(fmt.Sprintf("kernel %s/boot/assets/vmlinuz server=%s quiet initrd=initramfs.cpio.gz\n", baseURL, baseURL))
+	b.WriteString(fmt.Sprintf("initrd %s/boot/assets/initramfs.cpio.gz\n", baseURL))
+	b.WriteString("boot || goto failed\n\n")
+
+	for i, iso := range winpeISOs {
+		cleanName := strings.TrimSpace(iso)
+		if cleanName == "" {
+			continue
+		}
+		escaped := escapeURLPath(cleanName)
+		isoURL := fmt.Sprintf("%s/winpe/%s", baseURL, escaped)
+
+		b.WriteString(fmt.Sprintf(":winpe-%d\n", i))
+		b.WriteString(fmt.Sprintf("echo Booting WinPE ISO (%s)...\n", cleanName))
+		b.WriteString(fmt.Sprintf("sanboot --no-describe %s || goto winpe-%d-wimboot\n\n", isoURL, i))
+
+		b.WriteString(fmt.Sprintf(":winpe-%d-wimboot\n", i))
+		b.WriteString(fmt.Sprintf("echo Falling back to wimboot for %s...\n", cleanName))
+		b.WriteString(fmt.Sprintf("kernel %s/boot/assets/wimboot\n", baseURL))
+		b.WriteString(fmt.Sprintf("initrd %s %s\n", isoURL, cleanName))
+		b.WriteString("boot || goto failed\n\n")
+	}
+
+	b.WriteString(":local\n")
+	b.WriteString("echo Booting from local disk...\n")
+	b.WriteString("sanboot --no-describe --drive 0x80 || exit 1\n\n")
+
+	b.WriteString(":shell\n")
+	b.WriteString("echo Type 'exit' to return to the boot menu.\n")
+	b.WriteString("shell\n")
+	b.WriteString("goto start\n\n")
+
+	b.WriteString(":failed\n")
+	b.WriteString("echo Boot failed! Returning to menu in 5 seconds...\n")
+	b.WriteString("sleep 5\n")
+	b.WriteString("goto start\n")
+
+	return b.String()
+}
+
+// GenerateGRUBConfig generates a GRUB2 configuration for UEFI Secure Boot
+// (shimx64.efi -> grubx64.efi -> grub.cfg) with a 5-second timeout, Linux Deploy Agent
+// default entry, optional WinPE ISO entries, and a local disk fallback.
+func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) string {
+	httpHost := fmt.Sprintf("(http,%s:%d)", serverIP, httpPort)
+	serverURL := fmt.Sprintf("http://%s:%d", serverIP, httpPort)
+
+	var b strings.Builder
+	b.WriteString("set default=0\n")
+	b.WriteString("set timeout=5\n")
+	b.WriteString("set timeout_style=menu\n\n")
+
+	b.WriteString("menuentry 'Linux Deploy Agent' {\n")
+	b.WriteString("    echo 'Loading Linux Deploy Agent kernel...'\n")
+	b.WriteString(fmt.Sprintf("    linux %s/boot/assets/vmlinuz server=%s quiet\n", httpHost, serverURL))
+	b.WriteString("    echo 'Loading initial ramdisk...'\n")
+	b.WriteString(fmt.Sprintf("    initrd %s/boot/assets/initramfs.cpio.gz\n", httpHost))
+	b.WriteString("}\n")
+
+	for _, iso := range winpeISOs {
+		cleanName := strings.TrimSpace(iso)
+		if cleanName == "" {
+			continue
+		}
+		safeLabel := strings.ReplaceAll(cleanName, "'", "")
+		escaped := escapeURLPath(cleanName)
+		b.WriteString(fmt.Sprintf("\nmenuentry 'WinPE ISO: %s' {\n", safeLabel))
+		b.WriteString(fmt.Sprintf("    echo 'Loading WinPE ISO (%s)...'\n", safeLabel))
+		b.WriteString(fmt.Sprintf("    loopback loop %s/winpe/%s\n", httpHost, escaped))
+		b.WriteString("    chainloader (loop)/efi/boot/bootx64.efi\n")
+		b.WriteString("}\n")
+	}
+
+	b.WriteString("\nmenuentry 'Boot Local Disk' {\n")
+	b.WriteString("    exit\n")
+	b.WriteString("}\n")
+
+	b.WriteString("\nmenuentry 'Reboot' {\n")
+	b.WriteString("    reboot\n")
+	b.WriteString("}\n")
+
+	return b.String()
+}
+
+func escapeURLPath(p string) string {
+	parts := strings.Split(strings.ReplaceAll(p, "\\", "/"), "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
+}

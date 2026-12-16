@@ -1,0 +1,479 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"lan-deploy/internal/protocol"
+)
+
+func setupTestDataDir(t *testing.T, withImagel bool) string {
+	t.Helper()
+	dir := t.TempDir()
+
+	for _, sub := range []string{
+		"images",
+		filepath.Join("plugins", "terabyte"),
+		filepath.Join("bootassets", "winpe"),
+		filepath.Join("bootassets", "bcd"),
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", sub, err)
+		}
+	}
+
+	// Create dummy images.
+	dummyTBI := bytes.Repeat([]byte("TERABYTE-IMAGE-BLOCK-0123456789!"), 4) // 128 bytes
+	if err := os.WriteFile(filepath.Join(dir, "images", "NVT.TBI"), dummyTBI, 0o644); err != nil {
+		t.Fatalf("write NVT.TBI: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "images", "win10.wim"), []byte("wim-data"), 0o644); err != nil {
+		t.Fatalf("write win10.wim: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "images", "lab.img.zst"), []byte("zst-data"), 0o644); err != nil {
+		t.Fatalf("write lab.img.zst: %v", err)
+	}
+
+	// Create dummy WinPE ISO and BCD templates.
+	if err := os.WriteFile(filepath.Join(dir, "bootassets", "winpe", "Anhdv_Boot.iso"), []byte("iso"), 0o644); err != nil {
+		t.Fatalf("write winpe iso: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bootassets", "bcd", "bcd_legacy.template"), []byte("LEGACY-BCD"), 0o644); err != nil {
+		t.Fatalf("write legacy bcd: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bootassets", "bcd", "bcd_uefi.template"), []byte("UEFI-BCD"), 0o644); err != nil {
+		t.Fatalf("write uefi bcd: %v", err)
+	}
+
+	if withImagel {
+		if err := os.WriteFile(filepath.Join(dir, "plugins", "terabyte", "imagel"), []byte("#!/bin/sh\necho imagel\n"), 0o755); err != nil {
+			t.Fatalf("write imagel: %v", err)
+		}
+	}
+
+	return dir
+}
+
+func TestScannerPluginsImagesAndWinPE(t *testing.T) {
+	// Without imagel binary: .TBI must have EngineReady=false, built-ins true.
+	dirNoPlugin := setupTestDataDir(t, false)
+	s1 := NewScanner(dirNoPlugin)
+
+	plugins := s1.ScanPlugins()
+	if len(plugins) != 3 {
+		t.Fatalf("expected 3 plugins, got %d", len(plugins))
+	}
+	for _, p := range plugins {
+		if p.Engine == protocol.EngineTeraByte && p.Available {
+			t.Fatalf("expected TeraByte plugin unavailable when imagel missing")
+		}
+		if (p.Engine == protocol.EnginePartclone || p.Engine == protocol.EngineWimlib) && !p.Available {
+			t.Fatalf("expected built-in engine %s available", p.Engine)
+		}
+	}
+
+	imgs := s1.ScanImages()
+	if len(imgs) != 3 {
+		t.Fatalf("expected 3 images, got %d", len(imgs))
+	}
+	tbi, ok := s1.FindImage("NVT.TBI")
+	if !ok {
+		t.Fatalf("NVT.TBI not found")
+	}
+	if tbi.Engine != protocol.EngineTeraByte || !tbi.PartitionOnly || tbi.MinDiskGB != 100 || tbi.EngineReady {
+		t.Fatalf("unexpected NVT.TBI metadata without plugin: %+v", tbi)
+	}
+
+	// With imagel binary present: .TBI becomes EngineReady=true.
+	dirWithPlugin := setupTestDataDir(t, true)
+	s2 := NewScanner(dirWithPlugin)
+	tbiReady, ok := s2.FindImage("NVT.TBI")
+	if !ok || !tbiReady.EngineReady {
+		t.Fatalf("expected NVT.TBI EngineReady=true when imagel exists: %+v", tbiReady)
+	}
+
+	isos := s2.ScanWinPEISOs()
+	if len(isos) != 1 || isos[0] != "Anhdv_Boot.iso" {
+		t.Fatalf("unexpected WinPE ISOs: %+v", isos)
+	}
+}
+
+func TestQueueManagerUSBDiskFilteringAndWarnings(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	cfg.CSizeGB = 100
+	cfg.AllowScaleDown = true
+
+	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+
+	// Case 1: USB disk appears first, internal 120GB SSD appears second.
+	st := qm.RegisterClient(protocol.ClientRegistration{
+		MAC:      "AA:BB:CC:DD:EE:01",
+		IP:       "192.168.1.50",
+		Model:    "HP Compaq 6000 Pro",
+		Firmware: protocol.FirmwareLegacy,
+		Disks: []protocol.DiskInfo{
+			{Path: "/dev/sda", Model: "SanDisk USB", SizeBytes: 32 * bytesPerGB, Transport: "usb", Removable: true},
+			{Path: "/dev/sdb", Model: "Kingston 120GB SSD", SizeBytes: 120 * bytesPerGB, Transport: "sata", Removable: false},
+		},
+	})
+
+	if st.TargetDisk != "/dev/sdb" {
+		t.Fatalf("expected internal disk /dev/sdb selected, got %q", st.TargetDisk)
+	}
+	if st.State != protocol.StatePendingApproval {
+		t.Fatalf("expected pending_approval, got %s", st.State)
+	}
+	if len(st.Warnings) == 0 {
+		t.Fatalf("expected 120GB SSD scale-down warning, got none")
+	}
+
+	// Case 2: Only USB disk present -> no TargetDisk and warning emitted.
+	stUSBOnly := qm.RegisterClient(protocol.ClientRegistration{
+		MAC:      "AA:BB:CC:DD:EE:02",
+		IP:       "192.168.1.51",
+		Firmware: protocol.FirmwareUEFI,
+		Disks: []protocol.DiskInfo{
+			{Path: "/dev/sda", Model: "USB Flash", SizeBytes: 64 * bytesPerGB, Transport: "usb", Removable: false},
+		},
+	})
+	if stUSBOnly.TargetDisk != "" {
+		t.Fatalf("expected empty TargetDisk when only USB exists, got %q", stUSBOnly.TargetDisk)
+	}
+	if len(stUSBOnly.Warnings) == 0 {
+		t.Fatalf("expected no-internal-disk warning")
+	}
+}
+
+func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+
+	// ProxyDHCP must block AutoApprove in both constructor, UpdateConfig, and RegisterClient.
+	proxyCfg := protocol.DefaultDeployConfig()
+	proxyCfg.ImageName = "NVT.TBI"
+	proxyCfg.AutoApprove = true
+	qmProxy := NewQueueManager(protocol.DHCPModeProxy, proxyCfg, scanner)
+	if qmProxy.Config().AutoApprove {
+		t.Fatalf("ProxyDHCP must force AutoApprove=false at initialization")
+	}
+	if err := qmProxy.UpdateConfig(proxyCfg); err == nil {
+		t.Fatalf("ProxyDHCP must reject UpdateConfig with AutoApprove=true")
+	}
+
+	cProxy := qmProxy.RegisterClient(protocol.ClientRegistration{
+		MAC:      "11:22:33:44:55:01",
+		Firmware: protocol.FirmwareLegacy,
+		Disks: []protocol.DiskInfo{
+			{Path: "/dev/sda", SizeBytes: 250 * bytesPerGB, Transport: "sata", Removable: false},
+		},
+	})
+	if cProxy.State != protocol.StatePendingApproval {
+		t.Fatalf("ProxyDHCP client must stay pending_approval, got %s", cProxy.State)
+	}
+
+	// Standalone DHCP allows AutoApprove when internal disk exists and image is ready.
+	standaloneCfg := protocol.DefaultDeployConfig()
+	standaloneCfg.ImageName = "NVT.TBI"
+	standaloneCfg.AutoApprove = true
+	standaloneCfg.MaxConcurrency = 2
+	qmStandalone := NewQueueManager(protocol.DHCPModeStandalone, standaloneCfg, scanner)
+
+	cAuto := qmStandalone.RegisterClient(protocol.ClientRegistration{
+		MAC:      "11:22:33:44:55:02",
+		Firmware: protocol.FirmwareUEFI,
+		Disks: []protocol.DiskInfo{
+			{Path: "/dev/nvme0n1", SizeBytes: 256 * bytesPerGB, Transport: "nvme", Removable: false},
+		},
+	})
+	if cAuto.State != protocol.StateDeploying {
+		t.Fatalf("Standalone AutoApprove client should transition straight to deploying, got %s", cAuto.State)
+	}
+	if cAuto.AssignedHostname != "PC-01" {
+		t.Fatalf("expected hostname PC-01, got %q", cAuto.AssignedHostname)
+	}
+
+	// Standalone AutoApprove MUST NOT auto-approve when image plugin is missing!
+	dirNoPlugin := setupTestDataDir(t, false)
+	qmNotReady := NewQueueManager(protocol.DHCPModeStandalone, standaloneCfg, NewScanner(dirNoPlugin))
+	cWait := qmNotReady.RegisterClient(protocol.ClientRegistration{
+		MAC:      "11:22:33:44:55:03",
+		Firmware: protocol.FirmwareLegacy,
+		Disks: []protocol.DiskInfo{
+			{Path: "/dev/sda", SizeBytes: 250 * bytesPerGB, Transport: "sata", Removable: false},
+		},
+	})
+	if cWait.State != protocol.StatePendingApproval {
+		t.Fatalf("expected pending_approval when image plugin not ready, got %s", cWait.State)
+	}
+}
+
+func TestSmartConcurrencyQueueAndSequentialHostnames(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	cfg.MaxConcurrency = 2
+	cfg.AssignHostname = true
+	cfg.HostnamePrefix = "PC-"
+	cfg.HostnameStartNum = 1
+
+	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+
+	macs := []string{"00:11:22:33:44:01", "00:11:22:33:44:02", "00:11:22:33:44:03", "00:11:22:33:44:04"}
+	ids := make([]string, 0, len(macs))
+	for _, mac := range macs {
+		st := qm.RegisterClient(protocol.ClientRegistration{
+			MAC:      mac,
+			Firmware: protocol.FirmwareLegacy,
+			Disks: []protocol.DiskInfo{
+				{Path: "/dev/sda", SizeBytes: 250 * bytesPerGB, Transport: "sata", Removable: false},
+			},
+		})
+		ids = append(ids, st.ID)
+	}
+
+	approved := qm.ApproveAll()
+	if approved != 4 {
+		t.Fatalf("expected 4 approved, got %d", approved)
+	}
+
+	// Clients 0 & 1 should be deploying; client 2 at queue pos 1; client 3 at queue pos 2.
+	c0, _ := qm.GetClient(ids[0])
+	c1, _ := qm.GetClient(ids[1])
+	c2, _ := qm.GetClient(ids[2])
+	c3, _ := qm.GetClient(ids[3])
+
+	if c0.State != protocol.StateDeploying || c1.State != protocol.StateDeploying {
+		t.Fatalf("expected first 2 clients deploying, got %s and %s", c0.State, c1.State)
+	}
+	if c0.AssignedHostname != "PC-01" || c1.AssignedHostname != "PC-02" || c2.AssignedHostname != "PC-03" || c3.AssignedHostname != "PC-04" {
+		t.Fatalf("unexpected sequential hostnames: %s, %s, %s, %s", c0.AssignedHostname, c1.AssignedHostname, c2.AssignedHostname, c3.AssignedHostname)
+	}
+	if c2.State != protocol.StateQueued || c2.QueuePosition != 1 {
+		t.Fatalf("expected client 3 queued at pos 1, got state=%s pos=%d", c2.State, c2.QueuePosition)
+	}
+	if c3.State != protocol.StateQueued || c3.QueuePosition != 2 {
+		t.Fatalf("expected client 4 queued at pos 2, got state=%s pos=%d", c3.State, c3.QueuePosition)
+	}
+
+	// Client 0 transitions to post_deploy -> still occupies active slot!
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+		ClientID:        ids[0],
+		State:           protocol.StatePostDeploy,
+		ProgressPercent: 95,
+		CurrentStep:     "Cài đặt BCD & đổi tên máy",
+	}); err != nil {
+		t.Fatalf("update post_deploy: %v", err)
+	}
+	c2, _ = qm.GetClient(ids[2])
+	if c2.State != protocol.StateQueued {
+		t.Fatalf("client 3 must still wait while client 1 is in post_deploy, got %s", c2.State)
+	}
+
+	// Client 0 completes -> releases slot -> client 2 immediately transitions to StateDeploying!
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+		ClientID:        ids[0],
+		State:           protocol.StateCompleted,
+		ProgressPercent: 100,
+		CurrentStep:     "Hoàn tất",
+	}); err != nil {
+		t.Fatalf("update completed: %v", err)
+	}
+
+	c2, _ = qm.GetClient(ids[2])
+	c3, _ = qm.GetClient(ids[3])
+	if c2.State != protocol.StateDeploying || c2.QueuePosition != 0 {
+		t.Fatalf("expected client 3 promoted to deploying, got state=%s pos=%d", c2.State, c2.QueuePosition)
+	}
+	if c3.State != protocol.StateQueued || c3.QueuePosition != 1 {
+		t.Fatalf("expected client 4 shifted to queue pos 1, got state=%s pos=%d", c3.State, c3.QueuePosition)
+	}
+}
+
+func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	cfg.MaxConcurrency = 2
+
+	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	handler := NewHTTPHandler(qm, scanner, HTTPOptions{
+		ServerIP:      "192.168.10.5",
+		InterfaceName: "eth0",
+		HTTPPort:      8080,
+		IPXEGenerator: func() string { return "#!ipxe\necho ok\n" },
+		GRUBGenerator: func() string { return "menuentry 'LAN Deploy' {}\n" },
+		PXEActive:     func() bool { return true },
+	})
+
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	// 1. Embedded Web UI root
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "LAN Deploy") {
+		t.Fatalf("GET / failed: status=%d", resp.StatusCode)
+	}
+
+	// 2. GET /api/snapshot
+	resp, err = http.Get(ts.URL + "/api/snapshot")
+	if err != nil {
+		t.Fatalf("GET /api/snapshot: %v", err)
+	}
+	var snap protocol.ServerSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	resp.Body.Close()
+	if snap.DHCPMode != protocol.DHCPModeProxy || !snap.PXEActive || len(snap.Images) != 3 {
+		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+
+	// 3. POST /api/config rejecting AutoApprove in ProxyDHCP mode
+	badCfg := snap.Config
+	badCfg.AutoApprove = true
+	buf, _ := json.Marshal(badCfg)
+	resp, err = http.Post(ts.URL+"/api/config", "application/json", bytes.NewReader(buf))
+	if err != nil {
+		t.Fatalf("POST /api/config: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when enabling AutoApprove in proxy mode, got %d", resp.StatusCode)
+	}
+
+	// 4. Register client -> approve -> poll -> verify DeployTask
+	regPayload, _ := json.Marshal(protocol.ClientRegistration{
+		MAC:      "AA:11:22:33:44:55",
+		IP:       "192.168.10.101",
+		Model:    "Dell OptiPlex 7010",
+		Firmware: protocol.FirmwareUEFI,
+		Disks: []protocol.DiskInfo{
+			{Path: "/dev/sda", Model: "Samsung 250GB", SizeBytes: 250 * bytesPerGB, Transport: "sata"},
+		},
+	})
+	resp, err = http.Post(ts.URL+"/api/clients/register", "application/json", bytes.NewReader(regPayload))
+	if err != nil {
+		t.Fatalf("POST /api/clients/register: %v", err)
+	}
+	var regStatus protocol.ClientStatus
+	if err := json.NewDecoder(resp.Body).Decode(&regStatus); err != nil {
+		t.Fatalf("decode register: %v", err)
+	}
+	resp.Body.Close()
+	if regStatus.State != protocol.StatePendingApproval {
+		t.Fatalf("expected pending_approval, got %s", regStatus.State)
+	}
+
+	approvePayload := bytes.NewBufferString(`{"target_disk":"/dev/sda","hostname":"LAB1-01"}`)
+	resp, err = http.Post(ts.URL+"/api/clients/"+regStatus.ID+"/approve", "application/json", approvePayload)
+	if err != nil {
+		t.Fatalf("POST approve: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("approve status=%d", resp.StatusCode)
+	}
+
+	resp, err = http.Get(ts.URL + "/api/clients/" + regStatus.ID + "/poll")
+	if err != nil {
+		t.Fatalf("GET poll: %v", err)
+	}
+	var pollResp protocol.PollResponse
+	if err := json.NewDecoder(resp.Body).Decode(&pollResp); err != nil {
+		t.Fatalf("decode poll: %v", err)
+	}
+	resp.Body.Close()
+	if pollResp.State != protocol.StateDeploying || pollResp.Task == nil {
+		t.Fatalf("expected deploying task, got %+v", pollResp)
+	}
+	if pollResp.Task.ImageURL != "http://192.168.10.5:8080/images/NVT.TBI" {
+		t.Fatalf("unexpected ImageURL: %s", pollResp.Task.ImageURL)
+	}
+	if pollResp.Task.PluginURL != "http://192.168.10.5:8080/plugins/terabyte/imagel" {
+		t.Fatalf("unexpected PluginURL: %s", pollResp.Task.PluginURL)
+	}
+	if pollResp.Task.BCDTemplateURL != "http://192.168.10.5:8080/boot/bcd/uefi" {
+		t.Fatalf("unexpected BCDTemplateURL: %s", pollResp.Task.BCDTemplateURL)
+	}
+	if pollResp.Task.AssignedHostname != "LAB1-01" {
+		t.Fatalf("unexpected AssignedHostname: %s", pollResp.Task.AssignedHostname)
+	}
+
+	// 5. HTTP Range serving for dummy .TBI file
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/images/NVT.TBI", nil)
+	req.Header.Set("Range", "bytes=0-15")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Range GET /images/NVT.TBI: %v", err)
+	}
+	rangeBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content, got %d", resp.StatusCode)
+	}
+	if string(rangeBody) != "TERABYTE-IMAGE-B" {
+		t.Fatalf("unexpected range content: %q", string(rangeBody))
+	}
+
+	// 6. Boot scripts & BCD template serving
+	resp, err = http.Get(ts.URL + "/boot/bcd/uefi")
+	if err != nil {
+		t.Fatalf("GET /boot/bcd/uefi: %v", err)
+	}
+	bcdBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(bcdBody) != "UEFI-BCD" {
+		t.Fatalf("unexpected BCD response: status=%d body=%q", resp.StatusCode, string(bcdBody))
+	}
+
+	// 7. Path traversal protection
+	reqTrav, _ := http.NewRequest(http.MethodGet, ts.URL+"/images/%2e%2e/plugins/terabyte/imagel", nil)
+	resp, err = http.DefaultClient.Do(reqTrav)
+	if err != nil {
+		t.Fatalf("traversal request error: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("path traversal should never return 200 OK")
+	}
+
+	// 8. SSE /api/events initial snapshot
+	sseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/events", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("GET /api/events: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	reader := bufio.NewReader(sseResp.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read SSE line: %v", err)
+	}
+	if !strings.HasPrefix(line, "data: {") {
+		t.Fatalf("expected SSE JSON snapshot line, got %q", line)
+	}
+}

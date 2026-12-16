@@ -1,0 +1,422 @@
+package deploy
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"lan-deploy/internal/protocol"
+)
+
+// Exact placeholder constants coordinated with scripts/generate-bcd-templates.ps1.
+const (
+	PlaceholderUEFIDiskGUID        = "11111111-2222-3333-4444-555555555555"
+	PlaceholderUEFIPartGUID        = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+	PlaceholderMBRSignature uint32 = 0xDEADBEEF
+	PlaceholderMBROffset    uint64 = 0x0000000000100000 // 1 MiB
+)
+
+const regfHeaderSize = 512
+
+// EncodeWindowsGUID converts a standard UUID string ("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+// with optional curly braces) into the 16-byte Microsoft mixed-endian GUID representation:
+// Data1 (uint32 LE), Data2 (uint16 LE), Data3 (uint16 LE), Data4 (8 bytes big-endian).
+func EncodeWindowsGUID(uuidStr string) ([16]byte, error) {
+	var out [16]byte
+	s := strings.TrimSpace(uuidStr)
+	s = strings.TrimPrefix(s, "{")
+	s = strings.TrimSuffix(s, "}")
+
+	parts := strings.Split(s, "-")
+	if len(parts) != 5 ||
+		len(parts[0]) != 8 ||
+		len(parts[1]) != 4 ||
+		len(parts[2]) != 4 ||
+		len(parts[3]) != 4 ||
+		len(parts[4]) != 12 {
+		return out, fmt.Errorf("invalid UUID format: %q", uuidStr)
+	}
+
+	raw, err := hex.DecodeString(strings.Join(parts, ""))
+	if err != nil || len(raw) != 16 {
+		return out, fmt.Errorf("invalid hex in UUID %q: %w", uuidStr, err)
+	}
+
+	// Data1 (4 bytes): reverse byte order (LE)
+	out[0], out[1], out[2], out[3] = raw[3], raw[2], raw[1], raw[0]
+	// Data2 (2 bytes): reverse byte order (LE)
+	out[4], out[5] = raw[5], raw[4]
+	// Data3 (2 bytes): reverse byte order (LE)
+	out[6], out[7] = raw[7], raw[6]
+	// Data4 (8 bytes): keep big-endian order
+	copy(out[8:16], raw[8:16])
+
+	return out, nil
+}
+
+// ComputeREGFChecksum computes the 32-bit Windows REGF registry hive header checksum
+// over the first 127 little-endian uint32 words (bytes 0..507), applying the Windows
+// special values (0xFFFFFFFF -> 0xFFFFFFFE, 0x00000000 -> 0x00000001).
+func ComputeREGFChecksum(hive []byte) (uint32, error) {
+	if len(hive) < regfHeaderSize {
+		return 0, fmt.Errorf("invalid REGF hive: length %d < %d", len(hive), regfHeaderSize)
+	}
+	if string(hive[0:4]) != "regf" {
+		return 0, fmt.Errorf("invalid REGF hive: missing \"regf\" magic header")
+	}
+
+	var sum uint32
+	for off := 0; off < 508; off += 4 {
+		sum ^= binary.LittleEndian.Uint32(hive[off : off+4])
+	}
+	if sum == 0xFFFFFFFF {
+		sum = 0xFFFFFFFE
+	} else if sum == 0x00000000 {
+		sum = 0x00000001
+	}
+	return sum, nil
+}
+
+// UpdateREGFChecksum validates the REGF header and writes the updated XOR checksum
+// into bytes 508..511 in little-endian order.
+func UpdateREGFChecksum(hive []byte) error {
+	sum, err := ComputeREGFChecksum(hive)
+	if err != nil {
+		return err
+	}
+	binary.LittleEndian.PutUint32(hive[508:512], sum)
+	return nil
+}
+
+// VerifyREGFChecksum verifies that the REGF checksum stored at bytes 508..511 matches
+// the computed checksum of bytes 0..507.
+func VerifyREGFChecksum(hive []byte) error {
+	expected, err := ComputeREGFChecksum(hive)
+	if err != nil {
+		return err
+	}
+	actual := binary.LittleEndian.Uint32(hive[508:512])
+	if actual != expected {
+		return fmt.Errorf("REGF checksum mismatch: stored 0x%08X != computed 0x%08X", actual, expected)
+	}
+	return nil
+}
+
+func replaceAllFixed(buf, oldPat, newPat []byte) int {
+	if len(oldPat) == 0 || len(oldPat) != len(newPat) {
+		return 0
+	}
+	count := 0
+	pos := 0
+	for pos <= len(buf)-len(oldPat) {
+		idx := bytes.Index(buf[pos:], oldPat)
+		if idx < 0 {
+			break
+		}
+		copy(buf[pos+idx:pos+idx+len(newPat)], newPat)
+		count++
+		pos += idx + len(newPat)
+	}
+	return count
+}
+
+// PatchUEFIBCD clones a UEFI BCD REGF template, replaces all occurrences of
+// PlaceholderUEFIDiskGUID and PlaceholderUEFIPartGUID with the target GPT GUIDs,
+// and updates the REGF header checksum.
+func PatchUEFIBCD(template []byte, diskGUID string, partGUID string) ([]byte, error) {
+	if _, err := ComputeREGFChecksum(template); err != nil {
+		return nil, fmt.Errorf("patch UEFI BCD: %w", err)
+	}
+
+	oldDisk, err := EncodeWindowsGUID(PlaceholderUEFIDiskGUID)
+	if err != nil {
+		return nil, err
+	}
+	oldPart, err := EncodeWindowsGUID(PlaceholderUEFIPartGUID)
+	if err != nil {
+		return nil, err
+	}
+	newDisk, err := EncodeWindowsGUID(diskGUID)
+	if err != nil {
+		return nil, fmt.Errorf("patch UEFI BCD: invalid disk GUID: %w", err)
+	}
+	newPart, err := EncodeWindowsGUID(partGUID)
+	if err != nil {
+		return nil, fmt.Errorf("patch UEFI BCD: invalid partition GUID: %w", err)
+	}
+
+	out := make([]byte, len(template))
+	copy(out, template)
+
+	diskCount := replaceAllFixed(out, oldDisk[:], newDisk[:])
+	if diskCount == 0 {
+		return nil, fmt.Errorf("patch UEFI BCD: placeholder disk GUID %s not found in template", PlaceholderUEFIDiskGUID)
+	}
+	partCount := replaceAllFixed(out, oldPart[:], newPart[:])
+	if partCount == 0 {
+		return nil, fmt.Errorf("patch UEFI BCD: placeholder partition GUID %s not found in template", PlaceholderUEFIPartGUID)
+	}
+
+	if err := UpdateREGFChecksum(out); err != nil {
+		return nil, fmt.Errorf("patch UEFI BCD: %w", err)
+	}
+	return out, nil
+}
+
+// PatchLegacyBCD clones a Legacy BIOS MBR BCD REGF template, replaces all occurrences
+// of the placeholder MBR disk signature (0xDEADBEEF LE) and partition byte offset
+// (0x0000000000100000 LE), and updates the REGF header checksum.
+//
+// In a Windows BCD Legacy MBR partition element (type 0x06, disk type 0x01 = MBR),
+// the 8-byte LE partition start byte offset and 4-byte LE MBR disk signature live
+// inside the same 88-byte element (typically 0x18 bytes apart). This function first
+// replaces offsets paired within +/-64 bytes of each matched signature to avoid
+// touching unrelated REGF metadata, falling back to a hive-body scan if needed.
+func PatchLegacyBCD(template []byte, diskSig uint32, partStartBytes uint64) ([]byte, error) {
+	if _, err := ComputeREGFChecksum(template); err != nil {
+		return nil, fmt.Errorf("patch Legacy BCD: %w", err)
+	}
+	if diskSig == 0 {
+		return nil, fmt.Errorf("patch Legacy BCD: disk signature must be non-zero")
+	}
+	if partStartBytes == 0 {
+		return nil, fmt.Errorf("patch Legacy BCD: partition start offset must be non-zero")
+	}
+
+	var oldSig, newSig [4]byte
+	binary.LittleEndian.PutUint32(oldSig[:], PlaceholderMBRSignature)
+	binary.LittleEndian.PutUint32(newSig[:], diskSig)
+
+	var oldOff, newOff [8]byte
+	binary.LittleEndian.PutUint64(oldOff[:], PlaceholderMBROffset)
+	binary.LittleEndian.PutUint64(newOff[:], partStartBytes)
+
+	out := make([]byte, len(template))
+	copy(out, template)
+
+	// Locate all placeholder MBR signature positions in the hive body (after REGF header).
+	var sigPositions []int
+	scanPos := regfHeaderSize
+	for scanPos <= len(out)-4 {
+		idx := bytes.Index(out[scanPos:], oldSig[:])
+		if idx < 0 {
+			break
+		}
+		absPos := scanPos + idx
+		sigPositions = append(sigPositions, absPos)
+		copy(out[absPos:absPos+4], newSig[:])
+		scanPos = absPos + 4
+	}
+	if len(sigPositions) == 0 {
+		return nil, fmt.Errorf("patch Legacy BCD: placeholder MBR signature 0x%08X not found in template", PlaceholderMBRSignature)
+	}
+
+	// Replace paired 8-byte partition byte offsets adjacent to each MBR signature element.
+	offsetCount := 0
+	for _, sigPos := range sigPositions {
+		winStart := sigPos - 64
+		if winStart < regfHeaderSize {
+			winStart = regfHeaderSize
+		}
+		winEnd := sigPos + 64
+		if winEnd > len(out) {
+			winEnd = len(out)
+		}
+		offsetCount += replaceAllFixed(out[winStart:winEnd], oldOff[:], newOff[:])
+	}
+
+	// Fallback: if template stores offset outside +/-64 bytes of signature, scan the hive body.
+	if offsetCount == 0 {
+		offsetCount = replaceAllFixed(out[regfHeaderSize:], oldOff[:], newOff[:])
+	}
+	if offsetCount == 0 {
+		return nil, fmt.Errorf("patch Legacy BCD: placeholder MBR partition offset 0x%016X not found in template", PlaceholderMBROffset)
+	}
+
+	if err := UpdateREGFChecksum(out); err != nil {
+		return nil, fmt.Errorf("patch Legacy BCD: %w", err)
+	}
+	return out, nil
+}
+
+// InstallBootloader installs Windows EFI or Legacy BIOS boot files and the patched BCD hive.
+func InstallBootloader(
+	plan *PartitionPlan,
+	winMount string,
+	espMount string,
+	patchedBCD []byte,
+	dryRun bool,
+	logf func(string, ...interface{}),
+) error {
+	if plan == nil {
+		return fmt.Errorf("install bootloader: partition plan is nil")
+	}
+	if err := VerifyREGFChecksum(patchedBCD); err != nil {
+		return fmt.Errorf("install bootloader: invalid patched BCD: %w", err)
+	}
+	if strings.TrimSpace(winMount) == "" {
+		return fmt.Errorf("install bootloader: Windows mount path is required")
+	}
+
+	log := func(format string, args ...interface{}) {
+		if logf != nil {
+			logf(format, args...)
+		}
+	}
+
+	switch plan.Firmware {
+	case protocol.FirmwareUEFI:
+		if strings.TrimSpace(espMount) == "" {
+			return fmt.Errorf("install bootloader: ESP mount path is required for UEFI")
+		}
+		efiSrc := filepath.Join(winMount, "Windows", "Boot", "EFI")
+		fontsSrc := filepath.Join(winMount, "Windows", "Boot", "Fonts")
+		msBootDst := filepath.Join(espMount, "EFI", "Microsoft", "Boot")
+		msFontsDst := filepath.Join(msBootDst, "Fonts")
+		fallbackDir := filepath.Join(espMount, "EFI", "Boot")
+		fallbackEFI := filepath.Join(fallbackDir, "bootx64.efi")
+		bcdDst := filepath.Join(msBootDst, "BCD")
+
+		if dryRun {
+			log("[DRY-RUN] UEFI copy %s/* -> %s/", efiSrc, msBootDst)
+			log("[DRY-RUN] UEFI copy bootmgfw.efi -> %s", fallbackEFI)
+			log("[DRY-RUN] UEFI copy %s/* -> %s/", fontsSrc, msFontsDst)
+			log("[DRY-RUN] UEFI write patched BCD (%d bytes) -> %s", len(patchedBCD), bcdDst)
+			log("[DRY-RUN] efibootmgr -c -d %s -p 1 -L \"Windows Boot Manager\" -l '\\EFI\\Microsoft\\Boot\\bootmgfw.efi'", plan.DiskPath)
+			return nil
+		}
+
+		if err := os.MkdirAll(msFontsDst, 0755); err != nil {
+			return fmt.Errorf("create EFI Microsoft Boot dir: %w", err)
+		}
+		if err := os.MkdirAll(fallbackDir, 0755); err != nil {
+			return fmt.Errorf("create EFI fallback dir: %w", err)
+		}
+		if err := copyDirContents(efiSrc, msBootDst); err != nil {
+			return fmt.Errorf("copy Windows/Boot/EFI: %w", err)
+		}
+		if err := copyFile(filepath.Join(msBootDst, "bootmgfw.efi"), fallbackEFI); err != nil {
+			return fmt.Errorf("install UEFI fallback bootx64.efi: %w", err)
+		}
+		if _, err := os.Stat(fontsSrc); err == nil {
+			if err := copyDirContents(fontsSrc, msFontsDst); err != nil {
+				return fmt.Errorf("copy Windows/Boot/Fonts: %w", err)
+			}
+		}
+		if err := os.WriteFile(bcdDst, patchedBCD, 0644); err != nil {
+			return fmt.Errorf("write UEFI BCD: %w", err)
+		}
+
+		if efibootmgrPath, err := exec.LookPath("efibootmgr"); err == nil {
+			cmd := exec.Command(efibootmgrPath,
+				"-c",
+				"-d", plan.DiskPath,
+				"-p", "1",
+				"-L", "Windows Boot Manager",
+				"-l", `\EFI\Microsoft\Boot\bootmgfw.efi`,
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				log("[WARN] efibootmgr registration failed (fallback bootx64.efi is installed): %v (%s)", err, strings.TrimSpace(string(out)))
+			} else {
+				log("[BOOT] Registered UEFI entry: Windows Boot Manager")
+			}
+		} else {
+			log("[WARN] efibootmgr not found in PATH; relying on EFI/Boot/bootx64.efi fallback")
+		}
+		return nil
+
+	case protocol.FirmwareLegacy:
+		bootmgrSrc := filepath.Join(winMount, "Windows", "Boot", "PCAT", "bootmgr")
+		bootmgrDst := filepath.Join(winMount, "bootmgr")
+		fontsSrc := filepath.Join(winMount, "Windows", "Boot", "Fonts")
+		bootDir := filepath.Join(winMount, "Boot")
+		fontsDst := filepath.Join(bootDir, "Fonts")
+		bcdDst := filepath.Join(bootDir, "BCD")
+
+		if dryRun {
+			log("[DRY-RUN] ms-sys -7 %s", plan.DiskPath)
+			log("[DRY-RUN] ms-sys -n %s", plan.WindowsPartPath)
+			log("[DRY-RUN] Legacy copy %s -> %s", bootmgrSrc, bootmgrDst)
+			log("[DRY-RUN] Legacy copy %s/* -> %s/", fontsSrc, fontsDst)
+			log("[DRY-RUN] Legacy write patched BCD (%d bytes) -> %s", len(patchedBCD), bcdDst)
+			return nil
+		}
+
+		if out, err := exec.Command("ms-sys", "-7", plan.DiskPath).CombinedOutput(); err != nil {
+			return fmt.Errorf("ms-sys -7 %s failed: %w (%s)", plan.DiskPath, err, strings.TrimSpace(string(out)))
+		}
+		if out, err := exec.Command("ms-sys", "-n", plan.WindowsPartPath).CombinedOutput(); err != nil {
+			return fmt.Errorf("ms-sys -n %s failed: %w (%s)", plan.WindowsPartPath, err, strings.TrimSpace(string(out)))
+		}
+		if err := os.MkdirAll(fontsDst, 0755); err != nil {
+			return fmt.Errorf("create Legacy Boot/Fonts dir: %w", err)
+		}
+		if err := copyFile(bootmgrSrc, bootmgrDst); err != nil {
+			return fmt.Errorf("copy bootmgr: %w", err)
+		}
+		if _, err := os.Stat(fontsSrc); err == nil {
+			if err := copyDirContents(fontsSrc, fontsDst); err != nil {
+				return fmt.Errorf("copy Legacy Boot/Fonts: %w", err)
+			}
+		}
+		if err := os.WriteFile(bcdDst, patchedBCD, 0644); err != nil {
+			return fmt.Errorf("write Legacy BCD: %w", err)
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("install bootloader: unsupported firmware mode %q", plan.Firmware)
+	}
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return err
+	}
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Sync()
+}
+
+func copyDirContents(srcDir, dstDir string) error {
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dstDir, 0755); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		srcPath := filepath.Join(srcDir, entry.Name())
+		dstPath := filepath.Join(dstDir, entry.Name())
+		if entry.IsDir() {
+			if err := copyDirContents(srcPath, dstPath); err != nil {
+				return err
+			}
+		} else {
+			if err := copyFile(srcPath, dstPath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

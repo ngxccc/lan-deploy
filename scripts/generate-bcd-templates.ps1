@@ -390,7 +390,7 @@ try {
     Write-Host "    -> Verified Legacy BCD binary: MBR Signature hits=$sigHits, Start Offset hits=$offsetHits" -ForegroundColor Green
 
     Write-Host ""
-    Write-Host "==> SUCCESS! Both BCD templates are ready in $OutputDir:" -ForegroundColor Green
+    Write-Host "==> SUCCESS! Both BCD templates are ready in ${OutputDir}:" -ForegroundColor Green
     Get-ChildItem -Path $OutputDir -Filter "bcd_*.template" | Format-Table Name, Length, LastWriteTime -AutoSize
 }
 finally {

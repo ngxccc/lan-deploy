@@ -56,7 +56,6 @@ const (
 	optLeaseTime      byte = 51
 	optMessageType    byte = 53
 	optServerID       byte = 54
-	optParamReqList   byte = 55
 	optVendorClass    byte = 60
 	optClientID       byte = 61
 	optTFTPServerName byte = 66
@@ -75,7 +74,6 @@ var dhcpMagicCookie = [4]byte{99, 130, 83, 99}
 type Config struct {
 	Mode          protocol.DHCPMode
 	ServerIP      net.IP
-	InterfaceName string
 	HTTPPort      int
 	BootAssetsDir string
 	PoolStart     net.IP
@@ -525,10 +523,6 @@ func (p *dhcpPacket) serverID() net.IP {
 		return net.IPv4(v[0], v[1], v[2], v[3]).To4()
 	}
 	return nil
-}
-
-func (p *dhcpPacket) paramRequestList() []byte {
-	return p.Options[optParamReqList]
 }
 
 func (p *dhcpPacket) vendorClass() string {

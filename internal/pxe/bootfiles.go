@@ -12,7 +12,6 @@ type ClientArch uint16
 
 const (
 	ArchBIOSLegacy ClientArch = 0x0000
-	ArchUEFI32     ClientArch = 0x0006
 	ArchUEFI64     ClientArch = 0x0007
 	ArchUEFIBCS    ClientArch = 0x0009
 	ArchUEFIHTTP64 ClientArch = 0x0010
@@ -23,8 +22,6 @@ func (a ClientArch) String() string {
 	switch a {
 	case ArchBIOSLegacy:
 		return "BIOS-x86"
-	case ArchUEFI32:
-		return "UEFI-IA32"
 	case ArchUEFI64:
 		return "UEFI-x64"
 	case ArchUEFIBCS:
@@ -55,8 +52,6 @@ func SelectBootFile(arch ClientArch, isIPXE bool, serverIP string, httpPort int)
 	switch arch {
 	case ArchUEFI64, ArchUEFIBCS:
 		return "shimx64.efi"
-	case ArchUEFI32:
-		return "bootia32.efi"
 	case ArchUEFIHTTP64:
 		return fmt.Sprintf("http://%s:%d/boot/assets/shimx64.efi", serverIP, httpPort)
 	default:

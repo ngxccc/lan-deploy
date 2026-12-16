@@ -33,7 +33,6 @@ type HTTPOptions struct {
 	IPXEGenerator func() string
 	GRUBGenerator func() string
 	PXEActive     func() bool
-	Logger        func(string)
 }
 
 // HTTPHandler serves the embedded Web UI, REST/SSE control API, and PXE boot/image files.
@@ -46,7 +45,6 @@ type HTTPHandler struct {
 	ipxeGenerator func() string
 	grubGenerator func() string
 	pxeActive     func() bool
-	logger        func(string)
 
 	mux        *http.ServeMux
 	sseMu      sync.Mutex
@@ -64,7 +62,6 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		ipxeGenerator: opts.IPXEGenerator,
 		grubGenerator: opts.GRUBGenerator,
 		pxeActive:     opts.PXEActive,
-		logger:        opts.Logger,
 		mux:           http.NewServeMux(),
 		sseClients:    make(map[chan []byte]struct{}),
 	}
@@ -87,8 +84,6 @@ func (h *HTTPHandler) registerRoutes() {
 	// REST & SSE API
 	h.mux.HandleFunc("/api/snapshot", h.handleSnapshot)
 	h.mux.HandleFunc("/api/events", h.handleEvents)
-	h.mux.HandleFunc("/api/interfaces", h.handleInterfaces)
-	h.mux.HandleFunc("/api/time", h.handleTime)
 	h.mux.HandleFunc("/api/config", h.handleConfig)
 	h.mux.HandleFunc("/api/clients/register", h.handleClientRegister)
 	h.mux.HandleFunc("/api/clients/approve-all", h.handleApproveAll)
@@ -236,29 +231,6 @@ func (h *HTTPHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
-}
-
-func (h *HTTPHandler) handleInterfaces(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeMethodNotAllowed(w, http.MethodGet)
-		return
-	}
-	nics, err := ListActiveIPv4Interfaces()
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, nics)
-}
-
-func (h *HTTPHandler) handleTime(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeMethodNotAllowed(w, http.MethodGet)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]int64{
-		"unix": time.Now().Unix(),
-	})
 }
 
 func (h *HTTPHandler) handleConfig(w http.ResponseWriter, r *http.Request) {

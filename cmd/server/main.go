@@ -95,7 +95,6 @@ func main() {
 		pxeCfg := pxe.Config{
 			Mode:          dhcpMode,
 			ServerIP:      serverIP,
-			InterfaceName: ifaceName,
 			HTTPPort:      *httpPortFlag,
 			BootAssetsDir: scanner.BootAssetsDir(),
 			PoolStart:     poolStart,
@@ -128,9 +127,6 @@ func main() {
 		},
 		PXEActive: func() bool {
 			return pxeSvc != nil && pxeSvc.IsRunning()
-		},
-		Logger: func(msg string) {
-			log.Printf("[HTTP] %s", msg)
 		},
 	})
 

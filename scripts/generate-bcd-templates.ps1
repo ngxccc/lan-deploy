@@ -242,12 +242,12 @@ try {
     $UefiDrive = Get-FreeDriveLetter
 
     Invoke-DiskPart @(
-        "create vdisk file=`"$UefiVhd`" maximum=64 type=fixed",
+        "create vdisk file=`"$UefiVhd`" maximum=128 type=fixed",
         "select vdisk file=`"$UefiVhd`"",
         "attach vdisk",
         "convert gpt",
         "uniqueid disk id=$UEFI_DISK_GUID_STR",
-        "create partition efi size=20",
+        "create partition efi size=40",
         "format fs=fat32 quick label=ESP",
         "create partition primary",
         "format fs=ntfs quick label=WIN_TPL",

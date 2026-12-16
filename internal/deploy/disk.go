@@ -592,8 +592,8 @@ func PlanPartitions(
 	return plan, nil
 }
 
-// ExecutePlan runs every command in a PartitionPlan sequentially, or logs them in dry-run mode.
-func ExecutePlan(plan *PartitionPlan, dryRun bool, logf func(string, ...interface{})) error {
+// ExecutePlan runs every command in a PartitionPlan sequentially on the host.
+func ExecutePlan(ctx context.Context, plan *PartitionPlan, logf func(string, ...interface{})) error {
 	if plan == nil {
 		return fmt.Errorf("partition plan is nil")
 	}
@@ -611,12 +611,8 @@ func ExecutePlan(plan *PartitionPlan, dryRun bool, logf func(string, ...interfac
 		if err := spec.Validate(); err != nil {
 			return fmt.Errorf("step %d/%d invalid command: %w", i+1, len(plan.Commands), err)
 		}
-		if dryRun {
-			log("[DRY-RUN] step %d/%d: %s", i+1, len(plan.Commands), spec.String())
-			continue
-		}
 		log("[DISK] step %d/%d: %s", i+1, len(plan.Commands), spec.String())
-		if _, err := RunCommand(context.Background(), spec); err != nil {
+		if _, err := RunCommand(ctx, spec); err != nil {
 			return err
 		}
 	}

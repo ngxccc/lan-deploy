@@ -11,6 +11,8 @@ const (
 	RouteBootBCDPrefix    = "/boot/bcd/"
 	RouteBootBCDLegacy    = "/boot/bcd/legacy"
 	RouteBootBCDUEFI      = "/boot/bcd/uefi"
+	RouteClientsRegister  = "/api/clients/register"
+	RouteClientsPrefix    = "/api/clients"
 	TeraBytePluginRelPath = "plugins/terabyte/imagel"
 	TeraBytePluginRoute   = "/plugins/terabyte/imagel"
 )

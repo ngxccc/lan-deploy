@@ -314,15 +314,14 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 		t.Errorf("expected error for removable disk")
 	}
 
-	// Verify ExecutePlan in dryRun mode logs steps without error
-	var logs []string
-	if err := ExecutePlan(plan500, true, func(format string, args ...interface{}) {
-		logs = append(logs, format)
-	}); err != nil {
-		t.Fatalf("ExecutePlan dryRun failed: %v", err)
+	// Verify every command in both plans validates cleanly
+	for _, cmd := range plan500.Commands {
+		if err := cmd.Validate(); err != nil {
+			t.Errorf("UEFI plan command %+v invalid: %v", cmd, err)
+		}
 	}
-	if len(logs) < len(plan500.Commands) {
-		t.Errorf("expected at least %d dry-run log lines, got %d", len(plan500.Commands), len(logs))
+	if err := ExecutePlan(context.Background(), nil, nil); err == nil {
+		t.Errorf("ExecutePlan(nil) expected error")
 	}
 }
 
@@ -549,7 +548,7 @@ func TestInstallBootloaderUEFIOnTempDir(t *testing.T) {
 		WindowsPartPath: "/dev/nvme0n1p3",
 	}
 
-	if err := InstallBootloader(plan, winMount, espMount, patchedBCD, false, nil); err != nil {
+	if err := InstallBootloader(plan, winMount, espMount, patchedBCD, nil); err != nil {
 		t.Fatalf("InstallBootloader UEFI failed: %v", err)
 	}
 
@@ -614,19 +613,16 @@ func TestHostnameValidationAndRegFile(t *testing.T) {
 		}
 	}
 
-	// Dry-run PatchOfflineHostname succeeds for valid hostname and rejects invalid
-	if err := PatchOfflineHostname("", "PC-01", true); err != nil {
-		t.Errorf("PatchOfflineHostname dry-run valid failed: %v", err)
+	// PatchOfflineHostname rejects invalid hostnames and missing hive paths
+	if err := PatchOfflineHostname("", "INVALID_NAME!"); err == nil {
+		t.Errorf("PatchOfflineHostname invalid hostname should fail")
 	}
-	if err := PatchOfflineHostname("", "INVALID_NAME!", true); err == nil {
-		t.Errorf("PatchOfflineHostname dry-run invalid should fail")
+	if err := PatchOfflineHostname("", "PC-01"); err == nil {
+		t.Errorf("PatchOfflineHostname empty hive path should fail")
 	}
 
-	// Dry-run SyncRTC
-	if err := SyncRTC(1734300000, true); err != nil {
-		t.Errorf("SyncRTC dry-run valid failed: %v", err)
-	}
-	if err := SyncRTC(0, true); err == nil {
+	// SyncRTC rejects invalid timestamps
+	if err := SyncRTC(0); err == nil {
 		t.Errorf("SyncRTC invalid timestamp should fail")
 	}
 }

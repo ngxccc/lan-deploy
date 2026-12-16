@@ -1,0 +1,702 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"lan-deploy/internal/deploy"
+	"lan-deploy/internal/protocol"
+)
+
+// RunnerConfig configures an AgentRunner.
+type RunnerConfig struct {
+	ServerURL     string
+	WorkDir       string
+	MockFirmware  string
+	PollInterval  time.Duration
+	RetryInterval time.Duration
+	HTTPClient    *http.Client
+	Now           func() time.Time
+	Logf          func(string, ...interface{})
+}
+
+// AgentRunner orchestrates registration, polling, disk partitioning, image restore,
+// BCD patching, RTC sync, offline hostname patching, and post-deploy power actions
+// through a single mode-agnostic pipeline backed by SystemAdapter.
+type AgentRunner struct {
+	serverURL     string
+	serverHost    string
+	workDir       string
+	mockFirmware  string
+	pollInterval  time.Duration
+	retryInterval time.Duration
+	http          *http.Client
+	sys           SystemAdapter
+	now           func() time.Time
+	logf          func(string, ...interface{})
+}
+
+// NewRunner creates an AgentRunner backed by sys.
+func NewRunner(cfg RunnerConfig, sys SystemAdapter) (*AgentRunner, error) {
+	serverURL := NormalizeServerURL(cfg.ServerURL)
+	if serverURL == "" {
+		return nil, errors.New("server URL is required")
+	}
+	parsedURL, err := url.Parse(serverURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid server URL %q: %w", serverURL, err)
+	}
+	if sys == nil {
+		return nil, errors.New("system adapter is required")
+	}
+	workDir := strings.TrimSpace(cfg.WorkDir)
+	if workDir == "" {
+		workDir = "/tmp/lan-deploy"
+	}
+	pollInterval := cfg.PollInterval
+	if pollInterval <= 0 {
+		pollInterval = 2 * time.Second
+	}
+	retryInterval := cfg.RetryInterval
+	if retryInterval <= 0 {
+		retryInterval = 3 * time.Second
+	}
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &AgentRunner{
+		serverURL:     serverURL,
+		serverHost:    parsedURL.Hostname(),
+		workDir:       workDir,
+		mockFirmware:  strings.ToLower(strings.TrimSpace(cfg.MockFirmware)),
+		pollInterval:  pollInterval,
+		retryInterval: retryInterval,
+		http:          httpClient,
+		sys:           sys,
+		now:           nowFn,
+		logf:          cfg.Logf,
+	}, nil
+}
+
+func (r *AgentRunner) log(format string, args ...interface{}) {
+	if r.logf != nil {
+		r.logf(format, args...)
+	}
+}
+
+// ParseServerFromCmdline extracts server=<url> from a Linux /proc/cmdline string.
+func ParseServerFromCmdline(cmdline string) string {
+	for _, tok := range strings.Fields(cmdline) {
+		if strings.HasPrefix(tok, "server=") {
+			return strings.TrimPrefix(tok, "server=")
+		}
+	}
+	return ""
+}
+
+// NormalizeServerURL trims whitespace, prepends http:// if absent, and strips trailing slashes.
+func NormalizeServerURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+		s = "http://" + s
+	}
+	return strings.TrimRight(s, "/")
+}
+
+func (r *AgentRunner) resolveURL(ref string) string {
+	s := strings.TrimSpace(ref)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		return s
+	}
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	return r.serverURL + s
+}
+
+// ProbeHardware probes client hardware and applies any explicit MockFirmware override.
+func (r *AgentRunner) ProbeHardware() (protocol.ClientRegistration, error) {
+	reg := r.sys.ProbeHardware(r.serverHost)
+	if r.mockFirmware != "" {
+		switch r.mockFirmware {
+		case string(protocol.FirmwareLegacy):
+			reg.Firmware = protocol.FirmwareLegacy
+		case string(protocol.FirmwareUEFI):
+			reg.Firmware = protocol.FirmwareUEFI
+		default:
+			return protocol.ClientRegistration{}, fmt.Errorf("invalid -mock-firmware %q: expected legacy or uefi", r.mockFirmware)
+		}
+	}
+	return reg, nil
+}
+
+// Run executes the full agent lifecycle: probe -> register -> poll -> deploy -> post-action.
+func (r *AgentRunner) Run(ctx context.Context) error {
+	reg, err := r.ProbeHardware()
+	if err != nil {
+		return err
+	}
+	r.log("[AGENT] Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
+		r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
+
+	clientID, err := r.RegisterWithRetry(ctx, reg)
+	if err != nil {
+		return err
+	}
+	r.log("[AGENT] Registered with server as client ID: %s", clientID)
+
+	task, serverUnixTime, pollReceivedAt, err := r.PollForTask(ctx, clientID)
+	if err != nil {
+		return err
+	}
+	r.log("[AGENT] Received task %s: image=%s engine=%s disk=%s firmware=%s layout=%s",
+		task.TaskID, task.ImageName, task.Engine, task.TargetDisk, task.Firmware, task.LayoutMode)
+
+	if err := r.ExecuteDeployment(ctx, clientID, reg, task, serverUnixTime, pollReceivedAt); err != nil {
+		r.log("[AGENT] Deployment failed: %v", err)
+		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			ClientID:     clientID,
+			State:        protocol.StateFailed,
+			CurrentStep:  "Failed",
+			ErrorMessage: err.Error(),
+		})
+		return err
+	}
+
+	r.log("[AGENT] Deployment completed successfully.")
+	return r.sys.ExecutePostAction(task.PostAction)
+}
+
+// RegisterWithRetry posts hardware registration until accepted or ctx is cancelled.
+func (r *AgentRunner) RegisterWithRetry(ctx context.Context, reg protocol.ClientRegistration) (string, error) {
+	endpoint := r.serverURL + protocol.RouteClientsRegister
+	payload, err := json.Marshal(reg)
+	if err != nil {
+		return "", fmt.Errorf("marshal registration: %w", err)
+	}
+
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := r.http.Do(req)
+		if err != nil {
+			r.log("[AGENT] Register failed (%v), retrying in %s...", err, r.retryInterval)
+			if err := sleepWithContext(ctx, r.retryInterval); err != nil {
+				return "", err
+			}
+			continue
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 && readErr == nil {
+			var parsed struct {
+				ID       string `json:"id"`
+				ClientID string `json:"client_id"`
+			}
+			if err := json.Unmarshal(body, &parsed); err == nil {
+				if parsed.ID != "" {
+					return parsed.ID, nil
+				}
+				if parsed.ClientID != "" {
+					return parsed.ClientID, nil
+				}
+			}
+			r.log("[AGENT] Register response missing client ID: %s, retrying...", string(body))
+		} else {
+			r.log("[AGENT] Register HTTP %d: %s, retrying...", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		if err := sleepWithContext(ctx, r.retryInterval); err != nil {
+			return "", err
+		}
+	}
+}
+
+// PollForTask polls the server until a deploy task is assigned or a terminal state is reached.
+// It returns the monotonic timestamp at which ServerUnixTime was received so RTC sync can
+// compensate for elapsed deployment duration.
+func (r *AgentRunner) PollForTask(ctx context.Context, clientID string) (*protocol.DeployTask, int64, time.Time, error) {
+	endpoint := fmt.Sprintf("%s%s/%s/poll", r.serverURL, protocol.RouteClientsPrefix, url.PathEscape(clientID))
+	var lastState protocol.ClientState
+	var lastQueuePos int
+
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, 0, time.Time{}, err
+		}
+		resp, err := r.http.Do(req)
+		if err != nil {
+			r.log("[AGENT] Poll error (%v), retrying in %s...", err, r.pollInterval)
+			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+				return nil, 0, time.Time{}, err
+			}
+			continue
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 || readErr != nil {
+			r.log("[AGENT] Poll HTTP %d: %s, retrying...", resp.StatusCode, strings.TrimSpace(string(body)))
+			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+				return nil, 0, time.Time{}, err
+			}
+			continue
+		}
+
+		var poll protocol.PollResponse
+		if err := json.Unmarshal(body, &poll); err != nil {
+			r.log("[AGENT] Invalid poll JSON (%v), retrying...", err)
+			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+				return nil, 0, time.Time{}, err
+			}
+			continue
+		}
+
+		if poll.State != lastState || poll.QueuePosition != lastQueuePos {
+			r.log("[AGENT] State=%s QueuePosition=%d", poll.State, poll.QueuePosition)
+			lastState = poll.State
+			lastQueuePos = poll.QueuePosition
+		}
+
+		if poll.State == protocol.StateRejected {
+			return nil, 0, time.Time{}, errors.New("client was rejected by operator")
+		}
+		if poll.State == protocol.StateCompleted || poll.State == protocol.StateFailed {
+			return nil, 0, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
+		}
+		if poll.Task != nil {
+			return poll.Task, poll.ServerUnixTime, r.now(), nil
+		}
+
+		if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+			return nil, 0, time.Time{}, err
+		}
+	}
+}
+
+// ReportProgress sends a progress update to the server.
+func (r *AgentRunner) ReportProgress(ctx context.Context, upd protocol.ProgressUpdate) error {
+	endpoint := fmt.Sprintf("%s%s/%s/progress", r.serverURL, protocol.RouteClientsPrefix, url.PathEscape(upd.ClientID))
+	payload, err := json.Marshal(upd)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.http.Do(req)
+	if err != nil {
+		r.log("[AGENT] Progress POST failed: %v", err)
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+func selectTargetDisk(reg protocol.ClientRegistration, requestedPath string) (protocol.DiskInfo, error) {
+	internal := deploy.SelectInternalDisks(reg.Disks)
+	if requestedPath != "" {
+		for _, d := range internal {
+			if d.Path == requestedPath {
+				return d, nil
+			}
+		}
+		for _, d := range reg.Disks {
+			if d.Path == requestedPath {
+				return d, nil // PlanPartitions enforces removable/USB rejection
+			}
+		}
+		return protocol.DiskInfo{}, fmt.Errorf("requested target disk %s not found on client", requestedPath)
+	}
+	if len(internal) == 0 {
+		return protocol.DiskInfo{}, errors.New("no internal non-removable disks detected on client")
+	}
+	return internal[0], nil
+}
+
+// ExecuteDeployment runs the unified deployment pipeline through SystemAdapter.
+func (r *AgentRunner) ExecuteDeployment(
+	ctx context.Context,
+	clientID string,
+	reg protocol.ClientRegistration,
+	task *protocol.DeployTask,
+	serverUnixTime int64,
+	pollReceivedAt time.Time,
+) error {
+	fw := task.Firmware
+	if fw == "" {
+		fw = reg.Firmware
+	}
+
+	targetDisk, err := selectTargetDisk(reg, task.TargetDisk)
+	if err != nil {
+		return err
+	}
+
+	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		ClientID:        clientID,
+		State:           protocol.StateDeploying,
+		ProgressPercent: 2,
+		CurrentStep:     "Planning disk partitions",
+	})
+
+	plan, err := deploy.PlanPartitions(targetDisk, fw, task.LayoutMode, task.CSizeGB, task.AllowScaleDown)
+	if err != nil {
+		return fmt.Errorf("plan partitions: %w", err)
+	}
+	if err := r.sys.RunPartitionPlan(ctx, plan); err != nil {
+		return fmt.Errorf("execute partition plan: %w", err)
+	}
+
+	engine, err := deploy.GetEngine(task.Engine)
+	if err != nil {
+		return err
+	}
+
+	// Step 1: Download plugin binary (e.g. imagel) when supplied by the server.
+	var binaryPath string
+	if task.PluginURL != "" {
+		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			ClientID:        clientID,
+			State:           protocol.StateDeploying,
+			ProgressPercent: 5,
+			CurrentStep:     "Downloading imaging engine plugin",
+		})
+		binName := filepath.Base(task.PluginURL)
+		if binName == "" || binName == "." || binName == "/" {
+			binName = "imagel"
+		}
+		binaryPath = filepath.Join(r.workDir, "bin", binName)
+		if err := r.sys.DownloadPlugin(ctx, r.resolveURL(task.PluginURL), binaryPath); err != nil {
+			return fmt.Errorf("download plugin %s: %w", task.PluginURL, err)
+		}
+	}
+
+	// Step 2: Acquire image via zero-RAM SMB mount or HTTP staging (falling back to D: on low RAM).
+	localImagePath, releaseImage, err := r.acquireImage(ctx, clientID, task, plan)
+	if err != nil {
+		return err
+	}
+	defer releaseImage()
+
+	// Step 3: Build restore CommandSpec and stream progress.
+	restoreReq := deploy.RestoreRequest{
+		ImagePath:       localImagePath,
+		TargetDisk:      plan.DiskPath,
+		TargetPartPath:  plan.WindowsPartPath,
+		TargetPartIndex: plan.WindowsPartIndex,
+		ImagePartID:     task.TBIImagePartID,
+		AllowScaleDown:  task.AllowScaleDown,
+		Firmware:        plan.Firmware,
+		ProbedDisks:     reg.Disks,
+	}
+	cmdSpec, err := engine.BuildCommand(binaryPath, restoreReq)
+	if err != nil {
+		return fmt.Errorf("build restore command: %w", err)
+	}
+
+	r.log("[DEPLOY] Running restore: %s", cmdSpec.String())
+	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		ClientID:        clientID,
+		State:           protocol.StateDeploying,
+		ProgressPercent: 30,
+		CurrentStep:     fmt.Sprintf("Restoring image (%s)", engine.Name()),
+	})
+
+	if err := r.runEngineWithProgress(ctx, clientID, engine, cmdSpec); err != nil {
+		return fmt.Errorf("image restore failed: %w", err)
+	}
+
+	// Release staged image or SMB mount before post-deploy mounting and final sync.
+	releaseImage()
+
+	// Step 4: Post-deploy — mount partitions, patch BCD, install bootloader, set hostname,
+	// unmount cleanly, sync RTC & filesystems, then report completion.
+	if err := r.runPostDeploy(ctx, clientID, task, plan, serverUnixTime, pollReceivedAt); err != nil {
+		return err
+	}
+
+	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		ClientID:        clientID,
+		State:           protocol.StateCompleted,
+		ProgressPercent: 100,
+		CurrentStep:     "Deployment completed",
+	})
+	return nil
+}
+
+func (r *AgentRunner) acquireImage(
+	ctx context.Context,
+	clientID string,
+	task *protocol.DeployTask,
+	plan *deploy.PartitionPlan,
+) (string, func(), error) {
+	imgName := filepath.Base(task.ImageName)
+	if imgName == "" || imgName == "." || imgName == "/" {
+		imgName = "image.bin"
+	}
+
+	var releaseOnce sync.Once
+	wrapOnce := func(fn func()) func() {
+		return func() {
+			releaseOnce.Do(fn)
+		}
+	}
+
+	if task.SMBShareURL != "" {
+		smbMount := filepath.Join(r.workDir, "mnt-smb")
+		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			ClientID:        clientID,
+			State:           protocol.StateDeploying,
+			ProgressPercent: 10,
+			CurrentStep:     fmt.Sprintf("Mounting SMB share %s", task.SMBShareURL),
+		})
+		unmount, err := r.sys.MountSMB(ctx, task.SMBShareURL, smbMount)
+		if err != nil {
+			return "", func() {}, err
+		}
+		return filepath.Join(smbMount, imgName), wrapOnce(func() {
+			if unmount != nil {
+				unmount()
+			}
+		}), nil
+	}
+
+	imgDir := filepath.Join(r.workDir, "images")
+	var cleanupStack []func()
+	runCleanup := wrapOnce(func() {
+		for i := len(cleanupStack) - 1; i >= 0; i-- {
+			cleanupStack[i]()
+		}
+	})
+
+	// Low-RAM protection (e.g. 2-4GB RAM PCs booted in tmpfs): stage on D: when tmpfs is too small.
+	freeSpace := r.sys.FreeBytesAt(imgDir)
+	if task.ImageSizeBytes > 0 && freeSpace < uint64(task.ImageSizeBytes)+256*1024*1024 {
+		if plan.DataPartPath != "" {
+			dataMount := filepath.Join(r.workDir, "mnt-stage-d")
+			unmountData, err := r.sys.MountNTFS(ctx, plan.DataPartPath, dataMount)
+			if err != nil {
+				return "", func() {}, fmt.Errorf("low RAM (%d MB free) and failed to mount D: %s for staging: %w",
+					freeSpace/(1024*1024), plan.DataPartPath, err)
+			}
+			if unmountData != nil {
+				cleanupStack = append(cleanupStack, unmountData)
+			}
+			imgDir = filepath.Join(dataMount, ".lan-deploy-tmp")
+			stageDir := imgDir
+			cleanupStack = append(cleanupStack, func() { _ = r.sys.RemovePath(stageDir) })
+			r.log("[AGENT] Low RAM detected; staging %s temporarily on D: (%s)", imgName, plan.DataPartPath)
+		} else {
+			return "", func() {}, fmt.Errorf("insufficient RAM/tmpfs space (%d MB free) for %s (%d MB): configure SMBShareURL or use Split C:+D: layout",
+				freeSpace/(1024*1024), imgName, task.ImageSizeBytes/(1024*1024))
+		}
+	}
+
+	localImagePath := filepath.Join(imgDir, imgName)
+	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		ClientID:        clientID,
+		State:           protocol.StateDeploying,
+		ProgressPercent: 8,
+		CurrentStep:     fmt.Sprintf("Downloading image %s", imgName),
+	})
+
+	lastReport := r.now()
+	if err := r.sys.DownloadImage(ctx, r.resolveURL(task.ImageURL), localImagePath, func(written, total int64, mbps float64) {
+		if r.now().Sub(lastReport) < time.Second {
+			return
+		}
+		lastReport = r.now()
+		var pct float64 = 10
+		if total > 0 {
+			pct = 8 + (float64(written)/float64(total))*22.0 // map download into 8%..30%
+		}
+		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			ClientID:        clientID,
+			State:           protocol.StateDeploying,
+			ProgressPercent: pct,
+			SpeedMBps:       mbps,
+			CurrentStep:     fmt.Sprintf("Downloading %s", imgName),
+		})
+	}); err != nil {
+		runCleanup()
+		return "", func() {}, fmt.Errorf("download image: %w", err)
+	}
+
+	cleanupStack = append(cleanupStack, func() { _ = r.sys.RemovePath(localImagePath) })
+	return localImagePath, runCleanup, nil
+}
+
+func (r *AgentRunner) runPostDeploy(
+	ctx context.Context,
+	clientID string,
+	task *protocol.DeployTask,
+	plan *deploy.PartitionPlan,
+	serverUnixTime int64,
+	pollReceivedAt time.Time,
+) error {
+	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		ClientID:        clientID,
+		State:           protocol.StatePostDeploy,
+		ProgressPercent: 92,
+		CurrentStep:     "Installing bootloader & patching BCD",
+	})
+
+	winMount := filepath.Join(r.workDir, "mnt-win")
+	espMount := filepath.Join(r.workDir, "mnt-esp")
+
+	if err := func() error {
+		unmountWin, err := r.sys.MountNTFS(ctx, plan.WindowsPartPath, winMount)
+		if err != nil {
+			return fmt.Errorf("mount Windows partition %s: %w", plan.WindowsPartPath, err)
+		}
+		if unmountWin != nil {
+			defer unmountWin()
+		}
+
+		if plan.Firmware == protocol.FirmwareUEFI {
+			unmountESP, err := r.sys.MountFAT(ctx, plan.ESPPartPath, espMount)
+			if err != nil {
+				return fmt.Errorf("mount ESP %s: %w", plan.ESPPartPath, err)
+			}
+			if unmountESP != nil {
+				defer unmountESP()
+			}
+		}
+
+		if task.BCDTemplateURL != "" {
+			templateBytes, skipped, err := r.sys.FetchBCDTemplate(ctx, r.resolveURL(task.BCDTemplateURL))
+			if err != nil {
+				return fmt.Errorf("download BCD template: %w", err)
+			}
+			if !skipped {
+				var patchedBCD []byte
+				if plan.Firmware == protocol.FirmwareUEFI {
+					patchedBCD, err = deploy.PatchUEFIBCD(templateBytes, plan.DiskGUID, plan.WindowsPartGUID)
+				} else {
+					patchedBCD, err = deploy.PatchLegacyBCD(templateBytes, plan.DiskSignature, plan.WindowsPartStartBytes)
+				}
+				if err != nil {
+					return fmt.Errorf("patch BCD: %w", err)
+				}
+				if err := r.sys.InstallBootloader(ctx, plan, winMount, espMount, patchedBCD); err != nil {
+					return fmt.Errorf("install bootloader: %w", err)
+				}
+			}
+		}
+
+		if task.AssignedHostname != "" {
+			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+				ClientID:        clientID,
+				State:           protocol.StatePostDeploy,
+				ProgressPercent: 97,
+				CurrentStep:     fmt.Sprintf("Setting hostname %s", task.AssignedHostname),
+			})
+			systemHive := filepath.Join(winMount, "Windows", "System32", "config", "SYSTEM")
+			if err := r.sys.PatchOfflineHostname(ctx, systemHive, task.AssignedHostname); err != nil {
+				return fmt.Errorf("patch offline hostname: %w", err)
+			}
+		}
+		return nil
+	}(); err != nil {
+		return err
+	}
+
+	// Unmounts above have completed before flushing filesystems and syncing RTC.
+	if task.SyncRTC && serverUnixTime > 0 {
+		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			ClientID:        clientID,
+			State:           protocol.StatePostDeploy,
+			ProgressPercent: 95,
+			CurrentStep:     "Syncing hardware RTC clock",
+		})
+		adjustedUnix := serverUnixTime
+		if !pollReceivedAt.IsZero() {
+			elapsed := int64(r.now().Sub(pollReceivedAt).Seconds())
+			if elapsed > 0 {
+				adjustedUnix += elapsed
+			}
+		}
+		if err := r.sys.SyncRTC(ctx, adjustedUnix); err != nil {
+			r.log("[WARN] SyncRTC failed: %v", err)
+		}
+	}
+
+	_ = r.sys.SyncFilesystems(ctx)
+	return nil
+}
+
+func (r *AgentRunner) runEngineWithProgress(
+	ctx context.Context,
+	clientID string,
+	engine deploy.DeployEngine,
+	spec deploy.CommandSpec,
+) error {
+	var mu sync.Mutex
+	lastReport := r.now()
+	lastPct := -1.0
+
+	return r.sys.RunRestore(ctx, engine, spec, func(line string) {
+		pct, speed, ok := engine.ParseProgress(line)
+		if !ok {
+			return
+		}
+		mu.Lock()
+		shouldSend := pct >= 100 || pct-lastPct >= 2.0 || r.now().Sub(lastReport) >= time.Second
+		if shouldSend {
+			lastPct = pct
+			lastReport = r.now()
+		}
+		mu.Unlock()
+		if shouldSend {
+			// Map 0..100% engine progress into overall 30..90% bar.
+			overall := 30.0 + (pct * 0.60)
+			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+				ClientID:        clientID,
+				State:           protocol.StateDeploying,
+				ProgressPercent: overall,
+				SpeedMBps:       speed,
+				CurrentStep:     fmt.Sprintf("Restoring image (%.1f%%)", pct),
+			})
+		}
+	})
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}

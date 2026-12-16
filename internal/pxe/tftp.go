@@ -371,17 +371,27 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 		return nil, 0, tftpErrAccessViolation, "path traversal denied"
 	}
 
-	// Guard against symlinks escaping BootAssetsDir.
-	if resolvedBase, errBase := filepath.EvalSymlinks(baseAbs); errBase == nil {
-		if resolvedTarget, errTarget := filepath.EvalSymlinks(targetPath); errTarget == nil {
-			relResolved, errRel := filepath.Rel(resolvedBase, resolvedTarget)
-			if errRel != nil || relResolved == ".." || strings.HasPrefix(relResolved, ".."+string(filepath.Separator)) || filepath.IsAbs(relResolved) {
-				return nil, 0, tftpErrAccessViolation, "path traversal denied"
-			}
+	// Guard against symlinks escaping BootAssetsDir without silently skipping errors.
+	resolvedBase, err := filepath.EvalSymlinks(baseAbs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, 0, tftpErrFileNotFound, "file not found"
 		}
+		return nil, 0, tftpErrAccessViolation, "access denied"
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(targetPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, 0, tftpErrFileNotFound, "file not found"
+		}
+		return nil, 0, tftpErrAccessViolation, "access denied"
+	}
+	relResolved, err := filepath.Rel(resolvedBase, resolvedTarget)
+	if err != nil || relResolved == ".." || strings.HasPrefix(relResolved, ".."+string(filepath.Separator)) || filepath.IsAbs(relResolved) {
+		return nil, 0, tftpErrAccessViolation, "path traversal denied"
 	}
 
-	f, err := os.Open(targetPath)
+	f, err := os.Open(resolvedTarget)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, 0, tftpErrFileNotFound, "file not found"
@@ -390,9 +400,9 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 	}
 
 	info, err := f.Stat()
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, 0, tftpErrFileNotFound, "file not found"
+		return nil, 0, tftpErrAccessViolation, "access denied"
 	}
 
 	return f, info.Size(), 0, ""

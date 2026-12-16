@@ -19,6 +19,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.22"
+          cache: false
 
       - name: Run unit tests and go vet
         run: |
@@ -31,8 +32,8 @@ jobs:
       - name: Fetch PXE bootassets
         run: make bootassets
 
-      - name: Build Alpine initramfs
-        run: make initramfs
+      - name: Build Alpine initramfs (with matching kernel modules)
+        run: ./scripts/build-initramfs.sh --modules-dir "/lib/modules/$(uname -r)"
 
       - name: Verify Linux build outputs
         run: |

@@ -129,7 +129,7 @@ if [ -d /lib/modules ]; then
         | sort -u \
         | xargs -r modprobe -a -b -q 2>/dev/null || true
     # Ensure essential storage/fs modules are loaded
-    for mod in ahci sd_mod nvme virtio_pci virtio_blk virtio_net e1000e r8169 tg3 igb fat vfat nls_cp437 nls_iso8859-1 fuse cifs; do
+    for mod in ahci sd_mod nvme virtio_pci virtio_blk virtio_net e1000 e1000e r8169 tg3 igb fat vfat nls_cp437 nls_iso8859-1 fuse cifs; do
         modprobe -q "${mod}" 2>/dev/null || true
     done
     mdev -s 2>/dev/null || true

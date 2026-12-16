@@ -18,7 +18,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version: "1.19"
           cache: false
 
       - name: Run unit tests and go vet
@@ -144,7 +144,7 @@ jobs:
           path: bootassets/bcd
 
       - name: Ensure executables have +x
-        run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh
+        run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh scripts/vm-testbed/run-ci-e2e.sh
 
       - name: Install QEMU for Full PXE E2E
         run: |
@@ -163,81 +163,7 @@ jobs:
           sudo iptables -I FORWARD -i br-landeploy -o br-landeploy -j ACCEPT || true
 
       - name: Run Dry-Run Multi-Client E2E & Full PXE Legacy E2E
-        run: |
-          set -euo pipefail
-          mkdir -p images
-          dd if=/dev/zero of=images/e2e-test.wim bs=1M count=1 status=none
-
-          sudo ./dist/lan-deploy-server-linux-amd64 -mode standalone -ip 192.168.55.1 \
-            -pool-start 192.168.55.50 -pool-end 192.168.55.150 -mask 255.255.255.0 \
-            -http-port 8080 -dir . >/tmp/server.log 2>&1 &
-          SERVER_PID=$!
-          trap 'sudo kill ${SERVER_PID} 2>/dev/null || true' EXIT
-
-          for i in $(seq 1 30); do
-            if curl -fsS http://192.168.55.1:8080/api/snapshot >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          curl -fsS http://192.168.55.1:8080/api/snapshot >/dev/null
-
-          # Configure server for .wim dry-run test
-          curl -fsS -X POST http://192.168.55.1:8080/api/config \
-            -H 'Content-Type: application/json' \
-            -d '{"image_name":"e2e-test.wim","engine":"wimlib","layout_mode":"split_cd","c_size_gb":100,"allow_scale_down":true,"max_concurrency":2,"post_action":"idle"}' >/dev/null
-
-          # 1) Start 2 dry-run agents (Legacy + UEFI) with distinct MACs
-          ./dist/lan-deploy-agent-linux-amd64 -server http://192.168.55.1:8080 -dry-run -mock-firmware legacy -mock-mac 02:00:00:00:00:01 -work-dir /tmp/e2e-1 >/tmp/agent1.log 2>&1 &
-          AGENT1_PID=$!
-          ./dist/lan-deploy-agent-linux-amd64 -server http://192.168.55.1:8080 -dry-run -mock-firmware uefi -mock-mac 02:00:00:00:00:02 -work-dir /tmp/e2e-2 >/tmp/agent2.log 2>&1 &
-          AGENT2_PID=$!
-          trap 'kill ${AGENT1_PID} ${AGENT2_PID} 2>/dev/null || true; sudo kill ${SERVER_PID} 2>/dev/null || true' EXIT
-
-          python3 -c '
-          import json, time, urllib.request
-          for _ in range(30):
-              snap = json.loads(urllib.request.urlopen("http://192.168.55.1:8080/api/snapshot").read())
-              if len(snap.get("clients", [])) >= 2:
-                  print("Registered 2 dry-run clients")
-                  break
-              time.sleep(1)
-          else:
-              raise SystemExit("Timed out waiting for 2 dry-run clients")
-          '
-
-          curl -fsS -X POST http://192.168.55.1:8080/api/clients/approve-all >/dev/null
-          python3 -c '
-          import json, time, urllib.request
-          for _ in range(60):
-              snap = json.loads(urllib.request.urlopen("http://192.168.55.1:8080/api/snapshot").read())
-              states = {c["registration"]["mac"]: c["state"] for c in snap.get("clients", [])}
-              if states.get("02:00:00:00:00:01") == "completed" and states.get("02:00:00:00:00:02") == "completed":
-                  print("Both dry-run clients completed:", states)
-                  break
-              time.sleep(1)
-          else:
-              raise SystemExit(f"Dry-run clients did not complete: {states}")
-          '
-
-          # 2) Full PXE Legacy BIOS (DHCP -> TFTP undionly.kpxe -> HTTP vmlinuz + initramfs -> agent register)
-          timeout 240s ./scripts/vm-testbed/test-qemu-pxe.sh legacy --bridge br-landeploy --nographic --ram 1536 --disk-size 10G >/tmp/qemu-legacy.log 2>&1 &
-          QEMU_LEG_PID=$!
-          trap 'kill ${QEMU_LEG_PID} ${AGENT1_PID} ${AGENT2_PID} 2>/dev/null || true; sudo kill ${SERVER_PID} 2>/dev/null || true' EXIT
-
-          python3 -c '
-          import json, time, urllib.request
-          for _ in range(210):
-              snap = json.loads(urllib.request.urlopen("http://192.168.55.1:8080/api/snapshot").read())
-              macs = {c["registration"]["mac"].lower(): c["registration"]["firmware"] for c in snap.get("clients", [])}
-              if macs.get("52:54:00:12:34:56") == "legacy":
-                  print("Full PXE Legacy agent registered:", macs)
-                  break
-              time.sleep(1)
-          else:
-              raise SystemExit("Timed out waiting for Full PXE Legacy agent (52:54:00:12:34:56)")
-          '
-          kill ${QEMU_LEG_PID} 2>/dev/null || true
+        run: ./scripts/vm-testbed/run-ci-e2e.sh
 
       - name: Dump logs on failure
         if: failure()

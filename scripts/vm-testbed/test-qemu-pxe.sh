@@ -166,24 +166,30 @@ else
 fi
 
 # Configure networking (TAP, Bridge, or User-mode NAT)
+# Use e1000 for Legacy SeaBIOS PXE and virtio-net-pci for UEFI OVMF (VirtioNetDxe is built into OVMF)
+NIC_MODEL="e1000"
+if [[ "${MODE}" == "uefi" ]]; then
+    NIC_MODEL="virtio-net-pci"
+fi
+
 if [[ -n "${TAP_IF}" ]]; then
     echo "==> Attaching VM to TAP interface: ${TAP_IF} (Full PXE mode)"
     QEMU_ARGS+=(
         -netdev "tap,id=net0,ifname=${TAP_IF},script=no,downscript=no"
-        -device "e1000,netdev=net0,mac=${MAC_ADDR},bootindex=1"
+        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1"
     )
 elif [[ -n "${BRIDGE_IF}" ]]; then
     echo "==> Attaching VM to Linux bridge: ${BRIDGE_IF} (Full PXE mode)"
     QEMU_ARGS+=(
         -netdev "bridge,id=net0,br=${BRIDGE_IF}"
-        -device "e1000,netdev=net0,mac=${MAC_ADDR},bootindex=1"
+        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1"
     )
 else
     if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
         echo "==> Using QEMU user-mode network (host reachable at 10.0.2.2)"
         QEMU_ARGS+=(
             -netdev "user,id=net0"
-            -device "e1000,netdev=net0,mac=${MAC_ADDR}"
+            -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR}"
         )
     else
         echo "==> Using QEMU built-in TFTP user-mode PXE sandbox (bootassets/)"
@@ -196,7 +202,7 @@ else
         fi
         QEMU_ARGS+=(
             -netdev "user,id=net0,tftp=${BOOT_DIR},bootfile=${BOOTFILE}"
-            -device "e1000,netdev=net0,mac=${MAC_ADDR},bootindex=1"
+            -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1"
         )
     fi
 fi
@@ -221,7 +227,9 @@ if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
         -append "${CMDLINE}"
     )
 else
-    QEMU_ARGS+=(-boot "order=nc,menu=on")
+    if [[ "${MODE}" == "legacy" ]]; then
+        QEMU_ARGS+=(-boot "order=nc,menu=on")
+    fi
 fi
 
 if [[ "${NOGRAPHIC}" -eq 1 ]]; then

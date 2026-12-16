@@ -231,7 +231,8 @@ function Detach-VhdSafe {
                 "detach vdisk"
             ) | Out-Null
         } catch {
-            # Ignore if already detached
+            # Ignore if already detached and reset native exit code
+            $global:LASTEXITCODE = 0
         }
     }
 }
@@ -400,4 +401,5 @@ finally {
     Detach-VhdSafe -VhdPath $UefiVhd
     Detach-VhdSafe -VhdPath $LegacyVhd
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TempDir
+    $global:LASTEXITCODE = 0
 }

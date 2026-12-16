@@ -78,7 +78,6 @@ validate_lf_script "${UDHCPC_SCRIPT}"
 
 mkdir -p "${OUT_DIR}"
 
-# Ensure static Linux agent binary exists via single build entry point
 if [[ ! -f "${DIST_AGENT}" ]]; then
     echo "==> Agent binary not found at ${DIST_AGENT}; building via build-all.sh..."
     "${SCRIPT_DIR}/build-all.sh" agent-linux

@@ -1,7 +1,6 @@
 #!/bin/sh
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# 1. Mount core virtual filesystems
 mkdir -p /proc /sys /dev /tmp /run /mnt /var/log
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
@@ -16,7 +15,6 @@ if [ -d /sys/firmware/efi/efivars ]; then
     mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
 fi
 
-# Populate device nodes & coldplug kernel modules (if bundled)
 if command -v mdev >/dev/null 2>&1; then
     echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
     mdev -s
@@ -27,14 +25,12 @@ if [ -d /lib/modules ]; then
     find /sys -name modalias -type f -exec cat {} + 2>/dev/null \
         | sort -u \
         | xargs -r modprobe -a -b -q 2>/dev/null || true
-    # Ensure essential storage/fs modules are loaded
     for mod in ahci sd_mod nvme virtio_pci virtio_blk virtio_net e1000 e1000e r8169 tg3 igb fat vfat nls_cp437 nls_iso8859-1 fuse cifs; do
         modprobe -q "${mod}" 2>/dev/null || true
     done
     mdev -s 2>/dev/null || true
 fi
 
-# 2. Parse kernel command line parameters
 SERVER_URL=""
 EXTRA_ARGS=""
 DEBUG_SHELL=0
@@ -56,7 +52,6 @@ for param in $(cat /proc/cmdline); do
     esac
 done
 
-# 3. Bring up loopback and Ethernet interface via udhcpc
 ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true
 
 NET_IFACE=""
@@ -100,7 +95,6 @@ if [ "${DEBUG_SHELL}" -eq 1 ]; then
     /bin/sh
 fi
 
-# 4. Launch lan-deploy-agent
 AGENT_BIN="/usr/local/bin/lan-deploy-agent"
 if [ -x "${AGENT_BIN}" ]; then
     while true; do

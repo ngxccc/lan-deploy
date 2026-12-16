@@ -2,12 +2,27 @@
 
 package agent
 
-import "syscall"
+import (
+	"errors"
+	"path/filepath"
+	"syscall"
+)
 
 func freeBytesAt(path string) uint64 {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return 0
+	cur := filepath.Clean(path)
+	for {
+		var st syscall.Statfs_t
+		err := syscall.Statfs(cur, &st)
+		if err == nil {
+			return st.Bavail * uint64(st.Bsize)
+		}
+		if !errors.Is(err, syscall.ENOENT) {
+			return 0
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return 0
+		}
+		cur = parent
 	}
-	return st.Bavail * uint64(st.Bsize)
 }

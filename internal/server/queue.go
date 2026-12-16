@@ -64,9 +64,6 @@ func (q *QueueManager) Subscribe(fn func()) (unsubscribe func()) {
 	q.mu.Lock()
 	q.observerSeq++
 	id := q.observerSeq
-	if q.observers == nil {
-		q.observers = make(map[uint64]func())
-	}
 	q.observers[id] = fn
 	q.mu.Unlock()
 

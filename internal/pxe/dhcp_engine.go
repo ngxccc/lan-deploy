@@ -85,10 +85,7 @@ func (e *dhcpEngine) buildProxyReply(req *dhcpPacket, replyType byte, bootFile s
 	serverIP := e.cfg.ServerIP.To4()
 	serverIPStr := serverIP.String()
 
-	vendorClassReply := "PXEClient"
-	if strings.HasPrefix(req.vendorClass(), "HTTPClient") {
-		vendorClassReply = "HTTPClient"
-	}
+	vendorClassReply := pxeVendorClassReply(req)
 
 	reply := &dhcpPacket{
 		Op:        bootpOpReply,
@@ -239,11 +236,7 @@ func (e *dhcpEngine) buildStandaloneReply(req *dhcpPacket, replyType byte, yiadd
 
 	if includeLease {
 		if req.isPXEClient() {
-			vendorReply := "PXEClient"
-			if strings.HasPrefix(req.vendorClass(), "HTTPClient") {
-				vendorReply = "HTTPClient"
-			}
-			opts = append(opts, dhcpOption{Code: optVendorClass, Value: []byte(vendorReply)})
+			opts = append(opts, dhcpOption{Code: optVendorClass, Value: []byte(pxeVendorClassReply(req))})
 		}
 		if guid, ok := req.Options[optClientGUID]; ok && len(guid) > 0 {
 			opts = append(opts, dhcpOption{Code: optClientGUID, Value: guid})
@@ -251,6 +244,13 @@ func (e *dhcpEngine) buildStandaloneReply(req *dhcpPacket, replyType byte, yiadd
 	}
 
 	return marshalDHCPPacket(reply, opts)
+}
+
+func pxeVendorClassReply(req *dhcpPacket) string {
+	if strings.HasPrefix(req.vendorClass(), "HTTPClient") {
+		return "HTTPClient"
+	}
+	return "PXEClient"
 }
 
 func (e *dhcpEngine) buildDHCPNAK(req *dhcpPacket) []byte {

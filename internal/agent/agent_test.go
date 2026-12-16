@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -103,7 +105,7 @@ func newTestControlServer(t *testing.T, task *protocol.DeployTask, unixTime int6
 		}
 		http.NotFound(w, r)
 	})
-	mux.HandleFunc("/boot/bcd/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(protocol.RouteBootBCDPrefix, func(w http.ResponseWriter, r *http.Request) {
 		if ts.bcdCode != http.StatusOK {
 			http.Error(w, "bcd error", ts.bcdCode)
 			return
@@ -190,12 +192,12 @@ func (r *recordingAdapter) DownloadImage(ctx context.Context, rawURL, destPath s
 	return r.DryRunAdapter.DownloadImage(ctx, rawURL, destPath, onProgress)
 }
 
-func (r *recordingAdapter) RunRestore(ctx context.Context, engine deploy.DeployEngine, spec deploy.CommandSpec, onLine func(string)) error {
+func (r *recordingAdapter) RunRestore(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
 	r.record("restore")
 	if r.onRestoreTick != nil {
 		r.onRestoreTick()
 	}
-	return r.DryRunAdapter.RunRestore(ctx, engine, spec, onLine)
+	return r.DryRunAdapter.RunRestore(ctx, spec, onLine)
 }
 
 func (r *recordingAdapter) SyncRTC(ctx context.Context, unixTime int64) error {
@@ -222,14 +224,14 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 		{
 			name:     "UEFI_GPT",
 			firmware: protocol.FirmwareUEFI,
-			bcdURL:   "/boot/bcd/bcd_uefi.template",
+			bcdURL:   protocol.RouteBootBCDUEFI,
 			bcdData:  buildTestUEFIBCDTemplate(),
 			disk:     protocol.DiskInfo{Path: "/dev/nvme0n1", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "nvme"},
 		},
 		{
 			name:     "Legacy_MBR",
 			firmware: protocol.FirmwareLegacy,
-			bcdURL:   "/boot/bcd/bcd_legacy.template",
+			bcdURL:   protocol.RouteBootBCDLegacy,
 			bcdData:  buildTestLegacyBCDTemplate(),
 			disk:     protocol.DiskInfo{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"},
 		},
@@ -296,11 +298,18 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 			if got := ctrl.lastState(); got != protocol.StateCompleted {
 				t.Fatalf("final server state = %s, want completed", got)
 			}
-			// Verify monotonic RTC offset compensated for the 95s restore duration
 			if rec.syncedUnix != 1734300095 {
 				t.Errorf("synced RTC unix = %d, want 1734300095 (+95s elapsed)", rec.syncedUnix)
 			}
-			// Verify all post-deploy unmounts occurred strictly before sync-fs
+			ctrl.mu.Lock()
+			prevPct := -1.0
+			for _, upd := range ctrl.updates {
+				if upd.ProgressPercent < prevPct {
+					t.Errorf("progress regressed from %.1f to %.1f at step %q", prevPct, upd.ProgressPercent, upd.CurrentStep)
+				}
+				prevPct = upd.ProgressPercent
+			}
+			ctrl.mu.Unlock()
 			syncIdx := -1
 			lastUmountIdx := -1
 			for i, ev := range rec.events {
@@ -329,13 +338,12 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 			LayoutMode:       protocol.LayoutFullC,
 			CSizeGB:          100,
 			AllowScaleDown:   true,
-			BCDTemplateURL:   "/boot/bcd/bcd_uefi.template",
+			BCDTemplateURL:   protocol.RouteBootBCDUEFI,
 			AssignedHostname: "PC-02",
 			PostAction:       protocol.PostActionIdle,
 		}
 	}
 
-	// 1. HTTP 404 BCD template -> DryRunAdapter warns & skips cleanly
 	ctrl404 := newTestControlServer(t, baseTask(), 1734300000, http.StatusNotFound, nil)
 	r404, _ := NewRunner(RunnerConfig{
 		ServerURL:    ctrl404.srv.URL,
@@ -350,7 +358,6 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 		t.Fatalf("expected completed on 404 skip, got %s", ctrl404.lastState())
 	}
 
-	// 2. HTTP 500 BCD fetch -> MUST fail even in dry-run
 	ctrl500 := newTestControlServer(t, baseTask(), 1734300000, http.StatusInternalServerError, nil)
 	r500, _ := NewRunner(RunnerConfig{
 		ServerURL:    ctrl500.srv.URL,
@@ -365,7 +372,6 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 		t.Fatalf("expected failed state on HTTP 500 BCD, got %s", ctrl500.lastState())
 	}
 
-	// 3. Malformed / corrupt BCD hive -> MUST fail identically to Live
 	ctrlBad := newTestControlServer(t, baseTask(), 1734300000, http.StatusOK, []byte("corrupt-not-regf"))
 	rBad, _ := NewRunner(RunnerConfig{
 		ServerURL:    ctrlBad.srv.URL,
@@ -378,6 +384,29 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 	}
 	if ctrlBad.lastState() != protocol.StateFailed {
 		t.Fatalf("expected failed state on corrupt BCD hive, got %s", ctrlBad.lastState())
+	}
+
+	deadSrv := httptest.NewServer(http.NewServeMux())
+	deadURL := deadSrv.URL + protocol.RouteBootBCDUEFI
+	deadSrv.Close()
+	dry := &DryRunAdapter{HTTPClient: &http.Client{Timeout: 2 * time.Second}}
+	if _, skipped, err := dry.FetchBCDTemplate(context.Background(), deadURL); err == nil || skipped {
+		t.Fatalf("expected transport error on unreachable BCD server, got skipped=%v err=%v", skipped, err)
+	}
+}
+
+func TestLiveAdapterFreeBytesAtMissingSubdirAndDryRunNilCtx(t *testing.T) {
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		missingSubdir := filepath.Join(t.TempDir(), "images", "nested")
+		free := (&LiveAdapter{}).FreeBytesAt(missingSubdir)
+		if free == 0 {
+			t.Fatalf("LiveAdapter.FreeBytesAt(%s) = 0, want > 0 via existing parent statfs", missingSubdir)
+		}
+	}
+
+	dry := &DryRunAdapter{StepDelay: time.Millisecond}
+	if err := dry.RunRestore(nil, deploy.CommandSpec{Name: "wimapply"}, nil); err != nil {
+		t.Fatalf("DryRunAdapter.RunRestore(nil ctx, StepDelay>0) failed: %v", err)
 	}
 }
 

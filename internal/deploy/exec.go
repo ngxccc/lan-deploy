@@ -103,26 +103,11 @@ func (b *limitedBuffer) String() string {
 }
 
 // RunCommand executes spec (including any PipeFrom pipeline) and returns the final stage's combined output.
-// Fails if any stage in the pipeline exits non-zero.
+// Fails if any stage in the pipeline exits non-zero, preserving the underlying error chain.
 func RunCommand(ctx context.Context, spec CommandSpec) ([]byte, error) {
 	stages, err := spec.flattenStages()
 	if err != nil {
 		return nil, err
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	if len(stages) == 1 {
-		cmd := exec.CommandContext(ctx, stages[0].Name, stages[0].Args...)
-		if stages[0].Stdin != "" {
-			cmd.Stdin = strings.NewReader(stages[0].Stdin)
-		}
-		out, runErr := cmd.CombinedOutput()
-		if runErr != nil {
-			return out, fmt.Errorf("command %q failed: %w (output: %s)", spec.String(), runErr, strings.TrimSpace(string(out)))
-		}
-		return out, nil
 	}
 
 	var finalOut bytes.Buffer
@@ -148,9 +133,6 @@ func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)
 	stages, err := spec.flattenStages()
 	if err != nil {
 		return err
-	}
-	if ctx == nil {
-		ctx = context.Background()
 	}
 
 	return runPipeline(ctx, stages, func(finalCmd *exec.Cmd) (func(), error) {
@@ -182,6 +164,8 @@ func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)
 					lineMu.Unlock()
 				}
 			}
+			// Always drain remaining bytes so a child writing an oversized line never deadlocks on a full pipe.
+			_, _ = io.Copy(io.Discard, r)
 		}
 		return func() {
 			go scanStream(stdoutPipe)
@@ -245,29 +229,35 @@ func runPipeline(
 		openFDs = append(openFDs, pr, pw)
 	}
 
-	waitIO, err := attachFinal(cmds[n-1])
-	if err != nil {
+	abortStarted := func(started int) {
+		cancel()
 		closeAllFDs()
-		return err
+		for j := 0; j < started; j++ {
+			if cmds[j].Process != nil {
+				_ = cmds[j].Process.Kill()
+			}
+			_ = cmds[j].Wait()
+		}
 	}
 
-	started := 0
+	var waitIO func()
 	for i, cmd := range cmds {
-		if err := cmd.Start(); err != nil {
-			cancel()
-			closeAllFDs()
-			for j := 0; j < started; j++ {
-				if cmds[j].Process != nil {
-					_ = cmds[j].Process.Kill()
-				}
-				_ = cmds[j].Wait()
+		// Attach final-stage pipes only after all upstream stages start so upstream failures never leak FDs.
+		if i == n-1 {
+			var err error
+			waitIO, err = attachFinal(cmd)
+			if err != nil {
+				abortStarted(i)
+				return err
 			}
+		}
+		if err := cmd.Start(); err != nil {
+			abortStarted(i)
 			return fmt.Errorf("start stage %d (%s): %w", i+1, stages[i].Name, err)
 		}
-		started++
 	}
 
-	// Close all pipe ends in the parent immediately after starting so EOF and SIGPIPE propagate cleanly.
+	// Close parent pipe ends immediately after starting so EOF and SIGPIPE propagate cleanly.
 	closeAllFDs()
 
 	// Drain final-stage pipes before Wait() as required by os/exec.
@@ -283,21 +273,34 @@ func runPipeline(
 		waitErrs[i] = cmds[i].Wait()
 	}
 
-	var failures []string
+	var primaryErr error
+	var primaryIdx int
+	var extraMsgs []string
 	for i, wErr := range waitErrs {
 		if wErr == nil {
 			continue
 		}
-		msg := fmt.Sprintf("stage %d (%s): %v", i+1, stages[i].Name, wErr)
+		stderrSuffix := ""
 		if stderrBufs[i] != nil {
 			if s := stderrBufs[i].String(); s != "" {
-				msg += fmt.Sprintf(" [stderr: %s]", s)
+				stderrSuffix = fmt.Sprintf(" [stderr: %s]", s)
 			}
 		}
-		failures = append(failures, msg)
+		if primaryErr == nil {
+			primaryErr = wErr
+			primaryIdx = i
+			if stderrSuffix != "" {
+				extraMsgs = append(extraMsgs, strings.TrimSpace(stderrSuffix))
+			}
+		} else {
+			extraMsgs = append(extraMsgs, fmt.Sprintf("stage %d (%s): %v%s", i+1, stages[i].Name, wErr, stderrSuffix))
+		}
 	}
-	if len(failures) > 0 {
-		return errors.New(strings.Join(failures, "; "))
+	if primaryErr != nil {
+		if len(extraMsgs) > 0 {
+			return fmt.Errorf("stage %d (%s): %w (%s)", primaryIdx+1, stages[primaryIdx].Name, primaryErr, strings.Join(extraMsgs, "; "))
+		}
+		return fmt.Errorf("stage %d (%s): %w", primaryIdx+1, stages[primaryIdx].Name, primaryErr)
 	}
 	return nil
 }

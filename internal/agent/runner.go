@@ -322,13 +322,7 @@ func (r *AgentRunner) ReportProgress(ctx context.Context, upd protocol.ProgressU
 }
 
 func selectTargetDisk(reg protocol.ClientRegistration, requestedPath string) (protocol.DiskInfo, error) {
-	internal := deploy.SelectInternalDisks(reg.Disks)
 	if requestedPath != "" {
-		for _, d := range internal {
-			if d.Path == requestedPath {
-				return d, nil
-			}
-		}
 		for _, d := range reg.Disks {
 			if d.Path == requestedPath {
 				return d, nil // PlanPartitions enforces removable/USB rejection
@@ -336,6 +330,7 @@ func selectTargetDisk(reg protocol.ClientRegistration, requestedPath string) (pr
 		}
 		return protocol.DiskInfo{}, fmt.Errorf("requested target disk %s not found on client", requestedPath)
 	}
+	internal := deploy.SelectInternalDisks(reg.Disks)
 	if len(internal) == 0 {
 		return protocol.DiskInfo{}, errors.New("no internal non-removable disks detected on client")
 	}
@@ -381,7 +376,6 @@ func (r *AgentRunner) ExecuteDeployment(
 		return err
 	}
 
-	// Step 1: Download plugin binary (e.g. imagel) when supplied by the server.
 	var binaryPath string
 	if task.PluginURL != "" {
 		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
@@ -400,14 +394,12 @@ func (r *AgentRunner) ExecuteDeployment(
 		}
 	}
 
-	// Step 2: Acquire image via zero-RAM SMB mount or HTTP staging (falling back to D: on low RAM).
 	localImagePath, releaseImage, err := r.acquireImage(ctx, clientID, task, plan)
 	if err != nil {
 		return err
 	}
 	defer releaseImage()
 
-	// Step 3: Build restore CommandSpec and stream progress.
 	restoreReq := deploy.RestoreRequest{
 		ImagePath:       localImagePath,
 		TargetDisk:      plan.DiskPath,
@@ -438,8 +430,6 @@ func (r *AgentRunner) ExecuteDeployment(
 	// Release staged image or SMB mount before post-deploy mounting and final sync.
 	releaseImage()
 
-	// Step 4: Post-deploy — mount partitions, patch BCD, install bootloader, set hostname,
-	// unmount cleanly, sync RTC & filesystems, then report completion.
 	if err := r.runPostDeploy(ctx, clientID, task, plan, serverUnixTime, pollReceivedAt); err != nil {
 		return err
 	}
@@ -537,7 +527,7 @@ func (r *AgentRunner) acquireImage(
 		lastReport = r.now()
 		var pct float64 = 10
 		if total > 0 {
-			pct = 8 + (float64(written)/float64(total))*22.0 // map download into 8%..30%
+			pct = 8 + (float64(written)/float64(total))*22.0
 		}
 		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 			ClientID:        clientID,
@@ -617,7 +607,7 @@ func (r *AgentRunner) runPostDeploy(
 			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 				ClientID:        clientID,
 				State:           protocol.StatePostDeploy,
-				ProgressPercent: 97,
+				ProgressPercent: 95,
 				CurrentStep:     fmt.Sprintf("Setting hostname %s", task.AssignedHostname),
 			})
 			systemHive := filepath.Join(winMount, "Windows", "System32", "config", "SYSTEM")
@@ -635,7 +625,7 @@ func (r *AgentRunner) runPostDeploy(
 		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 			ClientID:        clientID,
 			State:           protocol.StatePostDeploy,
-			ProgressPercent: 95,
+			ProgressPercent: 98,
 			CurrentStep:     "Syncing hardware RTC clock",
 		})
 		adjustedUnix := serverUnixTime
@@ -650,7 +640,9 @@ func (r *AgentRunner) runPostDeploy(
 		}
 	}
 
-	_ = r.sys.SyncFilesystems(ctx)
+	if err := r.sys.SyncFilesystems(ctx); err != nil {
+		r.log("[WARN] SyncFilesystems failed: %v", err)
+	}
 	return nil
 }
 
@@ -664,7 +656,7 @@ func (r *AgentRunner) runEngineWithProgress(
 	lastReport := r.now()
 	lastPct := -1.0
 
-	return r.sys.RunRestore(ctx, engine, spec, func(line string) {
+	return r.sys.RunRestore(ctx, spec, func(line string) {
 		pct, speed, ok := engine.ParseProgress(line)
 		if !ok {
 			return
@@ -677,7 +669,6 @@ func (r *AgentRunner) runEngineWithProgress(
 		}
 		mu.Unlock()
 		if shouldSend {
-			// Map 0..100% engine progress into overall 30..90% bar.
 			overall := 30.0 + (pct * 0.60)
 			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 				ClientID:        clientID,

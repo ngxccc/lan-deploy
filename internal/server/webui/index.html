@@ -273,7 +273,7 @@
                 </div>
               </div>
 
-              <div class="subpanel postinstall-box">
+              <div class="subpanel">
                 <label class="checkbox-row">
                   <input id="cfg-pi-enabled" type="checkbox">
                   <span>Tự động cài driver &amp; phần mềm khi vào Windows (Post-Install)</span>
@@ -291,7 +291,7 @@
                     <div class="form-group">
                       <label for="cfg-pi-hook">Cơ chế kích hoạt trên Windows</label>
                       <select id="cfg-pi-hook" name="pi_hook">
-                        <option value="runonce">RunOnce (chạy khi vào Windows — khuyến nghị)</option>
+                        <option value="runonce">RunOnce (chạy khi vào Windows, khuyến nghị)</option>
                         <option value="setupcomplete">SetupComplete.cmd (ảnh Sysprep / OOBE)</option>
                       </select>
                     </div>
@@ -313,7 +313,7 @@
                     <div class="form-group">
                       <label for="cfg-pi-tool">Công cụ driver BYOB (postinstall/tools/)</label>
                       <select id="cfg-pi-tool" name="pi_driver_tool">
-                        <option value="">-- Không chọn (VD: SDIO) --</option>
+                        <option value="">-- Không chọn (ví dụ: SDIO) --</option>
                       </select>
                     </div>
                   </div>

@@ -226,6 +226,9 @@ func scanPostInstallPackDir(dir, kind string) []protocol.PostInstallItem {
 	}
 	items := make([]protocol.PostInstallItem, 0, len(entries))
 	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
 		name := entry.Name()
 		if strings.HasPrefix(name, ".") || strings.EqualFold(name, "README.md") {
 			continue
@@ -284,7 +287,7 @@ func scanPostInstallScriptDir(dir string) []protocol.PostInstallItem {
 	}
 	items := make([]protocol.PostInstallItem, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		name := entry.Name()
@@ -337,38 +340,9 @@ func (s *Scanner) listPostInstallPackFilesWithLimits(kind, name string, maxFiles
 		return nil, fmt.Errorf("%w: %v", errPathForbidden, err)
 	}
 
-	absBase, err := filepath.Abs(baseDir)
+	resolvedPack, info, err := resolveSafePath(baseDir, name)
 	if err != nil {
-		return nil, errPathNotFound
-	}
-	resolvedBase, err := filepath.EvalSymlinks(absBase)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, errPathNotFound
-		}
-		return nil, errPathForbidden
-	}
-
-	packPath := filepath.Join(absBase, name)
-	resolvedPack, err := filepath.EvalSymlinks(packPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, errPathNotFound
-		}
-		return nil, errPathForbidden
-	}
-
-	relCheck, err := filepath.Rel(resolvedBase, resolvedPack)
-	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
-		return nil, errPathForbidden
-	}
-
-	info, err := os.Stat(resolvedPack)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, errPathNotFound
-		}
-		return nil, errPathForbidden
+		return nil, err
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("gói %q không phải là thư mục", name)
@@ -386,10 +360,9 @@ func (s *Scanner) listPostInstallPackFilesWithLimits(kind, name string, maxFiles
 		}
 		for _, entry := range entries {
 			ename := entry.Name()
-			if strings.HasPrefix(ename, ".") {
+			if strings.HasPrefix(ename, ".") || strings.Contains(ename, "..") || strings.ContainsAny(ename, "\\\x00") {
 				continue
 			}
-			// Never follow symlinks inside pack directories.
 			if entry.Type()&os.ModeSymlink != 0 {
 				continue
 			}

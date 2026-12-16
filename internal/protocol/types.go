@@ -92,8 +92,8 @@ type PostInstallConfig struct {
 	DriverPack      string          `json:"driver_pack,omitempty"`     // folder or .zip under postinstall/drivers/ fetched via HTTP in Windows
 	DriverTool      string          `json:"driver_tool,omitempty"`     // folder or .zip under postinstall/tools/ (e.g. SDIO) fetched via HTTP in Windows
 	Scripts         []string        `json:"scripts,omitempty"`         // ordered filenames under postinstall/scripts/ (.ps1, .cmd, .bat)
-	RebootAfter     bool            `json:"reboot_after"`              // reboot Windows once post-install completes
-	KeepStagedFiles bool            `json:"keep_staged_files"`         // keep staged files on C: after success (default false)
+	RebootAfter     bool            `json:"reboot_after"`
+	KeepStagedFiles bool            `json:"keep_staged_files"`
 }
 
 // PostInstallItem describes a single driver pack, tool pack, or script discovered under postinstall/.

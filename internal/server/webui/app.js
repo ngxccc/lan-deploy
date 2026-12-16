@@ -7,6 +7,8 @@
     draftDisks: Object.create(null),
     draftHosts: Object.create(null),
     prevClientStates: Object.create(null),
+    lastPostInstallKey: '',
+    lastPostInstallCatalogKey: '',
     eventSource: null,
   };
 
@@ -168,35 +170,26 @@
   }
 
   function getSelectedPostInstallScripts() {
-    if (!els.cfgPiScripts) return [];
     return Array.from(els.cfgPiScripts.querySelectorAll('input[type="checkbox"]:checked'))
       .map((cb) => cb.value)
       .filter(Boolean);
   }
 
   function syncPostInstallInputs() {
-    if (!els.cfgPiEnabled) return;
     const enabled = els.cfgPiEnabled.checked;
     const controls = [els.cfgPiHook, els.cfgPiNIC, els.cfgPiDriverPack, els.cfgPiTool, els.cfgPiReboot, els.cfgPiKeep];
     for (const ctrl of controls) {
-      if (ctrl) ctrl.disabled = !enabled;
+      ctrl.disabled = !enabled;
     }
-    if (els.cfgPiScripts) {
-      for (const cb of els.cfgPiScripts.querySelectorAll('input[type="checkbox"]')) {
-        cb.disabled = !enabled;
-      }
+    for (const cb of els.cfgPiScripts.querySelectorAll('input[type="checkbox"]')) {
+      cb.disabled = !enabled;
     }
-    if (els.piFields) {
-      els.piFields.classList.toggle('is-disabled', !enabled);
-    }
-    if (els.piPostActionWarn) {
-      const warn = enabled && els.cfgPostAction.value !== 'reboot';
-      els.piPostActionWarn.classList.toggle('hidden', !warn);
-    }
+    els.piFields.classList.toggle('is-disabled', !enabled);
+    const warn = enabled && els.cfgPostAction.value !== 'reboot';
+    els.piPostActionWarn.classList.toggle('hidden', !warn);
   }
 
   function populateSelectOptions(selectEl, items, emptyLabel, selectedValue) {
-    if (!selectEl) return;
     selectEl.innerHTML = '';
     const emptyOpt = document.createElement('option');
     emptyOpt.value = '';
@@ -210,6 +203,7 @@
       opt.value = item.name;
       const meta = item.is_archive ? `${formatBytes(item.size_bytes)} • .zip` : 'Thư mục';
       opt.textContent = `${item.name} (${meta})`;
+      if (item.notes) opt.title = item.notes;
       selectEl.appendChild(opt);
     }
     if (selectedValue && !names.has(selectedValue)) {
@@ -234,26 +228,48 @@
     const selTool = state.configDirty ? els.cfgPiTool.value : (piCfg.driver_tool || '');
     const selScripts = state.configDirty ? getSelectedPostInstallScripts() : (piCfg.scripts || []);
 
-    populateSelectOptions(els.cfgPiNIC, nicZips, '-- Không dùng (Windows có sẵn LAN) --', selNIC);
-    populateSelectOptions(els.cfgPiDriverPack, drivers, '-- Không chọn --', selDriver);
-    populateSelectOptions(els.cfgPiTool, tools, '-- Không chọn (VD: SDIO) --', selTool);
+    const catalogKey = JSON.stringify({ drivers, tools, scripts });
+    const renderKey = JSON.stringify({ catalogKey, selNIC, selDriver, selTool, selScripts });
+    const shouldRebuild = state.configDirty
+      ? catalogKey !== state.lastPostInstallCatalogKey
+      : renderKey !== state.lastPostInstallKey;
 
-    if (els.cfgPiScripts) {
+    if (shouldRebuild) {
+      populateSelectOptions(els.cfgPiNIC, nicZips, '-- Không dùng (Windows có sẵn LAN) --', selNIC);
+      populateSelectOptions(els.cfgPiDriverPack, drivers, '-- Không chọn --', selDriver);
+      populateSelectOptions(els.cfgPiTool, tools, '-- Không chọn (ví dụ: SDIO) --', selTool);
+
       const selectedSet = new Set(selScripts);
-      if (scripts.length === 0) {
+      const knownScriptNames = new Set(scripts.map((s) => s.name));
+      const missingScripts = selScripts.filter((name) => name && !knownScriptNames.has(name));
+
+      if (scripts.length === 0 && missingScripts.length === 0) {
         els.cfgPiScripts.innerHTML = '<span class="muted">Chưa có file .ps1, .cmd hoặc .bat trong postinstall/scripts/</span>';
       } else {
-        els.cfgPiScripts.innerHTML = scripts.map((s) => {
+        const itemsHTML = scripts.map((s) => {
           const checked = selectedSet.has(s.name) ? 'checked' : '';
+          const titleAttr = s.notes ? ` title="${escapeHTML(s.notes)}"` : '';
           return `
-            <label class="checkbox-row">
+            <label class="checkbox-row"${titleAttr}>
               <input type="checkbox" value="${escapeHTML(s.name)}" ${checked}>
               <span class="mono">${escapeHTML(s.name)}</span>
               <span class="muted">(${formatBytes(s.size_bytes)})</span>
             </label>
           `;
-        }).join('');
+        });
+        for (const name of missingScripts) {
+          itemsHTML.push(`
+            <label class="checkbox-row">
+              <input type="checkbox" value="${escapeHTML(name)}" checked>
+              <span class="mono">${escapeHTML(name)}</span>
+              <span class="muted">[CHƯA CÓ TRÊN SERVER]</span>
+            </label>
+          `);
+        }
+        els.cfgPiScripts.innerHTML = itemsHTML.join('');
       }
+      state.lastPostInstallCatalogKey = catalogKey;
+      state.lastPostInstallKey = renderKey;
     }
 
     if (!state.configDirty) {
@@ -263,19 +279,17 @@
       els.cfgPiKeep.checked = Boolean(piCfg.keep_staged_files);
     }
 
-    if (els.postInstallSummary) {
-      const rows = [
-        { label: 'Driver Packs (postinstall/drivers/)', count: drivers.length },
-        { label: 'Driver Tools / SDIO (postinstall/tools/)', count: tools.length },
-        { label: 'Scripts (.ps1/.cmd/.bat) (postinstall/scripts/)', count: scripts.length },
-      ];
-      els.postInstallSummary.innerHTML = rows.map((r) => `
-        <li class="plugin-item">
-          <span>${escapeHTML(r.label)}</span>
-          <span class="${r.count > 0 ? 'plugin-ok' : 'muted'}">${r.count > 0 ? `${r.count} mục` : 'Trống'}</span>
-        </li>
-      `).join('');
-    }
+    const rows = [
+      { label: 'Gói driver (postinstall/drivers/)', count: drivers.length },
+      { label: 'Công cụ driver / SDIO (postinstall/tools/)', count: tools.length },
+      { label: 'Script cài đặt (postinstall/scripts/)', count: scripts.length },
+    ];
+    els.postInstallSummary.innerHTML = rows.map((r) => `
+      <li class="plugin-item">
+        <span>${escapeHTML(r.label)}</span>
+        <span class="${r.count > 0 ? 'plugin-ok' : 'muted'}">${r.count > 0 ? `${r.count} mục` : 'Trống'}</span>
+      </li>
+    `).join('');
   }
 
   function renderTopBar(snap) {
@@ -585,14 +599,14 @@
       tbi_image_part_id: state.snapshot?.config?.tbi_image_part_id || '0x1',
       smb_share_url: state.snapshot?.config?.smb_share_url || '',
       post_install: {
-        enabled: els.cfgPiEnabled ? els.cfgPiEnabled.checked : false,
-        hook: (els.cfgPiHook && els.cfgPiHook.value) || 'runonce',
-        nic_driver_pack: (els.cfgPiNIC && els.cfgPiNIC.value) || '',
-        driver_pack: (els.cfgPiDriverPack && els.cfgPiDriverPack.value) || '',
-        driver_tool: (els.cfgPiTool && els.cfgPiTool.value) || '',
+        enabled: els.cfgPiEnabled.checked,
+        hook: els.cfgPiHook.value || 'runonce',
+        nic_driver_pack: els.cfgPiNIC.value || '',
+        driver_pack: els.cfgPiDriverPack.value || '',
+        driver_tool: els.cfgPiTool.value || '',
         scripts: getSelectedPostInstallScripts(),
-        reboot_after: els.cfgPiReboot ? els.cfgPiReboot.checked : false,
-        keep_staged_files: els.cfgPiKeep ? els.cfgPiKeep.checked : false,
+        reboot_after: els.cfgPiReboot.checked,
+        keep_staged_files: els.cfgPiKeep.checked,
       },
     };
 

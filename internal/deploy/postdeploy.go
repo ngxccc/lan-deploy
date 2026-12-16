@@ -87,43 +87,45 @@ func GenerateHostnameRegFile(hostname string) string {
 	return sb.String()
 }
 
-// PatchOfflineHostname validates newHostname and merges the hostname updates into an
-// offline Windows SYSTEM registry hive using `hivexregedit --merge`.
-func PatchOfflineHostname(systemHivePath string, newHostname string) error {
-	if err := ValidateHostname(newHostname); err != nil {
-		return err
+func mergeOfflineRegHive(opLabel, hiveLabel, hivePath, tmpPattern, regContent string) error {
+	if strings.TrimSpace(hivePath) == "" {
+		return fmt.Errorf("%s: %s hive path is required", opLabel, hiveLabel)
 	}
-	if strings.TrimSpace(systemHivePath) == "" {
-		return fmt.Errorf("patch offline hostname: SYSTEM hive path is required")
+	if _, err := os.Stat(hivePath); err != nil {
+		return fmt.Errorf("%s: %s hive not accessible: %w", opLabel, hiveLabel, err)
 	}
-	if _, err := os.Stat(systemHivePath); err != nil {
-		return fmt.Errorf("patch offline hostname: SYSTEM hive not accessible: %w", err)
-	}
-
 	hivexBin, err := exec.LookPath("hivexregedit")
 	if err != nil {
-		return fmt.Errorf("patch offline hostname: hivexregedit not found in PATH: %w", err)
+		return fmt.Errorf("%s: hivexregedit not found in PATH: %w", opLabel, err)
 	}
 
-	regContent := GenerateHostnameRegFile(newHostname)
-	tmpFile, err := os.CreateTemp("", "lan-deploy-hostname-*.reg")
+	tmpFile, err := os.CreateTemp("", tmpPattern)
 	if err != nil {
-		return fmt.Errorf("patch offline hostname: create temp reg file: %w", err)
+		return fmt.Errorf("%s: create temp reg file: %w", opLabel, err)
 	}
 	tmpPath := tmpFile.Name()
 	defer os.Remove(tmpPath)
 
 	if _, err := tmpFile.WriteString(regContent); err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("patch offline hostname: write temp reg file: %w", err)
+		return fmt.Errorf("%s: write temp reg file: %w", opLabel, err)
 	}
 	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("patch offline hostname: close temp reg file: %w", err)
+		return fmt.Errorf("%s: close temp reg file: %w", opLabel, err)
 	}
 
-	cmd := exec.Command(hivexBin, "--merge", systemHivePath, tmpPath)
+	cmd := exec.Command(hivexBin, "--merge", hivePath, tmpPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("hivexregedit --merge failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s: hivexregedit --merge failed: %w (%s)", opLabel, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// PatchOfflineHostname validates newHostname and merges the hostname updates into an
+// offline Windows SYSTEM registry hive using `hivexregedit --merge`.
+func PatchOfflineHostname(systemHivePath string, newHostname string) error {
+	if err := ValidateHostname(newHostname); err != nil {
+		return err
+	}
+	return mergeOfflineRegHive("patch offline hostname", "SYSTEM", systemHivePath, "lan-deploy-hostname-*.reg", GenerateHostnameRegFile(newHostname))
 }

@@ -289,6 +289,9 @@ func (r *AgentRunner) PollForTask(ctx context.Context, clientID string) (*protoc
 		if poll.State == protocol.StateRejected {
 			return nil, 0, time.Time{}, errors.New("client was rejected by operator")
 		}
+		if poll.State == protocol.StatePostInstall {
+			return nil, 0, time.Time{}, errors.New("client is awaiting Windows post-install; boot from local disk to continue")
+		}
 		if poll.State == protocol.StateCompleted || poll.State == protocol.StateFailed {
 			return nil, 0, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
 		}
@@ -637,15 +640,15 @@ func (r *AgentRunner) runPostDeploy(
 				ProgressPercent: 96,
 				CurrentStep:     "Staging Windows Post-Install drivers & hook",
 			})
-			res, err := r.sys.ApplyPostInstall(ctx, winMount, deploy.PostInstallStageRequest{
+			pending, err := r.sys.ApplyPostInstall(ctx, winMount, deploy.PostInstallStageRequest{
 				ClientID:  clientID,
 				ServerURL: r.serverURL,
 				Config:    task.PostInstall,
 			})
 			if err != nil {
-				return fmt.Errorf("stage Windows post-install: %w", err)
+				return err
 			}
-			postInstallPending = res.PendingWindows
+			postInstallPending = pending
 		}
 		return nil
 	}(); err != nil {

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -20,13 +19,13 @@ const (
 	PostInstallSetupCompleteMarker   = "REM LAN-DEPLOY-POSTINSTALL"
 	PostInstallSetupCompleteOrigName = "SetupComplete.landeploy.orig.cmd"
 	PostInstallWindowsBaseDir        = `C:\ProgramData\LanDeploy`
-	PostInstallWindowsCmdPath        = `C:\ProgramData\LanDeploy\postinstall.cmd`
-	PostInstallWindowsNICDriversDir  = `C:\ProgramData\LanDeploy\nic-drivers`
+	PostInstallWindowsCmdPath        = PostInstallWindowsBaseDir + `\postinstall.cmd`
+	PostInstallWindowsNICDriversDir  = PostInstallWindowsBaseDir + `\nic-drivers`
 
-	DefaultMaxZipFiles       = 2000
-	DefaultMaxZipBytes int64 = 256 << 20 // 256 MiB
-	maxPostInstallScripts    = 32
-	maxAssetNameLen          = 128
+	DefaultMaxZipFiles          = 2000
+	DefaultMaxZipBytes    int64 = 256 << 20
+	maxPostInstallScripts       = 32
+	maxAssetNameLen             = 128
 )
 
 var windowsReservedDeviceNames = map[string]struct{}{
@@ -69,7 +68,7 @@ func ValidateSafeAssetName(name string) error {
 	if strings.TrimSpace(name) != name {
 		return fmt.Errorf("asset name %q cannot have leading or trailing whitespace", name)
 	}
-	if name == "." || name == ".." || strings.HasPrefix(name, ".") {
+	if strings.HasPrefix(name, ".") {
 		return fmt.Errorf("asset name %q cannot be a dotfile or traversal segment", name)
 	}
 	if strings.HasSuffix(name, ".") {
@@ -95,6 +94,7 @@ func ValidateSafeAssetName(name string) error {
 	if dot := strings.IndexByte(base, '.'); dot >= 0 {
 		base = base[:dot]
 	}
+	base = strings.TrimRight(base, " ")
 	if _, reserved := windowsReservedDeviceNames[base]; reserved {
 		return fmt.Errorf("asset name %q uses reserved Windows device name", name)
 	}
@@ -163,10 +163,13 @@ func ResolvePathCaseInsensitive(root string, segments ...string) (string, bool, 
 		return "", false, fmt.Errorf("resolve path: root %q is not a directory", root)
 	}
 
-	for i, seg := range segments {
+	for _, seg := range segments {
 		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, `/\`) {
 			return "", false, fmt.Errorf("resolve path: invalid segment %q", seg)
 		}
+	}
+
+	for i, seg := range segments {
 		entries, err := os.ReadDir(curr)
 		if err != nil {
 			return "", false, fmt.Errorf("resolve path: read dir %q: %w", curr, err)
@@ -189,12 +192,7 @@ func ResolvePathCaseInsensitive(root string, segments ...string) (string, bool, 
 		if matched == "" {
 			rem := make([]string, 0, len(segments)-i+1)
 			rem = append(rem, curr)
-			for _, tail := range segments[i:] {
-				if tail == "" || tail == "." || tail == ".." || strings.ContainsAny(tail, `/\`) {
-					return "", false, fmt.Errorf("resolve path: invalid segment %q", tail)
-				}
-				rem = append(rem, tail)
-			}
+			rem = append(rem, segments[i:]...)
 			return filepath.Join(rem...), false, nil
 		}
 		curr = filepath.Join(curr, matched)
@@ -613,15 +611,15 @@ func RenderPostInstallPS1() string {
 		`    exit 1`,
 		`}`,
 		``,
-		`# Step 1: Offline NIC drivers first so LAN comes online before HTTP fetches.`,
+		`$offlineNicFailed = $false`,
 		`if (-not [string]::IsNullOrWhiteSpace($manifest.nic_drivers_dir)) {`,
 		`    Write-Log "Installing offline NIC drivers from $($manifest.nic_drivers_dir)"`,
 		`    if (-not (Invoke-PnpUtilDir -DriverDir $manifest.nic_drivers_dir -Label 'offline-nic')) {`,
+		`        $offlineNicFailed = $true`,
 		`        Write-Log 'Offline NIC driver install reported non-standard exit code; continuing to network check'`,
 		`    }`,
 		`}`,
 		``,
-		`# Step 2: Wait for LAN server connectivity.`,
 		`$needsServer = (-not [string]::IsNullOrWhiteSpace($manifest.driver_pack)) -or (-not [string]::IsNullOrWhiteSpace($manifest.driver_tool)) -or ($null -ne $manifest.scripts -and $manifest.scripts.Count -gt 0)`,
 		`$reachable = Wait-ServerReachable -ServerUrl $manifest.server_url -MaxAttempts 30 -DelaySec 3`,
 		`if ($reachable) {`,
@@ -629,8 +627,10 @@ func RenderPostInstallPS1() string {
 		`} elseif ($needsServer) {`,
 		`    $script:Errors.Add('LAN server unreachable from Windows')`,
 		`}`,
+		`if ($offlineNicFailed -and (-not $needsServer -or -not $reachable)) {`,
+		`    $script:Errors.Add('pnputil failed for offline NIC driver pack')`,
+		`}`,
 		``,
-		`# Step 3: Full driver pack (GPU, display, audio, chipset, NIC, Wi-Fi, etc.).`,
 		`if ($reachable -and -not [string]::IsNullOrWhiteSpace($manifest.driver_pack)) {`,
 		`    $driverDir = Join-Path $BaseDir 'drivers'`,
 		`    try {`,
@@ -646,7 +646,6 @@ func RenderPostInstallPS1() string {
 		`    }`,
 		`}`,
 		``,
-		`# Step 4: Optional BYOB driver tool (Snappy Driver Installer Origin / SDIO).`,
 		`if ($reachable -and -not [string]::IsNullOrWhiteSpace($manifest.driver_tool)) {`,
 		`    $toolDir = Join-Path $BaseDir 'tools'`,
 		`    try {`,
@@ -674,12 +673,14 @@ func RenderPostInstallPS1() string {
 		`    }`,
 		`}`,
 		``,
-		`# Step 5: Ordered post-install scripts (.ps1, .cmd, .bat).`,
 		`if ($reachable -and $null -ne $manifest.scripts -and $manifest.scripts.Count -gt 0) {`,
 		`    $scriptsDir = Join-Path $BaseDir 'scripts'`,
 		`    New-Item -ItemType Directory -Path $scriptsDir -Force | Out-Null`,
 		`    foreach ($scriptName in $manifest.scripts) {`,
 		`        try {`,
+		`            if (-not (Test-SafeRelPath -RelPath $scriptName -RootDir $scriptsDir)) {`,
+		`                throw "Unsafe script name rejected: $scriptName"`,
+		`            }`,
 		`            Send-Progress -Manifest $manifest -State 'post_install' -Percent 99 -Step "Windows Post-Install: running $scriptName"`,
 		`            $scriptUrl = "$($manifest.server_url.TrimEnd('/'))/postinstall/scripts/$([System.Uri]::EscapeDataString($scriptName))"`,
 		`            $localScript = Join-Path $scriptsDir $scriptName`,
@@ -695,7 +696,7 @@ func RenderPostInstallPS1() string {
 		`                    $rc = $LASTEXITCODE`,
 		`                } else {`,
 		`                    $cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'`,
-		`                    $out = & $cmdExe /d /c $localScript 2>&1`,
+		`                    $out = & $cmdExe /d /c call $localScript 2>&1`,
 		`                    $rc = $LASTEXITCODE`,
 		`                }`,
 		`            } finally {`,
@@ -717,11 +718,10 @@ func RenderPostInstallPS1() string {
 		`    }`,
 		`}`,
 		``,
-		`# Step 6: Cleanup (preserving postinstall.log) and final status report.`,
 		`if ($script:Errors.Count -eq 0) {`,
 		`    if (-not $manifest.keep_staged_files) {`,
 		`        Write-Log 'Cleaning up staged post-install payloads (preserving postinstall.log)'`,
-		`        foreach ($item in @('nic-drivers', 'drivers', 'tools', 'scripts', 'manifest.json', 'postinstall.cmd', 'postinstall.ps1')) {`,
+		`        foreach ($item in @('nic-drivers', 'drivers', 'tools', 'scripts', 'manifest.json', 'postinstall.ps1')) {`,
 		`            $p = Join-Path $BaseDir $item`,
 		`            if (Test-Path -LiteralPath $p) {`,
 		`                try { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue } catch {}`,
@@ -763,44 +763,13 @@ func GenerateRunOnceRegFile(valueName, command string) string {
 
 // PatchOfflineRunOnce merges a RunOnce REG_SZ entry into an offline Windows SOFTWARE hive using hivexregedit.
 func PatchOfflineRunOnce(softwareHivePath, valueName, command string) error {
-	if strings.TrimSpace(softwareHivePath) == "" {
-		return fmt.Errorf("patch offline runonce: SOFTWARE hive path is required")
-	}
 	if strings.TrimSpace(valueName) == "" || strings.HasPrefix(valueName, "!") || strings.ContainsAny(valueName, "\"\\\r\n") {
 		return fmt.Errorf("patch offline runonce: invalid value name %q", valueName)
 	}
 	if strings.TrimSpace(command) == "" || strings.ContainsAny(command, "\r\n") {
 		return fmt.Errorf("patch offline runonce: invalid command")
 	}
-	if _, err := os.Stat(softwareHivePath); err != nil {
-		return fmt.Errorf("patch offline runonce: SOFTWARE hive not accessible: %w", err)
-	}
-	hivexBin, err := exec.LookPath("hivexregedit")
-	if err != nil {
-		return fmt.Errorf("patch offline runonce: hivexregedit not found in PATH: %w", err)
-	}
-
-	regContent := GenerateRunOnceRegFile(valueName, command)
-	tmpFile, err := os.CreateTemp("", "lan-deploy-runonce-*.reg")
-	if err != nil {
-		return fmt.Errorf("patch offline runonce: create temp reg file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
-
-	if _, err := tmpFile.WriteString(regContent); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("patch offline runonce: write temp reg file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("patch offline runonce: close temp reg file: %w", err)
-	}
-
-	cmd := exec.Command(hivexBin, "--merge", softwareHivePath, tmpPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("hivexregedit --merge failed: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return mergeOfflineRegHive("patch offline runonce", "SOFTWARE", softwareHivePath, "lan-deploy-runonce-*.reg", GenerateRunOnceRegFile(valueName, command))
 }
 
 // InstallSetupCompleteHook installs an idempotent Windows\Setup\Scripts\SetupComplete.cmd hook,
@@ -871,9 +840,6 @@ func InstallSetupCompleteHook(winMount string) error {
 func StagePostInstallOnWindows(winMount string, req PostInstallStageRequest) error {
 	if !req.Config.Enabled {
 		return nil
-	}
-	if err := ValidatePostInstallConfig(req.Config); err != nil {
-		return err
 	}
 	manifestBytes, err := BuildPostInstallManifest(req)
 	if err != nil {

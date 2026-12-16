@@ -22,6 +22,9 @@
   - Máy trạm sau khi PXE boot lên luôn ở trạng thái **chờ duyệt (Pending)**. Không có ổ cứng nào bị xóa hay ghi đè cho đến khi kỹ thuật viên chọn ảnh và nhấn **Duyệt bung (Approve)** trên Web UI Dashboard.
 - **Đồng bộ RTC & Đặt tên máy tự động:**
   - Tự động đồng bộ thời gian từ Server xuống đồng hồ phần cứng (RTC) của máy trạm (hữu ích khi dàn máy cũ cạn pin CMOS) và tự động thiết lập tên máy (`ComputerName`) trong Windows sau khi bung xong.
+- **Tự động cài đầy đủ Driver & Phần mềm khi vào Windows (Windows Post-Install):**
+  - Ngay sau khi bung ảnh xong và khởi động vào Windows, máy con tự động chạy `C:\ProgramData\LanDeploy\postinstall.ps1` (kích hoạt qua `RunOnce` hoặc `SetupComplete.cmd`) để cài **toàn bộ driver màn hình/GPU, âm thanh, chipset, mạng LAN/Wi-Fi** (`pnputil.exe`), chạy công cụ **BYOB SDIO (Snappy Driver Installer Origin)** và các script `.ps1`/`.cmd`/`.bat` theo thứ tự.
+  - Hỗ trợ chép sẵn gói driver mạng offline (`.zip`) vào phân vùng `C:` trong pha Linux PXE cho máy thiếu driver card mạng, tự nhả slot hàng đợi PXE (`post_install`) cho máy kế tiếp bung ngay, đồng thời báo tiến độ trực tiếp về Web UI.
 - **Menu WinPE cứu hộ tùy chọn:**
   - Chỉ cần thả file `.iso` (NHV Boot / Anhdv Boot) vào `bootassets/winpe/` để mở mục boot cứu hộ thủ công ngay từ menu PXE.
 - **Đóng gói gọn nhẹ, không phụ thuộc bên ngoài:**
@@ -45,6 +48,11 @@ lan-deploy/
 ├── images/
 │   ├── README.md                   # Hướng dẫn chuẩn bị file ảnh OS
 │   └── NVT.TBI                     # [Bạn tự chép vào] File .tbi / .wim / .img.zst
+├── postinstall/                    # (Tùy chọn) Driver, SDIO và script tự chạy khi vào Windows
+│   ├── README.md                   # Hướng dẫn tổng quan Windows Post-Install
+│   ├── drivers/                    # Gói driver (.zip hoặc thư mục chứa .inf/.sys)
+│   ├── tools/                      # Công cụ BYOB (VD: Snappy Driver Installer Origin / SDIO)
+│   └── scripts/                    # Script chạy tuần tự (.ps1, .cmd, .bat)
 ├── bootassets/
 │   ├── README.md                   # Mô tả toàn bộ tài nguyên PXE boot
 │   ├── undionly.kpxe               # iPXE cho máy Legacy BIOS
@@ -145,7 +153,7 @@ Chạy trên Linux/WSL2 (tự ưu tiên dùng Docker không cần root; nếu kh
 ./scripts/build-initramfs.sh --modules-dir /lib/modules/$(uname -r)
 ```
 
-Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine Linux gồm đầy đủ `sfdisk`, `sgdisk`, `dosfstools`, `ntfs-3g`, `efibootmgr`, `cifs-utils`, `hivex`, `curl`, `partclone`, `wimlib`, `zstd`, `/usr/local/bin/lan-deploy-agent` và `/init` tự động cấu hình mạng DHCP, đọc tham số `server=http://<ip>:<port>` từ `/proc/cmdline` và khởi chạy Agent.
+Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine Linux gồm đầy đủ `sfdisk`, `sgdisk`, `dosfstools`, `ntfs-3g`, `efibootmgr`, `cifs-utils`, `hivex`, `hivex-perl` (`hivexregedit`), `curl`, `partclone`, `wimlib`, `zstd`, `/usr/local/bin/lan-deploy-agent` và `/init` tự động cấu hình mạng DHCP, đọc tham số `server=http://<ip>:<port>` từ `/proc/cmdline` và khởi chạy Agent.
 
 ---
 
@@ -159,7 +167,7 @@ Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine
 | `-ip` | *(tự nhận)* | Địa chỉ IPv4 của card mạng LAN máy chủ. Nên chỉ định rõ nếu máy chủ có nhiều card mạng (Wi-Fi + LAN + VMware). |
 | `-iface` | *(tự nhận)* | Tên giao diện mạng cụ thể (ví dụ `eth0`, `Ethernet`). |
 | `-http-port` | `8080` | Cổng HTTP phục vụ Web UI Dashboard và truyền tải ảnh OS / `imagel` / `initramfs`. |
-| `-dir` | `.` | Thư mục gốc chứa `bootassets/`, `images/`, `plugins/`. |
+| `-dir` | `.` | Thư mục gốc chứa `bootassets/`, `images/`, `plugins/`, `postinstall/`. |
 | `-pool-start` | *(trống)* | IP đầu dải cấp phát (bắt buộc khi dùng `-mode standalone`). |
 | `-pool-end` | *(trống)* | IP cuối dải cấp phát (bắt buộc khi dùng `-mode standalone`). |
 | `-mask` | `255.255.255.0` | Subnet mask cho chế độ `-mode standalone`. |
@@ -203,6 +211,17 @@ sudo ./dist/lan-deploy-server-linux-amd64 -mode standalone -ip 192.168.50.1 \
 4. Nhấn **Approve / Duyệt bung** cho từng máy hoặc hàng loạt:
    - Các máy trong hạn mức luồng sẽ bắt đầu bung ngay; các máy còn lại tự động vào hàng đợi **Smart Concurrency Queue**.
    - Thanh tiến độ, tốc độ truyền (MB/s), trạng thái phân vùng & vá BCD được cập nhật thời gian thực trên trình duyệt.
+
+---
+
+### Tự động cài đầy đủ Driver & Phần mềm sau khi vào Windows (Post-Install)
+
+1. Chuẩn bị tài nguyên trong thư mục `postinstall/` trên máy chủ (xem chi tiết trong `postinstall/README.md`):
+   - `postinstall/drivers/`: đặt gói driver mạng offline (`.zip`) nếu máy đích chưa có sẵn driver LAN, và gói driver đầy đủ (thư mục hoặc `.zip` chứa `.inf`/`.sys` cho GPU/màn hình, âm thanh, chipset, Wi-Fi...).
+   - `postinstall/tools/`: đặt bản **Snappy Driver Installer Origin (SDIO)** (thư mục hoặc `.zip` chứa `SDIO_x64*.exe` + `drivers/*.7z`) nếu muốn máy tự dò phần cứng và cài driver tự động.
+   - `postinstall/scripts/`: đặt các script `.ps1`, `.cmd`, hoặc `.bat` (ví dụ `01-install-apps.ps1`, `02-lab-tweaks.cmd`) để cài phần mềm hoặc tinh chỉnh Windows.
+2. Trên Web UI Dashboard → mục **Cấu hình bung ảnh**, bật **Tự động cài driver & phần mềm khi vào Windows (Post-Install)**, chọn cơ chế `RunOnce` (khuyến nghị) hoặc `SetupComplete.cmd` (cho ảnh đã Sysprep), chọn gói driver / SDIO / script và lưu cấu hình (nhớ đặt **Sau khi bung xong = Khởi động lại (Reboot)**).
+3. Khi máy trạm bung xong phân vùng `C:`, Agent chép `manifest.json` + `postinstall.ps1` + `postinstall.cmd` (+ driver mạng offline nếu có) vào `C:\ProgramData\LanDeploy`, gắn hook và chuyển trạng thái máy sang **Cài driver (Windows)** (`99%`) để nhả ngay slot PXE cho máy tiếp theo. Khi Windows boot lên, máy tự tải gói từ server qua HTTP, cài driver/script, tự dọn file tạm (giữ lại `C:\ProgramData\LanDeploy\postinstall.log`) và báo **Hoàn tất (100%)** về Web UI.
 
 ---
 

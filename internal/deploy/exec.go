@@ -1,0 +1,319 @@
+package deploy
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+)
+
+const (
+	maxCommandPipelineDepth = 8
+	maxUpstreamStderrBytes  = 16 * 1024
+	maxStreamLineBytes      = 256 * 1024
+)
+
+// CommandSpec describes a structured process invocation or os/exec pipeline without invoking a shell.
+type CommandSpec struct {
+	Name     string
+	Args     []string
+	Stdin    string
+	PipeFrom *CommandSpec
+}
+
+// Validate checks that every stage in the pipeline is well-formed and acyclic.
+func (c CommandSpec) Validate() error {
+	_, err := c.flattenStages()
+	return err
+}
+
+// String renders a human-readable representation of the command or pipeline for logs.
+func (c CommandSpec) String() string {
+	stages, err := c.flattenStages()
+	if err != nil {
+		return strings.TrimSpace(c.Name + " " + strings.Join(c.Args, " "))
+	}
+	parts := make([]string, 0, len(stages))
+	for _, st := range stages {
+		if len(st.Args) == 0 {
+			parts = append(parts, st.Name)
+		} else {
+			parts = append(parts, st.Name+" "+strings.Join(st.Args, " "))
+		}
+	}
+	return strings.Join(parts, " | ")
+}
+
+func (c CommandSpec) flattenStages() ([]*CommandSpec, error) {
+	var rev []*CommandSpec
+	seen := make(map[*CommandSpec]bool)
+
+	cur := &c
+	for depth := 0; cur != nil; depth++ {
+		if depth >= maxCommandPipelineDepth {
+			return nil, fmt.Errorf("command pipeline exceeds maximum depth %d", maxCommandPipelineDepth)
+		}
+		if seen[cur] {
+			return nil, errors.New("command pipeline contains a cycle")
+		}
+		seen[cur] = true
+
+		if strings.TrimSpace(cur.Name) == "" {
+			return nil, errors.New("command name is required")
+		}
+		if cur.Stdin != "" && cur.PipeFrom != nil {
+			return nil, fmt.Errorf("command %q cannot set both Stdin and PipeFrom", cur.Name)
+		}
+		rev = append(rev, cur)
+		cur = cur.PipeFrom
+	}
+
+	stages := make([]*CommandSpec, len(rev))
+	for i := range rev {
+		stages[i] = rev[len(rev)-1-i]
+	}
+	return stages, nil
+}
+
+type limitedBuffer struct {
+	limit int
+	buf   bytes.Buffer
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len() < b.limit {
+		rem := b.limit - b.buf.Len()
+		if len(p) <= rem {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	return strings.TrimSpace(b.buf.String())
+}
+
+// RunCommand executes spec (including any PipeFrom pipeline) and returns the final stage's combined output.
+// Fails if any stage in the pipeline exits non-zero.
+func RunCommand(ctx context.Context, spec CommandSpec) ([]byte, error) {
+	stages, err := spec.flattenStages()
+	if err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if len(stages) == 1 {
+		cmd := exec.CommandContext(ctx, stages[0].Name, stages[0].Args...)
+		if stages[0].Stdin != "" {
+			cmd.Stdin = strings.NewReader(stages[0].Stdin)
+		}
+		out, runErr := cmd.CombinedOutput()
+		if runErr != nil {
+			return out, fmt.Errorf("command %q failed: %w (output: %s)", spec.String(), runErr, strings.TrimSpace(string(out)))
+		}
+		return out, nil
+	}
+
+	var finalOut bytes.Buffer
+	var outMu sync.Mutex
+	err = runPipeline(ctx, stages, func(finalCmd *exec.Cmd) (func(), error) {
+		finalCmd.Stdout = &lockedWriter{mu: &outMu, w: &finalOut}
+		finalCmd.Stderr = &lockedWriter{mu: &outMu, w: &finalOut}
+		return func() {}, nil
+	})
+	if err != nil {
+		outStr := strings.TrimSpace(finalOut.String())
+		if outStr != "" {
+			return finalOut.Bytes(), fmt.Errorf("command %q failed: %w (output: %s)", spec.String(), err, outStr)
+		}
+		return finalOut.Bytes(), fmt.Errorf("command %q failed: %w", spec.String(), err)
+	}
+	return finalOut.Bytes(), nil
+}
+
+// RunCommandStream executes spec, streaming final-stage stdout and stderr lines (split on '\n' or '\r')
+// to onLine while ensuring every upstream stage exits cleanly.
+func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)) error {
+	stages, err := spec.flattenStages()
+	if err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	return runPipeline(ctx, stages, func(finalCmd *exec.Cmd) (func(), error) {
+		stdoutPipe, err := finalCmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		stderrPipe, err := finalCmd.StderrPipe()
+		if err != nil {
+			return nil, err
+		}
+
+		var lineMu sync.Mutex
+		var wg sync.WaitGroup
+		wg.Add(2)
+		scanStream := func(r io.Reader) {
+			defer wg.Done()
+			scanner := bufio.NewScanner(r)
+			scanner.Buffer(make([]byte, 4096), maxStreamLineBytes)
+			scanner.Split(scanLinesOrCR)
+			for scanner.Scan() {
+				if onLine == nil {
+					continue
+				}
+				line := strings.TrimSpace(scanner.Text())
+				if line != "" {
+					lineMu.Lock()
+					onLine(line)
+					lineMu.Unlock()
+				}
+			}
+		}
+		return func() {
+			go scanStream(stdoutPipe)
+			go scanStream(stderrPipe)
+			wg.Wait()
+		}, nil
+	})
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (lw *lockedWriter) Write(p []byte) (int, error) {
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
+	return lw.w.Write(p)
+}
+
+func runPipeline(
+	ctx context.Context,
+	stages []*CommandSpec,
+	attachFinal func(finalCmd *exec.Cmd) (waitIO func(), err error),
+) error {
+	pipeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	n := len(stages)
+	cmds := make([]*exec.Cmd, n)
+	stderrBufs := make([]*limitedBuffer, n)
+	var openFDs []*os.File
+	closeAllFDs := func() {
+		for _, f := range openFDs {
+			_ = f.Close()
+		}
+		openFDs = nil
+	}
+
+	for i, st := range stages {
+		cmd := exec.CommandContext(pipeCtx, st.Name, st.Args...)
+		if st.Stdin != "" {
+			cmd.Stdin = strings.NewReader(st.Stdin)
+		}
+		if i < n-1 {
+			buf := &limitedBuffer{limit: maxUpstreamStderrBytes}
+			cmd.Stderr = buf
+			stderrBufs[i] = buf
+		}
+		cmds[i] = cmd
+	}
+
+	for i := 0; i < n-1; i++ {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			closeAllFDs()
+			return fmt.Errorf("create pipeline pipe: %w", err)
+		}
+		cmds[i].Stdout = pw
+		cmds[i+1].Stdin = pr
+		openFDs = append(openFDs, pr, pw)
+	}
+
+	waitIO, err := attachFinal(cmds[n-1])
+	if err != nil {
+		closeAllFDs()
+		return err
+	}
+
+	started := 0
+	for i, cmd := range cmds {
+		if err := cmd.Start(); err != nil {
+			cancel()
+			closeAllFDs()
+			for j := 0; j < started; j++ {
+				if cmds[j].Process != nil {
+					_ = cmds[j].Process.Kill()
+				}
+				_ = cmds[j].Wait()
+			}
+			return fmt.Errorf("start stage %d (%s): %w", i+1, stages[i].Name, err)
+		}
+		started++
+	}
+
+	// Close all pipe ends in the parent immediately after starting so EOF and SIGPIPE propagate cleanly.
+	closeAllFDs()
+
+	// Drain final-stage pipes before Wait() as required by os/exec.
+	waitIO()
+
+	// Wait final stage first; if it fails early, cancel upstream stages so they do not block.
+	waitErrs := make([]error, n)
+	waitErrs[n-1] = cmds[n-1].Wait()
+	if waitErrs[n-1] != nil {
+		cancel()
+	}
+	for i := n - 2; i >= 0; i-- {
+		waitErrs[i] = cmds[i].Wait()
+	}
+
+	var failures []string
+	for i, wErr := range waitErrs {
+		if wErr == nil {
+			continue
+		}
+		msg := fmt.Sprintf("stage %d (%s): %v", i+1, stages[i].Name, wErr)
+		if stderrBufs[i] != nil {
+			if s := stderrBufs[i].String(); s != "" {
+				msg += fmt.Sprintf(" [stderr: %s]", s)
+			}
+		}
+		failures = append(failures, msg)
+	}
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+// scanLinesOrCR splits streams on either '\n' or '\r' so terminal progress bars are parsed live.
+func scanLinesOrCR(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	for i, b := range data {
+		if b == '\n' || b == '\r' {
+			return i + 1, data[:i], nil
+		}
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}

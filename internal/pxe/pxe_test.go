@@ -179,7 +179,7 @@ func TestProxyDHCPOfferAndPort4011Ack(t *testing.T) {
 
 	// Non-PXE client must be ignored so we never conflict with an existing router.
 	nonPXE := makeTestDHCPRequest("aa:bb:cc:dd:ee:01", dhcpDiscover)
-	if reply := svc.handleProxyDHCP67(nonPXE); reply != nil {
+	if reply := svc.engine.handleProxyDHCP67(nonPXE); reply != nil {
 		t.Fatalf("expected nil reply for non-PXE client in ProxyDHCP mode, got %d bytes", len(reply))
 	}
 
@@ -188,7 +188,7 @@ func TestProxyDHCPOfferAndPort4011Ack(t *testing.T) {
 		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00000:UNDI:002001")},
 		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x00}},
 	)
-	rawOffer := svc.handleProxyDHCP67(biosDiscover)
+	rawOffer := svc.engine.handleProxyDHCP67(biosDiscover)
 	if rawOffer == nil {
 		t.Fatalf("expected ProxyDHCPOFFER, got nil")
 	}
@@ -229,7 +229,7 @@ func TestProxyDHCPOfferAndPort4011Ack(t *testing.T) {
 		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00007:UNDI:003016")},
 		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x07}},
 	)
-	rawAck := svc.handleProxyPort4011(uefiReq)
+	rawAck := svc.engine.handleProxyPort4011(uefiReq)
 	if rawAck == nil {
 		t.Fatalf("expected ProxyDHCP:4011 ACK, got nil")
 	}
@@ -275,6 +275,7 @@ func TestStandaloneDHCPLeaseAllocation(t *testing.T) {
 		t.Fatalf("newLeasePool: %v", err)
 	}
 	svc.pool = pool
+	svc.engine = newDHCPEngine(svc.cfg, pool, nil)
 
 	// Client 1: DISCOVER -> OFFER -> REQUEST -> ACK.
 	disc1 := makeTestDHCPRequest("10:20:30:40:50:01", dhcpDiscover,
@@ -282,7 +283,7 @@ func TestStandaloneDHCPLeaseAllocation(t *testing.T) {
 		dhcpOption{Code: optUserClass, Value: []byte("iPXE")},
 		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x00}},
 	)
-	offer1, err := parseDHCPPacket(svc.handleStandaloneDHCP(disc1))
+	offer1, err := parseDHCPPacket(svc.engine.handleStandaloneDHCP(disc1))
 	if err != nil {
 		t.Fatalf("parse offer1: %v", err)
 	}
@@ -314,7 +315,7 @@ func TestStandaloneDHCPLeaseAllocation(t *testing.T) {
 		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00000:UNDI:002001")},
 		dhcpOption{Code: optUserClass, Value: []byte("iPXE")},
 	)
-	ack1, err := parseDHCPPacket(svc.handleStandaloneDHCP(req1))
+	ack1, err := parseDHCPPacket(svc.engine.handleStandaloneDHCP(req1))
 	if err != nil {
 		t.Fatalf("parse ack1: %v", err)
 	}
@@ -330,7 +331,7 @@ func TestStandaloneDHCPLeaseAllocation(t *testing.T) {
 		dhcpOption{Code: optRequestedIP, Value: net.IPv4(192, 168, 50, 100).To4()},
 		dhcpOption{Code: optServerID, Value: srvIP},
 	)
-	nak, err := parseDHCPPacket(svc.handleStandaloneDHCP(conflictReq))
+	nak, err := parseDHCPPacket(svc.engine.handleStandaloneDHCP(conflictReq))
 	if err != nil {
 		t.Fatalf("parse nak: %v", err)
 	}
@@ -340,7 +341,7 @@ func TestStandaloneDHCPLeaseAllocation(t *testing.T) {
 
 	// Client 2 DISCOVER -> receives second IP 192.168.50.101.
 	disc2 := makeTestDHCPRequest("10:20:30:40:50:02", dhcpDiscover)
-	offer2, err := parseDHCPPacket(svc.handleStandaloneDHCP(disc2))
+	offer2, err := parseDHCPPacket(svc.engine.handleStandaloneDHCP(disc2))
 	if err != nil {
 		t.Fatalf("parse offer2: %v", err)
 	}
@@ -350,13 +351,13 @@ func TestStandaloneDHCPLeaseAllocation(t *testing.T) {
 
 	// Client 3 DISCOVER -> pool exhausted (only 2 IPs in range).
 	disc3 := makeTestDHCPRequest("10:20:30:40:50:03", dhcpDiscover)
-	if reply3 := svc.handleStandaloneDHCP(disc3); reply3 != nil {
+	if reply3 := svc.engine.handleStandaloneDHCP(disc3); reply3 != nil {
 		t.Fatalf("expected nil when pool is exhausted")
 	}
 
 	// Client 1 RELEASE frees lease.
 	rel1 := makeTestDHCPRequest("10:20:30:40:50:01", dhcpRelease)
-	svc.handleStandaloneDHCP(rel1)
+	svc.engine.handleStandaloneDHCP(rel1)
 	if svc.Stats().ActiveLeases != 0 {
 		t.Fatalf("ActiveLeases after release = %d, want 0", svc.Stats().ActiveLeases)
 	}
@@ -664,5 +665,199 @@ func TestServiceLifecycle(t *testing.T) {
 	}
 	if err := RemoveFirewallRules(); err != nil {
 		t.Fatalf("RemoveFirewallRules failed: %v", err)
+	}
+}
+
+
+func TestLeasePoolExpiryAndReclaimWithFakeClock(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	pool, err := newLeasePoolWithClock(
+		net.IPv4(192, 168, 50, 100),
+		net.IPv4(192, 168, 50, 100), // single-IP pool to prove reclamation
+		net.IPv4(192, 168, 50, 1),
+		10*time.Minute,
+		clock,
+	)
+	if err != nil {
+		t.Fatalf("newLeasePoolWithClock: %v", err)
+	}
+
+	// 1. Pending offer blocks other MACs until pendingOfferTTL elapses
+	ip1, ok := pool.offer("aa:00:00:00:00:01", nil)
+	if !ok || !ip1.Equal(net.IPv4(192, 168, 50, 100)) {
+		t.Fatalf("offer mac1 failed: %v, %v", ip1, ok)
+	}
+	if _, ok := pool.offer("aa:00:00:00:00:02", nil); ok {
+		t.Fatalf("expected pool exhaustion while offer is pending")
+	}
+
+	// Advance clock to exact pendingOfferTTL boundary -> expired and reclaimed
+	now = now.Add(pendingOfferTTL)
+	ip2, ok := pool.offer("aa:00:00:00:00:02", nil)
+	if !ok || !ip2.Equal(net.IPv4(192, 168, 50, 100)) {
+		t.Fatalf("expected mac2 to reclaim expired offer, got %v, %v", ip2, ok)
+	}
+
+	// 2. Commit lease for mac2 and verify activeCount + exact leaseDuration expiration
+	committed, ok := pool.commit("aa:00:00:00:00:02", ip2)
+	if !ok || !committed.Equal(ip2) {
+		t.Fatalf("commit mac2 failed: %v, %v", committed, ok)
+	}
+	if pool.activeCount() != 1 {
+		t.Fatalf("activeCount = %d, want 1", pool.activeCount())
+	}
+
+	now = now.Add(9*time.Minute + 59*time.Second)
+	if pool.activeCount() != 1 {
+		t.Fatalf("lease expired prematurely at 9m59s")
+	}
+
+	now = now.Add(1 * time.Second)
+	if pool.activeCount() != 0 {
+		t.Fatalf("expected activeCount=0 at exact leaseDuration boundary, got %d", pool.activeCount())
+	}
+	ip3, ok := pool.offer("aa:00:00:00:00:03", nil)
+	if !ok || !ip3.Equal(net.IPv4(192, 168, 50, 100)) {
+		t.Fatalf("expected mac3 to reclaim expired committed lease, got %v, %v", ip3, ok)
+	}
+}
+
+func TestStandaloneDHCPInformReply(t *testing.T) {
+	srvIP := net.IPv4(192, 168, 50, 1).To4()
+	pool, err := newLeasePool(net.IPv4(192, 168, 50, 100), net.IPv4(192, 168, 50, 110), srvIP, time.Hour)
+	if err != nil {
+		t.Fatalf("newLeasePool: %v", err)
+	}
+	eng := newDHCPEngine(Config{
+		Mode:       protocol.DHCPModeStandalone,
+		ServerIP:   srvIP,
+		HTTPPort:   8080,
+		SubnetMask: net.IPv4(255, 255, 255, 0),
+		Gateway:    srvIP,
+		DNS:        net.IPv4(1, 1, 1, 1),
+	}, pool, nil)
+
+	clientIP := net.IPv4(192, 168, 50, 42).To4()
+	hw, _ := net.ParseMAC("aa:bb:cc:dd:ee:99")
+	pkt := &dhcpPacket{
+		Op:     bootpOpRequest,
+		HType:  bootpHTypeEth,
+		HLen:   bootpHLenEth,
+		XID:    0xAABBCCDD,
+		CIAddr: clientIP,
+		YIAddr: net.IPv4zero.To4(),
+		SIAddr: net.IPv4zero.To4(),
+		GIAddr: net.IPv4zero.To4(),
+		CHAddr: hw,
+	}
+	raw := marshalDHCPPacket(pkt, []dhcpOption{
+		{Code: optMessageType, Value: []byte{dhcpInform}},
+	})
+	req, err := parseDHCPPacket(raw)
+	if err != nil {
+		t.Fatalf("parseDHCPPacket: %v", err)
+	}
+
+	replyRaw := eng.handlePacket(req, false)
+	if len(replyRaw) == 0 {
+		t.Fatalf("expected DHCPACK for DHCPINFORM")
+	}
+	ack, err := parseDHCPPacket(replyRaw)
+	if err != nil {
+		t.Fatalf("parseDHCPPacket reply: %v", err)
+	}
+	if ack.messageType() != dhcpAck {
+		t.Fatalf("reply type = %d, want DHCPACK", ack.messageType())
+	}
+	if !ack.YIAddr.Equal(net.IPv4zero) {
+		t.Fatalf("DHCPINFORM ACK must leave YIAddr=0.0.0.0, got %s", ack.YIAddr)
+	}
+	if !ack.CIAddr.Equal(clientIP) {
+		t.Fatalf("DHCPINFORM ACK must preserve CIAddr=%s, got %s", clientIP, ack.CIAddr)
+	}
+	if _, hasLease := ack.Options[optLeaseTime]; hasLease {
+		t.Fatalf("DHCPINFORM ACK must not include Option 51 (lease time)")
+	}
+	if pool.activeCount() != 0 {
+		t.Fatalf("DHCPINFORM must not allocate a lease, got activeCount=%d", pool.activeCount())
+	}
+}
+
+func TestTFTPSymlinkEscapeAndWRQRejection(t *testing.T) {
+	tmpDir := t.TempDir()
+	assetsDir := filepath.Join(tmpDir, "bootassets")
+	subDir := filepath.Join(assetsDir, "subdir")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	outsideFile := filepath.Join(tmpDir, "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("SECRET"), 0o644); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+	escapeLink := filepath.Join(assetsDir, "escape.efi")
+	if err := os.Symlink(outsideFile, escapeLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	danglingLink := filepath.Join(assetsDir, "dangling.efi")
+	_ = os.Symlink(filepath.Join(assetsDir, "missing-target"), danglingLink)
+
+	svc := NewService(Config{
+		Mode:          protocol.DHCPModeProxy,
+		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
+		HTTPPort:      8080,
+		BootAssetsDir: assetsDir,
+	}, nil)
+
+	tftpConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket: %v", err)
+	}
+	serverAddr := tftpConn.LocalAddr().(*net.UDPAddr)
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.wg.Add(1)
+	go svc.serveTFTPConn(ctx, tftpConn)
+	defer func() {
+		cancel()
+		_ = tftpConn.Close()
+		svc.wg.Wait()
+	}()
+
+	// 1. Symlink escaping BootAssetsDir -> AccessViolation
+	if _, _, code := tftpClientFetch(t, serverAddr, "escape.efi", nil); code != tftpErrAccessViolation {
+		t.Fatalf("symlink escape code = %d, want AccessViolation (%d)", code, tftpErrAccessViolation)
+	}
+	// 2. Dangling symlink -> FileNotFound
+	if _, _, code := tftpClientFetch(t, serverAddr, "dangling.efi", nil); code != tftpErrFileNotFound {
+		t.Fatalf("dangling symlink code = %d, want FileNotFound (%d)", code, tftpErrFileNotFound)
+	}
+	// 3. Directory request -> AccessViolation
+	if _, _, code := tftpClientFetch(t, serverAddr, "subdir", nil); code != tftpErrAccessViolation {
+		t.Fatalf("directory code = %d, want AccessViolation (%d)", code, tftpErrAccessViolation)
+	}
+	// 4. WRQ (write request) -> AccessViolation
+	clientConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("client ListenUDP: %v", err)
+	}
+	defer clientConn.Close()
+	var wrq bytes.Buffer
+	wrq.Write([]byte{0, byte(tftpOpWRQ)})
+	wrq.WriteString("evil.efi")
+	wrq.WriteByte(0)
+	wrq.WriteString("octet")
+	wrq.WriteByte(0)
+	if _, err := clientConn.WriteToUDP(wrq.Bytes(), serverAddr); err != nil {
+		t.Fatalf("send WRQ: %v", err)
+	}
+	_ = clientConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	resp := make([]byte, 512)
+	n, _, err := clientConn.ReadFromUDP(resp)
+	if err != nil {
+		t.Fatalf("read WRQ error response: %v", err)
+	}
+	if n < 4 || binary.BigEndian.Uint16(resp[0:2]) != tftpOpERROR || binary.BigEndian.Uint16(resp[2:4]) != tftpErrAccessViolation {
+		t.Fatalf("expected TFTP ERROR AccessViolation for WRQ, got %x", resp[:n])
 	}
 }

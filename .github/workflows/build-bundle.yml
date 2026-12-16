@@ -189,7 +189,7 @@ jobs:
           '
 
           # 2) Full PXE Legacy BIOS (DHCP -> TFTP undionly.kpxe -> HTTP vmlinuz + initramfs -> agent register)
-          timeout 240s ./scripts/vm-testbed/test-qemu-pxe.sh legacy --bridge br-landeploy --nographic --ram 512 --disk-size 10G >/tmp/qemu-legacy.log 2>&1 &
+          timeout 240s ./scripts/vm-testbed/test-qemu-pxe.sh legacy --bridge br-landeploy --nographic --ram 1536 --disk-size 10G >/tmp/qemu-legacy.log 2>&1 &
           QEMU_LEG_PID=$!
           trap 'kill ${QEMU_LEG_PID} ${AGENT1_PID} ${AGENT2_PID} 2>/dev/null || true; sudo kill ${SERVER_PID} 2>/dev/null || true' EXIT
 
@@ -208,7 +208,7 @@ jobs:
           kill ${QEMU_LEG_PID} 2>/dev/null || true
 
           # 3) Full PXE UEFI Secure Boot (DHCP -> TFTP shimx64.efi -> grubx64.efi -> HTTP vmlinuz + initramfs -> agent register)
-          timeout 240s ./scripts/vm-testbed/test-qemu-pxe.sh uefi --bridge br-landeploy --secboot --nographic --ram 512 --disk-size 10G >/tmp/qemu-uefi.log 2>&1 &
+          timeout 240s ./scripts/vm-testbed/test-qemu-pxe.sh uefi --bridge br-landeploy --secboot --nographic --ram 1536 --disk-size 10G >/tmp/qemu-uefi.log 2>&1 &
           QEMU_UEFI_PID=$!
           trap 'kill ${QEMU_UEFI_PID} ${AGENT1_PID} ${AGENT2_PID} 2>/dev/null || true; sudo kill ${SERVER_PID} 2>/dev/null || true' EXIT
 

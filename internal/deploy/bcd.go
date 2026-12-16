@@ -251,7 +251,6 @@ func InstallBootloader(
 	winMount string,
 	espMount string,
 	patchedBCD []byte,
-	dryRun bool,
 	logf func(string, ...interface{}),
 ) error {
 	if plan == nil {
@@ -282,15 +281,6 @@ func InstallBootloader(
 		fallbackDir := filepath.Join(espMount, "EFI", "Boot")
 		fallbackEFI := filepath.Join(fallbackDir, "bootx64.efi")
 		bcdDst := filepath.Join(msBootDst, "BCD")
-
-		if dryRun {
-			log("[DRY-RUN] UEFI copy %s/* -> %s/", efiSrc, msBootDst)
-			log("[DRY-RUN] UEFI copy bootmgfw.efi -> %s", fallbackEFI)
-			log("[DRY-RUN] UEFI copy %s/* -> %s/", fontsSrc, msFontsDst)
-			log("[DRY-RUN] UEFI write patched BCD (%d bytes) -> %s", len(patchedBCD), bcdDst)
-			log("[DRY-RUN] efibootmgr -c -d %s -p 1 -L \"Windows Boot Manager\" -l '\\EFI\\Microsoft\\Boot\\bootmgfw.efi'", plan.DiskPath)
-			return nil
-		}
 
 		if err := os.MkdirAll(msFontsDst, 0755); err != nil {
 			return fmt.Errorf("create EFI Microsoft Boot dir: %w", err)
@@ -338,15 +328,6 @@ func InstallBootloader(
 		bootDir := filepath.Join(winMount, "Boot")
 		fontsDst := filepath.Join(bootDir, "Fonts")
 		bcdDst := filepath.Join(bootDir, "BCD")
-
-		if dryRun {
-			log("[DRY-RUN] ms-sys -7 %s", plan.DiskPath)
-			log("[DRY-RUN] ms-sys -n %s", plan.WindowsPartPath)
-			log("[DRY-RUN] Legacy copy %s -> %s", bootmgrSrc, bootmgrDst)
-			log("[DRY-RUN] Legacy copy %s/* -> %s/", fontsSrc, fontsDst)
-			log("[DRY-RUN] Legacy write patched BCD (%d bytes) -> %s", len(patchedBCD), bcdDst)
-			return nil
-		}
 
 		if out, err := exec.Command("ms-sys", "-7", plan.DiskPath).CombinedOutput(); err != nil {
 			return fmt.Errorf("ms-sys -7 %s failed: %w (%s)", plan.DiskPath, err, strings.TrimSpace(string(out)))

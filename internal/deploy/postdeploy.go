@@ -10,12 +10,9 @@ import (
 )
 
 // SyncRTC sets the Linux system clock to serverUnixTime and writes it to the hardware RTC.
-func SyncRTC(serverUnixTime int64, dryRun bool) error {
+func SyncRTC(serverUnixTime int64) error {
 	if serverUnixTime <= 0 {
 		return fmt.Errorf("sync RTC: invalid server unix timestamp %d", serverUnixTime)
-	}
-	if dryRun {
-		return nil
 	}
 
 	dateArg := fmt.Sprintf("@%d", serverUnixTime)
@@ -92,12 +89,9 @@ func GenerateHostnameRegFile(hostname string) string {
 
 // PatchOfflineHostname validates newHostname and merges the hostname updates into an
 // offline Windows SYSTEM registry hive using `hivexregedit --merge`.
-func PatchOfflineHostname(systemHivePath string, newHostname string, dryRun bool) error {
+func PatchOfflineHostname(systemHivePath string, newHostname string) error {
 	if err := ValidateHostname(newHostname); err != nil {
 		return err
-	}
-	if dryRun {
-		return nil
 	}
 	if strings.TrimSpace(systemHivePath) == "" {
 		return fmt.Errorf("patch offline hostname: SYSTEM hive path is required")

@@ -123,7 +123,19 @@ func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	if cfg.TBIImagePartID == "" {
 		cfg.TBIImagePartID = def.TBIImagePartID
 	}
-	return cfg
+	if cfg.PostInstall.Hook == "" {
+		cfg.PostInstall.Hook = def.PostInstall.Hook
+	}
+	return cloneConfig(cfg)
+}
+
+func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
+	out := cfg
+	if cfg.PostInstall.Scripts != nil {
+		out.PostInstall.Scripts = make([]string, len(cfg.PostInstall.Scripts))
+		copy(out.PostInstall.Scripts, cfg.PostInstall.Scripts)
+	}
+	return out
 }
 
 // DHCPMode returns the active DHCP operating mode.
@@ -137,7 +149,7 @@ func (q *QueueManager) DHCPMode() protocol.DHCPMode {
 func (q *QueueManager) Config() protocol.DeployConfig {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
-	return q.config
+	return cloneConfig(q.config)
 }
 
 // UpdateConfig validates and applies new deployment settings.
@@ -160,6 +172,10 @@ func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
 	if cfg.PostAction != "" && cfg.PostAction != protocol.PostActionReboot && cfg.PostAction != protocol.PostActionShutdown && cfg.PostAction != protocol.PostActionIdle {
 		q.mu.Unlock()
 		return fmt.Errorf("hành động sau khi bung không hợp lệ: %s", cfg.PostAction)
+	}
+	if err := deploy.ValidatePostInstallConfig(cfg.PostInstall); err != nil {
+		q.mu.Unlock()
+		return fmt.Errorf("cấu hình Post-Install không hợp lệ: %w", err)
 	}
 
 	prevStart := q.config.HostnameStartNum
@@ -467,6 +483,7 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string, img pro
 			PostAction:       q.config.PostAction,
 			BCDTemplateURL:   base + bcdRoute,
 			SMBShareURL:      strings.TrimSpace(q.config.SMBShareURL),
+			PostInstall:      cloneConfig(q.config).PostInstall,
 		}
 	}
 
@@ -506,6 +523,15 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 	if upd.State != "" {
 		c.State = upd.State
 		switch upd.State {
+		case protocol.StatePostInstall:
+			c.SpeedMBps = 0
+			c.QueuePosition = 0
+			c.FinishedAt = nil
+			if c.CurrentStep == "" {
+				c.CurrentStep = "Đang cài driver & phần mềm trong Windows"
+			}
+			q.removeFromWaitQueueLocked(c.ID)
+			q.scheduleLocked()
 		case protocol.StateCompleted:
 			c.ProgressPercent = 100
 			c.SpeedMBps = 0
@@ -547,7 +573,7 @@ func (q *QueueManager) GetClient(clientID string) (protocol.ClientStatus, bool) 
 // Snapshot builds a complete ServerSnapshot safe for JSON marshaling and SSE broadcasting.
 func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeActive bool) protocol.ServerSnapshot {
 	q.mu.RLock()
-	cfg := q.config
+	cfg := cloneConfig(q.config)
 	dhcpMode := q.dhcpMode
 	activeSlots := q.countActiveLocked()
 	maxSlots := q.config.MaxConcurrency
@@ -563,10 +589,16 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	images := []protocol.ImageFile{}
 	winpeISOs := []string{}
 	plugins := []protocol.PluginStatus{}
+	postInstall := protocol.PostInstallCatalog{
+		Drivers: []protocol.PostInstallItem{},
+		Tools:   []protocol.PostInstallItem{},
+		Scripts: []protocol.PostInstallItem{},
+	}
 	if scanner != nil {
 		images = scanner.ScanImages()
 		winpeISOs = scanner.ScanWinPEISOs()
 		plugins = scanner.ScanPlugins()
+		postInstall = scanner.ScanPostInstall()
 	}
 
 	return protocol.ServerSnapshot{
@@ -579,6 +611,7 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 		Images:        images,
 		WinPEISOs:     winpeISOs,
 		Plugins:       plugins,
+		PostInstall:   postInstall,
 		Clients:       clients,
 		ActiveSlots:   activeSlots,
 		MaxSlots:      maxSlots,

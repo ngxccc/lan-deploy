@@ -169,6 +169,7 @@
             <div class="kpi-cell"><span class="kpi-label">Chờ duyệt</span><strong class="kpi-value tabular-nums">0</strong></div>
             <div class="kpi-cell"><span class="kpi-label">Hàng đợi</span><strong class="kpi-value tabular-nums">0</strong></div>
             <div class="kpi-cell"><span class="kpi-label">Đang bung</span><strong class="kpi-value tabular-nums">0</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">Cài driver</span><strong class="kpi-value tabular-nums">0</strong></div>
             <div class="kpi-cell"><span class="kpi-label">Hoàn tất</span><strong class="kpi-value tabular-nums">0</strong></div>
           </div>
 
@@ -272,6 +273,71 @@
                 </div>
               </div>
 
+              <div class="subpanel postinstall-box">
+                <label class="checkbox-row">
+                  <input id="cfg-pi-enabled" type="checkbox">
+                  <span>Tự động cài driver &amp; phần mềm khi vào Windows (Post-Install)</span>
+                </label>
+                <p class="help-text">
+                  Cài đầy đủ driver màn hình/GPU, âm thanh, chipset, mạng, BYOB SDIO và script từ <code>postinstall/</code>.
+                </p>
+
+                <div id="pi-fields" class="pi-fields mt-8">
+                  <div id="pi-postaction-warn" class="alert alert-warn hidden">
+                    Lưu ý: Nên đặt "Sau khi bung xong" là <strong>Khởi động lại (Reboot)</strong> để máy tự vào Windows chạy Post-Install.
+                  </div>
+
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="cfg-pi-hook">Cơ chế kích hoạt trên Windows</label>
+                      <select id="cfg-pi-hook" name="pi_hook">
+                        <option value="runonce">RunOnce (chạy khi vào Windows — khuyến nghị)</option>
+                        <option value="setupcomplete">SetupComplete.cmd (ảnh Sysprep / OOBE)</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-pi-nic">Driver mạng offline (.zip)</label>
+                      <select id="cfg-pi-nic" name="pi_nic_driver_pack">
+                        <option value="">-- Không dùng (Windows có sẵn LAN) --</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="cfg-pi-driver-pack">Gói driver đầy đủ (postinstall/drivers/)</label>
+                      <select id="cfg-pi-driver-pack" name="pi_driver_pack">
+                        <option value="">-- Không chọn --</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-pi-tool">Công cụ driver BYOB (postinstall/tools/)</label>
+                      <select id="cfg-pi-tool" name="pi_driver_tool">
+                        <option value="">-- Không chọn (VD: SDIO) --</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="form-group">
+                    <label>Script cài phần mềm / tối ưu (postinstall/scripts/)</label>
+                    <div id="cfg-pi-scripts" class="pi-script-list">
+                      <span class="muted">Chưa có file .ps1, .cmd hoặc .bat trong postinstall/scripts/</span>
+                    </div>
+                  </div>
+
+                  <div class="checkbox-stack">
+                    <label class="checkbox-row">
+                      <input id="cfg-pi-reboot" type="checkbox">
+                      <span>Tự khởi động lại Windows sau khi cài xong driver &amp; script</span>
+                    </label>
+                    <label class="checkbox-row">
+                      <input id="cfg-pi-keep" type="checkbox">
+                      <span>Giữ lại file cài đặt tạm trên C:\ProgramData\LanDeploy (mặc định tự xóa, chỉ giữ log)</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
               <div class="subpanel safety-box">
                 <label class="checkbox-row">
                   <input id="cfg-auto-approve" type="checkbox">
@@ -307,6 +373,11 @@
               <div id="winpe-list" class="chip-list">
                 <span class="muted">Chưa có file .iso</span>
               </div>
+            </div>
+
+            <div class="status-block mt-16">
+              <h3>Windows Post-Install Assets (postinstall/)</h3>
+              <ul id="postinstall-summary" class="plugin-list"></ul>
             </div>
           </section>
         </div>

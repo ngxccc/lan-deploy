@@ -32,6 +32,16 @@
     cfgAssignHost: document.getElementById('cfg-assign-host'),
     cfgHostPrefix: document.getElementById('cfg-host-prefix'),
     cfgHostStart: document.getElementById('cfg-host-start'),
+    cfgPiEnabled: document.getElementById('cfg-pi-enabled'),
+    piFields: document.getElementById('pi-fields'),
+    piPostActionWarn: document.getElementById('pi-postaction-warn'),
+    cfgPiHook: document.getElementById('cfg-pi-hook'),
+    cfgPiNIC: document.getElementById('cfg-pi-nic'),
+    cfgPiDriverPack: document.getElementById('cfg-pi-driver-pack'),
+    cfgPiTool: document.getElementById('cfg-pi-tool'),
+    cfgPiScripts: document.getElementById('cfg-pi-scripts'),
+    cfgPiReboot: document.getElementById('cfg-pi-reboot'),
+    cfgPiKeep: document.getElementById('cfg-pi-keep'),
     cfgAutoApprove: document.getElementById('cfg-auto-approve'),
     autoApproveHint: document.getElementById('auto-approve-hint'),
     safetyBox: document.querySelector('.safety-box'),
@@ -39,6 +49,7 @@
 
     pluginList: document.getElementById('plugin-list'),
     winpeList: document.getElementById('winpe-list'),
+    postInstallSummary: document.getElementById('postinstall-summary'),
 
     clientStats: document.getElementById('client-stats'),
     clientsTbody: document.getElementById('clients-tbody'),
@@ -71,6 +82,7 @@
     queued: 'Trong hàng đợi',
     deploying: 'Đang bung ảnh',
     post_deploy: 'Hậu kỳ (BCD/Tên máy)',
+    post_install: 'Cài driver (Windows)',
     completed: 'Hoàn tất',
     failed: 'Thất bại',
     rejected: 'Đã từ chối',
@@ -155,6 +167,117 @@
     els.cfgHostStart.disabled = !enabled;
   }
 
+  function getSelectedPostInstallScripts() {
+    if (!els.cfgPiScripts) return [];
+    return Array.from(els.cfgPiScripts.querySelectorAll('input[type="checkbox"]:checked'))
+      .map((cb) => cb.value)
+      .filter(Boolean);
+  }
+
+  function syncPostInstallInputs() {
+    if (!els.cfgPiEnabled) return;
+    const enabled = els.cfgPiEnabled.checked;
+    const controls = [els.cfgPiHook, els.cfgPiNIC, els.cfgPiDriverPack, els.cfgPiTool, els.cfgPiReboot, els.cfgPiKeep];
+    for (const ctrl of controls) {
+      if (ctrl) ctrl.disabled = !enabled;
+    }
+    if (els.cfgPiScripts) {
+      for (const cb of els.cfgPiScripts.querySelectorAll('input[type="checkbox"]')) {
+        cb.disabled = !enabled;
+      }
+    }
+    if (els.piFields) {
+      els.piFields.classList.toggle('is-disabled', !enabled);
+    }
+    if (els.piPostActionWarn) {
+      const warn = enabled && els.cfgPostAction.value !== 'reboot';
+      els.piPostActionWarn.classList.toggle('hidden', !warn);
+    }
+  }
+
+  function populateSelectOptions(selectEl, items, emptyLabel, selectedValue) {
+    if (!selectEl) return;
+    selectEl.innerHTML = '';
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = emptyLabel;
+    selectEl.appendChild(emptyOpt);
+
+    const names = new Set();
+    for (const item of items) {
+      names.add(item.name);
+      const opt = document.createElement('option');
+      opt.value = item.name;
+      const meta = item.is_archive ? `${formatBytes(item.size_bytes)} • .zip` : 'Thư mục';
+      opt.textContent = `${item.name} (${meta})`;
+      selectEl.appendChild(opt);
+    }
+    if (selectedValue && !names.has(selectedValue)) {
+      const missingOpt = document.createElement('option');
+      missingOpt.value = selectedValue;
+      missingOpt.textContent = `${selectedValue} [CHƯA CÓ TRÊN SERVER]`;
+      selectEl.appendChild(missingOpt);
+    }
+    selectEl.value = selectedValue || '';
+  }
+
+  function renderPostInstallConfig(snap) {
+    const catalog = snap.post_install || { drivers: [], tools: [], scripts: [] };
+    const drivers = catalog.drivers || [];
+    const nicZips = drivers.filter((d) => d.is_archive);
+    const tools = catalog.tools || [];
+    const scripts = catalog.scripts || [];
+    const piCfg = (snap.config && snap.config.post_install) || {};
+
+    const selNIC = state.configDirty ? els.cfgPiNIC.value : (piCfg.nic_driver_pack || '');
+    const selDriver = state.configDirty ? els.cfgPiDriverPack.value : (piCfg.driver_pack || '');
+    const selTool = state.configDirty ? els.cfgPiTool.value : (piCfg.driver_tool || '');
+    const selScripts = state.configDirty ? getSelectedPostInstallScripts() : (piCfg.scripts || []);
+
+    populateSelectOptions(els.cfgPiNIC, nicZips, '-- Không dùng (Windows có sẵn LAN) --', selNIC);
+    populateSelectOptions(els.cfgPiDriverPack, drivers, '-- Không chọn --', selDriver);
+    populateSelectOptions(els.cfgPiTool, tools, '-- Không chọn (VD: SDIO) --', selTool);
+
+    if (els.cfgPiScripts) {
+      const selectedSet = new Set(selScripts);
+      if (scripts.length === 0) {
+        els.cfgPiScripts.innerHTML = '<span class="muted">Chưa có file .ps1, .cmd hoặc .bat trong postinstall/scripts/</span>';
+      } else {
+        els.cfgPiScripts.innerHTML = scripts.map((s) => {
+          const checked = selectedSet.has(s.name) ? 'checked' : '';
+          return `
+            <label class="checkbox-row">
+              <input type="checkbox" value="${escapeHTML(s.name)}" ${checked}>
+              <span class="mono">${escapeHTML(s.name)}</span>
+              <span class="muted">(${formatBytes(s.size_bytes)})</span>
+            </label>
+          `;
+        }).join('');
+      }
+    }
+
+    if (!state.configDirty) {
+      els.cfgPiEnabled.checked = Boolean(piCfg.enabled);
+      els.cfgPiHook.value = piCfg.hook || 'runonce';
+      els.cfgPiReboot.checked = Boolean(piCfg.reboot_after);
+      els.cfgPiKeep.checked = Boolean(piCfg.keep_staged_files);
+    }
+
+    if (els.postInstallSummary) {
+      const rows = [
+        { label: 'Driver Packs (postinstall/drivers/)', count: drivers.length },
+        { label: 'Driver Tools / SDIO (postinstall/tools/)', count: tools.length },
+        { label: 'Scripts (.ps1/.cmd/.bat) (postinstall/scripts/)', count: scripts.length },
+      ];
+      els.postInstallSummary.innerHTML = rows.map((r) => `
+        <li class="plugin-item">
+          <span>${escapeHTML(r.label)}</span>
+          <span class="${r.count > 0 ? 'plugin-ok' : 'muted'}">${r.count > 0 ? `${r.count} mục` : 'Trống'}</span>
+        </li>
+      `).join('');
+    }
+  }
+
   function renderTopBar(snap) {
     const ip = snap.server_ip || window.location.hostname;
     const port = snap.http_port || window.location.port || '80';
@@ -223,8 +346,10 @@
         'Đang ở chế độ Standalone DHCP cô lập: có thể bật Auto-Approve nếu muốn máy tự động vào hàng đợi.';
     }
 
+    renderPostInstallConfig(snap);
     syncLayoutInputs();
     syncHostnameInputs();
+    syncPostInstallInputs();
     updateImageWarning();
 
     // Render plugins
@@ -267,11 +392,12 @@
       state.prevClientStates[c.id] = c.state;
     }
 
-    let pending = 0, queued = 0, active = 0, completed = 0;
+    let pending = 0, queued = 0, active = 0, postInstall = 0, completed = 0;
     for (const c of clients) {
       if (c.state === 'pending_approval') pending++;
       else if (c.state === 'queued') queued++;
       else if (c.state === 'deploying' || c.state === 'post_deploy') active++;
+      else if (c.state === 'post_install') postInstall++;
       else if (c.state === 'completed') completed++;
     }
 
@@ -280,6 +406,7 @@
       <div class="kpi-cell"><span class="kpi-label">Chờ duyệt</span><strong class="kpi-value tabular-nums">${pending}</strong></div>
       <div class="kpi-cell"><span class="kpi-label">Hàng đợi</span><strong class="kpi-value tabular-nums">${queued}</strong></div>
       <div class="kpi-cell"><span class="kpi-label">Đang bung</span><strong class="kpi-value tabular-nums">${active}</strong></div>
+      <div class="kpi-cell"><span class="kpi-label">Cài driver</span><strong class="kpi-value tabular-nums">${postInstall}</strong></div>
       <div class="kpi-cell"><span class="kpi-label">Hoàn tất</span><strong class="kpi-value tabular-nums">${completed}</strong></div>
     `;
     if (els.navClientsCount) {
@@ -355,7 +482,7 @@
           `<button class="btn btn-ghost btn-sm" data-action="reject" data-client-id="${escapeHTML(c.id)}">Từ chối</button>`
         );
       }
-      if (c.state === 'queued' || c.state === 'deploying' || c.state === 'post_deploy') {
+      if (c.state === 'queued' || c.state === 'deploying' || c.state === 'post_deploy' || c.state === 'post_install') {
         actionButtons.push(
           `<button class="btn btn-danger btn-sm" data-action="cancel" data-client-id="${escapeHTML(c.id)}">Hủy</button>`
         );
@@ -456,6 +583,17 @@
       hostname_start_num: parseInt(els.cfgHostStart.value, 10) || 1,
       post_action: els.cfgPostAction.value,
       tbi_image_part_id: state.snapshot?.config?.tbi_image_part_id || '0x1',
+      smb_share_url: state.snapshot?.config?.smb_share_url || '',
+      post_install: {
+        enabled: els.cfgPiEnabled ? els.cfgPiEnabled.checked : false,
+        hook: (els.cfgPiHook && els.cfgPiHook.value) || 'runonce',
+        nic_driver_pack: (els.cfgPiNIC && els.cfgPiNIC.value) || '',
+        driver_pack: (els.cfgPiDriverPack && els.cfgPiDriverPack.value) || '',
+        driver_tool: (els.cfgPiTool && els.cfgPiTool.value) || '',
+        scripts: getSelectedPostInstallScripts(),
+        reboot_after: els.cfgPiReboot ? els.cfgPiReboot.checked : false,
+        keep_staged_files: els.cfgPiKeep ? els.cfgPiKeep.checked : false,
+      },
     };
 
     try {
@@ -640,6 +778,7 @@
       setConfigDirty(true);
       syncLayoutInputs();
       syncHostnameInputs();
+      syncPostInstallInputs();
       updateImageWarning();
     });
 

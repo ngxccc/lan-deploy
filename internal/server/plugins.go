@@ -1,15 +1,22 @@
 package server
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/protocol"
 )
 
-// Scanner inspects the server's data directories for images, external plugins, and WinPE ISOs.
+const (
+	postInstallWalkMaxFiles = 5000
+	postInstallWalkMaxDepth = 12
+)
+
+// Scanner inspects the server's data directories for images, external plugins, WinPE ISOs, and post-install packs.
 type Scanner struct {
 	rootDir string
 }
@@ -52,6 +59,26 @@ func (s *Scanner) WinPEDir() string {
 // BCDDir returns the directory containing prebuilt BCD templates.
 func (s *Scanner) BCDDir() string {
 	return filepath.Join(s.rootDir, "bootassets", "bcd")
+}
+
+// PostInstallDir returns the root directory containing Windows post-install packs and scripts.
+func (s *Scanner) PostInstallDir() string {
+	return filepath.Join(s.rootDir, "postinstall")
+}
+
+// PostInstallDriversDir returns the directory containing Windows driver packs (folders or .zip).
+func (s *Scanner) PostInstallDriversDir() string {
+	return filepath.Join(s.rootDir, "postinstall", "drivers")
+}
+
+// PostInstallToolsDir returns the directory containing BYOB Windows driver tools (e.g. SDIO).
+func (s *Scanner) PostInstallToolsDir() string {
+	return filepath.Join(s.rootDir, "postinstall", "tools")
+}
+
+// PostInstallScriptsDir returns the directory containing ordered Windows post-install scripts.
+func (s *Scanner) PostInstallScriptsDir() string {
+	return filepath.Join(s.rootDir, "postinstall", "scripts")
 }
 
 // ScanPlugins checks availability of external plugin binaries and built-in Linux engines.
@@ -123,11 +150,11 @@ func (s *Scanner) ScanImages() []protocol.ImageFile {
 		}
 
 		images = append(images, protocol.ImageFile{
-			Name:          name,
-			SizeBytes:     info.Size(),
-			Engine:        engine,
-			EngineReady:   readyByEngine[engine],
-			ModTime:       info.ModTime(),
+			Name:        name,
+			SizeBytes:   info.Size(),
+			Engine:      engine,
+			EngineReady: readyByEngine[engine],
+			ModTime:     info.ModTime(),
 		})
 	}
 
@@ -180,6 +207,219 @@ func (s *Scanner) ScanWinPEISOs() []string {
 
 	sort.Strings(isos)
 	return isos
+}
+
+// ScanPostInstall performs a shallow os.ReadDir scan of postinstall/{drivers,tools,scripts}.
+// It never walks subdirectories so Snapshot() stays O(top-level entries).
+func (s *Scanner) ScanPostInstall() protocol.PostInstallCatalog {
+	return protocol.PostInstallCatalog{
+		Drivers: scanPostInstallPackDir(s.PostInstallDriversDir(), "drivers"),
+		Tools:   scanPostInstallPackDir(s.PostInstallToolsDir(), "tools"),
+		Scripts: scanPostInstallScriptDir(s.PostInstallScriptsDir()),
+	}
+}
+
+func scanPostInstallPackDir(dir, kind string) []protocol.PostInstallItem {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []protocol.PostInstallItem{}
+	}
+	items := make([]protocol.PostInstallItem, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || strings.EqualFold(name, "README.md") {
+			continue
+		}
+		if err := deploy.ValidateSafeAssetName(name); err != nil {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		lower := strings.ToLower(name)
+		isZip := !entry.IsDir() && strings.HasSuffix(lower, ".zip")
+		if !entry.IsDir() && !isZip {
+			continue
+		}
+		var size int64
+		if isZip {
+			size = info.Size()
+		}
+		notes := "Thư mục gói tệp"
+		if kind == "drivers" {
+			if isZip {
+				notes = "Gói nén .zip (dùng được cho cả NIC offline và full driver)"
+			} else {
+				notes = "Thư mục driver (.inf/.sys) tải qua HTTP khi vào Windows"
+			}
+		} else if kind == "tools" {
+			if strings.Contains(lower, "sdio") {
+				notes = "Snappy Driver Installer Origin (tự động cài driver)"
+			} else if isZip {
+				notes = "Gói nén công cụ (.zip)"
+			} else {
+				notes = "Thư mục công cụ post-install"
+			}
+		}
+		items = append(items, protocol.PostInstallItem{
+			Name:      name,
+			Kind:      kind,
+			IsArchive: isZip,
+			SizeBytes: size,
+			Available: true,
+			Notes:     notes,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	})
+	return items
+}
+
+func scanPostInstallScriptDir(dir string) []protocol.PostInstallItem {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []protocol.PostInstallItem{}
+	}
+	items := make([]protocol.PostInstallItem, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || strings.EqualFold(name, "README.md") {
+			continue
+		}
+		if err := deploy.ValidateSafeAssetName(name); err != nil {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".ps1" && ext != ".cmd" && ext != ".bat" {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		items = append(items, protocol.PostInstallItem{
+			Name:      name,
+			Kind:      "scripts",
+			IsArchive: false,
+			SizeBytes: info.Size(),
+			Available: true,
+			Notes:     "Script chạy tuần tự trên Windows (" + ext + ")",
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	})
+	return items
+}
+
+// ListPostInstallPackFiles recursively enumerates regular files inside a folder pack under
+// postinstall/drivers/<name> or postinstall/tools/<name> with symlink containment and walk bounds.
+func (s *Scanner) ListPostInstallPackFiles(kind, name string) ([]string, error) {
+	return s.listPostInstallPackFilesWithLimits(kind, name, postInstallWalkMaxFiles, postInstallWalkMaxDepth)
+}
+
+func (s *Scanner) listPostInstallPackFilesWithLimits(kind, name string, maxFiles, maxDepth int) ([]string, error) {
+	var baseDir string
+	switch kind {
+	case "drivers":
+		baseDir = s.PostInstallDriversDir()
+	case "tools":
+		baseDir = s.PostInstallToolsDir()
+	default:
+		return nil, fmt.Errorf("loại gói không hợp lệ: %q (chỉ hỗ trợ drivers hoặc tools)", kind)
+	}
+	if err := deploy.ValidateSafeAssetName(name); err != nil {
+		return nil, fmt.Errorf("%w: %v", errPathForbidden, err)
+	}
+
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return nil, errPathNotFound
+	}
+	resolvedBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errPathNotFound
+		}
+		return nil, errPathForbidden
+	}
+
+	packPath := filepath.Join(absBase, name)
+	resolvedPack, err := filepath.EvalSymlinks(packPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errPathNotFound
+		}
+		return nil, errPathForbidden
+	}
+
+	relCheck, err := filepath.Rel(resolvedBase, resolvedPack)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
+		return nil, errPathForbidden
+	}
+
+	info, err := os.Stat(resolvedPack)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errPathNotFound
+		}
+		return nil, errPathForbidden
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("gói %q không phải là thư mục", name)
+	}
+
+	files := make([]string, 0)
+	var walk func(currDir, relPrefix string, depth int) error
+	walk = func(currDir, relPrefix string, depth int) error {
+		if depth > maxDepth {
+			return fmt.Errorf("thư mục vượt quá độ sâu tối đa (%d)", maxDepth)
+		}
+		entries, err := os.ReadDir(currDir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			ename := entry.Name()
+			if strings.HasPrefix(ename, ".") {
+				continue
+			}
+			// Never follow symlinks inside pack directories.
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			rel := ename
+			if relPrefix != "" {
+				rel = relPrefix + "/" + ename
+			}
+			full := filepath.Join(currDir, ename)
+			if entry.IsDir() {
+				if err := walk(full, rel, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			if len(files) >= maxFiles {
+				return fmt.Errorf("số lượng tập tin vượt quá giới hạn (%d)", maxFiles)
+			}
+			files = append(files, rel)
+		}
+		return nil
+	}
+
+	if err := walk(resolvedPack, "", 0); err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	return files, nil
 }
 
 func classifyImageFile(name string) (engine protocol.EngineType, ok bool) {

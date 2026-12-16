@@ -611,3 +611,280 @@ func TestQueueManagerSubscribeRaceAndDeadlockFree(t *testing.T) {
 		t.Fatalf("unsubscribed observer still fired: before=%d after=%d", before, after)
 	}
 }
+
+func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	piRoot := filepath.Join(dir, "postinstall")
+	driversDir := filepath.Join(piRoot, "drivers")
+	toolsDir := filepath.Join(piRoot, "tools")
+	scriptsDir := filepath.Join(piRoot, "scripts")
+	for _, d := range []string{
+		filepath.Join(driversDir, "AllDrivers", "GPU"),
+		filepath.Join(driversDir, "AllDrivers", "Audio"),
+		filepath.Join(toolsDir, "SDIO_R752"),
+		scriptsDir,
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Populate valid assets plus README.md and dotfiles that must be skipped.
+	write := func(rel, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("postinstall/drivers/README.md", "# docs")
+	write("postinstall/drivers/.gitkeep", "")
+	write("postinstall/drivers/nic-lan.zip", "PK-fake-zip")
+	write("postinstall/drivers/AllDrivers/GPU/igdlh64.inf", "[Version]")
+	write("postinstall/drivers/AllDrivers/Audio/rtk.inf", "[Version]")
+	write("postinstall/drivers/AllDrivers/.hidden", "skip")
+	write("postinstall/tools/README.md", "# tools")
+	write("postinstall/tools/SDIO_R752/SDIO_x64_R752.exe", "MZ")
+	write("postinstall/scripts/README.md", "# scripts")
+	write("postinstall/scripts/01-apps.ps1", "Write-Host ok")
+	write("postinstall/scripts/02-tweaks.cmd", "@echo off")
+	write("postinstall/scripts/ignored.txt", "skip")
+	write("outside-secret.txt", "TOP-SECRET")
+
+	// Symlink inside pack and symlink escaping driversDir
+	_ = os.Symlink(filepath.Join(dir, "outside-secret.txt"), filepath.Join(driversDir, "AllDrivers", "leak.inf"))
+	_ = os.Symlink(dir, filepath.Join(driversDir, "EscapeDir"))
+
+	scanner := NewScanner(dir)
+	cat := scanner.ScanPostInstall()
+	if len(cat.Drivers) != 2 {
+		t.Fatalf("expected 2 driver packs (AllDrivers + nic-lan.zip), got %+v", cat.Drivers)
+	}
+	if len(cat.Tools) != 1 || cat.Tools[0].Name != "SDIO_R752" {
+		t.Fatalf("expected 1 tool (SDIO_R752), got %+v", cat.Tools)
+	}
+	if len(cat.Scripts) != 2 || cat.Scripts[0].Name != "01-apps.ps1" || cat.Scripts[1].Name != "02-tweaks.cmd" {
+		t.Fatalf("expected 2 scripts, got %+v", cat.Scripts)
+	}
+
+	// Missing postinstall dir should not error or return nil slices.
+	emptyScanner := NewScanner(t.TempDir())
+	emptyCat := emptyScanner.ScanPostInstall()
+	if emptyCat.Drivers == nil || emptyCat.Tools == nil || emptyCat.Scripts == nil {
+		t.Fatalf("expected non-nil empty slices for missing postinstall dir")
+	}
+
+	// Walk bounds: maxFiles & maxDepth
+	if _, err := scanner.listPostInstallPackFilesWithLimits("drivers", "AllDrivers", 1, 12); err == nil {
+		t.Fatalf("expected maxFiles walk limit error")
+	}
+	if _, err := scanner.listPostInstallPackFilesWithLimits("drivers", "AllDrivers", 100, 0); err == nil {
+		t.Fatalf("expected maxDepth walk limit error")
+	}
+
+	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
+	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
+	defer handler.Close()
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	// 1. Valid folder listing skips dotfiles and symlinks
+	resp, err := http.Get(ts.URL + "/api/postinstall/files?kind=drivers&name=AllDrivers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listing protocol.PostInstallFileList
+	if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for folder listing, got %d", resp.StatusCode)
+	}
+	if len(listing.Files) != 2 || listing.Files[0] != "Audio/rtk.inf" || listing.Files[1] != "GPU/igdlh64.inf" {
+		t.Fatalf("unexpected listed files (must skip dotfile & symlink): %+v", listing.Files)
+	}
+
+	// 2. Security negative tests on /api/postinstall/files
+	for _, tc := range []struct {
+		query    string
+		wantCode int
+	}{
+		{"kind=scripts&name=01-apps.ps1", http.StatusBadRequest},
+		{"kind=drivers&name=../images", http.StatusForbidden},
+		{"kind=drivers&name=EscapeDir", http.StatusForbidden},
+		{"kind=drivers&name=nic-lan.zip", http.StatusBadRequest},
+		{"kind=drivers&name=DoesNotExist", http.StatusNotFound},
+	} {
+		r, err := http.Get(ts.URL + "/api/postinstall/files?" + tc.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != tc.wantCode {
+			t.Errorf("GET /api/postinstall/files?%s = %d, want %d", tc.query, r.StatusCode, tc.wantCode)
+		}
+	}
+
+	// 3. Static serving and traversal/symlink rejection on /postinstall/
+	rOK, err := http.Get(ts.URL + "/postinstall/scripts/01-apps.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	okBody, _ := io.ReadAll(rOK.Body)
+	rOK.Body.Close()
+	if rOK.StatusCode != http.StatusOK || string(okBody) != "Write-Host ok" {
+		t.Fatalf("GET valid postinstall script failed: status=%d body=%q", rOK.StatusCode, string(okBody))
+	}
+
+	for _, badURL := range []string{
+		"/postinstall/%2e%2e/outside-secret.txt",
+		"/postinstall/drivers/AllDrivers/leak.inf",
+		"/postinstall/drivers/AllDrivers",
+	} {
+		rBad, err := http.Get(ts.URL + badURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rBad.Body.Close()
+		if rBad.StatusCode != http.StatusForbidden {
+			t.Errorf("GET %s = %d, want 403", badURL, rBad.StatusCode)
+		}
+	}
+
+	// 4. Config validation rejects invalid PostInstall config
+	badCfg := protocol.DefaultDeployConfig()
+	badCfg.PostInstall.Enabled = true
+	badCfg.PostInstall.DriverPack = "../escape"
+	rawBad, _ := json.Marshal(badCfg)
+	rCfg, err := http.Post(ts.URL+"/api/config", "application/json", bytes.NewReader(rawBad))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rCfg.Body.Close()
+	if rCfg.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsafe post_install config, got %d", rCfg.StatusCode)
+	}
+}
+
+func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	cfg.MaxConcurrency = 1
+	cfg.PostInstall = protocol.PostInstallConfig{
+		Enabled:    true,
+		Hook:       protocol.PostInstallHookRunOnce,
+		DriverPack: "all-drivers.zip",
+		Scripts:    []string{"01-apps.ps1"},
+	}
+
+	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
+	defer handler.Close()
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	c1 := qm.RegisterClient(protocol.ClientRegistration{
+		MAC:      "aa:bb:cc:dd:ee:11",
+		Firmware: protocol.FirmwareUEFI,
+		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+	})
+	c2 := qm.RegisterClient(protocol.ClientRegistration{
+		MAC:      "aa:bb:cc:dd:ee:22",
+		Firmware: protocol.FirmwareUEFI,
+		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+	})
+	qm.ApproveAll()
+
+	// Client 1 is deploying, client 2 is queued.
+	st1, _ := qm.GetClient(c1.ID)
+	st2, _ := qm.GetClient(c2.ID)
+	if st1.State != protocol.StateDeploying || st2.State != protocol.StateQueued {
+		t.Fatalf("unexpected initial states: c1=%s c2=%s", st1.State, st2.State)
+	}
+
+	// Poll returns PostInstall config on DeployTask.
+	pollResp, err := qm.PollClient(c1.ID, ts.URL, protocol.ImageFile{Name: "NVT.TBI", Engine: protocol.EngineTeraByte})
+	if err != nil || pollResp.Task == nil || !pollResp.Task.PostInstall.Enabled || pollResp.Task.PostInstall.DriverPack != "all-drivers.zip" {
+		t.Fatalf("expected PostInstall on DeployTask, got %+v err=%v", pollResp.Task, err)
+	}
+
+	// Client 1 enters StatePostInstall at 99% -> releases slot so client 2 immediately starts deploying!
+	resp, err := http.Post(ts.URL+"/api/clients/"+c1.ID+"/progress", "application/json",
+		strings.NewReader(`{"state":"post_install","progress_percent":99,"current_step":"Rebooting into Windows"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	st1, _ = qm.GetClient(c1.ID)
+	st2, _ = qm.GetClient(c2.ID)
+	if st1.State != protocol.StatePostInstall || st1.ProgressPercent != 99 || st1.FinishedAt != nil {
+		t.Fatalf("unexpected c1 post_install status: state=%s pct=%.1f fin=%v", st1.State, st1.ProgressPercent, st1.FinishedAt)
+	}
+	if st2.State != protocol.StateDeploying || st2.QueuePosition != 0 {
+		t.Fatalf("expected c2 promoted to deploying when c1 entered post_install, got state=%s pos=%d", st2.State, st2.QueuePosition)
+	}
+
+	// Omitted progress_percent preserves 99%!
+	resp, err = http.Post(ts.URL+"/api/clients/"+c1.ID+"/progress", "application/json",
+		strings.NewReader(`{"state":"post_install","current_step":"Installing GPU driver"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	st1, _ = qm.GetClient(c1.ID)
+	if st1.ProgressPercent != 99 || st1.CurrentStep != "Installing GPU driver" {
+		t.Fatalf("omitted progress_percent must preserve 99%%, got pct=%.1f step=%q", st1.ProgressPercent, st1.CurrentStep)
+	}
+
+	// Explicit progress_percent: 0 overrides to 0%!
+	resp, err = http.Post(ts.URL+"/api/clients/"+c1.ID+"/progress", "application/json",
+		strings.NewReader(`{"state":"post_install","progress_percent":0,"current_step":"Reset test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	st1, _ = qm.GetClient(c1.ID)
+	if st1.ProgressPercent != 0 {
+		t.Fatalf("explicit progress_percent=0 must set 0%%, got %.1f", st1.ProgressPercent)
+	}
+
+	// CancelClient works on StatePostInstall!
+	resp, err = http.Post(ts.URL+"/api/clients/"+c1.ID+"/cancel", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	st1, _ = qm.GetClient(c1.ID)
+	if st1.State != protocol.StateFailed || st1.FinishedAt == nil {
+		t.Fatalf("expected cancelled post_install client to become failed with FinishedAt, got state=%s fin=%v", st1.State, st1.FinishedAt)
+	}
+}
+
+func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
+	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				cfg := protocol.DefaultDeployConfig()
+				cfg.PostInstall = protocol.PostInstallConfig{
+					Enabled: true,
+					Hook:    protocol.PostInstallHookRunOnce,
+					Scripts: []string{fmt.Sprintf("01-s%d.ps1", id), fmt.Sprintf("02-s%d.cmd", i)},
+				}
+				_ = qm.UpdateConfig(cfg)
+				got := qm.Config()
+				if len(got.PostInstall.Scripts) > 0 {
+					got.PostInstall.Scripts[0] = "mutated-by-caller.ps1"
+				}
+				_ = qm.Snapshot("127.0.0.1", "lo", 8080, false)
+			}
+		}(g)
+	}
+	wg.Wait()
+}

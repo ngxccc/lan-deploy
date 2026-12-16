@@ -4,17 +4,19 @@ import "time"
 
 // Shared HTTP route prefixes and plugin paths coordinated across server and agent.
 const (
-	RouteImagesPrefix     = "/images/"
-	RoutePluginsPrefix    = "/plugins/"
-	RouteBootAssetsPrefix = "/boot/assets/"
-	RouteWinPEPrefix      = "/winpe/"
-	RouteBootBCDPrefix    = "/boot/bcd/"
-	RouteBootBCDLegacy    = "/boot/bcd/legacy"
-	RouteBootBCDUEFI      = "/boot/bcd/uefi"
-	RouteClientsRegister  = "/api/clients/register"
-	RouteClientsPrefix    = "/api/clients"
-	TeraBytePluginRelPath = "plugins/terabyte/imagel"
-	TeraBytePluginRoute   = "/plugins/terabyte/imagel"
+	RouteImagesPrefix      = "/images/"
+	RoutePluginsPrefix     = "/plugins/"
+	RouteBootAssetsPrefix  = "/boot/assets/"
+	RouteWinPEPrefix       = "/winpe/"
+	RoutePostInstallPrefix = "/postinstall/"
+	RoutePostInstallFiles  = "/api/postinstall/files"
+	RouteBootBCDPrefix     = "/boot/bcd/"
+	RouteBootBCDLegacy     = "/boot/bcd/legacy"
+	RouteBootBCDUEFI       = "/boot/bcd/uefi"
+	RouteClientsRegister   = "/api/clients/register"
+	RouteClientsPrefix     = "/api/clients"
+	TeraBytePluginRelPath  = "plugins/terabyte/imagel"
+	TeraBytePluginRoute    = "/plugins/terabyte/imagel"
 )
 
 // FirmwareMode indicates whether a client booted in Legacy BIOS or UEFI mode.
@@ -59,6 +61,7 @@ const (
 	StateQueued          ClientState = "queued"
 	StateDeploying       ClientState = "deploying"
 	StatePostDeploy      ClientState = "post_deploy"
+	StatePostInstall     ClientState = "post_install"
 	StateCompleted       ClientState = "completed"
 	StateFailed          ClientState = "failed"
 	StateRejected        ClientState = "rejected"
@@ -73,37 +76,81 @@ const (
 	PostActionIdle     PostAction = "idle"
 )
 
+// PostInstallHook chooses how Windows triggers the first-boot post-install runner.
+type PostInstallHook string
+
+const (
+	PostInstallHookRunOnce       PostInstallHook = "runonce"
+	PostInstallHookSetupComplete PostInstallHook = "setupcomplete"
+)
+
+// PostInstallConfig controls Windows first-boot driver, tool, and script automation.
+type PostInstallConfig struct {
+	Enabled         bool            `json:"enabled"`
+	Hook            PostInstallHook `json:"hook"`                      // runonce (default) or setupcomplete
+	NICDriverPack   string          `json:"nic_driver_pack,omitempty"` // .zip under postinstall/drivers/ staged offline onto C:
+	DriverPack      string          `json:"driver_pack,omitempty"`     // folder or .zip under postinstall/drivers/ fetched via HTTP in Windows
+	DriverTool      string          `json:"driver_tool,omitempty"`     // folder or .zip under postinstall/tools/ (e.g. SDIO) fetched via HTTP in Windows
+	Scripts         []string        `json:"scripts,omitempty"`         // ordered filenames under postinstall/scripts/ (.ps1, .cmd, .bat)
+	RebootAfter     bool            `json:"reboot_after"`              // reboot Windows once post-install completes
+	KeepStagedFiles bool            `json:"keep_staged_files"`         // keep staged files on C: after success (default false)
+}
+
+// PostInstallItem describes a single driver pack, tool pack, or script discovered under postinstall/.
+type PostInstallItem struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind"` // drivers, tools, scripts
+	IsArchive bool   `json:"is_archive"`
+	SizeBytes int64  `json:"size_bytes"`
+	Available bool   `json:"available"`
+	Notes     string `json:"notes,omitempty"`
+}
+
+// PostInstallCatalog summarizes locally staged Windows post-install assets on the server.
+type PostInstallCatalog struct {
+	Drivers []PostInstallItem `json:"drivers"`
+	Tools   []PostInstallItem `json:"tools"`
+	Scripts []PostInstallItem `json:"scripts"`
+}
+
+// PostInstallFileList is returned by GET /api/postinstall/files for mirroring folder packs on Windows.
+type PostInstallFileList struct {
+	Kind  string   `json:"kind"`
+	Name  string   `json:"name"`
+	Files []string `json:"files"`
+}
+
 // DiskInfo describes a single storage device detected on a client.
 type DiskInfo struct {
-	Path       string `json:"path"`        // e.g. /dev/sda, /dev/nvme0n1
-	Model      string `json:"model"`       // e.g. WDC WD2500AAKX
-	SizeBytes  uint64 `json:"size_bytes"`  // total capacity in bytes
-	Transport  string `json:"transport"`   // sata, nvme, usb, virtio, scsi
-	Removable  bool   `json:"removable"`   // true for USB flash / SD cards (filtered out by default)
-	PartTable  string `json:"part_table"`  // mbr, gpt, unknown
+	Path      string `json:"path"`       // e.g. /dev/sda, /dev/nvme0n1
+	Model     string `json:"model"`      // e.g. WDC WD2500AAKX
+	SizeBytes uint64 `json:"size_bytes"` // total capacity in bytes
+	Transport string `json:"transport"`  // sata, nvme, usb, virtio, scsi
+	Removable bool   `json:"removable"`  // true for USB flash / SD cards (filtered out by default)
+	PartTable string `json:"part_table"` // mbr, gpt, unknown
 }
 
 // ClientRegistration is sent by the Linux client agent upon boot.
 type ClientRegistration struct {
-	MAC          string       `json:"mac"`
-	IP           string       `json:"ip"`
-	Model        string       `json:"model"`         // from DMI product_name (e.g. HP Compaq 6000 Pro AiO)
-	Vendor       string       `json:"vendor"`        // from DMI sys_vendor
-	Serial       string       `json:"serial"`        // from DMI product_serial
-	RAMBytes     uint64       `json:"ram_bytes"`
-	Firmware     FirmwareMode `json:"firmware"`
-	SecureBoot   bool         `json:"secure_boot"`
-	Arch         string       `json:"arch"`          // amd64, 386
-	Disks        []DiskInfo   `json:"disks"`
+	MAC        string       `json:"mac"`
+	IP         string       `json:"ip"`
+	Model      string       `json:"model"`  // from DMI product_name (e.g. HP Compaq 6000 Pro AiO)
+	Vendor     string       `json:"vendor"` // from DMI sys_vendor
+	Serial     string       `json:"serial"` // from DMI product_serial
+	RAMBytes   uint64       `json:"ram_bytes"`
+	Firmware   FirmwareMode `json:"firmware"`
+	SecureBoot bool         `json:"secure_boot"`
+	Arch       string       `json:"arch"` // amd64, 386
+	Disks      []DiskInfo   `json:"disks"`
 }
 
 // ImageFile describes a deployable disk/partition image discovered in images/.
 type ImageFile struct {
-	Name          string     `json:"name"`           // relative filename e.g. NVT.TBI
-	SizeBytes     int64      `json:"size_bytes"`
-	Engine        EngineType `json:"engine"`         // terabyte, partclone, wimlib
-	EngineReady   bool       `json:"engine_ready"`   // true if required plugin/tool is present
-	ModTime       time.Time  `json:"mod_time"`
+	Name        string     `json:"name"` // relative filename e.g. NVT.TBI
+	SizeBytes   int64      `json:"size_bytes"`
+	Engine      EngineType `json:"engine"`       // terabyte, partclone, wimlib
+	EngineReady bool       `json:"engine_ready"` // true if required plugin/tool is present
+	ModTime     time.Time  `json:"mod_time"`
 }
 
 // DeployConfig holds the active deployment settings selected on the Web UI.
@@ -122,6 +169,7 @@ type DeployConfig struct {
 	PostAction       PostAction          `json:"post_action"`        // reboot, shutdown, idle
 	TBIImagePartID   string              `json:"tbi_image_part_id"`  // e.g. "0x1" for single-partition C: .tbi
 	SMBShareURL      string              `json:"smb_share_url"`      // optional SMB share path if used instead of HTTP
+	PostInstall      PostInstallConfig   `json:"post_install"`       // optional Windows first-boot driver/tool/script runner
 }
 
 // DefaultDeployConfig returns safe, production defaults aligned with the Final Decision Spec.
@@ -139,6 +187,12 @@ func DefaultDeployConfig() DeployConfig {
 		HostnameStartNum: 1,
 		PostAction:       PostActionReboot,
 		TBIImagePartID:   "0x1",
+		PostInstall: PostInstallConfig{
+			Enabled:         false,
+			Hook:            PostInstallHookRunOnce,
+			RebootAfter:     false,
+			KeepStagedFiles: false,
+		},
 	}
 }
 
@@ -161,6 +215,7 @@ type DeployTask struct {
 	PostAction       PostAction          `json:"post_action"`
 	BCDTemplateURL   string              `json:"bcd_template_url,omitempty"`
 	SMBShareURL      string              `json:"smb_share_url,omitempty"`
+	PostInstall      PostInstallConfig   `json:"post_install"`
 }
 
 // ClientStatus represents the server's live state for a registered client.
@@ -211,17 +266,18 @@ type PluginStatus struct {
 
 // ServerSnapshot is pushed to the Web UI via REST and SSE.
 type ServerSnapshot struct {
-	DHCPMode       DHCPMode        `json:"dhcp_mode"`
-	ServerIP       string          `json:"server_ip"`
-	InterfaceName  string          `json:"interface_name"`
-	HTTPPort       int             `json:"http_port"`
-	PXEActive      bool            `json:"pxe_active"`
-	Config         DeployConfig    `json:"config"`
-	Images         []ImageFile     `json:"images"`
-	WinPEISOs      []string        `json:"winpe_isos"`
-	Plugins        []PluginStatus  `json:"plugins"`
-	Clients        []ClientStatus  `json:"clients"`
-	ActiveSlots    int             `json:"active_slots"`
-	MaxSlots       int             `json:"max_slots"`
-	ServerTime     time.Time       `json:"server_time"`
+	DHCPMode      DHCPMode           `json:"dhcp_mode"`
+	ServerIP      string             `json:"server_ip"`
+	InterfaceName string             `json:"interface_name"`
+	HTTPPort      int                `json:"http_port"`
+	PXEActive     bool               `json:"pxe_active"`
+	Config        DeployConfig       `json:"config"`
+	Images        []ImageFile        `json:"images"`
+	WinPEISOs     []string           `json:"winpe_isos"`
+	Plugins       []PluginStatus     `json:"plugins"`
+	PostInstall   PostInstallCatalog `json:"post_install"`
+	Clients       []ClientStatus     `json:"clients"`
+	ActiveSlots   int                `json:"active_slots"`
+	MaxSlots      int                `json:"max_slots"`
+	ServerTime    time.Time          `json:"server_time"`
 }

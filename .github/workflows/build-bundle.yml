@@ -29,11 +29,22 @@ jobs:
       - name: Build server and agent binaries
         run: make build
 
-      - name: Fetch PXE bootassets
-        run: make bootassets
+      - name: Install generic Ubuntu kernel (for bare-metal & QEMU NIC/storage drivers)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-image-generic
 
-      - name: Build Alpine initramfs (with matching kernel modules)
-        run: ./scripts/build-initramfs.sh --modules-dir "/lib/modules/$(uname -r)"
+      - name: Fetch PXE bootassets
+        run: |
+          make bootassets
+          GENERIC_VMLINUZ="$(ls -1t /boot/vmlinuz-*-generic | head -n 1)"
+          sudo cp -f "${GENERIC_VMLINUZ}" bootassets/vmlinuz
+          sudo chmod 644 bootassets/vmlinuz
+
+      - name: Build Alpine initramfs (with matching generic kernel modules)
+        run: |
+          GENERIC_KVER="$(basename "$(ls -1d /lib/modules/*-generic | sort -V | tail -n 1)")"
+          ./scripts/build-initramfs.sh --modules-dir "/lib/modules/${GENERIC_KVER}"
 
       - name: Verify Linux build outputs
         run: |
@@ -81,7 +92,7 @@ jobs:
           if-no-files-found: error
 
   e2e-test:
-    name: E2E Test (Dry-Run Queue + QEMU Initramfs Boot)
+    name: E2E Test (Dry-Run Queue + Full PXE Legacy & UEFI)
     runs-on: ubuntu-latest
     needs: [build-linux, build-bcd-templates]
     steps:
@@ -103,46 +114,56 @@ jobs:
       - name: Ensure executables have +x
         run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh
 
-      - name: Install QEMU for initramfs boot E2E
+      - name: Install QEMU & OVMF for Full PXE E2E
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf
 
-      - name: Run Dry-Run Multi-Client E2E & QEMU Direct-Boot E2E
+      - name: Setup isolated Linux bridge for Full PXE
+        run: |
+          sudo ip link add name br-landeploy type bridge
+          sudo ip addr add 192.168.55.1/24 dev br-landeploy
+          sudo ip link set br-landeploy up
+          sudo mkdir -p /etc/qemu
+          echo "allow br-landeploy" | sudo tee /etc/qemu/bridge.conf >/dev/null
+          sudo chmod u+s /usr/lib/qemu/qemu-bridge-helper
+
+      - name: Run Dry-Run Multi-Client E2E & Full PXE (Legacy + UEFI) E2E
         run: |
           set -euo pipefail
           mkdir -p images
           dd if=/dev/zero of=images/e2e-test.wim bs=1M count=1 status=none
 
-          ./dist/lan-deploy-server-linux-amd64 -no-pxe -http-port 8080 -dir . >/tmp/server.log 2>&1 &
+          sudo ./dist/lan-deploy-server-linux-amd64 -mode standalone -ip 192.168.55.1 \
+            -pool-start 192.168.55.50 -pool-end 192.168.55.150 -mask 255.255.255.0 \
+            -http-port 8080 -dir . >/tmp/server.log 2>&1 &
           SERVER_PID=$!
-          trap 'kill ${SERVER_PID} 2>/dev/null || true' EXIT
+          trap 'sudo kill ${SERVER_PID} 2>/dev/null || true' EXIT
 
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8080/api/snapshot >/dev/null 2>&1; then
+            if curl -fsS http://192.168.55.1:8080/api/snapshot >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:8080/api/snapshot >/dev/null
+          curl -fsS http://192.168.55.1:8080/api/snapshot >/dev/null
 
           # Configure server for .wim dry-run test
-          curl -fsS -X POST http://127.0.0.1:8080/api/config \
+          curl -fsS -X POST http://192.168.55.1:8080/api/config \
             -H 'Content-Type: application/json' \
             -d '{"image_name":"e2e-test.wim","engine":"wimlib","layout_mode":"split_cd","c_size_gb":100,"allow_scale_down":true,"max_concurrency":2,"post_action":"idle"}' >/dev/null
 
-          # Start 2 dry-run agents (Legacy + UEFI) with distinct MACs
-          ./dist/lan-deploy-agent-linux-amd64 -server http://127.0.0.1:8080 -dry-run -mock-firmware legacy -mock-mac 02:00:00:00:00:01 -work-dir /tmp/e2e-1 >/tmp/agent1.log 2>&1 &
+          # 1) Start 2 dry-run agents (Legacy + UEFI) with distinct MACs
+          ./dist/lan-deploy-agent-linux-amd64 -server http://192.168.55.1:8080 -dry-run -mock-firmware legacy -mock-mac 02:00:00:00:00:01 -work-dir /tmp/e2e-1 >/tmp/agent1.log 2>&1 &
           AGENT1_PID=$!
-          ./dist/lan-deploy-agent-linux-amd64 -server http://127.0.0.1:8080 -dry-run -mock-firmware uefi -mock-mac 02:00:00:00:00:02 -work-dir /tmp/e2e-2 >/tmp/agent2.log 2>&1 &
+          ./dist/lan-deploy-agent-linux-amd64 -server http://192.168.55.1:8080 -dry-run -mock-firmware uefi -mock-mac 02:00:00:00:00:02 -work-dir /tmp/e2e-2 >/tmp/agent2.log 2>&1 &
           AGENT2_PID=$!
-          trap 'kill ${SERVER_PID} ${AGENT1_PID} ${AGENT2_PID} 2>/dev/null || true' EXIT
+          trap 'kill ${AGENT1_PID} ${AGENT2_PID} 2>/dev/null || true; sudo kill ${SERVER_PID} 2>/dev/null || true' EXIT
 
-          # Wait for both dry-run clients to register
           python3 -c '
           import json, time, urllib.request
           for _ in range(30):
-              snap = json.loads(urllib.request.urlopen("http://127.0.0.1:8080/api/snapshot").read())
+              snap = json.loads(urllib.request.urlopen("http://192.168.55.1:8080/api/snapshot").read())
               if len(snap.get("clients", [])) >= 2:
                   print("Registered 2 dry-run clients")
                   break
@@ -151,12 +172,11 @@ jobs:
               raise SystemExit("Timed out waiting for 2 dry-run clients")
           '
 
-          # Approve all and verify both reach completed state
-          curl -fsS -X POST http://127.0.0.1:8080/api/clients/approve-all >/dev/null
+          curl -fsS -X POST http://192.168.55.1:8080/api/clients/approve-all >/dev/null
           python3 -c '
           import json, time, urllib.request
           for _ in range(60):
-              snap = json.loads(urllib.request.urlopen("http://127.0.0.1:8080/api/snapshot").read())
+              snap = json.loads(urllib.request.urlopen("http://192.168.55.1:8080/api/snapshot").read())
               states = {c["registration"]["mac"]: c["state"] for c in snap.get("clients", [])}
               if states.get("02:00:00:00:00:01") == "completed" and states.get("02:00:00:00:00:02") == "completed":
                   print("Both dry-run clients completed:", states)
@@ -166,31 +186,52 @@ jobs:
               raise SystemExit(f"Dry-run clients did not complete: {states}")
           '
 
-          # Boot real vmlinuz + initramfs.cpio.gz in QEMU and verify agent registers with server
-          timeout 150s ./scripts/vm-testbed/test-qemu-pxe.sh legacy --direct-boot --server http://10.0.2.2:8080 --dry-run --nographic --ram 512 --disk-size 10G >/tmp/qemu.log 2>&1 &
-          QEMU_PID=$!
-          trap 'kill ${SERVER_PID} ${AGENT1_PID} ${AGENT2_PID} ${QEMU_PID} 2>/dev/null || true' EXIT
+          # 2) Full PXE Legacy BIOS (DHCP -> TFTP undionly.kpxe -> HTTP vmlinuz + initramfs -> agent register)
+          timeout 240s ./scripts/vm-testbed/test-qemu-pxe.sh legacy --bridge br-landeploy --nographic --ram 512 --disk-size 10G >/tmp/qemu-legacy.log 2>&1 &
+          QEMU_LEG_PID=$!
+          trap 'kill ${QEMU_LEG_PID} ${AGENT1_PID} ${AGENT2_PID} 2>/dev/null || true; sudo kill ${SERVER_PID} 2>/dev/null || true' EXIT
 
           python3 -c '
           import json, time, urllib.request
-          for _ in range(120):
-              snap = json.loads(urllib.request.urlopen("http://127.0.0.1:8080/api/snapshot").read())
-              macs = [c["registration"]["mac"].lower() for c in snap.get("clients", [])]
-              if "52:54:00:12:34:56" in macs:
-                  print("QEMU initramfs agent registered:", macs)
+          for _ in range(210):
+              snap = json.loads(urllib.request.urlopen("http://192.168.55.1:8080/api/snapshot").read())
+              macs = {c["registration"]["mac"].lower(): c["registration"]["firmware"] for c in snap.get("clients", [])}
+              if macs.get("52:54:00:12:34:56") == "legacy":
+                  print("Full PXE Legacy agent registered:", macs)
                   break
               time.sleep(1)
           else:
-              raise SystemExit("Timed out waiting for QEMU initramfs agent (52:54:00:12:34:56)")
+              raise SystemExit("Timed out waiting for Full PXE Legacy agent (52:54:00:12:34:56)")
           '
+          kill ${QEMU_LEG_PID} 2>/dev/null || true
+
+          # 3) Full PXE UEFI Secure Boot (DHCP -> TFTP shimx64.efi -> grubx64.efi -> HTTP vmlinuz + initramfs -> agent register)
+          timeout 240s ./scripts/vm-testbed/test-qemu-pxe.sh uefi --bridge br-landeploy --secboot --nographic --ram 512 --disk-size 10G >/tmp/qemu-uefi.log 2>&1 &
+          QEMU_UEFI_PID=$!
+          trap 'kill ${QEMU_UEFI_PID} ${AGENT1_PID} ${AGENT2_PID} 2>/dev/null || true; sudo kill ${SERVER_PID} 2>/dev/null || true' EXIT
+
+          python3 -c '
+          import json, time, urllib.request
+          for _ in range(210):
+              snap = json.loads(urllib.request.urlopen("http://192.168.55.1:8080/api/snapshot").read())
+              macs = {c["registration"]["mac"].lower(): c["registration"]["firmware"] for c in snap.get("clients", [])}
+              if macs.get("52:54:00:12:34:57") == "uefi":
+                  print("Full PXE UEFI agent registered:", macs)
+                  break
+              time.sleep(1)
+          else:
+              raise SystemExit("Timed out waiting for Full PXE UEFI agent (52:54:00:12:34:57)")
+          '
+          kill ${QEMU_UEFI_PID} 2>/dev/null || true
 
       - name: Dump logs on failure
         if: failure()
         run: |
           echo "=== SERVER LOG ===" && tail -n 100 /tmp/server.log || true
-          echo "=== AGENT 1 LOG ===" && tail -n 100 /tmp/agent1.log || true
-          echo "=== AGENT 2 LOG ===" && tail -n 100 /tmp/agent2.log || true
-          echo "=== QEMU LOG ===" && tail -n 100 /tmp/qemu.log || true
+          echo "=== AGENT 1 LOG ===" && tail -n 50 /tmp/agent1.log || true
+          echo "=== AGENT 2 LOG ===" && tail -n 50 /tmp/agent2.log || true
+          echo "=== QEMU LEGACY LOG ===" && tail -n 100 /tmp/qemu-legacy.log || true
+          echo "=== QEMU UEFI LOG ===" && tail -n 100 /tmp/qemu-uefi.log || true
 
   package-bundle:
     name: Package Final Bundle

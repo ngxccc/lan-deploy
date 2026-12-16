@@ -281,6 +281,7 @@ ALPINE_PKGS=(
     e2fsprogs
     xz
     gzip
+    kmod
 )
 
 inject_common_files() {

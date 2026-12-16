@@ -1,13 +1,13 @@
 package deploy
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -37,7 +37,7 @@ const (
 )
 
 // PartitionPlan defines the deterministic partition layout, disk identifiers, and
-// exact shell/tool commands to initialize a clean disk before restoring Windows.
+// exact shell-free commands to initialize a clean disk before restoring Windows.
 type PartitionPlan struct {
 	Firmware              protocol.FirmwareMode
 	DiskPath              string
@@ -52,7 +52,7 @@ type PartitionPlan struct {
 	EffectiveLayout       protocol.PartitionLayoutMode
 	EffectiveCSizeGB      int
 	Warnings              []string
-	Commands              [][]string
+	Commands              []CommandSpec
 }
 
 // ProbeHardware gathers DMI hardware info, firmware/Secure Boot status, memory,
@@ -449,7 +449,7 @@ func AssessDiskCapacity(
 }
 
 // PlanPartitions computes a safe, deterministic MBR or GPT partition plan and exact
-// partitioning/formatting commands for the target disk.
+// shell-free partitioning/formatting commands for the target disk.
 func PlanPartitions(
 	disk protocol.DiskInfo,
 	fw protocol.FirmwareMode,
@@ -517,14 +517,17 @@ func PlanPartitions(
 			fmt.Fprintf(&sfdiskBuf, "start=%d, type=7, bootable\n", mbrStartSector)
 		}
 
-		plan.Commands = [][]string{
-			{"wipefs", "-a", disk.Path},
-			{"sh", "-c", fmt.Sprintf("printf %s | sfdisk --wipe always %s", shellQuote(sfdiskBuf.String()), shellQuote(disk.Path))},
-			{"partprobe", disk.Path},
-			{"mkfs.ntfs", "-Q", "-L", "Windows", plan.WindowsPartPath},
+		plan.Commands = []CommandSpec{
+			{Name: "wipefs", Args: []string{"-a", disk.Path}},
+			{Name: "sfdisk", Args: []string{"--wipe", "always", disk.Path}, Stdin: sfdiskBuf.String()},
+			{Name: "partprobe", Args: []string{disk.Path}},
+			{Name: "mkfs.ntfs", Args: []string{"-Q", "-L", "Windows", plan.WindowsPartPath}},
 		}
 		if plan.DataPartPath != "" {
-			plan.Commands = append(plan.Commands, []string{"mkfs.ntfs", "-Q", "-L", "Data", plan.DataPartPath})
+			plan.Commands = append(plan.Commands, CommandSpec{
+				Name: "mkfs.ntfs",
+				Args: []string{"-Q", "-L", "Data", plan.DataPartPath},
+			})
 		}
 
 	case protocol.FirmwareUEFI:
@@ -549,7 +552,6 @@ func PlanPartitions(
 		}
 
 		sgdiskArgs := []string{
-			"sgdisk",
 			fmt.Sprintf("--disk-guid=%s", diskGUID),
 			"-n", fmt.Sprintf("1:%d:+%dM", gptESPStartSector, gptESPSizeMiB),
 			"-t", "1:EF00",
@@ -571,16 +573,19 @@ func PlanPartitions(
 		}
 		sgdiskArgs = append(sgdiskArgs, disk.Path)
 
-		plan.Commands = [][]string{
-			{"wipefs", "-a", disk.Path},
-			{"sgdisk", "--zap-all", disk.Path},
-			sgdiskArgs,
-			{"partprobe", disk.Path},
-			{"mkfs.vfat", "-F", "32", "-n", "EFI", plan.ESPPartPath},
-			{"mkfs.ntfs", "-Q", "-L", "Windows", plan.WindowsPartPath},
+		plan.Commands = []CommandSpec{
+			{Name: "wipefs", Args: []string{"-a", disk.Path}},
+			{Name: "sgdisk", Args: []string{"--zap-all", disk.Path}},
+			{Name: "sgdisk", Args: sgdiskArgs},
+			{Name: "partprobe", Args: []string{disk.Path}},
+			{Name: "mkfs.vfat", Args: []string{"-F", "32", "-n", "EFI", plan.ESPPartPath}},
+			{Name: "mkfs.ntfs", Args: []string{"-Q", "-L", "Windows", plan.WindowsPartPath}},
 		}
 		if plan.DataPartPath != "" {
-			plan.Commands = append(plan.Commands, []string{"mkfs.ntfs", "-Q", "-L", "Data", plan.DataPartPath})
+			plan.Commands = append(plan.Commands, CommandSpec{
+				Name: "mkfs.ntfs",
+				Args: []string{"-Q", "-L", "Data", plan.DataPartPath},
+			})
 		}
 	}
 
@@ -602,20 +607,17 @@ func ExecutePlan(plan *PartitionPlan, dryRun bool, logf func(string, ...interfac
 		log("[WARN] %s", w)
 	}
 
-	for i, cmdArgs := range plan.Commands {
-		if len(cmdArgs) == 0 {
-			continue
+	for i, spec := range plan.Commands {
+		if err := spec.Validate(); err != nil {
+			return fmt.Errorf("step %d/%d invalid command: %w", i+1, len(plan.Commands), err)
 		}
-		joined := strings.Join(cmdArgs, " ")
 		if dryRun {
-			log("[DRY-RUN] step %d/%d: %s", i+1, len(plan.Commands), joined)
+			log("[DRY-RUN] step %d/%d: %s", i+1, len(plan.Commands), spec.String())
 			continue
 		}
-		log("[DISK] step %d/%d: %s", i+1, len(plan.Commands), joined)
-		cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("command %q failed: %w (output: %s)", joined, err, strings.TrimSpace(string(out)))
+		log("[DISK] step %d/%d: %s", i+1, len(plan.Commands), spec.String())
+		if _, err := RunCommand(context.Background(), spec); err != nil {
+			return err
 		}
 	}
 	return nil

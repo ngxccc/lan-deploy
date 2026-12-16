@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"
+	"context"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -313,7 +313,7 @@ func (c *agentClient) executeDeployment(clientID string, reg protocol.ClientRegi
 	}
 
 	if c.dryRun {
-		return c.executeDryRunDeployment(clientID, task, serverUnixTime, plan, engine)
+		return c.executeDryRunDeployment(clientID, reg, task, serverUnixTime, plan, engine)
 	}
 
 	// Step 1: Download plugin binary (e.g. imagel) if supplied by server.
@@ -437,13 +437,14 @@ func (c *agentClient) executeDeployment(clientID string, reg protocol.ClientRegi
 		ImagePartID:     task.TBIImagePartID,
 		AllowScaleDown:  task.AllowScaleDown,
 		Firmware:        plan.Firmware,
+		ProbedDisks:     reg.Disks,
 	}
-	cmdBin, cmdArgs, err := engine.BuildCommand(binaryPath, restoreReq)
+	cmdSpec, err := engine.BuildCommand(binaryPath, restoreReq)
 	if err != nil {
 		return fmt.Errorf("build restore command: %w", err)
 	}
 
-	log.Printf("[DEPLOY] Running restore: %s %s", cmdBin, strings.Join(cmdArgs, " "))
+	log.Printf("[DEPLOY] Running restore: %s", cmdSpec.String())
 	_ = c.reportProgress(protocol.ProgressUpdate{
 		ClientID:        clientID,
 		State:           protocol.StateDeploying,
@@ -451,7 +452,7 @@ func (c *agentClient) executeDeployment(clientID string, reg protocol.ClientRegi
 		CurrentStep:     fmt.Sprintf("Restoring image (%s)", engine.Name()),
 	})
 
-	if err := c.runEngineWithProgress(clientID, engine, cmdBin, cmdArgs); err != nil {
+	if err := c.runEngineWithProgress(clientID, engine, cmdSpec); err != nil {
 		return fmt.Errorf("image restore failed: %w", err)
 	}
 
@@ -544,6 +545,7 @@ func (c *agentClient) executeDeployment(clientID string, reg protocol.ClientRegi
 
 func (c *agentClient) executeDryRunDeployment(
 	clientID string,
+	reg protocol.ClientRegistration,
 	task *protocol.DeployTask,
 	serverUnixTime int64,
 	plan *deploy.PartitionPlan,
@@ -557,12 +559,13 @@ func (c *agentClient) executeDryRunDeployment(
 		ImagePartID:     task.TBIImagePartID,
 		AllowScaleDown:  task.AllowScaleDown,
 		Firmware:        plan.Firmware,
+		ProbedDisks:     reg.Disks,
 	}
-	cmdBin, cmdArgs, err := engine.BuildCommand("", restoreReq)
+	cmdSpec, err := engine.BuildCommand("", restoreReq)
 	if err != nil {
 		return err
 	}
-	log.Printf("[DRY-RUN] Restore command: %s %s", cmdBin, strings.Join(cmdArgs, " "))
+	log.Printf("[DRY-RUN] Restore command: %s", cmdSpec.String())
 
 	steps := []struct {
 		pct   float64
@@ -634,82 +637,36 @@ func (c *agentClient) executeDryRunDeployment(
 func (c *agentClient) runEngineWithProgress(
 	clientID string,
 	engine deploy.DeployEngine,
-	cmdBin string,
-	cmdArgs []string,
+	spec deploy.CommandSpec,
 ) error {
-	cmd := exec.Command(cmdBin, cmdArgs...)
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-
 	var mu sync.Mutex
 	lastReport := time.Now()
 	lastPct := -1.0
 
-	scanStream := func(r io.Reader) {
-		scanner := bufio.NewScanner(r)
-		scanner.Split(scanLinesOrCR)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
-			pct, speed, ok := engine.ParseProgress(line)
-			if !ok {
-				continue
-			}
-			mu.Lock()
-			shouldSend := pct >= 100 || pct-lastPct >= 2.0 || time.Since(lastReport) >= time.Second
-			if shouldSend {
-				lastPct = pct
-				lastReport = time.Now()
-			}
-			mu.Unlock()
-			if shouldSend {
-				// Map 0..100% engine progress into overall 30..90% bar.
-				overall := 30.0 + (pct * 0.60)
-				_ = c.reportProgress(protocol.ProgressUpdate{
-					ClientID:        clientID,
-					State:           protocol.StateDeploying,
-					ProgressPercent: overall,
-					SpeedMBps:       speed,
-					CurrentStep:     fmt.Sprintf("Restoring image (%.1f%%)", pct),
-				})
-			}
+	return deploy.RunCommandStream(context.Background(), spec, func(line string) {
+		pct, speed, ok := engine.ParseProgress(line)
+		if !ok {
+			return
 		}
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); scanStream(stdoutPipe) }()
-	go func() { defer wg.Done(); scanStream(stderrPipe) }()
-
-	wg.Wait()
-	return cmd.Wait()
-}
-
-// scanLinesOrCR splits streams on either '\n' or '\r' so terminal progress bars are parsed live.
-func scanLinesOrCR(data []byte, atEOF bool) (advance int, token []byte, err error) {
-	if atEOF && len(data) == 0 {
-		return 0, nil, nil
-	}
-	for i, b := range data {
-		if b == '\n' || b == '\r' {
-			return i + 1, data[:i], nil
+		mu.Lock()
+		shouldSend := pct >= 100 || pct-lastPct >= 2.0 || time.Since(lastReport) >= time.Second
+		if shouldSend {
+			lastPct = pct
+			lastReport = time.Now()
 		}
-	}
-	if atEOF {
-		return len(data), data, nil
-	}
-	return 0, nil, nil
+		mu.Unlock()
+		if shouldSend {
+			// Map 0..100% engine progress into overall 30..90% bar.
+			overall := 30.0 + (pct * 0.60)
+			_ = c.reportProgress(protocol.ProgressUpdate{
+				ClientID:        clientID,
+				State:           protocol.StateDeploying,
+				ProgressPercent: overall,
+				SpeedMBps:       speed,
+				CurrentStep:     fmt.Sprintf("Restoring image (%.1f%%)", pct),
+			})
+		}
+	})
 }
 
 func (c *agentClient) fetchBytes(rawURL string) ([]byte, error) {

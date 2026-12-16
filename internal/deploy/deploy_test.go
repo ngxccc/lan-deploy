@@ -2,7 +2,10 @@ package deploy
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -18,7 +21,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetEngine(terabyte): %v", err)
 	}
-	bin, args, err := tb.BuildCommand("/tmp/imagel", RestoreRequest{
+	specMBR, err := tb.BuildCommand("/tmp/imagel", RestoreRequest{
 		ImagePath:       "/tmp/NVT.TBI",
 		TargetDisk:      "/dev/sda",
 		TargetPartPath:  "/dev/sda1",
@@ -30,10 +33,10 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TeraByte BuildCommand MBR: %v", err)
 	}
-	if bin != "/tmp/imagel" {
-		t.Fatalf("expected binary /tmp/imagel, got %s", bin)
+	if specMBR.Name != "/tmp/imagel" || specMBR.PipeFrom != nil {
+		t.Fatalf("expected direct /tmp/imagel spec, got %+v", specMBR)
 	}
-	joined := strings.Join(args, " ")
+	joined := strings.Join(specMBR.Args, " ")
 	for _, want := range []string{"-r", "-uy", "--f:/tmp/NVT.TBI", "--d:l0@0x1", "--sp:0x1"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("MBR imagel args %q missing %q", joined, want)
@@ -44,7 +47,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	}
 
 	// 2. TeraByteAdapter GPT partition 3 on /dev/nvme0n1 with AllowScaleDown=true
-	_, argsGPT, err := tb.BuildCommand("", RestoreRequest{
+	specGPT, err := tb.BuildCommand("", RestoreRequest{
 		ImagePath:       "/tmp/NVT.TBI",
 		TargetDisk:      "/dev/nvme0n1",
 		TargetPartPath:  "/dev/nvme0n1p3",
@@ -56,19 +59,11 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TeraByte BuildCommand GPT NVMe: %v", err)
 	}
-	joinedGPT := strings.Join(argsGPT, " ")
+	joinedGPT := strings.Join(specGPT.Args, " ")
 	for _, want := range []string{"--d:l0@0x3", "--sp:0x1", "--rft"} {
 		if !strings.Contains(joinedGPT, want) {
 			t.Errorf("GPT NVMe imagel args %q missing %q", joinedGPT, want)
 		}
-	}
-
-	// Verify /dev/sdb -> l1 mapping
-	if id, err := LinuxDiskToTeraByteID("/dev/sdb"); err != nil || id != "l1" {
-		t.Errorf("LinuxDiskToTeraByteID(/dev/sdb) = %q, %v; want l1, nil", id, err)
-	}
-	if id, err := LinuxDiskToTeraByteID("/dev/nvme1n1"); err != nil || id != "l1" {
-		t.Errorf("LinuxDiskToTeraByteID(/dev/nvme1n1) = %q, %v; want l1, nil", id, err)
 	}
 
 	// Progress parsing for TeraByte imagel
@@ -91,20 +86,36 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		}
 	}
 
-	// 3. PartcloneAdapter (.img.zst pipeline + uncompressed .partclone)
+	// 3. PartcloneAdapter (.img.zst shell-free pipeline + uncompressed .partclone)
 	pc, err := GetEngine(protocol.EnginePartclone)
 	if err != nil {
 		t.Fatalf("GetEngine(partclone): %v", err)
 	}
-	pcBin, pcArgs, err := pc.BuildCommand("", RestoreRequest{
+	pcSpec, err := pc.BuildCommand("", RestoreRequest{
 		ImagePath:      "/tmp/win10.img.zst",
 		TargetPartPath: "/dev/nvme0n1p3",
 	})
 	if err != nil {
 		t.Fatalf("Partclone BuildCommand zst: %v", err)
 	}
-	if pcBin != "sh" || len(pcArgs) != 2 || !strings.Contains(pcArgs[1], "zstd -dc") || !strings.Contains(pcArgs[1], "partclone.ntfs -r -s - -o '/dev/nvme0n1p3'") {
-		t.Errorf("unexpected Partclone zst command: %s %v", pcBin, pcArgs)
+	if pcSpec.Name != "partclone.ntfs" || pcSpec.PipeFrom == nil || pcSpec.PipeFrom.Name != "zstd" {
+		t.Fatalf("expected zstd | partclone.ntfs pipeline without sh, got %+v", pcSpec)
+	}
+	if strings.Join(pcSpec.PipeFrom.Args, " ") != "-dc /tmp/win10.img.zst" {
+		t.Errorf("unexpected zstd args: %v", pcSpec.PipeFrom.Args)
+	}
+	if strings.Join(pcSpec.Args, " ") != "-r -s - -o /dev/nvme0n1p3" {
+		t.Errorf("unexpected partclone args: %v", pcSpec.Args)
+	}
+	pcRawSpec, err := pc.BuildCommand("", RestoreRequest{
+		ImagePath:      "/tmp/win10.partclone",
+		TargetPartPath: "/dev/sda1",
+	})
+	if err != nil {
+		t.Fatalf("Partclone BuildCommand raw: %v", err)
+	}
+	if pcRawSpec.PipeFrom != nil || strings.Join(pcRawSpec.Args, " ") != "-r -s /tmp/win10.partclone -o /dev/sda1" {
+		t.Errorf("unexpected raw partclone spec: %+v", pcRawSpec)
 	}
 	pct, spd, ok := pc.ParseProgress("Elapsed: 00:01:12, Remaining: 00:01:28, Completed:  45.20%, Rate:   3.60GB/min,")
 	if !ok || math.Abs(pct-45.20) > 0.01 || math.Abs(spd-(3.60*1024.0/60.0)) > 0.1 {
@@ -116,7 +127,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetEngine(wimlib): %v", err)
 	}
-	wlBin, wlArgs, err := wl.BuildCommand("", RestoreRequest{
+	wlSpec, err := wl.BuildCommand("", RestoreRequest{
 		ImagePath:      "/tmp/install.wim",
 		TargetPartPath: "/dev/nvme0n1p3",
 		ImagePartID:    "1",
@@ -124,8 +135,8 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wimlib BuildCommand: %v", err)
 	}
-	if wlBin != "wimlib-imagex" || strings.Join(wlArgs, " ") != "apply /tmp/install.wim 1 /dev/nvme0n1p3" {
-		t.Errorf("unexpected Wimlib command: %s %v", wlBin, wlArgs)
+	if wlSpec.Name != "wimlib-imagex" || wlSpec.PipeFrom != nil || strings.Join(wlSpec.Args, " ") != "apply /tmp/install.wim 1 /dev/nvme0n1p3" {
+		t.Errorf("unexpected Wimlib spec: %+v", wlSpec)
 	}
 	pct, _, ok = wl.ParseProgress("Extracting file data: 2048 MiB of 4096 MiB (50%) done")
 	if !ok || pct != 50 {
@@ -137,7 +148,6 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		t.Errorf("expected error for unknown engine")
 	}
 }
-
 func TestPlanPartitionsScenarios(t *testing.T) {
 	// FormatPartitionDevice check
 	if got := FormatPartitionDevice("/dev/sda", 1); got != "/dev/sda1" {
@@ -226,9 +236,29 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 	if plan500.DiskGUID == "" || plan500.WindowsPartGUID == "" || plan500.DiskGUID == plan500.WindowsPartGUID {
 		t.Errorf("invalid GPT GUIDs: disk=%q win=%q", plan500.DiskGUID, plan500.WindowsPartGUID)
 	}
+	// Verify Legacy sfdisk uses direct Stdin instead of sh -c
+	var foundSfdisk bool
+	for _, cmd := range plan250.Commands {
+		if cmd.Name == "sh" {
+			t.Errorf("Legacy plan must not invoke shell: %+v", cmd)
+		}
+		if cmd.Name == "sfdisk" {
+			foundSfdisk = true
+			if !strings.Contains(cmd.Stdin, "label: dos") || !strings.Contains(cmd.Stdin, "bootable") {
+				t.Errorf("sfdisk Stdin missing expected layout: %q", cmd.Stdin)
+			}
+		}
+	}
+	if !foundSfdisk {
+		t.Errorf("Legacy plan missing sfdisk CommandSpec")
+	}
+
 	var foundSgdisk, foundVfat bool
 	for _, cmd := range plan500.Commands {
-		joined := strings.Join(cmd, " ")
+		if cmd.Name == "sh" {
+			t.Errorf("UEFI plan must not invoke shell: %+v", cmd)
+		}
+		joined := cmd.String()
 		if strings.HasPrefix(joined, "sgdisk --disk-guid=") {
 			foundSgdisk = true
 			for _, token := range []string{"1:2048:+200M", "1:EF00", "2:411648:+16M", "2:0C01", "3:0700", "4:0700", "--partition-guid=3:" + plan500.WindowsPartGUID} {
@@ -621,5 +651,167 @@ func TestAssessDiskCapacityMatchesPlanPartitions(t *testing.T) {
 	wTiny := AssessDiskCapacity(tiny, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 100, true)
 	if len(wTiny) == 0 {
 		t.Fatalf("expected warning for <32 GiB disk")
+	}
+}
+
+
+func TestResolveTeraByteDiskID(t *testing.T) {
+	// 1. Single-disk fallback without probed list
+	if id, err := ResolveTeraByteDiskID("/dev/sda", nil); err != nil || id != "l0" {
+		t.Fatalf("ResolveTeraByteDiskID(/dev/sda, nil) = %q, %v; want l0", id, err)
+	}
+	if id, err := ResolveTeraByteDiskID("/dev/sdb", nil); err != nil || id != "l1" {
+		t.Fatalf("ResolveTeraByteDiskID(/dev/sdb, nil) = %q, %v; want l1", id, err)
+	}
+	if _, err := ResolveTeraByteDiskID("/dev/nvme0n2", nil); err == nil {
+		t.Fatalf("expected error for nvme0n2 without full probed disk list")
+	}
+
+	// 2. USB stick at /dev/sda + internal SATA at /dev/sdb -> /dev/sdb must resolve to l1 (never l0)
+	usbPlusInternal := []protocol.DiskInfo{
+		{Path: "/dev/sda", Transport: "usb", Removable: true},
+		{Path: "/dev/sdb", Transport: "sata", Removable: false},
+	}
+	if id, err := ResolveTeraByteDiskID("/dev/sdb", usbPlusInternal); err != nil || id != "l1" {
+		t.Fatalf("USB /dev/sda + internal /dev/sdb: got %q, %v; want l1", id, err)
+	}
+
+	// 3. Multi-namespace NVMe sorted by controller then namespace
+	multiNVMe := []protocol.DiskInfo{
+		{Path: "/dev/nvme1n1", Transport: "nvme", Removable: false},
+		{Path: "/dev/nvme0n2", Transport: "nvme", Removable: false},
+		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
+	}
+	wantNVMe := map[string]string{
+		"/dev/nvme0n1": "l0",
+		"/dev/nvme0n2": "l1",
+		"/dev/nvme1n1": "l2",
+	}
+	for dev, want := range wantNVMe {
+		if id, err := ResolveTeraByteDiskID(dev, multiNVMe); err != nil || id != want {
+			t.Errorf("ResolveTeraByteDiskID(%s, multiNVMe) = %q, %v; want %q", dev, id, err, want)
+		}
+	}
+
+	// 4. Multi-bus internal disks (SATA + NVMe) MUST fail closed
+	mixedInternal := []protocol.DiskInfo{
+		{Path: "/dev/sda", Transport: "sata", Removable: false},
+		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
+	}
+	if id, err := ResolveTeraByteDiskID("/dev/nvme0n1", mixedInternal); err == nil {
+		t.Fatalf("expected multi-bus fail-closed error, got %q", id)
+	}
+	if id, err := ResolveTeraByteDiskID("/dev/sda", mixedInternal); err == nil {
+		t.Fatalf("expected multi-bus fail-closed error for /dev/sda, got %q", id)
+	}
+
+	// 5. Removable USB /dev/sda + single internal NVMe -> allowed (only 1 internal bus family)
+	usbPlusNVMe := []protocol.DiskInfo{
+		{Path: "/dev/sda", Transport: "usb", Removable: true},
+		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
+	}
+	if id, err := ResolveTeraByteDiskID("/dev/nvme0n1", usbPlusNVMe); err != nil || id != "l0" {
+		t.Fatalf("USB /dev/sda + internal /dev/nvme0n1: got %q, %v; want l0", id, err)
+	}
+}
+
+func TestCommandSpecHelperProcess(t *testing.T) {
+	if os.Getenv("LAN_DEPLOY_HELPER_MODE") == "" {
+		return
+	}
+	mode := os.Getenv("LAN_DEPLOY_HELPER_MODE")
+	// Extract mode argument after "--"
+	for i, arg := range os.Args {
+		if arg == "--" && i+1 < len(os.Args) {
+			mode = os.Args[i+1]
+			break
+		}
+	}
+	switch mode {
+	case "upper":
+		b, _ := io.ReadAll(os.Stdin)
+		fmt.Print(strings.ToUpper(string(b)))
+		os.Exit(0)
+	case "prefix":
+		b, _ := io.ReadAll(os.Stdin)
+		fmt.Printf("OUT:%s", string(b))
+		os.Exit(0)
+	case "fail-upstream":
+		fmt.Fprintln(os.Stderr, "upstream boom")
+		os.Exit(2)
+	case "progress":
+		fmt.Print("Progress: 25%\rProgress: 60%\nProgress: 100%\n")
+		os.Exit(0)
+	default:
+		os.Exit(3)
+	}
+}
+
+func helperSpec(mode string, stdin string, pipeFrom *CommandSpec) CommandSpec {
+	return CommandSpec{
+		Name:     os.Args[0],
+		Args:     []string{"-test.run=TestCommandSpecHelperProcess", "--", mode},
+		Stdin:    stdin,
+		PipeFrom: pipeFrom,
+	}
+}
+
+func TestCommandSpecExecutionAndPipelines(t *testing.T) {
+	t.Setenv("LAN_DEPLOY_HELPER_MODE", "1")
+
+	// 1. Validate rejects empty name, Stdin+PipeFrom, and cycles
+	if err := (CommandSpec{}).Validate(); err == nil {
+		t.Errorf("expected empty CommandSpec validation error")
+	}
+	if err := (CommandSpec{Name: "a", Stdin: "x", PipeFrom: &CommandSpec{Name: "b"}}).Validate(); err == nil {
+		t.Errorf("expected Stdin+PipeFrom validation error")
+	}
+	c1 := &CommandSpec{Name: "a"}
+	c2 := &CommandSpec{Name: "b", PipeFrom: c1}
+	c1.PipeFrom = c2
+	if err := c1.Validate(); err == nil {
+		t.Errorf("expected cyclic pipeline validation error")
+	}
+
+	// 2. Single-stage command with Stdin
+	out, err := RunCommand(context.Background(), helperSpec("upper", "hello world", nil))
+	if err != nil {
+		t.Fatalf("RunCommand single stage failed: %v", err)
+	}
+	if !strings.Contains(string(out), "HELLO WORLD") {
+		t.Fatalf("unexpected single-stage output: %q", string(out))
+	}
+
+	// 3. Multi-stage pipeline (upper | prefix)
+	up := helperSpec("upper", "lan-deploy", nil)
+	pipeSpec := helperSpec("prefix", "", &up)
+	out, err = RunCommand(context.Background(), pipeSpec)
+	if err != nil {
+		t.Fatalf("RunCommand pipeline failed: %v", err)
+	}
+	if !strings.Contains(string(out), "OUT:LAN-DEPLOY") {
+		t.Fatalf("unexpected pipeline output: %q", string(out))
+	}
+
+	// 4. Upstream failure surfaces stderr and fails pipeline
+	failUp := helperSpec("fail-upstream", "", nil)
+	failPipe := helperSpec("prefix", "", &failUp)
+	if _, err := RunCommand(context.Background(), failPipe); err == nil {
+		t.Fatalf("expected error when upstream stage exits non-zero")
+	} else if !strings.Contains(err.Error(), "upstream boom") {
+		t.Errorf("expected upstream stderr in error, got: %v", err)
+	}
+
+	// 5. RunCommandStream splits both CR and LF progress lines
+	var lines []string
+	if err := RunCommandStream(context.Background(), helperSpec("progress", "", nil), func(line string) {
+		if strings.HasPrefix(line, "Progress:") {
+			lines = append(lines, line)
+		}
+	}); err != nil {
+		t.Fatalf("RunCommandStream failed: %v", err)
+	}
+	if len(lines) != 3 || lines[0] != "Progress: 25%" || lines[1] != "Progress: 60%" || lines[2] != "Progress: 100%" {
+		t.Fatalf("unexpected streamed progress lines: %v", lines)
 	}
 }

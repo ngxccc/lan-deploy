@@ -483,7 +483,7 @@ h1, h2, h3, p {
 /* KPI Strip */
 .kpi-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) - 2px);
   overflow: hidden;
@@ -585,6 +585,12 @@ h1, h2, h3, p {
 .state-post_deploy {
   background: var(--secondary);
   color: var(--foreground);
+}
+
+.state-post_install {
+  background: color-mix(in srgb, var(--status-warning) 14%, transparent);
+  color: var(--status-warning);
+  border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
 }
 
 .state-completed {
@@ -828,6 +834,34 @@ input:disabled, select:disabled {
   background: color-mix(in srgb, var(--status-danger) 12%, transparent);
   color: var(--status-danger);
   border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
+}
+
+.alert-warn {
+  background: color-mix(in srgb, var(--status-warning) 12%, transparent);
+  color: var(--status-warning);
+  border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
+}
+
+.pi-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pi-fields.is-disabled {
+  opacity: 0.55;
+}
+
+.pi-script-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--input);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--background);
+  max-height: 140px;
+  overflow-y: auto;
 }
 
 /* Plugins & WinPE */

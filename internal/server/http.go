@@ -80,6 +80,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/api/snapshot", h.handleSnapshot)
 	h.mux.HandleFunc("/api/events", h.handleEvents)
 	h.mux.HandleFunc("/api/config", h.handleConfig)
+	h.mux.HandleFunc(protocol.RoutePostInstallFiles, h.handlePostInstallFiles)
 	h.mux.HandleFunc(protocol.RouteClientsRegister, h.handleClientRegister)
 	h.mux.HandleFunc("/api/clients/approve-all", h.handleApproveAll)
 	h.mux.HandleFunc(protocol.RouteClientsPrefix+"/", h.handleClientSubroute)
@@ -94,6 +95,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(protocol.RouteImagesPrefix, h.serveAssetDir(protocol.RouteImagesPrefix, "chưa cấu hình thư mục images", (*Scanner).ImagesDir))
 	h.mux.HandleFunc(protocol.RoutePluginsPrefix, h.serveAssetDir(protocol.RoutePluginsPrefix, "chưa cấu hình thư mục plugins", (*Scanner).PluginsDir))
 	h.mux.HandleFunc(protocol.RouteWinPEPrefix, h.serveAssetDir(protocol.RouteWinPEPrefix, "chưa cấu hình thư mục winpe", (*Scanner).WinPEDir))
+	h.mux.HandleFunc(protocol.RoutePostInstallPrefix, h.serveAssetDir(protocol.RoutePostInstallPrefix, "chưa cấu hình thư mục postinstall", (*Scanner).PostInstallDir))
 
 	// Embedded Offline Web UI
 	fileServer := http.FileServer(http.FS(webui.FS))
@@ -114,7 +116,8 @@ func isFileRoute(path string) bool {
 		strings.HasPrefix(path, protocol.RoutePluginsPrefix) ||
 		strings.HasPrefix(path, protocol.RouteWinPEPrefix) ||
 		strings.HasPrefix(path, protocol.RouteBootAssetsPrefix) ||
-		strings.HasPrefix(path, protocol.RouteBootBCDPrefix)
+		strings.HasPrefix(path, protocol.RouteBootBCDPrefix) ||
+		strings.HasPrefix(path, protocol.RoutePostInstallPrefix)
 }
 
 func hasTraversalAttempt(r *http.Request) bool {
@@ -248,6 +251,36 @@ func (h *HTTPHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.queue.Config())
 }
 
+func (h *HTTPHandler) handlePostInstallFiles(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if h.scanner == nil {
+		writeJSONError(w, http.StatusNotFound, "chưa cấu hình thư mục postinstall")
+		return
+	}
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	files, err := h.scanner.ListPostInstallPackFiles(kind, name)
+	if err != nil {
+		switch {
+		case errors.Is(err, errPathForbidden):
+			writeJSONError(w, http.StatusForbidden, "truy cập đường dẫn bị từ chối")
+		case errors.Is(err, errPathNotFound):
+			writeJSONError(w, http.StatusNotFound, "không tìm thấy gói post-install")
+		default:
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.PostInstallFileList{
+		Kind:  kind,
+		Name:  name,
+		Files: files,
+	})
+}
+
 func (h *HTTPHandler) handleClientRegister(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeMethodNotAllowed(w, http.MethodPost)
@@ -319,7 +352,11 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 			writeMethodNotAllowed(w, http.MethodPost)
 			return
 		}
-		var upd protocol.ProgressUpdate
+		// Pre-initialize sentinel values so omitted JSON fields preserve prior progress/speed while explicit 0 overrides.
+		upd := protocol.ProgressUpdate{
+			ProgressPercent: -1,
+			SpeedMBps:       -1,
+		}
 		if err := decodeJSONBody(r, &upd); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "dữ liệu tiến độ không hợp lệ: "+err.Error())
 			return

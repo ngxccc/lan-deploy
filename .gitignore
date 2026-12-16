@@ -24,3 +24,16 @@ scripts/vm-testbed/disks/
 *.log
 .DS_Store
 temp/
+
+# Windows post-install driver packs, BYOB tools (SDIO), and custom scripts (never commit)
+postinstall/*
+!postinstall/README.md
+!postinstall/drivers/
+postinstall/drivers/*
+!postinstall/drivers/README.md
+!postinstall/tools/
+postinstall/tools/*
+!postinstall/tools/README.md
+!postinstall/scripts/
+postinstall/scripts/*
+!postinstall/scripts/README.md

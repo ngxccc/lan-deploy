@@ -7,7 +7,7 @@ set -euo pipefail
 #   - gptfdisk (sgdisk)
 #   - dosfstools (mkfs.fat)
 #   - ntfs-3g (mkfs.ntfs, ntfsresize, ntfsfix, mount.ntfs-3g)
-#   - efibootmgr, cifs-utils, hivex, curl, ca-certificates
+#   - efibootmgr, cifs-utils, hivex, hivex-perl (hivexregedit), curl, ca-certificates
 #   - partclone, wimlib, zstd, iproute2, ethtool, dmidecode, pciutils, e2fsprogs
 #   - ms-sys (optional/fallback; see notes below)
 #   - /usr/local/bin/lan-deploy-agent + /init bootstrapper
@@ -115,6 +115,7 @@ ALPINE_PKGS=(
     efibootmgr
     cifs-utils
     hivex
+    hivex-perl
     curl
     ca-certificates
     partclone
@@ -132,6 +133,11 @@ ALPINE_PKGS=(
 
 inject_common_files() {
     local rootfs="$1"
+
+    if [[ ! -x "${rootfs}/usr/bin/hivexregedit" ]]; then
+        echo "ERROR: ${rootfs}/usr/bin/hivexregedit is missing (ensure hivex-perl is installed)." >&2
+        exit 1
+    fi
 
     mkdir -p "${rootfs}/usr/local/bin" "${rootfs}/usr/share/udhcpc"
     cp -f "${DIST_AGENT}" "${rootfs}/usr/local/bin/lan-deploy-agent"

@@ -33,7 +33,7 @@ $ErrorActionPreference = "Stop"
 $UEFI_DISK_GUID_STR = "11111111-2222-3333-4444-555555555555"
 $UEFI_PART_GUID_STR = "66666666-7777-8888-9999-aaaaaaaaaaaa"
 $LEGACY_MBR_SIG_HEX = "DEADBEEF"
-$LEGACY_MBR_SIG_U32 = [uint32]0xDEADBEEFu
+$LEGACY_MBR_SIG_U32 = [Convert]::ToUInt32("DEADBEEF", 16)
 $LEGACY_PART_OFFSET = [uint64]0x0000000000100000  # 1 MiB = 1048576 bytes
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -94,18 +94,18 @@ function Get-Crc32 {
         [uint32]$c = $i
         for ($j = 0; $j -lt 8; $j++) {
             if (($c -band 1) -ne 0) {
-                $c = [uint32](0xEDB88320u -bxor ($c -shr 1))
+                $c = [uint32]([Convert]::ToUInt32("EDB88320", 16) -bxor ($c -shr 1))
             } else {
                 $c = [uint32]($c -shr 1)
             }
         }
         $table[$i] = $c
     }
-    [uint32]$crc = 0xFFFFFFFFu
+    [uint32]$crc = [Convert]::ToUInt32("FFFFFFFF", 16)
     foreach ($b in $Data) {
         $crc = [uint32]($table[($crc -bxor $b) -band 0xFF] -bxor ($crc -shr 8))
     }
-    return [uint32]($crc -bxor 0xFFFFFFFFu)
+    return [uint32]($crc -bxor [Convert]::ToUInt32("FFFFFFFF", 16))
 }
 
 function Patch-FixedVhdGptPartitionGuid {

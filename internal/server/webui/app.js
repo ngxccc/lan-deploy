@@ -45,6 +45,25 @@
     btnApproveAll: document.getElementById('btn-approve-all'),
     eventLog: document.getElementById('event-log'),
     btnClearLog: document.getElementById('btn-clear-log'),
+
+    studioShell: document.getElementById('studio-shell'),
+    mobileBackdrop: document.getElementById('mobile-backdrop'),
+    btnMobileNav: document.getElementById('btn-mobile-nav'),
+    btnSidebarCollapse: document.getElementById('btn-sidebar-collapse'),
+    btnThemeToggle: document.getElementById('btn-theme-toggle'),
+    themeIconSun: document.getElementById('theme-icon-sun'),
+    themeIconMoon: document.getElementById('theme-icon-moon'),
+    themeLabel: document.getElementById('theme-label'),
+    navClientsCount: document.getElementById('nav-clients-count'),
+    navConfigDot: document.getElementById('nav-config-dot'),
+    headerViewTitle: document.getElementById('header-view-title'),
+    headerViewDesc: document.getElementById('header-view-desc'),
+    navItems: Array.from(document.querySelectorAll('.nav-item[data-nav]')),
+    secClients: document.getElementById('section-clients'),
+    secConfig: document.getElementById('section-config'),
+    secPlugins: document.getElementById('section-plugins'),
+    secLogs: document.getElementById('section-logs'),
+    workspaceGrid: document.querySelector('.workspace-grid'),
   };
 
   const STATE_LABELS = {
@@ -99,6 +118,9 @@
   function setConfigDirty(dirty) {
     state.configDirty = dirty;
     els.configDirtyBadge.classList.toggle('hidden', !dirty);
+    if (els.navConfigDot) {
+      els.navConfigDot.classList.toggle('hidden', !dirty);
+    }
   }
 
   function updateImageWarning() {
@@ -254,12 +276,15 @@
     }
 
     els.clientStats.innerHTML = `
-      <span>Tổng: <strong>${clients.length}</strong></span>
-      <span>Chờ duyệt: <strong>${pending}</strong></span>
-      <span>Hàng đợi: <strong>${queued}</strong></span>
-      <span>Đang bung: <strong>${active}</strong></span>
-      <span>Hoàn tất: <strong>${completed}</strong></span>
+      <div class="kpi-cell"><span class="kpi-label">Tổng</span><strong class="kpi-value tabular-nums">${clients.length}</strong></div>
+      <div class="kpi-cell"><span class="kpi-label">Chờ duyệt</span><strong class="kpi-value tabular-nums">${pending}</strong></div>
+      <div class="kpi-cell"><span class="kpi-label">Hàng đợi</span><strong class="kpi-value tabular-nums">${queued}</strong></div>
+      <div class="kpi-cell"><span class="kpi-label">Đang bung</span><strong class="kpi-value tabular-nums">${active}</strong></div>
+      <div class="kpi-cell"><span class="kpi-label">Hoàn tất</span><strong class="kpi-value tabular-nums">${completed}</strong></div>
     `;
+    if (els.navClientsCount) {
+      els.navClientsCount.textContent = String(clients.length);
+    }
     els.btnApproveAll.disabled = pending === 0;
 
     if (clients.length === 0) {
@@ -502,7 +527,110 @@
     };
   }
 
+  const NAV_META = {
+    all: {
+      title: 'Tổng quan triển khai',
+      desc: 'Bung ảnh hàng loạt phòng thực hành • Offline LAN',
+    },
+    clients: {
+      title: 'Máy trạm PXE',
+      desc: 'Danh sách máy trạm chờ duyệt, hàng đợi và tiến độ bung ảnh',
+    },
+    config: {
+      title: 'Cấu hình bung ảnh',
+      desc: 'Chọn file ảnh OS, phân vùng đĩa và quy tắc đặt tên máy',
+    },
+    plugins: {
+      title: 'Engine & WinPE',
+      desc: 'Kiểm tra công cụ bung ảnh và ISO cứu hộ',
+    },
+    logs: {
+      title: 'Nhật ký hoạt động',
+      desc: 'Theo dõi sự kiện kết nối và trạng thái triển khai',
+    },
+  };
+
+  function applyTheme(theme) {
+    const isDark = theme !== 'light';
+    document.documentElement.classList.toggle('dark', isDark);
+    if (els.themeIconSun) els.themeIconSun.classList.toggle('hidden', !isDark);
+    if (els.themeIconMoon) els.themeIconMoon.classList.toggle('hidden', isDark);
+    if (els.themeLabel) els.themeLabel.textContent = isDark ? 'Giao diện: Tối' : 'Giao diện: Sáng';
+    try {
+      window.localStorage.setItem('lan-deploy-theme', isDark ? 'dark' : 'light');
+    } catch (_) {}
+  }
+
+  function setMobileNav(open) {
+    if (!els.studioShell || !els.mobileBackdrop) return;
+    els.studioShell.classList.toggle('mobile-nav-open', open);
+    els.mobileBackdrop.classList.toggle('hidden', !open);
+  }
+
+  function selectNavTab(tab) {
+    const meta = NAV_META[tab] || NAV_META.all;
+    if (els.headerViewTitle) els.headerViewTitle.textContent = meta.title;
+    if (els.headerViewDesc) els.headerViewDesc.textContent = meta.desc;
+
+    for (const btn of els.navItems) {
+      btn.classList.toggle('active', btn.dataset.nav === tab);
+    }
+
+    const showAll = tab === 'all';
+    if (els.secClients) els.secClients.classList.toggle('hidden', !showAll && tab !== 'clients');
+    if (els.secConfig) els.secConfig.classList.toggle('hidden', !showAll && tab !== 'config');
+    if (els.secPlugins) els.secPlugins.classList.toggle('hidden', !showAll && tab !== 'plugins');
+    if (els.secLogs) els.secLogs.classList.toggle('hidden', !showAll && tab !== 'logs');
+    if (els.workspaceGrid) {
+      els.workspaceGrid.classList.toggle('hidden', !showAll && tab !== 'config' && tab !== 'plugins');
+      els.workspaceGrid.style.gridTemplateColumns = showAll ? '' : '1fr';
+    }
+    setMobileNav(false);
+  }
+
+  function initStudioShell() {
+    let savedTheme = 'dark';
+    try {
+      savedTheme = window.localStorage.getItem('lan-deploy-theme') || 'dark';
+    } catch (_) {}
+    applyTheme(savedTheme);
+
+    try {
+      if (window.localStorage.getItem('lan-deploy-sidebar-collapsed') === 'true' && els.studioShell) {
+        els.studioShell.classList.add('sidebar-collapsed');
+      }
+    } catch (_) {}
+
+    if (els.btnThemeToggle) {
+      els.btnThemeToggle.addEventListener('click', () => {
+        const currentlyDark = document.documentElement.classList.contains('dark');
+        applyTheme(currentlyDark ? 'light' : 'dark');
+      });
+    }
+
+    if (els.btnSidebarCollapse && els.studioShell) {
+      els.btnSidebarCollapse.addEventListener('click', () => {
+        const collapsed = els.studioShell.classList.toggle('sidebar-collapsed');
+        try {
+          window.localStorage.setItem('lan-deploy-sidebar-collapsed', collapsed ? 'true' : 'false');
+        } catch (_) {}
+      });
+    }
+
+    if (els.btnMobileNav) {
+      els.btnMobileNav.addEventListener('click', () => setMobileNav(true));
+    }
+    if (els.mobileBackdrop) {
+      els.mobileBackdrop.addEventListener('click', () => setMobileNav(false));
+    }
+
+    for (const btn of els.navItems) {
+      btn.addEventListener('click', () => selectNavTab(btn.dataset.nav));
+    }
+  }
+
   async function bootstrap() {
+    initStudioShell();
     els.configForm.addEventListener('submit', saveConfig);
     els.configForm.addEventListener('input', () => {
       setConfigDirty(true);

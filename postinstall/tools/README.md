@@ -1,6 +1,6 @@
 # BYOB Driver Tools (`postinstall/tools/`)
 
-Đặt công cụ cài driver tự động (khuyến nghị **Snappy Driver Installer Origin — SDIO**) vào thư mục này ở dạng **thư mục** hoặc **file `.zip`**.
+Đặt công cụ cài driver tự động (khuyến nghị **Snappy Driver Installer Origin / SDIO**) vào thư mục này ở dạng **thư mục** hoặc **file `.zip`**.
 
 ## Hướng dẫn dùng Snappy Driver Installer Origin (SDIO)
 
@@ -10,7 +10,7 @@
    postinstall/tools/SDIO/
    ```
    *(hoặc nén thành `postinstall/tools/SDIO.zip`).*
-3. Trên Web UI → mục **Cấu hình bung ảnh** → chọn gói trong ô **Công cụ driver BYOB**.
+3. Trên Web UI, vào mục **Cấu hình bung ảnh** và chọn gói trong ô **Công cụ driver BYOB**.
 4. Khi vào Windows, runner tự tải gói, tìm `SDIO_x64*.exe` (hoặc `SDIO*.exe`) và chạy tự động:
    ```text
    SDIO_x64_Rxxx.exe -autoinstall -autoclose -nologfile -license

@@ -15,11 +15,13 @@ import (
 	"lan-deploy/internal/protocol"
 )
 
-func createTestZip(t *testing.T, zipPath string, entries []struct {
+type testZipEntry struct {
 	name    string
 	content string
 	mode    os.FileMode
-}) {
+}
+
+func createTestZip(t *testing.T, zipPath string, entries []testZipEntry) {
 	t.Helper()
 	f, err := os.Create(zipPath)
 	if err != nil {
@@ -92,6 +94,8 @@ func TestValidateSafeAssetNameAndConfig(t *testing.T) {
 		"nul.zip",
 		"COM1.ps1",
 		"LPT9.cmd",
+		"CON .zip",
+		"nul .cmd",
 	}
 	for _, name := range invalidNames {
 		if err := ValidateSafeAssetName(name); err == nil {
@@ -189,17 +193,16 @@ func TestResolvePathCaseInsensitive(t *testing.T) {
 	if _, _, err := ResolvePathCaseInsensitive(root, "Windows", "..", "etc"); err == nil {
 		t.Errorf("expected error for traversal segment")
 	}
+	if _, _, err := ResolvePathCaseInsensitive(root, "Windows", "System32", "config", "SOFTWARE", "..", "evil"); err == nil {
+		t.Errorf("expected error for traversal segment after regular file")
+	}
 }
 
 func TestExtractZipSafely(t *testing.T) {
 	t.Run("extracts valid archive and skips symlinks", func(t *testing.T) {
 		tmp := t.TempDir()
 		zp := filepath.Join(tmp, "ok.zip")
-		createTestZip(t, zp, []struct {
-			name    string
-			content string
-			mode    os.FileMode
-		}{
+		createTestZip(t, zp, []testZipEntry{
 			{name: "net/e1000.inf", content: "[Version]\r\n"},
 			{name: "net/e1000.sys", content: "binary-bytes"},
 			{name: "net/link.inf", content: "/etc/passwd", mode: os.ModeSymlink | 0o777},
@@ -225,11 +228,7 @@ func TestExtractZipSafely(t *testing.T) {
 		t.Run("rejects zip slip "+badName, func(t *testing.T) {
 			tmp := t.TempDir()
 			zp := filepath.Join(tmp, "bad.zip")
-			createTestZip(t, zp, []struct {
-				name    string
-				content string
-				mode    os.FileMode
-			}{
+			createTestZip(t, zp, []testZipEntry{
 				{name: badName, content: "pwned"},
 			})
 			if _, _, err := ExtractZipSafely(zp, filepath.Join(tmp, "out")); err == nil {
@@ -241,11 +240,7 @@ func TestExtractZipSafely(t *testing.T) {
 	t.Run("enforces file count limit", func(t *testing.T) {
 		tmp := t.TempDir()
 		zp := filepath.Join(tmp, "many.zip")
-		createTestZip(t, zp, []struct {
-			name    string
-			content string
-			mode    os.FileMode
-		}{
+		createTestZip(t, zp, []testZipEntry{
 			{name: "a.inf", content: "1"},
 			{name: "b.inf", content: "2"},
 			{name: "c.inf", content: "3"},
@@ -258,11 +253,7 @@ func TestExtractZipSafely(t *testing.T) {
 	t.Run("enforces byte size limit", func(t *testing.T) {
 		tmp := t.TempDir()
 		zp := filepath.Join(tmp, "big.zip")
-		createTestZip(t, zp, []struct {
-			name    string
-			content string
-			mode    os.FileMode
-		}{
+		createTestZip(t, zp, []testZipEntry{
 			{name: "big.bin", content: strings.Repeat("A", 128)},
 		})
 		if _, _, err := extractZipSafelyWithLimits(zp, filepath.Join(tmp, "out"), 10, 64); err == nil {
@@ -325,10 +316,16 @@ func TestBuildPostInstallManifestAndRenderers(t *testing.T) {
 		"-autoinstall",
 		"postinstall.log",
 		"/api/postinstall/files",
+		"& $cmdExe /d /c call $localScript 2>&1",
+		"Unsafe script name rejected",
+		"pnputil failed for offline NIC driver pack",
 	} {
 		if !strings.Contains(ps1, mustContain) {
 			t.Errorf("postinstall.ps1 missing expected token %q", mustContain)
 		}
+	}
+	if strings.Contains(ps1, "'postinstall.cmd'") {
+		t.Errorf("postinstall.ps1 must not delete postinstall.cmd while cmd.exe is running")
 	}
 
 	cmd := RenderPostInstallCmd()
@@ -412,7 +409,6 @@ func TestInstallSetupCompleteHookIdempotentAndPreservesOrig(t *testing.T) {
 		t.Fatalf("wrapper missing call to postinstall.cmd")
 	}
 
-	// Second invocation must be idempotent and keep backup intact.
 	if err := InstallSetupCompleteHook(winMount); err != nil {
 		t.Fatalf("second InstallSetupCompleteHook failed: %v", err)
 	}
@@ -437,11 +433,7 @@ func TestStagePostInstallOnWindows(t *testing.T) {
 	}
 
 	nicZip := filepath.Join(t.TempDir(), "nic.zip")
-	createTestZip(t, nicZip, []struct {
-		name    string
-		content string
-		mode    os.FileMode
-	}{
+	createTestZip(t, nicZip, []testZipEntry{
 		{name: "realtek/rt640x64.inf", content: "[Version]\r\n"},
 	})
 

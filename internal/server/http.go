@@ -365,6 +365,10 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 			upd.ClientID = clientID
 		}
 		if err := h.queue.UpdateProgress(upd); err != nil {
+			if errors.Is(err, errClientTerminal) {
+				writeJSONError(w, http.StatusConflict, err.Error())
+				return
+			}
 			writeJSONError(w, http.StatusNotFound, err.Error())
 			return
 		}

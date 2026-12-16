@@ -17,12 +17,6 @@ import (
 	"lan-deploy/internal/protocol"
 )
 
-// PostInstallStageResult reports whether Windows first-boot post-install work was staged
-// and is awaiting execution after the client boots into Windows.
-type PostInstallStageResult struct {
-	PendingWindows bool
-}
-
 // HTTPStatusError captures a non-2xx HTTP status response so callers can distinguish
 // missing optional assets (HTTP 404) from server or network errors.
 type HTTPStatusError struct {
@@ -56,7 +50,7 @@ type SystemAdapter interface {
 	InstallBootloader(ctx context.Context, plan *deploy.PartitionPlan, winMount, espMount string, patchedBCD []byte) error
 	SyncRTC(ctx context.Context, unixTime int64) error
 	PatchOfflineHostname(ctx context.Context, systemHivePath, hostname string) error
-	ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (PostInstallStageResult, error)
+	ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (pendingWindows bool, err error)
 	SyncFilesystems(ctx context.Context) error
 	ExecutePostAction(action protocol.PostAction) error
 }
@@ -257,32 +251,32 @@ func (l *LiveAdapter) PatchOfflineHostname(_ context.Context, systemHivePath, ho
 	return deploy.PatchOfflineHostname(systemHivePath, hostname)
 }
 
-func (l *LiveAdapter) ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (PostInstallStageResult, error) {
+func (l *LiveAdapter) ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (bool, error) {
 	if !req.Config.Enabled {
-		return PostInstallStageResult{PendingWindows: false}, nil
+		return false, nil
 	}
 	if err := deploy.ValidatePostInstallConfig(req.Config); err != nil {
-		return PostInstallStageResult{}, err
+		return false, err
 	}
 	if req.Config.NICDriverPack != "" && req.NICDriverZipPath == "" {
 		programDataDir, _, err := deploy.ResolvePathCaseInsensitive(winMount, "ProgramData")
 		if err != nil {
-			return PostInstallStageResult{}, fmt.Errorf("resolve ProgramData for NIC driver staging: %w", err)
+			return false, fmt.Errorf("resolve ProgramData for NIC driver staging: %w", err)
 		}
 		tmpZipPath := filepath.Join(programDataDir, deploy.PostInstallDirName, ".nic-pack.zip")
+		defer func() { _ = os.Remove(tmpZipPath) }()
 		nicURL := strings.TrimRight(strings.TrimSpace(req.ServerURL), "/") +
 			protocol.RoutePostInstallPrefix + "drivers/" + url.PathEscape(req.Config.NICDriverPack)
 		l.log("[AGENT] Downloading offline NIC driver pack %s onto Windows partition", nicURL)
 		if err := downloadHTTPFile(ctx, l.HTTPClient, nicURL, tmpZipPath, nil); err != nil {
-			return PostInstallStageResult{}, fmt.Errorf("download offline NIC driver pack %s: %w", req.Config.NICDriverPack, err)
+			return false, fmt.Errorf("download offline NIC driver pack %s: %w", req.Config.NICDriverPack, err)
 		}
-		defer func() { _ = os.Remove(tmpZipPath) }()
 		req.NICDriverZipPath = tmpZipPath
 	}
 	if err := deploy.StagePostInstallOnWindows(winMount, req); err != nil {
-		return PostInstallStageResult{}, err
+		return false, err
 	}
-	return PostInstallStageResult{PendingWindows: true}, nil
+	return true, nil
 }
 
 func (l *LiveAdapter) SyncFilesystems(ctx context.Context) error {
@@ -480,20 +474,29 @@ func (d *DryRunAdapter) PatchOfflineHostname(_ context.Context, _ string, hostna
 	return nil
 }
 
-func (d *DryRunAdapter) ApplyPostInstall(_ context.Context, _ string, req deploy.PostInstallStageRequest) (PostInstallStageResult, error) {
+func (d *DryRunAdapter) ApplyPostInstall(_ context.Context, _ string, req deploy.PostInstallStageRequest) (bool, error) {
 	if !req.Config.Enabled {
-		return PostInstallStageResult{PendingWindows: false}, nil
+		return false, nil
 	}
 	manifestBytes, err := deploy.BuildPostInstallManifest(req)
 	if err != nil {
-		return PostInstallStageResult{}, err
+		return false, err
 	}
 	ps1 := deploy.RenderPostInstallPS1()
 	cmd := deploy.RenderPostInstallCmd()
-	reg := deploy.GenerateRunOnceRegFile(deploy.PostInstallRunOnceValueName, deploy.PostInstallWindowsCmdPath)
-	d.log("[DRY-RUN] ApplyPostInstall hook=%s manifest=%d bytes ps1=%d bytes cmd=%d bytes reg=%d bytes",
-		req.Config.Hook, len(manifestBytes), len(ps1), len(cmd), len(reg))
-	return PostInstallStageResult{PendingWindows: false}, nil
+	hook := req.Config.Hook
+	if hook == "" {
+		hook = protocol.PostInstallHookRunOnce
+	}
+	if hook == protocol.PostInstallHookRunOnce {
+		reg := deploy.GenerateRunOnceRegFile(deploy.PostInstallRunOnceValueName, deploy.PostInstallWindowsCmdPath)
+		d.log("[DRY-RUN] ApplyPostInstall hook=%s manifest=%d bytes ps1=%d bytes cmd=%d bytes reg=%d bytes",
+			hook, len(manifestBytes), len(ps1), len(cmd), len(reg))
+	} else {
+		d.log("[DRY-RUN] ApplyPostInstall hook=%s manifest=%d bytes ps1=%d bytes cmd=%d bytes",
+			hook, len(manifestBytes), len(ps1), len(cmd))
+	}
+	return false, nil
 }
 
 func (d *DryRunAdapter) SyncFilesystems(_ context.Context) error {

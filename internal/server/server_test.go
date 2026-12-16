@@ -128,8 +128,8 @@ func TestQueueManagerUSBDiskFilteringAndWarnings(t *testing.T) {
 		Model:    "HP Compaq 6000 Pro",
 		Firmware: protocol.FirmwareLegacy,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", Model: "SanDisk USB", SizeBytes: 32 * uint64(1000 * 1000 * 1000), Transport: "usb", Removable: true},
-			{Path: "/dev/sdb", Model: "Kingston 120GB SSD", SizeBytes: 120 * uint64(1000 * 1000 * 1000), Transport: "sata", Removable: false},
+			{Path: "/dev/sda", Model: "SanDisk USB", SizeBytes: 32 * uint64(1000*1000*1000), Transport: "usb", Removable: true},
+			{Path: "/dev/sdb", Model: "Kingston 120GB SSD", SizeBytes: 120 * uint64(1000*1000*1000), Transport: "sata", Removable: false},
 		},
 	})
 
@@ -149,7 +149,7 @@ func TestQueueManagerUSBDiskFilteringAndWarnings(t *testing.T) {
 		IP:       "192.168.1.51",
 		Firmware: protocol.FirmwareUEFI,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", Model: "USB Flash", SizeBytes: 64 * uint64(1000 * 1000 * 1000), Transport: "usb", Removable: false},
+			{Path: "/dev/sda", Model: "USB Flash", SizeBytes: 64 * uint64(1000*1000*1000), Transport: "usb", Removable: false},
 		},
 	})
 	if stUSBOnly.TargetDisk != "" {
@@ -180,7 +180,7 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 		MAC:      "11:22:33:44:55:01",
 		Firmware: protocol.FirmwareLegacy,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", SizeBytes: 250 * uint64(1000 * 1000 * 1000), Transport: "sata", Removable: false},
+			{Path: "/dev/sda", SizeBytes: 250 * uint64(1000*1000*1000), Transport: "sata", Removable: false},
 		},
 	})
 	if cProxy.State != protocol.StatePendingApproval {
@@ -198,7 +198,7 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 		MAC:      "11:22:33:44:55:02",
 		Firmware: protocol.FirmwareUEFI,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/nvme0n1", SizeBytes: 256 * uint64(1000 * 1000 * 1000), Transport: "nvme", Removable: false},
+			{Path: "/dev/nvme0n1", SizeBytes: 256 * uint64(1000*1000*1000), Transport: "nvme", Removable: false},
 		},
 	})
 	if cAuto.State != protocol.StateDeploying {
@@ -215,7 +215,7 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 		MAC:      "11:22:33:44:55:03",
 		Firmware: protocol.FirmwareLegacy,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", SizeBytes: 250 * uint64(1000 * 1000 * 1000), Transport: "sata", Removable: false},
+			{Path: "/dev/sda", SizeBytes: 250 * uint64(1000*1000*1000), Transport: "sata", Removable: false},
 		},
 	})
 	if cWait.State != protocol.StatePendingApproval {
@@ -243,7 +243,7 @@ func TestSmartConcurrencyQueueAndSequentialHostnames(t *testing.T) {
 			MAC:      mac,
 			Firmware: protocol.FirmwareLegacy,
 			Disks: []protocol.DiskInfo{
-				{Path: "/dev/sda", SizeBytes: 250 * uint64(1000 * 1000 * 1000), Transport: "sata", Removable: false},
+				{Path: "/dev/sda", SizeBytes: 250 * uint64(1000*1000*1000), Transport: "sata", Removable: false},
 			},
 		})
 		ids = append(ids, st.ID)
@@ -373,7 +373,7 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 		Model:    "Dell OptiPlex 7010",
 		Firmware: protocol.FirmwareUEFI,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", Model: "Samsung 250GB", SizeBytes: 250 * uint64(1000 * 1000 * 1000), Transport: "sata"},
+			{Path: "/dev/sda", Model: "Samsung 250GB", SizeBytes: 250 * uint64(1000*1000*1000), Transport: "sata"},
 		},
 	})
 	resp, err = http.Post(ts.URL+"/api/clients/register", "application/json", bytes.NewReader(regPayload))
@@ -481,7 +481,6 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 		t.Fatalf("expected SSE JSON snapshot line, got %q", line)
 	}
 }
-
 
 func TestSafeFileSymlinkAndDirectoryProtection(t *testing.T) {
 	dir := setupTestDataDir(t, true)
@@ -629,7 +628,6 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 		}
 	}
 
-	// Populate valid assets plus README.md and dotfiles that must be skipped.
 	write := func(rel, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
@@ -642,6 +640,7 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 	write("postinstall/drivers/AllDrivers/GPU/igdlh64.inf", "[Version]")
 	write("postinstall/drivers/AllDrivers/Audio/rtk.inf", "[Version]")
 	write("postinstall/drivers/AllDrivers/.hidden", "skip")
+	write("postinstall/drivers/AllDrivers/bad..name.inf", "skip-double-dot")
 	write("postinstall/tools/README.md", "# tools")
 	write("postinstall/tools/SDIO_R752/SDIO_x64_R752.exe", "MZ")
 	write("postinstall/scripts/README.md", "# scripts")
@@ -650,9 +649,9 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 	write("postinstall/scripts/ignored.txt", "skip")
 	write("outside-secret.txt", "TOP-SECRET")
 
-	// Symlink inside pack and symlink escaping driversDir
 	_ = os.Symlink(filepath.Join(dir, "outside-secret.txt"), filepath.Join(driversDir, "AllDrivers", "leak.inf"))
 	_ = os.Symlink(dir, filepath.Join(driversDir, "EscapeDir"))
+	_ = os.Symlink(filepath.Join(dir, "outside-secret.txt"), filepath.Join(scriptsDir, "03-link.ps1"))
 
 	scanner := NewScanner(dir)
 	cat := scanner.ScanPostInstall()
@@ -827,7 +826,6 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 		t.Fatalf("expected c2 promoted to deploying when c1 entered post_install, got state=%s pos=%d", st2.State, st2.QueuePosition)
 	}
 
-	// Omitted progress_percent preserves 99%!
 	resp, err = http.Post(ts.URL+"/api/clients/"+c1.ID+"/progress", "application/json",
 		strings.NewReader(`{"state":"post_install","current_step":"Installing GPU driver"}`))
 	if err != nil {
@@ -839,7 +837,6 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 		t.Fatalf("omitted progress_percent must preserve 99%%, got pct=%.1f step=%q", st1.ProgressPercent, st1.CurrentStep)
 	}
 
-	// Explicit progress_percent: 0 overrides to 0%!
 	resp, err = http.Post(ts.URL+"/api/clients/"+c1.ID+"/progress", "application/json",
 		strings.NewReader(`{"state":"post_install","progress_percent":0,"current_step":"Reset test"}`))
 	if err != nil {
@@ -851,7 +848,15 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 		t.Fatalf("explicit progress_percent=0 must set 0%%, got %.1f", st1.ProgressPercent)
 	}
 
-	// CancelClient works on StatePostInstall!
+	regAgain := qm.RegisterClient(protocol.ClientRegistration{
+		MAC:      "aa:bb:cc:dd:ee:11",
+		Firmware: protocol.FirmwareUEFI,
+		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+	})
+	if regAgain.State != protocol.StatePostInstall {
+		t.Fatalf("RegisterClient must preserve StatePostInstall, got %s", regAgain.State)
+	}
+
 	resp, err = http.Post(ts.URL+"/api/clients/"+c1.ID+"/cancel", "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -861,10 +866,63 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 	if st1.State != protocol.StateFailed || st1.FinishedAt == nil {
 		t.Fatalf("expected cancelled post_install client to become failed with FinishedAt, got state=%s fin=%v", st1.State, st1.FinishedAt)
 	}
+
+	resp, err = http.Post(ts.URL+"/api/clients/"+c1.ID+"/progress", "application/json",
+		strings.NewReader(`{"state":"completed","progress_percent":100,"current_step":"Late completion"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for late callback after cancel, got %d", resp.StatusCode)
+	}
+	st1, _ = qm.GetClient(c1.ID)
+	if st1.State != protocol.StateFailed || st1.ErrorMessage == "" {
+		t.Fatalf("cancelled client must remain failed with ErrorMessage, got state=%s err=%q", st1.State, st1.ErrorMessage)
+	}
+}
+
+func TestRegisterClientPreservesPostInstallUnderStandaloneAutoApprove(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	cfg.AutoApprove = true
+	qm := NewQueueManager(protocol.DHCPModeStandalone, cfg, scanner)
+
+	reg := protocol.ClientRegistration{
+		MAC:      "aa:bb:cc:dd:ee:99",
+		Firmware: protocol.FirmwareUEFI,
+		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+	}
+	c := qm.RegisterClient(reg)
+	if c.State != protocol.StateDeploying {
+		t.Fatalf("expected initial Standalone+AutoApprove state deploying, got %s", c.State)
+	}
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+		ClientID:        c.ID,
+		State:           protocol.StatePostInstall,
+		ProgressPercent: 99,
+		CurrentStep:     "Waiting for Windows Post-Install",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rereg := qm.RegisterClient(reg)
+	if rereg.State != protocol.StatePostInstall || rereg.ProgressPercent != 99 {
+		t.Fatalf("expected Standalone+AutoApprove re-register to preserve StatePostInstall(99%%), got state=%s pct=%.1f", rereg.State, rereg.ProgressPercent)
+	}
 }
 
 func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
 	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+	c := qm.RegisterClient(protocol.ClientRegistration{
+		MAC:      "aa:bb:cc:dd:ee:44",
+		Firmware: protocol.FirmwareUEFI,
+		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+	})
+	_ = qm.ApproveClient(c.ID, "/dev/sda", "")
+
 	var wg sync.WaitGroup
 	for g := 0; g < 4; g++ {
 		wg.Add(1)
@@ -881,6 +939,9 @@ func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
 				got := qm.Config()
 				if len(got.PostInstall.Scripts) > 0 {
 					got.PostInstall.Scripts[0] = "mutated-by-caller.ps1"
+				}
+				if poll, err := qm.PollClient(c.ID, "http://127.0.0.1:8080", protocol.ImageFile{Name: "win.wim", Engine: protocol.EngineWimlib}); err == nil && poll.Task != nil && len(poll.Task.PostInstall.Scripts) > 0 {
+					poll.Task.PostInstall.Scripts[0] = "mutated-poll.ps1"
 				}
 				_ = qm.Snapshot("127.0.0.1", "lo", 8080, false)
 			}

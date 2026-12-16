@@ -132,11 +132,11 @@ func (ts *testControlServer) lastState() protocol.ClientState {
 // recordingAdapter wraps DryRunAdapter to observe lifecycle ordering, mounts, and RTC timestamps.
 type recordingAdapter struct {
 	*DryRunAdapter
-	mu              sync.Mutex
-	events          []string
-	syncedUnix      int64
-	mountedSMB      string
-	mountedNTFS     []string
+	mu                 sync.Mutex
+	events             []string
+	syncedUnix         int64
+	mountedSMB         string
+	mountedNTFS        []string
 	downloadedImage    string
 	onRestoreTick      func()
 	pendingPostInstall bool
@@ -211,16 +211,16 @@ func (r *recordingAdapter) SyncRTC(ctx context.Context, unixTime int64) error {
 	return r.DryRunAdapter.SyncRTC(ctx, unixTime)
 }
 
-func (r *recordingAdapter) ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (PostInstallStageResult, error) {
+func (r *recordingAdapter) ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (bool, error) {
 	r.record("post-install")
-	res, err := r.DryRunAdapter.ApplyPostInstall(ctx, winMount, req)
+	pending, err := r.DryRunAdapter.ApplyPostInstall(ctx, winMount, req)
 	if err != nil {
-		return PostInstallStageResult{}, err
+		return false, err
 	}
 	if r.pendingPostInstall {
-		res.PendingWindows = true
+		pending = true
 	}
-	return res, nil
+	return pending, nil
 }
 
 func (r *recordingAdapter) SyncFilesystems(ctx context.Context) error {
@@ -690,7 +690,7 @@ func TestLiveAdapterApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testi
 	}
 
 	live := &LiveAdapter{HTTPClient: srv.Client()}
-	res, err := live.ApplyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
+	pending, err := live.ApplyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
 		ClientID:  "c-live",
 		ServerURL: srv.URL,
 		Config: protocol.PostInstallConfig{
@@ -703,8 +703,8 @@ func TestLiveAdapterApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testi
 	if err != nil {
 		t.Fatalf("LiveAdapter.ApplyPostInstall failed: %v", err)
 	}
-	if !res.PendingWindows {
-		t.Fatalf("expected PendingWindows=true")
+	if !pending {
+		t.Fatalf("expected pending=true")
 	}
 
 	stageDir := filepath.Join(winMount, "ProgramData", deploy.PostInstallDirName)
@@ -716,5 +716,69 @@ func TestLiveAdapterApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testi
 	}
 	if _, err := os.Stat(filepath.Join(winMount, "Windows", "Setup", "Scripts", "SetupComplete.cmd")); err != nil {
 		t.Fatalf("expected SetupComplete.cmd hook: %v", err)
+	}
+}
+
+func TestPollForTaskStopsCleanlyOnStatePostInstall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.PollResponse{
+			State:          protocol.StatePostInstall,
+			ServerUnixTime: 1734300000,
+		})
+	}))
+	defer srv.Close()
+
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:    srv.URL,
+		PollInterval: 5 * time.Millisecond,
+		HTTPClient:   srv.Client(),
+	}, &DryRunAdapter{HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err = runner.PollForTask(context.Background(), "aa-bb-cc-dd-ee-01")
+	if err == nil || !strings.Contains(err.Error(), "Windows post-install") {
+		t.Fatalf("expected PollForTask to exit cleanly on StatePostInstall, got err=%v", err)
+	}
+}
+
+func TestLiveAdapterApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "10000")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial-zip-bytes"))
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		if hj, ok := w.(http.Hijacker); ok {
+			conn, _, err := hj.Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	winMount := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(winMount, "ProgramData"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	live := &LiveAdapter{HTTPClient: srv.Client()}
+	_, err := live.ApplyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
+		ClientID:  "c-interrupted",
+		ServerURL: srv.URL,
+		Config: protocol.PostInstallConfig{
+			Enabled:       true,
+			Hook:          protocol.PostInstallHookSetupComplete,
+			NICDriverPack: "nic-broken.zip",
+		},
+	})
+	if err == nil {
+		t.Fatalf("expected error on truncated NIC download")
+	}
+	tmpZip := filepath.Join(winMount, "ProgramData", deploy.PostInstallDirName, ".nic-pack.zip")
+	if _, statErr := os.Stat(tmpZip); !os.IsNotExist(statErr) {
+		t.Fatalf("expected partial .nic-pack.zip to be removed on download failure")
 	}
 }

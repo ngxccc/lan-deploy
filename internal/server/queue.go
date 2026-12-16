@@ -12,6 +12,8 @@ import (
 	"lan-deploy/internal/protocol"
 )
 
+var errClientTerminal = errors.New("client already in terminal state")
+
 // QueueManager manages registered PXE clients, safety-gate approvals, and the Smart Concurrency Queue.
 type QueueManager struct {
 	mu           sync.RWMutex
@@ -53,7 +55,6 @@ func NewQueueManager(mode protocol.DHCPMode, cfg protocol.DeployConfig, scanner 
 		observers:   make(map[uint64]func()),
 	}
 }
-
 
 // Subscribe registers an observer invoked after queue/config mutations (outside internal locks).
 // Call the returned unsubscribe function to detach the observer cleanly.
@@ -229,7 +230,7 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 	warnings := buildClientWarnings(reg, internalDisks, selectedDisk, q.config)
 
 	existing, exists := q.clients[id]
-	if exists && (existing.State == protocol.StateQueued || existing.State == protocol.StateDeploying || existing.State == protocol.StatePostDeploy) {
+	if exists && (existing.State == protocol.StateQueued || existing.State == protocol.StateDeploying || existing.State == protocol.StatePostDeploy || existing.State == protocol.StatePostInstall) {
 		// Preserve active/queued lifecycle; refresh hardware/heartbeat metadata.
 		existing.Registration = cloneRegistration(reg)
 		existing.LastSeen = now
@@ -499,6 +500,10 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 		q.mu.Unlock()
 		return fmt.Errorf("không tìm thấy máy trạm: %s", upd.ClientID)
 	}
+	if c.State == protocol.StateFailed || c.State == protocol.StateRejected || c.State == protocol.StateCompleted {
+		q.mu.Unlock()
+		return fmt.Errorf("%w (%s)", errClientTerminal, c.State)
+	}
 
 	now := time.Now()
 	c.LastSeen = now
@@ -536,6 +541,7 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 			c.ProgressPercent = 100
 			c.SpeedMBps = 0
 			c.QueuePosition = 0
+			c.ErrorMessage = ""
 			c.FinishedAt = &now
 			if c.CurrentStep == "" {
 				c.CurrentStep = "Hoàn tất bung ảnh"

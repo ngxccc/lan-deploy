@@ -339,6 +339,115 @@ func randomUUIDv4() (string, error) {
 	), nil
 }
 
+type diskCapacityResult struct {
+	startBytes       uint64
+	effectiveLayout  protocol.PartitionLayoutMode
+	effectiveCSizeGB int
+	warnings         []string
+}
+
+func evaluateDiskCapacity(
+	disk protocol.DiskInfo,
+	fw protocol.FirmwareMode,
+	layout protocol.PartitionLayoutMode,
+	cSizeGB int,
+	allowScaleDown bool,
+) (diskCapacityResult, error) {
+	if cSizeGB <= 0 {
+		cSizeGB = 100
+	}
+	if fw != protocol.FirmwareUEFI {
+		fw = protocol.FirmwareLegacy
+	}
+	if layout != protocol.LayoutFullC {
+		layout = protocol.LayoutSplitCD
+	}
+
+	var startBytes uint64
+	if fw == protocol.FirmwareLegacy {
+		startBytes = mbrStartSector * sectorSizeBytes // 1 MiB = 1048576
+	} else {
+		startBytes = gptWinStartSector * sectorSizeBytes // 217 MiB
+	}
+
+	if disk.SizeBytes < minSupportedDiskBytes {
+		return diskCapacityResult{}, fmt.Errorf("disk %s is too small (%.1f GiB); minimum required is 32 GiB",
+			disk.Path, float64(disk.SizeBytes)/float64(gibBytes))
+	}
+	if disk.SizeBytes <= startBytes+trailingAlignBytes {
+		return diskCapacityResult{}, fmt.Errorf("disk %s has no usable space after partition overhead", disk.Path)
+	}
+	usableBytes := disk.SizeBytes - startBytes - trailingAlignBytes
+	requestedCBytes := uint64(cSizeGB) * gibBytes
+
+	res := diskCapacityResult{
+		startBytes:       startBytes,
+		effectiveLayout:  layout,
+		effectiveCSizeGB: cSizeGB,
+	}
+
+	// Handle 120 GB SSD (~111 GiB real capacity) and smaller drives gracefully when AllowScaleDown is enabled.
+	if usableBytes < requestedCBytes {
+		if allowScaleDown && disk.SizeBytes >= minScaleDownDiskBytes {
+			res.effectiveLayout = protocol.LayoutFullC
+			res.effectiveCSizeGB = int(usableBytes / gibBytes)
+			res.warnings = append(res.warnings, fmt.Sprintf(
+				"disk %s usable capacity (%.1f GiB) is smaller than requested C: (%d GiB); automatically adjusted to Full C: (%d GiB)",
+				disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB, res.effectiveCSizeGB,
+			))
+		} else {
+			return diskCapacityResult{}, fmt.Errorf("disk %s usable capacity (%.1f GiB) is smaller than requested C: (%d GiB) and scale-down is not permitted",
+				disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB)
+		}
+	} else if layout == protocol.LayoutSplitCD {
+		remaining := usableBytes - requestedCBytes
+		// Treat a nominal 120 GB SSD (~111 GiB) with cSizeGB==100 or any disk leaving < 10 GiB
+		// for D: as having insufficient room for a separate Data partition.
+		notEnoughForD := remaining < minDataPartBytes || (cSizeGB == 100 && disk.SizeBytes <= 120*1000*1000*1000+gibBytes && remaining < 15*gibBytes)
+		if notEnoughForD {
+			if allowScaleDown && disk.SizeBytes >= minScaleDownDiskBytes {
+				res.effectiveLayout = protocol.LayoutFullC
+				res.effectiveCSizeGB = int(usableBytes / gibBytes)
+				res.warnings = append(res.warnings, fmt.Sprintf(
+					"disk %s (%.1f GiB) does not leave sufficient space for D: after %d GiB C: (%.1f GiB remaining); automatically adjusted to Full C:",
+					disk.Path, float64(disk.SizeBytes)/float64(gibBytes), cSizeGB, float64(remaining)/float64(gibBytes),
+				))
+			} else if remaining < minDataPartBytes {
+				return diskCapacityResult{}, fmt.Errorf("disk %s leaves only %.1f GiB for D: (minimum 10 GiB required); enable allow_scale_down or use full_c",
+					disk.Path, float64(remaining)/float64(gibBytes))
+			} else {
+				res.warnings = append(res.warnings, fmt.Sprintf(
+					"disk %s (%.1f GiB) leaves tight space (%.1f GiB) for D: after %d GiB C:; enable allow_scale_down for 120 GB SSDs",
+					disk.Path, float64(disk.SizeBytes)/float64(gibBytes), float64(remaining)/float64(gibBytes), cSizeGB,
+				))
+			}
+		}
+	} else {
+		res.effectiveCSizeGB = int(usableBytes / gibBytes)
+	}
+
+	return res, nil
+}
+
+// AssessDiskCapacity evaluates disk capacity against the exact same thresholds used by
+// PlanPartitions so server UI warnings never drift from agent partitioning decisions.
+func AssessDiskCapacity(
+	disk protocol.DiskInfo,
+	fw protocol.FirmwareMode,
+	layout protocol.PartitionLayoutMode,
+	cSizeGB int,
+	allowScaleDown bool,
+) []string {
+	if disk.SizeBytes == 0 {
+		return nil
+	}
+	res, err := evaluateDiskCapacity(disk, fw, layout, cSizeGB, allowScaleDown)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	return res.warnings
+}
+
 // PlanPartitions computes a safe, deterministic MBR or GPT partition plan and exact
 // partitioning/formatting commands for the target disk.
 func PlanPartitions(
@@ -369,57 +478,14 @@ func PlanPartitions(
 		cSizeGB = 100
 	}
 
-	var startBytes uint64
-	if fw == protocol.FirmwareLegacy {
-		startBytes = mbrStartSector * sectorSizeBytes // 1 MiB = 1048576
-	} else {
-		startBytes = gptWinStartSector * sectorSizeBytes // 217 MiB
+	capEval, err := evaluateDiskCapacity(disk, fw, layout, cSizeGB, allowScaleDown)
+	if err != nil {
+		return nil, err
 	}
-
-	if disk.SizeBytes <= startBytes+trailingAlignBytes {
-		return nil, fmt.Errorf("disk %s has no usable space after partition overhead", disk.Path)
-	}
-	usableBytes := disk.SizeBytes - startBytes - trailingAlignBytes
-	requestedCBytes := uint64(cSizeGB) * gibBytes
-
-	effectiveLayout := layout
-	effectiveCSizeGB := cSizeGB
-	var warnings []string
-
-	// Handle 120 GB SSD (~111 GiB real capacity) and smaller drives gracefully when AllowScaleDown is enabled.
-	if usableBytes < requestedCBytes {
-		if allowScaleDown && disk.SizeBytes >= minScaleDownDiskBytes {
-			effectiveLayout = protocol.LayoutFullC
-			effectiveCSizeGB = int(usableBytes / gibBytes)
-			warnings = append(warnings, fmt.Sprintf(
-				"disk %s usable capacity (%.1f GiB) is smaller than requested C: (%d GiB); automatically adjusted to Full C: (%d GiB)",
-				disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB, effectiveCSizeGB,
-			))
-		} else {
-			return nil, fmt.Errorf("disk %s usable capacity (%.1f GiB) is smaller than requested C: (%d GiB) and scale-down is not permitted",
-				disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB)
-		}
-	} else if layout == protocol.LayoutSplitCD {
-		remaining := usableBytes - requestedCBytes
-		// Treat a nominal 120 GB SSD (~111 GiB) with cSizeGB==100 or any disk leaving < 10 GiB
-		// for D: as having insufficient room for a separate Data partition.
-		notEnoughForD := remaining < minDataPartBytes || (cSizeGB == 100 && disk.SizeBytes <= 120*1000*1000*1000+gibBytes && remaining < 15*gibBytes)
-		if notEnoughForD {
-			if allowScaleDown && disk.SizeBytes >= minScaleDownDiskBytes {
-				effectiveLayout = protocol.LayoutFullC
-				effectiveCSizeGB = int(usableBytes / gibBytes)
-				warnings = append(warnings, fmt.Sprintf(
-					"disk %s (%.1f GiB) does not leave sufficient space for D: after %d GiB C: (%.1f GiB remaining); automatically adjusted to Full C:",
-					disk.Path, float64(disk.SizeBytes)/float64(gibBytes), cSizeGB, float64(remaining)/float64(gibBytes),
-				))
-			} else if remaining < minDataPartBytes {
-				return nil, fmt.Errorf("disk %s leaves only %.1f GiB for D: (minimum 10 GiB required); enable allow_scale_down or use full_c",
-					disk.Path, float64(remaining)/float64(gibBytes))
-			}
-		}
-	} else {
-		effectiveCSizeGB = int(usableBytes / gibBytes)
-	}
+	startBytes := capEval.startBytes
+	effectiveLayout := capEval.effectiveLayout
+	effectiveCSizeGB := capEval.effectiveCSizeGB
+	warnings := capEval.warnings
 
 	plan := &PartitionPlan{
 		Firmware:              fw,

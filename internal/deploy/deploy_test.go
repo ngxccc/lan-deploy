@@ -600,3 +600,26 @@ func TestHostnameValidationAndRegFile(t *testing.T) {
 		t.Errorf("SyncRTC invalid timestamp should fail")
 	}
 }
+
+func TestAssessDiskCapacityMatchesPlanPartitions(t *testing.T) {
+	ssd120 := protocol.DiskInfo{
+		Path:      "/dev/sda",
+		Model:     "Kingston 120GB",
+		SizeBytes: 120 * 1000 * 1000 * 1000,
+		Transport: "sata",
+	}
+	wScale := AssessDiskCapacity(ssd120, protocol.FirmwareUEFI, protocol.LayoutSplitCD, 100, true)
+	plan, err := PlanPartitions(ssd120, protocol.FirmwareUEFI, protocol.LayoutSplitCD, 100, true)
+	if err != nil {
+		t.Fatalf("PlanPartitions failed: %v", err)
+	}
+	if len(wScale) == 0 || len(plan.Warnings) == 0 || wScale[0] != plan.Warnings[0] {
+		t.Fatalf("AssessDiskCapacity warning %v drifted from PlanPartitions %v", wScale, plan.Warnings)
+	}
+
+	tiny := protocol.DiskInfo{Path: "/dev/sda", SizeBytes: 16 * 1024 * 1024 * 1024, Transport: "sata"}
+	wTiny := AssessDiskCapacity(tiny, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 100, true)
+	if len(wTiny) == 0 {
+		t.Fatalf("expected warning for <32 GiB disk")
+	}
+}

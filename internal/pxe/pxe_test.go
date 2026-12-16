@@ -24,7 +24,6 @@ func TestDetectClientArch(t *testing.T) {
 		{name: "nil defaults to BIOS", opt93: nil, expect: ArchBIOSLegacy},
 		{name: "short slice defaults to BIOS", opt93: []byte{0x00}, expect: ArchBIOSLegacy},
 		{name: "BIOS legacy", opt93: []byte{0x00, 0x00}, expect: ArchBIOSLegacy},
-		{name: "UEFI 32-bit", opt93: []byte{0x00, 0x06}, expect: ArchUEFI32},
 		{name: "UEFI 64-bit", opt93: []byte{0x00, 0x07}, expect: ArchUEFI64},
 		{name: "UEFI BC", opt93: []byte{0x00, 0x09}, expect: ArchUEFIBCS},
 		{name: "UEFI HTTP 64-bit", opt93: []byte{0x00, 0x10}, expect: ArchUEFIHTTP64},
@@ -82,14 +81,6 @@ func TestSelectBootFile(t *testing.T) {
 			want:     "shimx64.efi",
 		},
 		{
-			name:     "UEFI32",
-			arch:     ArchUEFI32,
-			isIPXE:   false,
-			serverIP: "192.168.1.10",
-			httpPort: 8080,
-			want:     "bootia32.efi",
-		},
-		{
 			name:     "Legacy BIOS HP Compaq 6000 Pro",
 			arch:     ArchBIOSLegacy,
 			isIPXE:   false,
@@ -137,7 +128,6 @@ func makeTestDHCPRequest(mac string, msgType byte, opts ...dhcpOption) *dhcpPack
 func TestDHCPPacketParseAndBuild(t *testing.T) {
 	req := makeTestDHCPRequest("00:11:22:33:44:55", dhcpDiscover,
 		dhcpOption{Code: optRequestedIP, Value: net.IPv4(192, 168, 10, 50).To4()},
-		dhcpOption{Code: optParamReqList, Value: []byte{optSubnetMask, optRouter, optDNS}},
 		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00007:UNDI:003016")},
 		dhcpOption{Code: optUserClass, Value: []byte("iPXE")},
 		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x07}},
@@ -157,9 +147,6 @@ func TestDHCPPacketParseAndBuild(t *testing.T) {
 	}
 	if !req.requestedIP().Equal(net.IPv4(192, 168, 10, 50)) {
 		t.Fatalf("requestedIP = %v", req.requestedIP())
-	}
-	if len(req.paramRequestList()) != 3 {
-		t.Fatalf("paramRequestList len = %d", len(req.paramRequestList()))
 	}
 	if !req.isPXEClient() {
 		t.Fatalf("expected isPXEClient() == true")

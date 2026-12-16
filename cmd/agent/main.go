@@ -103,14 +103,14 @@ func main() {
 	clientID := client.registerWithRetry(reg)
 	log.Printf("[AGENT] Registered with server as client ID: %s", clientID)
 
-	task, err := client.pollForTask(clientID)
+	task, serverUnixTime, err := client.pollForTask(clientID)
 	if err != nil {
 		log.Fatalf("[AGENT] Poll terminated: %v", err)
 	}
 	log.Printf("[AGENT] Received task %s: image=%s engine=%s disk=%s firmware=%s layout=%s",
 		task.TaskID, task.ImageName, task.Engine, task.TargetDisk, task.Firmware, task.LayoutMode)
 
-	if err := client.executeDeployment(clientID, reg, task); err != nil {
+	if err := client.executeDeployment(clientID, reg, task, serverUnixTime); err != nil {
 		log.Printf("[AGENT] Deployment failed: %v", err)
 		_ = client.reportProgress(protocol.ProgressUpdate{
 			ClientID:     clientID,
@@ -197,7 +197,7 @@ func (c *agentClient) registerWithRetry(reg protocol.ClientRegistration) string 
 	}
 }
 
-func (c *agentClient) pollForTask(clientID string) (*protocol.DeployTask, error) {
+func (c *agentClient) pollForTask(clientID string) (*protocol.DeployTask, int64, error) {
 	endpoint := fmt.Sprintf("%s/api/clients/%s/poll", c.serverURL, url.PathEscape(clientID))
 	var lastState protocol.ClientState
 	var lastQueuePos int
@@ -232,16 +232,13 @@ func (c *agentClient) pollForTask(clientID string) (*protocol.DeployTask, error)
 		}
 
 		if poll.State == protocol.StateRejected {
-			return nil, errors.New("client was rejected by operator")
+			return nil, 0, errors.New("client was rejected by operator")
 		}
 		if poll.State == protocol.StateCompleted || poll.State == protocol.StateFailed {
-			return nil, fmt.Errorf("client already in terminal state: %s", poll.State)
+			return nil, 0, fmt.Errorf("client already in terminal state: %s", poll.State)
 		}
 		if poll.Task != nil {
-			if poll.Task.ServerUnixTime == 0 && poll.ServerUnixTime > 0 {
-				poll.Task.ServerUnixTime = poll.ServerUnixTime
-			}
-			return poll.Task, nil
+			return poll.Task, poll.ServerUnixTime, nil
 		}
 
 		time.Sleep(2 * time.Second)
@@ -284,7 +281,7 @@ func (c *agentClient) selectTargetDisk(reg protocol.ClientRegistration, requeste
 	return internal[0], nil
 }
 
-func (c *agentClient) executeDeployment(clientID string, reg protocol.ClientRegistration, task *protocol.DeployTask) error {
+func (c *agentClient) executeDeployment(clientID string, reg protocol.ClientRegistration, task *protocol.DeployTask, serverUnixTime int64) error {
 	fw := task.Firmware
 	if fw == "" {
 		fw = reg.Firmware
@@ -316,7 +313,7 @@ func (c *agentClient) executeDeployment(clientID string, reg protocol.ClientRegi
 	}
 
 	if c.dryRun {
-		return c.executeDryRunDeployment(clientID, task, plan, engine)
+		return c.executeDryRunDeployment(clientID, task, serverUnixTime, plan, engine)
 	}
 
 	// Step 1: Download plugin binary (e.g. imagel) if supplied by server.
@@ -509,14 +506,14 @@ func (c *agentClient) executeDeployment(clientID string, reg protocol.ClientRegi
 		}
 	}
 
-	if task.SyncRTC && task.ServerUnixTime > 0 {
+	if task.SyncRTC && serverUnixTime > 0 {
 		_ = c.reportProgress(protocol.ProgressUpdate{
 			ClientID:        clientID,
 			State:           protocol.StatePostDeploy,
 			ProgressPercent: 95,
 			CurrentStep:     "Syncing hardware RTC clock",
 		})
-		if err := deploy.SyncRTC(task.ServerUnixTime, false); err != nil {
+		if err := deploy.SyncRTC(serverUnixTime, false); err != nil {
 			log.Printf("[WARN] SyncRTC failed: %v", err)
 		}
 	}
@@ -548,6 +545,7 @@ func (c *agentClient) executeDeployment(clientID string, reg protocol.ClientRegi
 func (c *agentClient) executeDryRunDeployment(
 	clientID string,
 	task *protocol.DeployTask,
+	serverUnixTime int64,
 	plan *deploy.PartitionPlan,
 	engine deploy.DeployEngine,
 ) error {
@@ -613,9 +611,9 @@ func (c *agentClient) executeDryRunDeployment(
 		}
 	}
 
-	if task.SyncRTC && task.ServerUnixTime > 0 {
-		_ = deploy.SyncRTC(task.ServerUnixTime, true)
-		log.Printf("[DRY-RUN] SyncRTC unix=%d", task.ServerUnixTime)
+	if task.SyncRTC && serverUnixTime > 0 {
+		_ = deploy.SyncRTC(serverUnixTime, true)
+		log.Printf("[DRY-RUN] SyncRTC unix=%d", serverUnixTime)
 	}
 	if task.AssignedHostname != "" {
 		if err := deploy.PatchOfflineHostname("", task.AssignedHostname, true); err != nil {

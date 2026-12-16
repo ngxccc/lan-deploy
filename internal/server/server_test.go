@@ -90,7 +90,7 @@ func TestScannerPluginsImagesAndWinPE(t *testing.T) {
 	if !ok {
 		t.Fatalf("NVT.TBI not found")
 	}
-	if tbi.Engine != protocol.EngineTeraByte || !tbi.PartitionOnly || tbi.MinDiskGB != 100 || tbi.EngineReady {
+	if tbi.Engine != protocol.EngineTeraByte || tbi.EngineReady {
 		t.Fatalf("unexpected NVT.TBI metadata without plugin: %+v", tbi)
 	}
 
@@ -125,8 +125,8 @@ func TestQueueManagerUSBDiskFilteringAndWarnings(t *testing.T) {
 		Model:    "HP Compaq 6000 Pro",
 		Firmware: protocol.FirmwareLegacy,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", Model: "SanDisk USB", SizeBytes: 32 * bytesPerGB, Transport: "usb", Removable: true},
-			{Path: "/dev/sdb", Model: "Kingston 120GB SSD", SizeBytes: 120 * bytesPerGB, Transport: "sata", Removable: false},
+			{Path: "/dev/sda", Model: "SanDisk USB", SizeBytes: 32 * uint64(1000 * 1000 * 1000), Transport: "usb", Removable: true},
+			{Path: "/dev/sdb", Model: "Kingston 120GB SSD", SizeBytes: 120 * uint64(1000 * 1000 * 1000), Transport: "sata", Removable: false},
 		},
 	})
 
@@ -146,7 +146,7 @@ func TestQueueManagerUSBDiskFilteringAndWarnings(t *testing.T) {
 		IP:       "192.168.1.51",
 		Firmware: protocol.FirmwareUEFI,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", Model: "USB Flash", SizeBytes: 64 * bytesPerGB, Transport: "usb", Removable: false},
+			{Path: "/dev/sda", Model: "USB Flash", SizeBytes: 64 * uint64(1000 * 1000 * 1000), Transport: "usb", Removable: false},
 		},
 	})
 	if stUSBOnly.TargetDisk != "" {
@@ -177,7 +177,7 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 		MAC:      "11:22:33:44:55:01",
 		Firmware: protocol.FirmwareLegacy,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", SizeBytes: 250 * bytesPerGB, Transport: "sata", Removable: false},
+			{Path: "/dev/sda", SizeBytes: 250 * uint64(1000 * 1000 * 1000), Transport: "sata", Removable: false},
 		},
 	})
 	if cProxy.State != protocol.StatePendingApproval {
@@ -195,7 +195,7 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 		MAC:      "11:22:33:44:55:02",
 		Firmware: protocol.FirmwareUEFI,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/nvme0n1", SizeBytes: 256 * bytesPerGB, Transport: "nvme", Removable: false},
+			{Path: "/dev/nvme0n1", SizeBytes: 256 * uint64(1000 * 1000 * 1000), Transport: "nvme", Removable: false},
 		},
 	})
 	if cAuto.State != protocol.StateDeploying {
@@ -212,7 +212,7 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 		MAC:      "11:22:33:44:55:03",
 		Firmware: protocol.FirmwareLegacy,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", SizeBytes: 250 * bytesPerGB, Transport: "sata", Removable: false},
+			{Path: "/dev/sda", SizeBytes: 250 * uint64(1000 * 1000 * 1000), Transport: "sata", Removable: false},
 		},
 	})
 	if cWait.State != protocol.StatePendingApproval {
@@ -240,7 +240,7 @@ func TestSmartConcurrencyQueueAndSequentialHostnames(t *testing.T) {
 			MAC:      mac,
 			Firmware: protocol.FirmwareLegacy,
 			Disks: []protocol.DiskInfo{
-				{Path: "/dev/sda", SizeBytes: 250 * bytesPerGB, Transport: "sata", Removable: false},
+				{Path: "/dev/sda", SizeBytes: 250 * uint64(1000 * 1000 * 1000), Transport: "sata", Removable: false},
 			},
 		})
 		ids = append(ids, st.ID)
@@ -369,7 +369,7 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 		Model:    "Dell OptiPlex 7010",
 		Firmware: protocol.FirmwareUEFI,
 		Disks: []protocol.DiskInfo{
-			{Path: "/dev/sda", Model: "Samsung 250GB", SizeBytes: 250 * bytesPerGB, Transport: "sata"},
+			{Path: "/dev/sda", Model: "Samsung 250GB", SizeBytes: 250 * uint64(1000 * 1000 * 1000), Transport: "sata"},
 		},
 	})
 	resp, err = http.Post(ts.URL+"/api/clients/register", "application/json", bytes.NewReader(regPayload))

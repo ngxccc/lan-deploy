@@ -8,12 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/protocol"
-)
-
-const (
-	bytesPerGB  = uint64(1000 * 1000 * 1000)
-	bytesPerGiB = uint64(1024 * 1024 * 1024)
 )
 
 // QueueManager manages registered PXE clients, safety-gate approvals, and the Smart Concurrency Queue.
@@ -169,7 +165,7 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		}
 	}
 
-	internalDisks := filterInternalDisks(reg.Disks)
+	internalDisks := deploy.SelectInternalDisks(reg.Disks)
 	selectedDisk := ""
 	if len(internalDisks) > 0 {
 		selectedDisk = internalDisks[0].Path
@@ -271,7 +267,7 @@ func (q *QueueManager) ApproveClient(clientID, targetDisk, customHostname string
 	}
 
 	// Recalculate warnings for the explicitly chosen disk.
-	internalDisks := filterInternalDisks(c.Registration.Disks)
+	internalDisks := deploy.SelectInternalDisks(c.Registration.Disks)
 	c.Warnings = buildClientWarnings(c.Registration, internalDisks, disk, q.config)
 
 	q.enqueueApprovedLocked(c, disk, customHostname)
@@ -410,17 +406,17 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string, img pro
 
 		pluginURL := ""
 		if engine == protocol.EngineTeraByte {
-			pluginURL = base + "/plugins/terabyte/imagel"
+			pluginURL = base + protocol.TeraBytePluginRoute
 		}
 
-		bcdMode := "legacy"
+		bcdRoute := protocol.RouteBootBCDLegacy
 		if c.Registration.Firmware == protocol.FirmwareUEFI {
-			bcdMode = "uefi"
+			bcdRoute = protocol.RouteBootBCDUEFI
 		}
 
 		imageURL := ""
 		if imgName != "" {
-			imageURL = base + "/images/" + url.PathEscape(imgName)
+			imageURL = base + protocol.RouteImagesPrefix + url.PathEscape(imgName)
 		}
 
 		resp.Task = &protocol.DeployTask{
@@ -437,10 +433,9 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string, img pro
 			AllowScaleDown:   q.config.AllowScaleDown,
 			TBIImagePartID:   q.config.TBIImagePartID,
 			SyncRTC:          q.config.SyncRTC,
-			ServerUnixTime:   now.Unix(),
 			AssignedHostname: c.AssignedHostname,
 			PostAction:       q.config.PostAction,
-			BCDTemplateURL:   base + "/boot/bcd/" + bcdMode,
+			BCDTemplateURL:   base + bcdRoute,
 			SMBShareURL:      strings.TrimSpace(q.config.SMBShareURL),
 		}
 	}
@@ -709,20 +704,6 @@ func isHexString(s string) bool {
 	return true
 }
 
-func filterInternalDisks(disks []protocol.DiskInfo) []protocol.DiskInfo {
-	out := make([]protocol.DiskInfo, 0, len(disks))
-	for _, d := range disks {
-		if d.Removable {
-			continue
-		}
-		if strings.ToLower(strings.TrimSpace(d.Transport)) == "usb" {
-			continue
-		}
-		out = append(out, d)
-	}
-	return out
-}
-
 func diskExists(disks []protocol.DiskInfo, path string) bool {
 	for _, d := range disks {
 		if d.Path == path {
@@ -749,30 +730,7 @@ func buildClientWarnings(reg protocol.ClientRegistration, internalDisks []protoc
 			chosen = &internalDisks[0]
 		}
 
-		cSizeGB := cfg.CSizeGB
-		if cSizeGB <= 0 {
-			cSizeGB = 100
-		}
-		diskGB := float64(chosen.SizeBytes) / float64(bytesPerGB)
-		diskGiB := float64(chosen.SizeBytes) / float64(bytesPerGiB)
-
-		// Smaller than CSizeGB (decimal GB) or smaller than CSizeGB in GiB (e.g., 120 GB SSD = ~111.7 GiB for 100 GB image).
-		minDecimalBytes := uint64(cSizeGB) * bytesPerGB
-		tightThresholdBytes := uint64(cSizeGB+25) * bytesPerGB
-
-		if chosen.SizeBytes > 0 && chosen.SizeBytes < minDecimalBytes {
-			if cfg.AllowScaleDown {
-				warnings = append(warnings, fmt.Sprintf("Ổ cứng %s (%.1f GB) nhỏ hơn dung lượng ổ C cấu hình (%d GB) — sẽ áp dụng Allow Scale Down để thu gọn phân vùng.", chosen.Path, diskGB, cSizeGB))
-			} else {
-				warnings = append(warnings, fmt.Sprintf("Ổ cứng %s (%.1f GB) nhỏ hơn dung lượng ổ C cấu hình (%d GB) — hãy bật Allow Scale Down hoặc chọn ổ cứng lớn hơn.", chosen.Path, diskGB, cSizeGB))
-			}
-		} else if chosen.SizeBytes > 0 && chosen.SizeBytes < tightThresholdBytes {
-			if cfg.AllowScaleDown {
-				warnings = append(warnings, fmt.Sprintf("Ổ cứng %s (%.1f GB / ~%.0f GiB) sát mức %d GB (SSD 120GB) — sẽ cần Allow Scale Down để khớp phân vùng.", chosen.Path, diskGB, diskGiB, cSizeGB))
-			} else {
-				warnings = append(warnings, fmt.Sprintf("Ổ cứng %s (%.1f GB / ~%.0f GiB) sát mức %d GB (SSD 120GB) — khuyến nghị bật Allow Scale Down.", chosen.Path, diskGB, diskGiB, cSizeGB))
-			}
-		}
+		warnings = append(warnings, deploy.AssessDiskCapacity(*chosen, reg.Firmware, cfg.LayoutMode, cfg.CSizeGB, cfg.AllowScaleDown)...)
 	}
 
 	if reg.Firmware == protocol.FirmwareUEFI && reg.SecureBoot {

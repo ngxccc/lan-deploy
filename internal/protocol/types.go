@@ -2,6 +2,19 @@ package protocol
 
 import "time"
 
+// Shared HTTP route prefixes and plugin paths coordinated across server and agent.
+const (
+	RouteImagesPrefix     = "/images/"
+	RoutePluginsPrefix    = "/plugins/"
+	RouteBootAssetsPrefix = "/boot/assets/"
+	RouteWinPEPrefix      = "/winpe/"
+	RouteBootBCDPrefix    = "/boot/bcd/"
+	RouteBootBCDLegacy    = "/boot/bcd/legacy"
+	RouteBootBCDUEFI      = "/boot/bcd/uefi"
+	TeraBytePluginRelPath = "plugins/terabyte/imagel"
+	TeraBytePluginRoute   = "/plugins/terabyte/imagel"
+)
+
 // FirmwareMode indicates whether a client booted in Legacy BIOS or UEFI mode.
 type FirmwareMode string
 
@@ -88,8 +101,6 @@ type ImageFile struct {
 	SizeBytes     int64      `json:"size_bytes"`
 	Engine        EngineType `json:"engine"`         // terabyte, partclone, wimlib
 	EngineReady   bool       `json:"engine_ready"`   // true if required plugin/tool is present
-	PartitionOnly bool       `json:"partition_only"` // true for single-partition C: .tbi image
-	MinDiskGB     int        `json:"min_disk_gb"`    // minimum required disk size in GB (default 100 for C: TBI)
 	ModTime       time.Time  `json:"mod_time"`
 }
 
@@ -144,7 +155,6 @@ type DeployTask struct {
 	AllowScaleDown   bool                `json:"allow_scale_down"`
 	TBIImagePartID   string              `json:"tbi_image_part_id"`
 	SyncRTC          bool                `json:"sync_rtc"`
-	ServerUnixTime   int64               `json:"server_unix_time"`
 	AssignedHostname string              `json:"assigned_hostname,omitempty"`
 	PostAction       PostAction          `json:"post_action"`
 	BCDTemplateURL   string              `json:"bcd_template_url,omitempty"`

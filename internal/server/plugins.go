@@ -56,7 +56,7 @@ func (s *Scanner) BCDDir() string {
 
 // ScanPlugins checks availability of external plugin binaries and built-in Linux engines.
 func (s *Scanner) ScanPlugins() []protocol.PluginStatus {
-	imagelRel := filepath.Join("plugins", "terabyte", "imagel")
+	imagelRel := filepath.FromSlash(protocol.TeraBytePluginRelPath)
 	imagelAbs := filepath.Join(s.rootDir, imagelRel)
 
 	terabyteAvailable := false
@@ -112,7 +112,7 @@ func (s *Scanner) ScanImages() []protocol.ImageFile {
 			continue
 		}
 
-		engine, partOnly, minDiskGB, ok := classifyImageFile(name)
+		engine, ok := classifyImageFile(name)
 		if !ok {
 			continue
 		}
@@ -127,8 +127,6 @@ func (s *Scanner) ScanImages() []protocol.ImageFile {
 			SizeBytes:     info.Size(),
 			Engine:        engine,
 			EngineReady:   readyByEngine[engine],
-			PartitionOnly: partOnly,
-			MinDiskGB:     minDiskGB,
 			ModTime:       info.ModTime(),
 		})
 	}
@@ -184,18 +182,18 @@ func (s *Scanner) ScanWinPEISOs() []string {
 	return isos
 }
 
-func classifyImageFile(name string) (engine protocol.EngineType, partitionOnly bool, minDiskGB int, ok bool) {
+func classifyImageFile(name string) (engine protocol.EngineType, ok bool) {
 	lower := strings.ToLower(name)
 	switch {
 	case strings.HasSuffix(lower, ".tbi"):
-		return protocol.EngineTeraByte, true, 100, true
+		return protocol.EngineTeraByte, true
 	case strings.HasSuffix(lower, ".wim"):
-		return protocol.EngineWimlib, true, 40, true
+		return protocol.EngineWimlib, true
 	case strings.HasSuffix(lower, ".img.zst"),
 		strings.HasSuffix(lower, ".zst"),
 		strings.HasSuffix(lower, ".partclone"):
-		return protocol.EnginePartclone, false, 40, true
+		return protocol.EnginePartclone, true
 	default:
-		return "", false, 0, false
+		return "", false
 	}
 }

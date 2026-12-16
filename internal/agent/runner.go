@@ -176,10 +176,12 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 	if err := r.ExecuteDeployment(ctx, clientID, reg, task, serverUnixTime, pollReceivedAt); err != nil {
 		r.log("[AGENT] Deployment failed: %v", err)
 		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
-			ClientID:     clientID,
-			State:        protocol.StateFailed,
-			CurrentStep:  "Failed",
-			ErrorMessage: err.Error(),
+			ClientID:        clientID,
+			State:           protocol.StateFailed,
+			ProgressPercent: -1,
+			SpeedMBps:       -1,
+			CurrentStep:     "Failed",
+			ErrorMessage:    err.Error(),
 		})
 		return err
 	}
@@ -430,8 +432,19 @@ func (r *AgentRunner) ExecuteDeployment(
 	// Release staged image or SMB mount before post-deploy mounting and final sync.
 	releaseImage()
 
-	if err := r.runPostDeploy(ctx, clientID, task, plan, serverUnixTime, pollReceivedAt); err != nil {
+	postInstallPending, err := r.runPostDeploy(ctx, clientID, task, plan, serverUnixTime, pollReceivedAt)
+	if err != nil {
 		return err
+	}
+
+	if postInstallPending {
+		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			ClientID:        clientID,
+			State:           protocol.StatePostInstall,
+			ProgressPercent: 99,
+			CurrentStep:     "Waiting for Windows Post-Install drivers & scripts",
+		})
+		return nil
 	}
 
 	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
@@ -552,7 +565,7 @@ func (r *AgentRunner) runPostDeploy(
 	plan *deploy.PartitionPlan,
 	serverUnixTime int64,
 	pollReceivedAt time.Time,
-) error {
+) (bool, error) {
 	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 		ClientID:        clientID,
 		State:           protocol.StatePostDeploy,
@@ -562,6 +575,7 @@ func (r *AgentRunner) runPostDeploy(
 
 	winMount := filepath.Join(r.workDir, "mnt-win")
 	espMount := filepath.Join(r.workDir, "mnt-esp")
+	postInstallPending := false
 
 	if err := func() error {
 		unmountWin, err := r.sys.MountNTFS(ctx, plan.WindowsPartPath, winMount)
@@ -615,9 +629,27 @@ func (r *AgentRunner) runPostDeploy(
 				return fmt.Errorf("patch offline hostname: %w", err)
 			}
 		}
+
+		if task.PostInstall.Enabled {
+			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+				ClientID:        clientID,
+				State:           protocol.StatePostDeploy,
+				ProgressPercent: 96,
+				CurrentStep:     "Staging Windows Post-Install drivers & hook",
+			})
+			res, err := r.sys.ApplyPostInstall(ctx, winMount, deploy.PostInstallStageRequest{
+				ClientID:  clientID,
+				ServerURL: r.serverURL,
+				Config:    task.PostInstall,
+			})
+			if err != nil {
+				return fmt.Errorf("stage Windows post-install: %w", err)
+			}
+			postInstallPending = res.PendingWindows
+		}
 		return nil
 	}(); err != nil {
-		return err
+		return false, err
 	}
 
 	// Unmounts above have completed before flushing filesystems and syncing RTC.
@@ -643,7 +675,7 @@ func (r *AgentRunner) runPostDeploy(
 	if err := r.sys.SyncFilesystems(ctx); err != nil {
 		r.log("[WARN] SyncFilesystems failed: %v", err)
 	}
-	return nil
+	return postInstallPending, nil
 }
 
 func (r *AgentRunner) runEngineWithProgress(

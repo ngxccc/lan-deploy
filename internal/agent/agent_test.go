@@ -1,12 +1,14 @@
 package agent
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -135,8 +137,9 @@ type recordingAdapter struct {
 	syncedUnix      int64
 	mountedSMB      string
 	mountedNTFS     []string
-	downloadedImage string
-	onRestoreTick   func()
+	downloadedImage    string
+	onRestoreTick      func()
+	pendingPostInstall bool
 }
 
 func (r *recordingAdapter) record(ev string) {
@@ -206,6 +209,18 @@ func (r *recordingAdapter) SyncRTC(ctx context.Context, unixTime int64) error {
 	r.mu.Unlock()
 	r.record("sync-rtc")
 	return r.DryRunAdapter.SyncRTC(ctx, unixTime)
+}
+
+func (r *recordingAdapter) ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (PostInstallStageResult, error) {
+	r.record("post-install")
+	res, err := r.DryRunAdapter.ApplyPostInstall(ctx, winMount, req)
+	if err != nil {
+		return PostInstallStageResult{}, err
+	}
+	if r.pendingPostInstall {
+		res.PendingWindows = true
+	}
+	return res, nil
 }
 
 func (r *recordingAdapter) SyncFilesystems(ctx context.Context) error {
@@ -533,5 +548,173 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 	}
 	if recSMB.mountedSMB != "//192.168.10.1/images" || recSMB.downloadedImage != "" {
 		t.Errorf("expected SMB mount without HTTP download; smb=%q dl=%q", recSMB.mountedSMB, recSMB.downloadedImage)
+	}
+}
+
+func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
+	baseTask := func() *protocol.DeployTask {
+		return &protocol.DeployTask{
+			TaskID:           "task-postinstall",
+			ImageName:        "win10.wim",
+			ImageURL:         "/images/win10.wim",
+			Engine:           protocol.EngineWimlib,
+			Firmware:         protocol.FirmwareUEFI,
+			LayoutMode:       protocol.LayoutFullC,
+			AllowScaleDown:   true,
+			AssignedHostname: "PC-10",
+			SyncRTC:          true,
+			PostAction:       protocol.PostActionReboot,
+			PostInstall: protocol.PostInstallConfig{
+				Enabled:       true,
+				Hook:          protocol.PostInstallHookRunOnce,
+				NICDriverPack: "nic.zip",
+				DriverPack:    "all-drivers.zip",
+				DriverTool:    "SDIO_R752",
+				Scripts:       []string{"01-apps.ps1"},
+				RebootAfter:   true,
+			},
+		}
+	}
+
+	t.Run("dry-run validates post-install and completes at 100%", func(t *testing.T) {
+		ctrl := newTestControlServer(t, baseTask(), 1734300000, http.StatusNotFound, nil)
+		rec := &recordingAdapter{
+			DryRunAdapter: &DryRunAdapter{HTTPClient: ctrl.srv.Client()},
+		}
+		runner, err := NewRunner(RunnerConfig{
+			ServerURL:    ctrl.srv.URL,
+			WorkDir:      t.TempDir(),
+			MockFirmware: "uefi",
+			HTTPClient:   ctrl.srv.Client(),
+		}, rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background()); err != nil {
+			t.Fatalf("runner.Run failed: %v", err)
+		}
+		if got := ctrl.lastState(); got != protocol.StateCompleted {
+			t.Fatalf("expected StateCompleted in dry-run, got %s", got)
+		}
+		postIdx, umountIdx := -1, -1
+		for i, ev := range rec.events {
+			if ev == "post-install" {
+				postIdx = i
+			}
+			if strings.HasPrefix(ev, "umount-ntfs:") {
+				umountIdx = i
+			}
+		}
+		if postIdx < 0 || umountIdx < 0 || postIdx > umountIdx {
+			t.Fatalf("expected post-install before umount-ntfs; events=%v", rec.events)
+		}
+	})
+
+	t.Run("live pending handoff finishes at StatePostInstall 99%", func(t *testing.T) {
+		ctrl := newTestControlServer(t, baseTask(), 1734300000, http.StatusNotFound, nil)
+		rec := &recordingAdapter{
+			DryRunAdapter:      &DryRunAdapter{HTTPClient: ctrl.srv.Client()},
+			pendingPostInstall: true,
+		}
+		runner, err := NewRunner(RunnerConfig{
+			ServerURL:    ctrl.srv.URL,
+			WorkDir:      t.TempDir(),
+			MockFirmware: "uefi",
+			HTTPClient:   ctrl.srv.Client(),
+		}, rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background()); err != nil {
+			t.Fatalf("runner.Run failed: %v", err)
+		}
+		ctrl.mu.Lock()
+		last := ctrl.updates[len(ctrl.updates)-1]
+		ctrl.mu.Unlock()
+		if last.State != protocol.StatePostInstall || last.ProgressPercent != 99 {
+			t.Fatalf("expected final StatePostInstall at 99%%, got state=%s pct=%.1f", last.State, last.ProgressPercent)
+		}
+	})
+
+	t.Run("invalid post-install config fails and sends ProgressPercent=-1", func(t *testing.T) {
+		badTask := baseTask()
+		badTask.PostInstall.DriverPack = "../escape.zip"
+		ctrl := newTestControlServer(t, badTask, 1734300000, http.StatusNotFound, nil)
+		runner, err := NewRunner(RunnerConfig{
+			ServerURL:    ctrl.srv.URL,
+			WorkDir:      t.TempDir(),
+			MockFirmware: "uefi",
+			HTTPClient:   ctrl.srv.Client(),
+		}, &DryRunAdapter{HTTPClient: ctrl.srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background()); err == nil {
+			t.Fatalf("expected invalid post-install config to fail")
+		}
+		ctrl.mu.Lock()
+		last := ctrl.updates[len(ctrl.updates)-1]
+		ctrl.mu.Unlock()
+		if last.State != protocol.StateFailed || last.ProgressPercent != -1 {
+			t.Fatalf("expected StateFailed with ProgressPercent=-1, got state=%s pct=%.1f", last.State, last.ProgressPercent)
+		}
+	})
+}
+
+func TestLiveAdapterApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	w, err := zw.Create("intel/e1d68x64.inf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("[Version]\r\n"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(protocol.RoutePostInstallPrefix+"drivers/nic-intel.zip", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(zipBuf.Bytes())
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	winMount := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(winMount, "Windows", "Setup", "Scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(winMount, "ProgramData"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	live := &LiveAdapter{HTTPClient: srv.Client()}
+	res, err := live.ApplyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
+		ClientID:  "c-live",
+		ServerURL: srv.URL,
+		Config: protocol.PostInstallConfig{
+			Enabled:       true,
+			Hook:          protocol.PostInstallHookSetupComplete,
+			NICDriverPack: "nic-intel.zip",
+			DriverPack:    "all-drivers.zip",
+		},
+	})
+	if err != nil {
+		t.Fatalf("LiveAdapter.ApplyPostInstall failed: %v", err)
+	}
+	if !res.PendingWindows {
+		t.Fatalf("expected PendingWindows=true")
+	}
+
+	stageDir := filepath.Join(winMount, "ProgramData", deploy.PostInstallDirName)
+	if _, err := os.Stat(filepath.Join(stageDir, "nic-drivers", "intel", "e1d68x64.inf")); err != nil {
+		t.Fatalf("expected extracted NIC driver inf: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, ".nic-pack.zip")); !os.IsNotExist(err) {
+		t.Fatalf("expected temporary .nic-pack.zip to be removed after extraction")
+	}
+	if _, err := os.Stat(filepath.Join(winMount, "Windows", "Setup", "Scripts", "SetupComplete.cmd")); err != nil {
+		t.Fatalf("expected SetupComplete.cmd hook: %v", err)
 	}
 }

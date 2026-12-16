@@ -127,6 +127,8 @@ jobs:
           sudo mkdir -p /etc/qemu
           echo "allow br-landeploy" | sudo tee /etc/qemu/bridge.conf >/dev/null
           sudo chmod u+s /usr/lib/qemu/qemu-bridge-helper
+          sudo ip route replace 255.255.255.255/32 dev br-landeploy
+          sudo iptables -I FORWARD -i br-landeploy -o br-landeploy -j ACCEPT || true
 
       - name: Run Dry-Run Multi-Client E2E & Full PXE (Legacy + UEFI) E2E
         run: |

@@ -26,8 +26,8 @@ type QueueManager struct {
 	taskSeq      uint64
 	anonClientID uint64
 
-	// OnChange is invoked asynchronously (outside internal locks) whenever queue/config state mutates.
-	OnChange func()
+	observerSeq uint64
+	observers   map[uint64]func()
 }
 
 // NewQueueManager creates a thread-safe QueueManager with safety-gate enforcement.
@@ -50,6 +50,50 @@ func NewQueueManager(mode protocol.DHCPMode, cfg protocol.DeployConfig, scanner 
 		waitQueue:   make([]string, 0),
 		clientTasks: make(map[string]string),
 		nextHostSeq: cfg.HostnameStartNum,
+		observers:   make(map[uint64]func()),
+	}
+}
+
+
+// Subscribe registers an observer invoked after queue/config mutations (outside internal locks).
+// Call the returned unsubscribe function to detach the observer cleanly.
+func (q *QueueManager) Subscribe(fn func()) (unsubscribe func()) {
+	if fn == nil {
+		return func() {}
+	}
+	q.mu.Lock()
+	q.observerSeq++
+	id := q.observerSeq
+	if q.observers == nil {
+		q.observers = make(map[uint64]func())
+	}
+	q.observers[id] = fn
+	q.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			q.mu.Lock()
+			delete(q.observers, id)
+			q.mu.Unlock()
+		})
+	}
+}
+
+func (q *QueueManager) snapshotObserversLocked() []func() {
+	if len(q.observers) == 0 {
+		return nil
+	}
+	out := make([]func(), 0, len(q.observers))
+	for _, fn := range q.observers {
+		out = append(out, fn)
+	}
+	return out
+}
+
+func notifyObservers(obs []func()) {
+	for _, fn := range obs {
+		fn()
 	}
 }
 
@@ -141,12 +185,10 @@ func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
 
 	// Increasing MaxConcurrency can immediately promote waiting clients.
 	q.scheduleLocked()
-	cb := q.OnChange
+	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
 
-	if cb != nil {
-		cb()
-	}
+	notifyObservers(obs)
 	return nil
 }
 
@@ -183,11 +225,9 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 			existing.TargetDisk = selectedDisk
 		}
 		out := cloneClientStatus(existing)
-		cb := q.OnChange
+		obs := q.snapshotObserversLocked()
 		q.mu.Unlock()
-		if cb != nil {
-			cb()
-		}
+		notifyObservers(obs)
 		return out
 	}
 
@@ -233,12 +273,10 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 	}
 
 	out := cloneClientStatus(status)
-	cb := q.OnChange
+	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
 
-	if cb != nil {
-		cb()
-	}
+	notifyObservers(obs)
 	return out
 }
 
@@ -273,12 +311,10 @@ func (q *QueueManager) ApproveClient(clientID, targetDisk, customHostname string
 	q.enqueueApprovedLocked(c, disk, customHostname)
 	q.scheduleLocked()
 
-	cb := q.OnChange
+	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
 
-	if cb != nil {
-		cb()
-	}
+	notifyObservers(obs)
 	return nil
 }
 
@@ -302,12 +338,13 @@ func (q *QueueManager) ApproveAll() int {
 	if approved > 0 {
 		q.scheduleLocked()
 	}
-	cb := q.OnChange
+	var obs []func()
+	if approved > 0 {
+		obs = q.snapshotObserversLocked()
+	}
 	q.mu.Unlock()
 
-	if approved > 0 && cb != nil {
-		cb()
-	}
+	notifyObservers(obs)
 	return approved
 }
 
@@ -329,12 +366,10 @@ func (q *QueueManager) RejectClient(clientID string) error {
 	q.removeFromWaitQueueLocked(c.ID)
 	q.scheduleLocked()
 
-	cb := q.OnChange
+	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
 
-	if cb != nil {
-		cb()
-	}
+	notifyObservers(obs)
 	return nil
 }
 
@@ -358,12 +393,10 @@ func (q *QueueManager) CancelClient(clientID string) error {
 	q.removeFromWaitQueueLocked(c.ID)
 	q.scheduleLocked()
 
-	cb := q.OnChange
+	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
 
-	if cb != nil {
-		cb()
-	}
+	notifyObservers(obs)
 	return nil
 }
 
@@ -495,12 +528,10 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 		}
 	}
 
-	cb := q.OnChange
+	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
 
-	if cb != nil {
-		cb()
-	}
+	notifyObservers(obs)
 	return nil
 }
 

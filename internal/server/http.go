@@ -7,8 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -16,14 +14,6 @@ import (
 	"lan-deploy/internal/protocol"
 	"lan-deploy/internal/server/webui"
 )
-
-// NetworkInterfaceInfo describes an active IPv4 network interface on the server.
-type NetworkInterfaceInfo struct {
-	Name string `json:"name"`
-	IP   string `json:"ip"`
-	CIDR string `json:"cidr"`
-	MAC  string `json:"mac"`
-}
 
 // HTTPOptions configures callbacks and metadata for the HTTP API & Web UI server.
 type HTTPOptions struct {
@@ -46,9 +36,11 @@ type HTTPHandler struct {
 	grubGenerator func() string
 	pxeActive     func() bool
 
-	mux        *http.ServeMux
-	sseMu      sync.Mutex
-	sseClients map[chan []byte]struct{}
+	mux              *http.ServeMux
+	sseMu            sync.Mutex
+	sseClients       map[chan []byte]struct{}
+	unsubscribeQueue func()
+	closeOnce        sync.Once
 }
 
 // NewHTTPHandler constructs an HTTPHandler decoupled from internal/pxe via callbacks.
@@ -67,17 +59,20 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 	}
 
 	if queue != nil {
-		prevHook := queue.OnChange
-		queue.OnChange = func() {
-			if prevHook != nil {
-				prevHook()
-			}
-			h.BroadcastSnapshot()
-		}
+		h.unsubscribeQueue = queue.Subscribe(h.BroadcastSnapshot)
 	}
 
 	h.registerRoutes()
 	return h
+}
+
+// Close detaches the HTTP handler's QueueManager subscription cleanly.
+func (h *HTTPHandler) Close() {
+	h.closeOnce.Do(func() {
+		if h.unsubscribeQueue != nil {
+			h.unsubscribeQueue()
+		}
+	})
 }
 
 func (h *HTTPHandler) registerRoutes() {
@@ -85,20 +80,20 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/api/snapshot", h.handleSnapshot)
 	h.mux.HandleFunc("/api/events", h.handleEvents)
 	h.mux.HandleFunc("/api/config", h.handleConfig)
-	h.mux.HandleFunc("/api/clients/register", h.handleClientRegister)
+	h.mux.HandleFunc(protocol.RouteClientsRegister, h.handleClientRegister)
 	h.mux.HandleFunc("/api/clients/approve-all", h.handleApproveAll)
-	h.mux.HandleFunc("/api/clients/", h.handleClientSubroute)
+	h.mux.HandleFunc(protocol.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
 	h.mux.HandleFunc("/boot/boot.ipxe", h.handleBootIPXE)
 	h.mux.HandleFunc("/boot/grub.cfg", h.handleBootGRUB)
-	h.mux.HandleFunc("/boot/bcd/", h.handleBootBCD)
-	h.mux.HandleFunc("/boot/assets/", h.handleBootAssets)
+	h.mux.HandleFunc(protocol.RouteBootBCDPrefix, h.handleBootBCD)
+	h.mux.HandleFunc(protocol.RouteBootAssetsPrefix, h.serveAssetDir(protocol.RouteBootAssetsPrefix, "chưa cấu hình thư mục bootassets", (*Scanner).BootAssetsDir))
 
 	// Imaging, Plugins, WinPE (HTTP Range supported via http.ServeFile)
-	h.mux.HandleFunc("/images/", h.handleImages)
-	h.mux.HandleFunc("/plugins/", h.handlePlugins)
-	h.mux.HandleFunc("/winpe/", h.handleWinPE)
+	h.mux.HandleFunc(protocol.RouteImagesPrefix, h.serveAssetDir(protocol.RouteImagesPrefix, "chưa cấu hình thư mục images", (*Scanner).ImagesDir))
+	h.mux.HandleFunc(protocol.RoutePluginsPrefix, h.serveAssetDir(protocol.RoutePluginsPrefix, "chưa cấu hình thư mục plugins", (*Scanner).PluginsDir))
+	h.mux.HandleFunc(protocol.RouteWinPEPrefix, h.serveAssetDir(protocol.RouteWinPEPrefix, "chưa cấu hình thư mục winpe", (*Scanner).WinPEDir))
 
 	// Embedded Offline Web UI
 	fileServer := http.FileServer(http.FS(webui.FS))
@@ -115,11 +110,11 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isFileRoute(path string) bool {
-	return strings.HasPrefix(path, "/images/") ||
-		strings.HasPrefix(path, "/plugins/") ||
-		strings.HasPrefix(path, "/winpe/") ||
-		strings.HasPrefix(path, "/boot/assets/") ||
-		strings.HasPrefix(path, "/boot/bcd/")
+	return strings.HasPrefix(path, protocol.RouteImagesPrefix) ||
+		strings.HasPrefix(path, protocol.RoutePluginsPrefix) ||
+		strings.HasPrefix(path, protocol.RouteWinPEPrefix) ||
+		strings.HasPrefix(path, protocol.RouteBootAssetsPrefix) ||
+		strings.HasPrefix(path, protocol.RouteBootBCDPrefix)
 }
 
 func hasTraversalAttempt(r *http.Request) bool {
@@ -445,60 +440,23 @@ func (h *HTTPHandler) handleBootBCD(w http.ResponseWriter, r *http.Request) {
 	h.serveSafeFile(w, r, h.scanner.BCDDir(), filename)
 }
 
-func (h *HTTPHandler) handleBootAssets(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeMethodNotAllowed(w, http.MethodGet)
-		return
+func (h *HTTPHandler) serveAssetDir(prefix, missingMsg string, dirFn func(*Scanner) string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeMethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		if h.scanner == nil {
+			writeJSONError(w, http.StatusNotFound, missingMsg)
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, prefix)
+		h.serveSafeFile(w, r, dirFn(h.scanner), rel)
 	}
-	if h.scanner == nil {
-		writeJSONError(w, http.StatusNotFound, "chưa cấu hình thư mục bootassets")
-		return
-	}
-	rel := strings.TrimPrefix(r.URL.Path, "/boot/assets/")
-	h.serveSafeFile(w, r, h.scanner.BootAssetsDir(), rel)
-}
-
-func (h *HTTPHandler) handleImages(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeMethodNotAllowed(w, http.MethodGet)
-		return
-	}
-	if h.scanner == nil {
-		writeJSONError(w, http.StatusNotFound, "chưa cấu hình thư mục images")
-		return
-	}
-	rel := strings.TrimPrefix(r.URL.Path, "/images/")
-	h.serveSafeFile(w, r, h.scanner.ImagesDir(), rel)
-}
-
-func (h *HTTPHandler) handlePlugins(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeMethodNotAllowed(w, http.MethodGet)
-		return
-	}
-	if h.scanner == nil {
-		writeJSONError(w, http.StatusNotFound, "chưa cấu hình thư mục plugins")
-		return
-	}
-	rel := strings.TrimPrefix(r.URL.Path, "/plugins/")
-	h.serveSafeFile(w, r, h.scanner.PluginsDir(), rel)
-}
-
-func (h *HTTPHandler) handleWinPE(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeMethodNotAllowed(w, http.MethodGet)
-		return
-	}
-	if h.scanner == nil {
-		writeJSONError(w, http.StatusNotFound, "chưa cấu hình thư mục winpe")
-		return
-	}
-	rel := strings.TrimPrefix(r.URL.Path, "/winpe/")
-	h.serveSafeFile(w, r, h.scanner.WinPEDir(), rel)
 }
 
 func (h *HTTPHandler) serveSafeFile(w http.ResponseWriter, r *http.Request, baseDir, relPath string) {
-	target, err := resolveSafePath(baseDir, relPath)
+	target, err := resolveSafeFile(baseDir, relPath)
 	if err != nil {
 		if errors.Is(err, errPathForbidden) {
 			writeJSONError(w, http.StatusForbidden, "truy cập đường dẫn bị từ chối")
@@ -509,50 +467,6 @@ func (h *HTTPHandler) serveSafeFile(w http.ResponseWriter, r *http.Request, base
 	}
 	http.ServeFile(w, r, target)
 }
-
-var (
-	errPathForbidden = errors.New("path forbidden")
-	errPathNotFound  = errors.New("path not found")
-)
-
-func resolveSafePath(baseDir, relPath string) (string, error) {
-	if strings.TrimSpace(relPath) == "" ||
-		strings.Contains(relPath, "\x00") ||
-		strings.Contains(relPath, "\\") ||
-		strings.Contains(relPath, "..") {
-		return "", errPathForbidden
-	}
-
-	absBase, err := filepath.Abs(baseDir)
-	if err != nil {
-		return "", errPathNotFound
-	}
-
-	cleaned := filepath.Clean(relPath)
-	if cleaned == "." || cleaned == string(filepath.Separator) || filepath.IsAbs(cleaned) {
-		return "", errPathForbidden
-	}
-
-	absTarget, err := filepath.Abs(filepath.Join(absBase, cleaned))
-	if err != nil {
-		return "", errPathForbidden
-	}
-
-	relCheck, err := filepath.Rel(absBase, absTarget)
-	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-		return "", errPathForbidden
-	}
-
-	info, err := os.Stat(absTarget)
-	if err != nil {
-		return "", errPathNotFound
-	}
-	if info.IsDir() {
-		return "", errPathForbidden
-	}
-	return absTarget, nil
-}
-
 func (h *HTTPHandler) resolveBaseURL(r *http.Request) string {
 	if h.serverIP != "" && h.httpPort > 0 {
 		return fmt.Sprintf("http://%s:%d", h.serverIP, h.httpPort)
@@ -561,42 +475,6 @@ func (h *HTTPHandler) resolveBaseURL(r *http.Request) string {
 		return "http://" + r.Host
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d", h.httpPort)
-}
-
-// ListActiveIPv4Interfaces enumerates non-loopback UP network interfaces with IPv4 addresses.
-func ListActiveIPv4Interfaces() ([]NetworkInterfaceInfo, error) {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil, err
-	}
-
-	out := make([]NetworkInterfaceInfo, 0)
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range addrs {
-			ipNet, ok := addr.(*net.IPNet)
-			if !ok || ipNet.IP == nil {
-				continue
-			}
-			ip4 := ipNet.IP.To4()
-			if ip4 == nil || ip4.IsLoopback() {
-				continue
-			}
-			out = append(out, NetworkInterfaceInfo{
-				Name: iface.Name,
-				IP:   ip4.String(),
-				CIDR: ipNet.String(),
-				MAC:  iface.HardwareAddr.String(),
-			})
-		}
-	}
-	return out, nil
 }
 
 func decodeJSONBody(r *http.Request, dst interface{}) error {

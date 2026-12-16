@@ -130,6 +130,8 @@ func main() {
 		},
 	})
 
+	defer httpHandler.Close()
+
 	httpSrv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", *httpPortFlag),
 		Handler:           httpHandler,
@@ -182,7 +184,7 @@ func resolveServerNetwork(ipFlag, ifaceFlag string) (string, string, error) {
 	ipFlag = strings.TrimSpace(ipFlag)
 	ifaceFlag = strings.TrimSpace(ifaceFlag)
 
-	nics, _ := server.ListActiveIPv4Interfaces()
+	nics, _ := pxe.ListActiveIPv4Interfaces()
 
 	if ipFlag != "" {
 		if net.ParseIP(ipFlag).To4() == nil {

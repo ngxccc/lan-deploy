@@ -85,7 +85,6 @@ func (p *leasePool) offer(mac string, requestedIP net.IP) (net.IP, bool) {
 	now := p.now()
 	p.purgeExpiredLocked(now)
 
-	// Reuse existing lease for this MAC if present.
 	if existing, ok := p.byMAC[mac]; ok {
 		if !existing.committed {
 			existing.expiresAt = now.Add(pendingOfferTTL)
@@ -93,7 +92,6 @@ func (p *leasePool) offer(mac string, requestedIP net.IP) (net.IP, bool) {
 		return uint32ToIP(existing.ip), true
 	}
 
-	// Honor client's requested IP if valid and available.
 	if req4 := requestedIP.To4(); req4 != nil {
 		reqU := ipToUint32(req4)
 		if reqU >= p.start && reqU <= p.end && reqU != p.serverIP {
@@ -111,7 +109,6 @@ func (p *leasePool) offer(mac string, requestedIP net.IP) (net.IP, bool) {
 		}
 	}
 
-	// Scan for first available IP in pool.
 	for candidate := p.start; candidate <= p.end; candidate++ {
 		if candidate == p.serverIP {
 			continue
@@ -159,7 +156,6 @@ func (p *leasePool) commit(mac string, requestedIP net.IP) (net.IP, bool) {
 		return nil, false
 	}
 
-	// If MAC previously held a different IP, release the old one.
 	if prev, ok := p.byMAC[mac]; ok && prev.ip != target {
 		delete(p.byIP, prev.ip)
 	}

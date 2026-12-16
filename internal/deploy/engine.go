@@ -54,24 +54,22 @@ var (
 )
 
 type parsedBlockDev struct {
-	path      string
-	family    string
-	majorIdx  int
-	minorIdx  int
-	removable bool
+	path     string
+	family   string
+	majorIdx int
+	minorIdx int
 }
 
-func parseBlockDevice(diskPath string, removable bool) (parsedBlockDev, error) {
+func parseBlockDevice(diskPath string) (parsedBlockDev, error) {
 	base := filepath.Base(strings.TrimSpace(diskPath))
 	if base == "" || base == "." || base == "/" {
 		return parsedBlockDev{}, fmt.Errorf("invalid target disk path: %q", diskPath)
 	}
 	if m := reLetterDsk.FindStringSubmatch(base); len(m) == 3 {
 		return parsedBlockDev{
-			path:      diskPath,
-			family:    m[1],
-			majorIdx:  int(m[2][0] - 'a'),
-			removable: removable,
+			path:     diskPath,
+			family:   m[1],
+			majorIdx: int(m[2][0] - 'a'),
 		}, nil
 	}
 	if m := reNVMeDisk.FindStringSubmatch(base); len(m) == 3 {
@@ -81,11 +79,10 @@ func parseBlockDevice(diskPath string, removable bool) (parsedBlockDev, error) {
 			return parsedBlockDev{}, fmt.Errorf("invalid nvme identifier in %q", diskPath)
 		}
 		return parsedBlockDev{
-			path:      diskPath,
-			family:    "nvme",
-			majorIdx:  ctrl,
-			minorIdx:  ns,
-			removable: removable,
+			path:     diskPath,
+			family:   "nvme",
+			majorIdx: ctrl,
+			minorIdx: ns,
 		}, nil
 	}
 	if m := reMMCDisk.FindStringSubmatch(base); len(m) == 2 {
@@ -94,10 +91,9 @@ func parseBlockDevice(diskPath string, removable bool) (parsedBlockDev, error) {
 			return parsedBlockDev{}, fmt.Errorf("invalid mmcblk index in %q: %w", diskPath, err)
 		}
 		return parsedBlockDev{
-			path:      diskPath,
-			family:    "mmcblk",
-			majorIdx:  idx,
-			removable: removable,
+			path:     diskPath,
+			family:   "mmcblk",
+			majorIdx: idx,
 		}, nil
 	}
 	return parsedBlockDev{}, fmt.Errorf("cannot map Linux disk %q to TeraByte disk ID", diskPath)
@@ -106,13 +102,13 @@ func parseBlockDevice(diskPath string, removable bool) (parsedBlockDev, error) {
 // ResolveTeraByteDiskID maps a Linux block device path to a TeraByte Image for Linux (`imagel`)
 // disk index token (e.g. l0, l1).
 //
-// Multi-Bus Guard: When probedDisks contains internal disks across more than one Linux bus family
-// (e.g. SATA /dev/sda alongside NVMe /dev/nvme0n1), `imagel`'s cross-bus l0/l1 numbering cannot be
-// inferred safely without live discovery, so this function fails closed to prevent wiping the wrong drive.
+// Multi-Bus Guard: When probedDisks contains disks across more than one Linux bus family
+// (including removable USB sd* alongside internal nvme*), `imagel`'s cross-bus l0/l1 numbering
+// cannot be inferred safely without live discovery, so this function fails closed.
 // On a single bus family, all probed disks in that family (including removable USB sd* devices) are
 // ordered deterministically so an internal /dev/sdb behind a USB /dev/sda resolves to l1 rather than l0.
 func ResolveTeraByteDiskID(targetDisk string, probedDisks []protocol.DiskInfo) (string, error) {
-	target, err := parseBlockDevice(targetDisk, false)
+	target, err := parseBlockDevice(targetDisk)
 	if err != nil {
 		return "", err
 	}
@@ -124,7 +120,7 @@ func ResolveTeraByteDiskID(targetDisk string, probedDisks []protocol.DiskInfo) (
 		return fmt.Sprintf("l%d", target.majorIdx), nil
 	}
 
-	internalFamilies := map[string]bool{target.family: true}
+	allFamilies := map[string]bool{target.family: true}
 	var sameFamily []parsedBlockDev
 	seenPaths := make(map[string]bool)
 
@@ -134,26 +130,23 @@ func ResolveTeraByteDiskID(targetDisk string, probedDisks []protocol.DiskInfo) (
 		}
 		seenPaths[d.Path] = true
 
-		isRem := d.Removable || strings.EqualFold(strings.TrimSpace(d.Transport), "usb")
-		parsed, pErr := parseBlockDevice(d.Path, isRem)
+		parsed, pErr := parseBlockDevice(d.Path)
 		if pErr != nil {
 			continue
 		}
-		if !isRem {
-			internalFamilies[parsed.family] = true
-		}
+		allFamilies[parsed.family] = true
 		if parsed.family == target.family {
 			sameFamily = append(sameFamily, parsed)
 		}
 	}
 
-	if len(internalFamilies) > 1 {
-		fams := make([]string, 0, len(internalFamilies))
-		for fam := range internalFamilies {
+	if len(allFamilies) > 1 {
+		fams := make([]string, 0, len(allFamilies))
+		for fam := range allFamilies {
 			fams = append(fams, fam)
 		}
 		sort.Strings(fams)
-		return "", fmt.Errorf("refusing ambiguous TeraByte l<idx> mapping for %s across mixed internal disk buses (%s): disconnect secondary bus or use partclone/wimlib",
+		return "", fmt.Errorf("refusing ambiguous TeraByte l<idx> mapping for %s across mixed disk buses (%s): unplug USB/secondary bus or use partclone/wimlib",
 			targetDisk, strings.Join(fams, "+"))
 	}
 
@@ -179,7 +172,6 @@ func ResolveTeraByteDiskID(targetDisk string, probedDisks []protocol.DiskInfo) (
 	return "", fmt.Errorf("target disk %q not resolved within bus family %s", targetDisk, target.family)
 }
 
-// parseProgressLine extracts percentage and transfer speed (MB/s) from imaging engine output.
 func parseProgressLine(line string) (float64, float64, bool) {
 	pct, ok := parsePercent(line)
 	if !ok {

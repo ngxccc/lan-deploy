@@ -374,9 +374,6 @@ func evaluateDiskCapacity(
 		return diskCapacityResult{}, fmt.Errorf("disk %s is too small (%.1f GiB); minimum required is 32 GiB",
 			disk.Path, float64(disk.SizeBytes)/float64(gibBytes))
 	}
-	if disk.SizeBytes <= startBytes+trailingAlignBytes {
-		return diskCapacityResult{}, fmt.Errorf("disk %s has no usable space after partition overhead", disk.Path)
-	}
 	usableBytes := disk.SizeBytes - startBytes - trailingAlignBytes
 	requestedCBytes := uint64(cSizeGB) * gibBytes
 
@@ -464,18 +461,11 @@ func PlanPartitions(
 		return nil, fmt.Errorf("refusing to partition removable/USB disk %s (transport=%s, removable=%v)",
 			disk.Path, disk.Transport, disk.Removable)
 	}
-	if disk.SizeBytes < minSupportedDiskBytes {
-		return nil, fmt.Errorf("disk %s is too small (%.1f GiB); minimum required is 32 GiB",
-			disk.Path, float64(disk.SizeBytes)/float64(gibBytes))
-	}
 	if fw != protocol.FirmwareLegacy && fw != protocol.FirmwareUEFI {
 		return nil, fmt.Errorf("unsupported firmware mode: %q", fw)
 	}
 	if layout != protocol.LayoutSplitCD && layout != protocol.LayoutFullC {
 		return nil, fmt.Errorf("unsupported partition layout mode: %q", layout)
-	}
-	if cSizeGB <= 0 {
-		cSizeGB = 100
 	}
 
 	capEval, err := evaluateDiskCapacity(disk, fw, layout, cSizeGB, allowScaleDown)

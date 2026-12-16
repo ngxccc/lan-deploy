@@ -284,7 +284,7 @@ func (h *HTTPHandler) handleApproveAll(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Request) {
-	trimmed := strings.TrimPrefix(r.URL.Path, "/api/clients/")
+	trimmed := strings.TrimPrefix(r.URL.Path, protocol.RouteClientsPrefix+"/")
 	parts := strings.Split(trimmed, "/")
 	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
 		writeJSONError(w, http.StatusNotFound, "endpoint không tồn tại")
@@ -422,7 +422,7 @@ func (h *HTTPHandler) handleBootBCD(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	mode := strings.ToLower(strings.TrimPrefix(r.URL.Path, "/boot/bcd/"))
+	mode := strings.ToLower(strings.TrimPrefix(r.URL.Path, protocol.RouteBootBCDPrefix))
 	var filename string
 	switch mode {
 	case "legacy":

@@ -49,12 +49,10 @@ const (
 	optMessageType    byte = 53
 	optServerID       byte = 54
 	optVendorClass    byte = 60
-	optClientID       byte = 61
 	optTFTPServerName byte = 66
 	optBootfileName   byte = 67
 	optUserClass      byte = 77
 	optClientArch     byte = 93
-	optClientNDI      byte = 94
 	optClientGUID     byte = 97
 	optIPXEEncap      byte = 175
 	optEnd            byte = 255

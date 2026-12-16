@@ -44,7 +44,7 @@ type SystemAdapter interface {
 	MountFAT(ctx context.Context, device, mountPoint string) (unmount func(), err error)
 	DownloadImage(ctx context.Context, rawURL, destPath string, onProgress func(written, total int64, mbps float64)) error
 	RemovePath(path string) error
-	RunRestore(ctx context.Context, engine deploy.DeployEngine, spec deploy.CommandSpec, onLine func(string)) error
+	RunRestore(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error
 	FetchBCDTemplate(ctx context.Context, rawURL string) (data []byte, skipped bool, err error)
 	InstallBootloader(ctx context.Context, plan *deploy.PartitionPlan, winMount, espMount string, patchedBCD []byte) error
 	SyncRTC(ctx context.Context, unixTime int64) error
@@ -83,10 +83,16 @@ func fetchHTTPBytes(ctx context.Context, client *http.Client, rawURL string) ([]
 
 func downloadHTTPFile(
 	ctx context.Context,
+	baseClient *http.Client,
 	rawURL, destPath string,
 	onProgress func(written, total int64, mbps float64),
 ) error {
 	dlClient := &http.Client{Timeout: 0} // large images may take many minutes
+	if baseClient != nil {
+		cloned := *baseClient
+		cloned.Timeout = 0
+		dlClient = &cloned
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
@@ -109,7 +115,12 @@ func downloadHTTPFile(
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = out.Close()
+		}
+	}()
 
 	buf := make([]byte, 256*1024)
 	var written int64
@@ -137,7 +148,11 @@ func downloadHTTPFile(
 			return readErr
 		}
 	}
-	return out.Sync()
+	if err := out.Sync(); err != nil {
+		return err
+	}
+	closed = true
+	return out.Close()
 }
 
 // LiveAdapter executes real disk, mount, download, imaging, and bootloader operations on Linux.
@@ -161,7 +176,7 @@ func (l *LiveAdapter) RunPartitionPlan(ctx context.Context, plan *deploy.Partiti
 }
 
 func (l *LiveAdapter) DownloadPlugin(ctx context.Context, rawURL, destPath string) error {
-	if err := downloadHTTPFile(ctx, rawURL, destPath, nil); err != nil {
+	if err := downloadHTTPFile(ctx, l.HTTPClient, rawURL, destPath, nil); err != nil {
 		return err
 	}
 	return os.Chmod(destPath, 0755)
@@ -206,14 +221,14 @@ func (l *LiveAdapter) MountFAT(ctx context.Context, device, mountPoint string) (
 }
 
 func (l *LiveAdapter) DownloadImage(ctx context.Context, rawURL, destPath string, onProgress func(written, total int64, mbps float64)) error {
-	return downloadHTTPFile(ctx, rawURL, destPath, onProgress)
+	return downloadHTTPFile(ctx, l.HTTPClient, rawURL, destPath, onProgress)
 }
 
 func (l *LiveAdapter) RemovePath(path string) error {
 	return os.RemoveAll(path)
 }
 
-func (l *LiveAdapter) RunRestore(ctx context.Context, _ deploy.DeployEngine, spec deploy.CommandSpec, onLine func(string)) error {
+func (l *LiveAdapter) RunRestore(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
 	return deploy.RunCommandStream(ctx, spec, onLine)
 }
 
@@ -352,7 +367,10 @@ func (d *DryRunAdapter) RemovePath(_ string) error {
 	return nil
 }
 
-func (d *DryRunAdapter) RunRestore(ctx context.Context, _ deploy.DeployEngine, spec deploy.CommandSpec, onLine func(string)) error {
+func (d *DryRunAdapter) RunRestore(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := spec.Validate(); err != nil {
 		return err
 	}
@@ -364,19 +382,15 @@ func (d *DryRunAdapter) RunRestore(ctx context.Context, _ deploy.DeployEngine, s
 		"Progress: 100% Rate: 115.0 MB/s",
 	}
 	for _, line := range samples {
-		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if onLine != nil {
 			onLine(line)
 		}
 		if d.StepDelay > 0 {
-			timer := time.NewTimer(d.StepDelay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			if err := sleepWithContext(ctx, d.StepDelay); err != nil {
+				return err
 			}
 		}
 	}

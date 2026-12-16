@@ -861,3 +861,46 @@ func TestTFTPSymlinkEscapeAndWRQRejection(t *testing.T) {
 		t.Fatalf("expected TFTP ERROR AccessViolation for WRQ, got %x", resp[:n])
 	}
 }
+
+func TestServiceContextCancelClearsIsRunning(t *testing.T) {
+	allocPort := func() int {
+		c, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("alloc udp port: %v", err)
+		}
+		port := c.LocalAddr().(*net.UDPAddr).Port
+		_ = c.Close()
+		return port
+	}
+
+	svc := NewService(Config{
+		Mode:          protocol.DHCPModeStandalone,
+		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
+		SubnetMask:    net.IPv4(255, 255, 255, 0).To4(),
+		PoolStart:     net.IPv4(127, 0, 0, 50).To4(),
+		PoolEnd:       net.IPv4(127, 0, 0, 60).To4(),
+		HTTPPort:      8080,
+		BootAssetsDir: t.TempDir(),
+	}, nil)
+	svc.bindHost = "127.0.0.1"
+	svc.dhcpPort = allocPort()
+	svc.tftpPort = allocPort()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("svc.Start: %v", err)
+	}
+	if !svc.IsRunning() {
+		t.Fatalf("expected IsRunning() == true after Start")
+	}
+
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !svc.IsRunning() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected IsRunning() == false after parent context cancellation")
+}

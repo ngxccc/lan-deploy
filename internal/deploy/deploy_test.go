@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"os/exec"
 	"io"
 	"math"
 	"os"
@@ -701,13 +703,12 @@ func TestResolveTeraByteDiskID(t *testing.T) {
 		t.Fatalf("expected multi-bus fail-closed error for /dev/sda, got %q", id)
 	}
 
-	// 5. Removable USB /dev/sda + single internal NVMe -> allowed (only 1 internal bus family)
 	usbPlusNVMe := []protocol.DiskInfo{
 		{Path: "/dev/sda", Transport: "usb", Removable: true},
 		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
 	}
-	if id, err := ResolveTeraByteDiskID("/dev/nvme0n1", usbPlusNVMe); err != nil || id != "l0" {
-		t.Fatalf("USB /dev/sda + internal /dev/nvme0n1: got %q, %v; want l0", id, err)
+	if id, err := ResolveTeraByteDiskID("/dev/nvme0n1", usbPlusNVMe); err == nil {
+		t.Fatalf("USB /dev/sda + internal /dev/nvme0n1 must fail closed across mixed buses, got %q", id)
 	}
 }
 
@@ -737,6 +738,10 @@ func TestCommandSpecHelperProcess(t *testing.T) {
 		os.Exit(2)
 	case "progress":
 		fmt.Print("Progress: 25%\rProgress: 60%\nProgress: 100%\n")
+		os.Exit(0)
+	case "huge-line":
+		fmt.Print(strings.Repeat("x", 300*1024))
+		fmt.Println("")
 		os.Exit(0)
 	default:
 		os.Exit(3)
@@ -789,13 +794,18 @@ func TestCommandSpecExecutionAndPipelines(t *testing.T) {
 		t.Fatalf("unexpected pipeline output: %q", string(out))
 	}
 
-	// 4. Upstream failure surfaces stderr and fails pipeline
 	failUp := helperSpec("fail-upstream", "", nil)
 	failPipe := helperSpec("prefix", "", &failUp)
 	if _, err := RunCommand(context.Background(), failPipe); err == nil {
 		t.Fatalf("expected error when upstream stage exits non-zero")
-	} else if !strings.Contains(err.Error(), "upstream boom") {
-		t.Errorf("expected upstream stderr in error, got: %v", err)
+	} else {
+		if !strings.Contains(err.Error(), "upstream boom") {
+			t.Errorf("expected upstream stderr in error, got: %v", err)
+		}
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Errorf("expected wrapped *exec.ExitError via %%w, got %T: %v", err, err)
+		}
 	}
 
 	// 5. RunCommandStream splits both CR and LF progress lines
@@ -809,5 +819,9 @@ func TestCommandSpecExecutionAndPipelines(t *testing.T) {
 	}
 	if len(lines) != 3 || lines[0] != "Progress: 25%" || lines[1] != "Progress: 60%" || lines[2] != "Progress: 100%" {
 		t.Fatalf("unexpected streamed progress lines: %v", lines)
+	}
+
+	if err := RunCommandStream(context.Background(), helperSpec("huge-line", "", nil), nil); err != nil {
+		t.Fatalf("RunCommandStream must drain oversized >256KiB lines without deadlock, got: %v", err)
 	}
 }

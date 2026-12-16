@@ -216,7 +216,9 @@ function Find-BytePattern {
 
 function Remove-BcdTempArtifacts {
     param([string]$BasePath)
-    Get-ChildItem -Force -Path (Split-Path -Parent $BasePath) -Filter "$(Split-Path -Leaf $BasePath).*" -ErrorAction SilentlyContinue |
+    $leaf = Split-Path -Leaf $BasePath
+    Get-ChildItem -Force -Path (Split-Path -Parent $BasePath) -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name.StartsWith("$leaf.", [System.StringComparison]::OrdinalIgnoreCase) } |
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 

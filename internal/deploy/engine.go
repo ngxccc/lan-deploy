@@ -229,6 +229,12 @@ func parsePercent(line string) (float64, bool) {
 // TeraByteAdapter drives TeraByte Image for Linux (`imagel`) to restore a single-partition
 // .tbi image directly into either an MBR partition (e.g. --d:l0@0x1) or a GPT partition
 // (e.g. --d:l0@0x3), eliminating manual GPT -> MBR -> GPT conversion.
+//
+// Flags follow the IFL 4.13 manual: --uy (double dash, otherwise only -u is parsed) answers
+// every prompt, -o skips the overwrite confirmation, --rb:0 stops IFL from rebooting before
+// the agent patches BCD, --cd/-x compact or expand the restored NTFS to fit the partition.
+// --rft is deliberately absent: it restores the first track and would overwrite the
+// partition table the agent has just created.
 type TeraByteAdapter struct{}
 
 func (a *TeraByteAdapter) Name() protocol.EngineType {
@@ -263,13 +269,15 @@ func (a *TeraByteAdapter) BuildCommand(binaryPath string, req RestoreRequest) (C
 
 	args := []string{
 		"-r",
-		"-uy",
+		"--uy",
+		"-o",
+		"--rb:0",
 		fmt.Sprintf("--f:%s", req.ImagePath),
 		fmt.Sprintf("--d:%s@0x%x", tbDisk, req.TargetPartIndex),
 		fmt.Sprintf("--sp:%s", partID),
 	}
 	if req.AllowScaleDown {
-		args = append(args, "--rft")
+		args = append(args, "--cd", "-x")
 	}
 	return CommandSpec{Name: bin, Args: args}, nil
 }

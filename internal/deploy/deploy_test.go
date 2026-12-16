@@ -39,13 +39,15 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		t.Fatalf("expected direct /tmp/imagel spec, got %+v", specMBR)
 	}
 	joined := strings.Join(specMBR.Args, " ")
-	for _, want := range []string{"-r", "-uy", "--f:/tmp/NVT.TBI", "--d:l0@0x1", "--sp:0x1"} {
+	for _, want := range []string{"-r", "--uy", "-o", "--rb:0", "--f:/tmp/NVT.TBI", "--d:l0@0x1", "--sp:0x1"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("MBR imagel args %q missing %q", joined, want)
 		}
 	}
-	if strings.Contains(joined, "--rft") {
-		t.Errorf("MBR imagel args %q should not include --rft when AllowScaleDown=false", joined)
+	for _, bad := range []string{"--rft", " -uy", "--cd", " -x"} {
+		if strings.Contains(" "+joined, bad) {
+			t.Errorf("MBR imagel args %q must not include %q when AllowScaleDown=false", joined, bad)
+		}
 	}
 
 	// 2. TeraByteAdapter GPT partition 3 on /dev/nvme0n1 with AllowScaleDown=true
@@ -62,10 +64,13 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		t.Fatalf("TeraByte BuildCommand GPT NVMe: %v", err)
 	}
 	joinedGPT := strings.Join(specGPT.Args, " ")
-	for _, want := range []string{"--d:l0@0x3", "--sp:0x1", "--rft"} {
+	for _, want := range []string{"--d:l0@0x3", "--sp:0x1", "--cd", "-x"} {
 		if !strings.Contains(joinedGPT, want) {
 			t.Errorf("GPT NVMe imagel args %q missing %q", joinedGPT, want)
 		}
+	}
+	if strings.Contains(joinedGPT, "--rft") {
+		t.Errorf("GPT imagel args %q must never include --rft (would overwrite the agent-made partition table)", joinedGPT)
 	}
 
 	// Progress parsing for TeraByte imagel

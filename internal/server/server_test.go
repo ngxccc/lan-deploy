@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -321,6 +324,7 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 		PXEActive:     func() bool { return true },
 	})
 
+	defer handler.Close()
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
@@ -475,5 +479,135 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	}
 	if !strings.HasPrefix(line, "data: {") {
 		t.Fatalf("expected SSE JSON snapshot line, got %q", line)
+	}
+}
+
+
+func TestSafeFileSymlinkAndDirectoryProtection(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	imagesDir := filepath.Join(dir, "images")
+	outsideSecret := filepath.Join(dir, "secret.bin")
+	if err := os.WriteFile(outsideSecret, []byte("TOP-SECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(imagesDir, "nested")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSecret, filepath.Join(imagesDir, "escape.tbi")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	_ = os.Symlink(filepath.Join(imagesDir, "missing-target.tbi"), filepath.Join(imagesDir, "dangling.tbi"))
+	_ = os.Symlink(filepath.Join(imagesDir, "NVT.TBI"), filepath.Join(imagesDir, "alias.tbi"))
+
+	scanner := NewScanner(dir)
+	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
+	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
+	defer handler.Close()
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	// 1. Symlink escaping base directory -> 403 Forbidden
+	resp, err := http.Get(ts.URL + "/images/escape.tbi")
+	if err != nil {
+		t.Fatalf("GET escape.tbi: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("symlink escape status = %d, want 403", resp.StatusCode)
+	}
+
+	// 2. Dangling symlink -> 404 Not Found
+	resp, err = http.Get(ts.URL + "/images/dangling.tbi")
+	if err != nil {
+		t.Fatalf("GET dangling.tbi: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("dangling symlink status = %d, want 404", resp.StatusCode)
+	}
+
+	// 3. Directory path -> 403 Forbidden
+	resp, err = http.Get(ts.URL + "/images/nested")
+	if err != nil {
+		t.Fatalf("GET nested dir: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("directory status = %d, want 403", resp.StatusCode)
+	}
+
+	// 4. Symlink staying strictly inside images/ -> 200 OK
+	resp, err = http.Get(ts.URL + "/images/alias.tbi")
+	if err != nil {
+		t.Fatalf("GET alias.tbi: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("in-dir symlink status = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestQueueManagerSubscribeRaceAndDeadlockFree(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+
+	var hits uint64
+	// Re-entrant observer calls Snapshot() inside callback to verify locks are released before notification.
+	unsubMain := qm.Subscribe(func() {
+		atomic.AddUint64(&hits, 1)
+		_ = qm.Snapshot("127.0.0.1", "lo", 8080, false)
+	})
+	defer unsubMain()
+
+	var wg sync.WaitGroup
+	// Concurrent subscribe/unsubscribe churn
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 30; i++ {
+				u := qm.Subscribe(func() {
+					_ = qm.Config()
+				})
+				u()
+				u() // idempotent unsubscribe
+			}
+		}()
+	}
+
+	// Concurrent client registrations & approvals
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				mac := fmt.Sprintf("aa:bb:cc:dd:%02x:%02x", worker, i)
+				st := qm.RegisterClient(protocol.ClientRegistration{
+					MAC:      mac,
+					Firmware: protocol.FirmwareUEFI,
+					Disks: []protocol.DiskInfo{
+						{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"},
+					},
+				})
+				_ = qm.ApproveClient(st.ID, "/dev/sda", "")
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	if atomic.LoadUint64(&hits) == 0 {
+		t.Fatalf("expected observer notifications during concurrent mutations")
+	}
+
+	// Unsubscribe stops further notifications cleanly
+	unsubMain()
+	before := atomic.LoadUint64(&hits)
+	qm.RegisterClient(protocol.ClientRegistration{MAC: "ff:ee:dd:cc:bb:aa"})
+	if after := atomic.LoadUint64(&hits); after != before {
+		t.Fatalf("unsubscribed observer still fired: before=%d after=%d", before, after)
 	}
 }

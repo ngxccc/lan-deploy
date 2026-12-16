@@ -1,11 +1,6 @@
 # lan-deploy Makefile (Go 1.19, zero external dependencies)
 
-MODULE := lan-deploy
 DIST_DIR := dist
-SERVER_WIN := $(DIST_DIR)/lan-deploy-server.exe
-SERVER_LINUX := $(DIST_DIR)/lan-deploy-server-linux-amd64
-AGENT_LINUX := $(DIST_DIR)/lan-deploy-agent-linux-amd64
-LDFLAGS := -s -w
 
 .PHONY: all build server-win server-linux agent-linux test vet \
         bootassets initramfs run-dev dry-run-agent-legacy dry-run-agent-uefi \
@@ -32,19 +27,16 @@ help:
 	@echo "  make clean                 Remove dist/ build outputs"
 
 build:
-	@./scripts/build-all.sh
+	@./scripts/build-all.sh all
 
-$(DIST_DIR):
-	@mkdir -p $(DIST_DIR)
+server-win:
+	@./scripts/build-all.sh server-win
 
-server-win: $(DIST_DIR)
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o $(SERVER_WIN) ./cmd/server
+server-linux:
+	@./scripts/build-all.sh server-linux
 
-server-linux: $(DIST_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o $(SERVER_LINUX) ./cmd/server
-
-agent-linux: $(DIST_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o $(AGENT_LINUX) ./cmd/agent
+agent-linux:
+	@./scripts/build-all.sh agent-linux
 
 test:
 	go test -v ./...

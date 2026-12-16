@@ -24,6 +24,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DIST_AGENT="${ROOT_DIR}/dist/lan-deploy-agent-linux-amd64"
+INITRAMFS_SCRIPTS_DIR="${SCRIPT_DIR}/initramfs"
+INIT_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/init"
+UDHCPC_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/udhcpc.script"
 OUT_DIR="${ROOT_DIR}/bootassets"
 OUT_FILE="${OUT_DIR}/initramfs.cpio.gz"
 
@@ -58,22 +61,27 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-mkdir -p "${OUT_DIR}"
-
-# Ensure static Linux agent binary exists
-if [[ ! -f "${DIST_AGENT}" ]]; then
-    echo "==> Agent binary not found at ${DIST_AGENT}; building it now..."
-    if ! command -v go >/dev/null 2>&1; then
-        echo "ERROR: ${DIST_AGENT} not found and 'go' is not installed. Run ./scripts/build-all.sh first." >&2
+validate_lf_script() {
+    local path="$1"
+    if [[ ! -f "${path}" ]]; then
+        echo "ERROR: Required initramfs script missing: ${path}" >&2
         exit 1
     fi
-    mkdir -p "${ROOT_DIR}/dist"
-    (
-        cd "${ROOT_DIR}"
-        CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-            go build -trimpath -ldflags="-s -w" \
-            -o "${DIST_AGENT}" ./cmd/agent
-    )
+    if LC_ALL=C grep -q $'\r' "${path}"; then
+        echo "ERROR: ${path} contains CRLF line endings; convert to LF before building initramfs." >&2
+        exit 1
+    fi
+}
+
+validate_lf_script "${INIT_SCRIPT}"
+validate_lf_script "${UDHCPC_SCRIPT}"
+
+mkdir -p "${OUT_DIR}"
+
+# Ensure static Linux agent binary exists via single build entry point
+if [[ ! -f "${DIST_AGENT}" ]]; then
+    echo "==> Agent binary not found at ${DIST_AGENT}; building via build-all.sh..."
+    "${SCRIPT_DIR}/build-all.sh" agent-linux
 fi
 
 if [[ "${METHOD}" == "auto" ]]; then
@@ -96,167 +104,6 @@ cleanup() {
     rm -rf "${WORK_DIR}"
 }
 trap cleanup EXIT
-
-# Generate /init script and udhcpc helper script in WORK_DIR
-cat > "${WORK_DIR}/init" << 'EOF'
-#!/bin/sh
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-
-# 1. Mount core virtual filesystems
-mkdir -p /proc /sys /dev /tmp /run /mnt /var/log
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
-mount -t devtmpfs devtmpfs /dev 2>/dev/null || mount -t tmpfs tmpfs /dev
-mkdir -p /dev/pts /dev/shm
-mount -t devpts devpts /dev/pts 2>/dev/null || true
-mount -t tmpfs tmpfs /tmp
-mount -t tmpfs tmpfs /run
-
-# Mount efivarfs on UEFI systems so efibootmgr can manage NVRAM boot entries
-if [ -d /sys/firmware/efi/efivars ]; then
-    mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
-fi
-
-# Populate device nodes & coldplug kernel modules (if bundled)
-if command -v mdev >/dev/null 2>&1; then
-    echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
-    mdev -s
-fi
-
-if [ -d /lib/modules ]; then
-    echo "[init] Loading hardware kernel modules..."
-    find /sys -name modalias -type f -exec cat {} + 2>/dev/null \
-        | sort -u \
-        | xargs -r modprobe -a -b -q 2>/dev/null || true
-    # Ensure essential storage/fs modules are loaded
-    for mod in ahci sd_mod nvme virtio_pci virtio_blk virtio_net e1000 e1000e r8169 tg3 igb fat vfat nls_cp437 nls_iso8859-1 fuse cifs; do
-        modprobe -q "${mod}" 2>/dev/null || true
-    done
-    mdev -s 2>/dev/null || true
-fi
-
-# 2. Parse kernel command line parameters
-SERVER_URL=""
-EXTRA_ARGS=""
-DEBUG_SHELL=0
-
-for param in $(cat /proc/cmdline); do
-    case "${param}" in
-        server=*)
-            SERVER_URL="${param#server=}"
-            ;;
-        dryrun=1|dry-run|dry-run=true)
-            EXTRA_ARGS="${EXTRA_ARGS} -dry-run"
-            ;;
-        mock_firmware=*)
-            EXTRA_ARGS="${EXTRA_ARGS} -mock-firmware ${param#mock_firmware=}"
-            ;;
-        debug=1|shell=1)
-            DEBUG_SHELL=1
-            ;;
-    esac
-done
-
-# 3. Bring up loopback and Ethernet interface via udhcpc
-ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true
-
-NET_IFACE=""
-for attempt in 1 2 3 4 5; do
-    if [ -d /sys/class/net/eth0 ]; then
-        NET_IFACE="eth0"
-        break
-    fi
-    for iface_path in /sys/class/net/*; do
-        iface="$(basename "${iface_path}")"
-        if [ "${iface}" != "lo" ]; then
-            NET_IFACE="${iface}"
-            break
-        fi
-    done
-    [ -n "${NET_IFACE}" ] && break
-    echo "[init] Waiting for network interface (${attempt}/5)..."
-    sleep 1
-done
-
-if [ -n "${NET_IFACE}" ]; then
-    echo "[init] Bringing up ${NET_IFACE} and requesting DHCP lease..."
-    ip link set "${NET_IFACE}" up 2>/dev/null || ifconfig "${NET_IFACE}" up 2>/dev/null || true
-    # Wait briefly for carrier link-up
-    sleep 2
-    udhcpc -i "${NET_IFACE}" -t 10 -T 3 -q -s /usr/share/udhcpc/default.script || true
-else
-    echo "[init] WARNING: No Ethernet interface detected! Check NIC kernel modules."
-fi
-
-echo "============================================================"
-echo " lan-deploy Minimal Linux Client Environment"
-echo " Interface : ${NET_IFACE:-none}"
-echo " IP Address: $(ip -4 -o addr show dev "${NET_IFACE:-eth0}" 2>/dev/null | awk '{print $4}' | tr '\n' ' ')"
-echo " Server URL: ${SERVER_URL:-<auto/unset>}"
-echo " Firmware  : $([ -d /sys/firmware/efi ] && echo 'UEFI' || echo 'Legacy BIOS')"
-echo "============================================================"
-
-if [ "${DEBUG_SHELL}" -eq 1 ]; then
-    echo "[init] debug=1 specified; dropping to interactive shell (exit to start agent)."
-    /bin/sh
-fi
-
-# 4. Launch lan-deploy-agent
-AGENT_BIN="/usr/local/bin/lan-deploy-agent"
-if [ -x "${AGENT_BIN}" ]; then
-    while true; do
-        echo "[init] Starting ${AGENT_BIN}..."
-        if [ -n "${SERVER_URL}" ]; then
-            # shellcheck disable=SC2086
-            "${AGENT_BIN}" -server "${SERVER_URL}" ${EXTRA_ARGS}
-        else
-            # shellcheck disable=SC2086
-            "${AGENT_BIN}" ${EXTRA_ARGS}
-        fi
-        RC=$?
-        echo "[init] lan-deploy-agent exited with status ${RC}."
-        echo "[init] Press Enter within 5s for rescue shell, or restarting agent..."
-        if read -r -t 5 _; then
-            /bin/sh
-        fi
-    done
-else
-    echo "[init] ERROR: ${AGENT_BIN} not found or not executable!"
-    exec /bin/sh
-fi
-EOF
-chmod 755 "${WORK_DIR}/init"
-
-cat > "${WORK_DIR}/udhcpc.script" << 'EOF'
-#!/bin/sh
-[ -z "$1" ] && echo "Error: should be called from udhcpc" && exit 1
-
-RESOLV_CONF="/etc/resolv.conf"
-
-case "$1" in
-    deconfig)
-        ip addr flush dev "$interface" 2>/dev/null || true
-        ip link set "$interface" up 2>/dev/null || true
-        ;;
-    renew|bound)
-        ip addr flush dev "$interface" 2>/dev/null || true
-        ip addr add "$ip/$mask" dev "$interface"
-        if [ -n "$router" ]; then
-            ip route del default 2>/dev/null || true
-            for r in $router; do
-                ip route add default via "$r" dev "$interface" 2>/dev/null || true
-            done
-        fi
-        : > "$RESOLV_CONF"
-        [ -n "$domain" ] && echo "search $domain" >> "$RESOLV_CONF"
-        for d in $dns; do
-            echo "nameserver $d" >> "$RESOLV_CONF"
-        done
-        ;;
-esac
-exit 0
-EOF
-chmod 755 "${WORK_DIR}/udhcpc.script"
 
 # Shared package list for Alpine Linux
 ALPINE_PKGS=(
@@ -291,10 +138,10 @@ inject_common_files() {
     cp -f "${DIST_AGENT}" "${rootfs}/usr/local/bin/lan-deploy-agent"
     chmod 755 "${rootfs}/usr/local/bin/lan-deploy-agent"
 
-    cp -f "${WORK_DIR}/init" "${rootfs}/init"
+    cp -f "${INIT_SCRIPT}" "${rootfs}/init"
     chmod 755 "${rootfs}/init"
 
-    cp -f "${WORK_DIR}/udhcpc.script" "${rootfs}/usr/share/udhcpc/default.script"
+    cp -f "${UDHCPC_SCRIPT}" "${rootfs}/usr/share/udhcpc/default.script"
     chmod 755 "${rootfs}/usr/share/udhcpc/default.script"
 
     # Optional pre-built ms-sys binary if user placed one in plugins/ms-sys/ms-sys

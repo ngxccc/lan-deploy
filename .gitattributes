@@ -1,0 +1,10 @@
+# Enforce LF line endings for shell scripts, initramfs scripts, and build files
+# so Windows checkouts never break Linux initramfs boot or POSIX sh execution.
+*.sh text eol=lf
+scripts/initramfs/init text eol=lf
+scripts/initramfs/udhcpc.script text eol=lf
+Makefile text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.go text eol=lf
+*.ps1 text eol=crlf

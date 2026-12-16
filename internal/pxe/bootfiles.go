@@ -98,7 +98,7 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 
 	b.WriteString(":linux-deploy\n")
 	b.WriteString("echo Booting Linux Deploy Agent...\n")
-	b.WriteString(fmt.Sprintf("kernel %s/boot/assets/vmlinuz server=%s quiet initrd=initramfs.cpio.gz\n", baseURL, baseURL))
+	b.WriteString(fmt.Sprintf("kernel %s/boot/assets/vmlinuz server=%s quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.gz\n", baseURL, baseURL))
 	b.WriteString(fmt.Sprintf("initrd %s/boot/assets/initramfs.cpio.gz\n", baseURL))
 	b.WriteString("boot || goto failed\n\n")
 
@@ -152,7 +152,7 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 
 	b.WriteString("menuentry 'Linux Deploy Agent' {\n")
 	b.WriteString("    echo 'Loading Linux Deploy Agent kernel...'\n")
-	b.WriteString(fmt.Sprintf("    linux %s/boot/assets/vmlinuz server=%s quiet\n", httpHost, serverURL))
+	b.WriteString(fmt.Sprintf("    linux %s/boot/assets/vmlinuz server=%s quiet console=ttyS0 console=tty0\n", httpHost, serverURL))
 	b.WriteString("    echo 'Loading initial ramdisk...'\n")
 	b.WriteString(fmt.Sprintf("    initrd %s/boot/assets/initramfs.cpio.gz\n", httpHost))
 	b.WriteString("}\n")

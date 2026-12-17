@@ -21,10 +21,11 @@ const (
 
 // CommandSpec describes a structured process invocation or os/exec pipeline without invoking a shell.
 type CommandSpec struct {
-	Name     string
-	Args     []string
-	Stdin    string
-	PipeFrom *CommandSpec
+	Name        string
+	Args        []string
+	Stdin       string
+	StdinReader io.Reader
+	PipeFrom    *CommandSpec
 }
 
 // Validate checks that every stage in the pipeline is well-formed and acyclic.
@@ -69,6 +70,9 @@ func (c CommandSpec) flattenStages() ([]*CommandSpec, error) {
 		}
 		if cur.Stdin != "" && cur.PipeFrom != nil {
 			return nil, fmt.Errorf("command %q cannot set both Stdin and PipeFrom", cur.Name)
+		}
+		if cur.StdinReader != nil && (cur.Stdin != "" || cur.PipeFrom != nil) {
+			return nil, fmt.Errorf("command %q cannot combine StdinReader with Stdin or PipeFrom", cur.Name)
 		}
 		rev = append(rev, cur)
 		cur = cur.PipeFrom
@@ -207,7 +211,9 @@ func runPipeline(
 
 	for i, st := range stages {
 		cmd := exec.CommandContext(pipeCtx, st.Name, st.Args...)
-		if st.Stdin != "" {
+		if st.StdinReader != nil {
+			cmd.Stdin = st.StdinReader
+		} else if st.Stdin != "" {
 			cmd.Stdin = strings.NewReader(st.Stdin)
 		}
 		if i < n-1 {

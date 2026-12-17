@@ -36,6 +36,11 @@ func (s *Scanner) RootDir() string {
 	return s.rootDir
 }
 
+// ConfigPath returns the default persisted configuration file path (config.json) inside rootDir.
+func (s *Scanner) ConfigPath() string {
+	return filepath.Join(s.rootDir, "config.json")
+}
+
 // ImagesDir returns the directory containing deployable images.
 func (s *Scanner) ImagesDir() string {
 	return filepath.Join(s.rootDir, "images")

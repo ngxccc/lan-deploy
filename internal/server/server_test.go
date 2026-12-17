@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,7 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"unicode/utf8"
+
 	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/server/webui"
 )
 
 func setupTestDataDir(t *testing.T, withImagel bool) string {
@@ -933,12 +937,18 @@ func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
 				cfg.PostInstall = protocol.PostInstallConfig{
 					Enabled: true,
 					Hook:    protocol.PostInstallHookRunOnce,
+					DriverModelRules: []protocol.ModelDriverRule{
+						{ModelPattern: fmt.Sprintf("OptiPlex-%d", id), DriverPack: fmt.Sprintf("pack-%d.zip", i)},
+					},
 					Scripts: []string{fmt.Sprintf("01-s%d.ps1", id), fmt.Sprintf("02-s%d.cmd", i)},
 				}
 				_ = qm.UpdateConfig(cfg)
 				got := qm.Config()
 				if len(got.PostInstall.Scripts) > 0 {
 					got.PostInstall.Scripts[0] = "mutated-by-caller.ps1"
+				}
+				if len(got.PostInstall.DriverModelRules) > 0 {
+					got.PostInstall.DriverModelRules[0].ModelPattern = "mutated-pattern"
 				}
 				if poll, err := qm.PollClient(c.ID, "http://127.0.0.1:8080", protocol.ImageFile{Name: "win.wim", Engine: protocol.EngineWimlib}); err == nil && poll.Task != nil && len(poll.Task.PostInstall.Scripts) > 0 {
 					poll.Task.PostInstall.Scripts[0] = "mutated-poll.ps1"
@@ -948,4 +958,283 @@ func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+}
+
+
+func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+
+	// Missing config.json returns defaults cleanly with restored=false.
+	defCfg, restored, warns, err := LoadConfig(cfgPath, protocol.DHCPModeProxy)
+	if err != nil || restored || len(warns) != 0 || defCfg.MaxConcurrency != 4 {
+		t.Fatalf("missing config load: cfg=%+v restored=%v warns=%v err=%v", defCfg, restored, warns, err)
+	}
+
+	// Save in standalone mode with AutoApprove=true and PostInstall DriverModelRules.
+	saved := protocol.DefaultDeployConfig()
+	saved.ImageName = "win11.wim"
+	saved.MaxConcurrency = 6
+	saved.AutoApprove = true
+	saved.HostnamePrefix = "LAB-"
+	saved.PostInstall = protocol.PostInstallConfig{
+		Enabled:    true,
+		Hook:       protocol.PostInstallHookSetupComplete,
+		DriverPack: "universal.zip",
+		DriverModelRules: []protocol.ModelDriverRule{
+			{ModelPattern: "OptiPlex 7010", DriverPack: "dell-7010.zip"},
+		},
+		Scripts: []string{"01-init.ps1"},
+	}
+	if err := SaveConfigAtomic(cfgPath, protocol.DHCPModeStandalone, saved); err != nil {
+		t.Fatalf("SaveConfigAtomic standalone: %v", err)
+	}
+
+	// Load back in standalone -> AutoApprove stays true and rules persist.
+	loadedSA, restored, warns, err := LoadConfig(cfgPath, protocol.DHCPModeStandalone)
+	if err != nil || !restored || len(warns) != 0 {
+		t.Fatalf("LoadConfig standalone: restored=%v warns=%v err=%v", restored, warns, err)
+	}
+	if !loadedSA.AutoApprove || loadedSA.MaxConcurrency != 6 || len(loadedSA.PostInstall.DriverModelRules) != 1 || loadedSA.PostInstall.DriverModelRules[0].DriverPack != "dell-7010.zip" {
+		t.Fatalf("loaded standalone config mismatch: %+v", loadedSA)
+	}
+
+	// Load same config.json in ProxyDHCP -> AutoApprove MUST be coerced to false with a warning.
+	loadedProxy, restored, warns, err := LoadConfig(cfgPath, protocol.DHCPModeProxy)
+	if err != nil || !restored || len(warns) == 0 {
+		t.Fatalf("LoadConfig proxy: restored=%v warns=%v err=%v", restored, warns, err)
+	}
+	if loadedProxy.AutoApprove {
+		t.Fatalf("ProxyDHCP must coerce persisted auto_approve=true to false")
+	}
+
+	// Corrupt config.json returns error without deleting/overwriting file.
+	corruptPath := filepath.Join(dir, "corrupt.json")
+	if err := os.WriteFile(corruptPath, []byte("{bad json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := LoadConfig(corruptPath, protocol.DHCPModeProxy); err == nil {
+		t.Fatalf("expected error on corrupt config.json")
+	}
+	if raw, err := os.ReadFile(corruptPath); err != nil || string(raw) != "{bad json" {
+		t.Fatalf("corrupt config.json should not be altered on load failure")
+	}
+
+	// Save-before-commit rollback: disk failure returns ErrConfigPersist (HTTP 500) and leaves in-memory config unchanged.
+	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+	qm.SetConfigSaver(func(protocol.DeployConfig) error {
+		return errors.New("disk full")
+	})
+	h := NewHTTPHandler(qm, nil, HTTPOptions{HTTPPort: 8080})
+	defer h.Close()
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	attempt := protocol.DefaultDeployConfig()
+	attempt.MaxConcurrency = 9
+	body, _ := json.Marshal(attempt)
+	resp, err := http.Post(ts.URL+"/api/config", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected HTTP 500 on persist error, got %d", resp.StatusCode)
+	}
+	if got := qm.Config().MaxConcurrency; got != 4 {
+		t.Fatalf("failed persist must roll back in-memory config, got MaxConcurrency=%d", got)
+	}
+}
+
+func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	h := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
+	defer h.Close()
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	reg := protocol.ClientRegistration{
+		MAC:      "aa:bb:cc:dd:ee:77",
+		Model:    "HP ProDesk 600",
+		Firmware: protocol.FirmwareUEFI,
+		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+	}
+	c := qm.RegisterClient(reg)
+
+	// Unknown client -> 404 on POST & GET.
+	r404, _ := http.Post(ts.URL+"/api/clients/unknown-id/logs", "text/plain", strings.NewReader("hi"))
+	r404.Body.Close()
+	if r404.StatusCode != http.StatusNotFound {
+		t.Fatalf("POST unknown client logs = %d, want 404", r404.StatusCode)
+	}
+
+	// Client in pending_approval -> 409 Conflict.
+	r409, _ := http.Post(ts.URL+"/api/clients/"+c.ID+"/logs", "text/plain", strings.NewReader("too early"))
+	r409.Body.Close()
+	if r409.StatusCode != http.StatusConflict {
+		t.Fatalf("POST pending client logs = %d, want 409", r409.StatusCode)
+	}
+
+	// Advance to deploying -> post_install.
+	if err := qm.ApproveClient(c.ID, "/dev/sda", "PC-07"); err != nil {
+		t.Fatal(err)
+	}
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{ClientID: c.ID, State: protocol.StatePostInstall, ProgressPercent: 99, CurrentStep: "PostInstall"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Oversized payload > 256 KiB -> 413 Request Entity Too Large.
+	tooBig := bytes.Repeat([]byte("X"), 256*1024+5)
+	r413, _ := http.Post(ts.URL+"/api/clients/"+c.ID+"/logs", "text/plain", bytes.NewReader(tooBig))
+	r413.Body.Close()
+	if r413.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST >256KiB logs = %d, want 413", r413.StatusCode)
+	}
+
+	// Upload >64 KiB UTF-8 payload with leading BOM and multi-byte Vietnamese chars -> truncated cleanly on rune boundary.
+	bomPayload := append([]byte{0xEF, 0xBB, 0xBF}, bytes.Repeat([]byte("A"), 50000)...)
+	bomPayload = append(bomPayload, bytes.Repeat([]byte("Đang cài đặt driver thành công\n"), 1200)...)
+	rOK, err := http.Post(ts.URL+"/api/clients/"+c.ID+"/logs", "text/plain; charset=utf-8", bytes.NewReader(bomPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rOK.Body.Close()
+	if rOK.StatusCode != http.StatusOK {
+		t.Fatalf("POST valid log = %d, want 200", rOK.StatusCode)
+	}
+
+	// Verify GET /logs returns valid UTF-8, truncated=true, Cache-Control: no-store.
+	rGet, err := http.Get(ts.URL + "/api/clients/" + c.ID + "/logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logResp protocol.ClientLogResponse
+	if err := json.NewDecoder(rGet.Body).Decode(&logResp); err != nil {
+		t.Fatal(err)
+	}
+	rGet.Body.Close()
+	if rGet.StatusCode != http.StatusOK || rGet.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /logs status=%d cc=%q", rGet.StatusCode, rGet.Header.Get("Cache-Control"))
+	}
+	if !logResp.Truncated || !strings.HasPrefix(logResp.Log, clientLogTruncatedBanner) || !utf8.ValidString(logResp.Log) {
+		t.Fatalf("expected truncated valid UTF-8 log with banner, got truncated=%v validUTF8=%v", logResp.Truncated, utf8.ValidString(logResp.Log))
+	}
+
+	// Verify ClientStatus has metadata flag set and preserves it on StatePostInstall re-register.
+	st, _ := qm.GetClient(c.ID)
+	if !st.HasPostInstallLog || st.PostInstallLogUpdatedAt == nil {
+		t.Fatalf("expected HasPostInstallLog=true and timestamp")
+	}
+	rereg := qm.RegisterClient(reg)
+	if !rereg.HasPostInstallLog {
+		t.Fatalf("re-register during StatePostInstall must preserve HasPostInstallLog")
+	}
+
+	// Transition to failed and verify late log upload still succeeds (200), then re-approve clears old log.
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{ClientID: c.ID, State: protocol.StateFailed, ErrorMessage: "script err"}); err != nil {
+		t.Fatal(err)
+	}
+	rLate, _ := http.Post(ts.URL+"/api/clients/"+c.ID+"/logs", "application/json", strings.NewReader(`{"log":"final error line\n"}`))
+	rLate.Body.Close()
+	if rLate.StatusCode != http.StatusOK {
+		t.Fatalf("POST log in StateFailed = %d, want 200", rLate.StatusCode)
+	}
+
+	// Concurrent snapshot + log update race check.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _, _ = qm.UpdateClientLog(c.ID, []byte(fmt.Sprintf("line %d-%d\n", n, j)))
+				_ = qm.Snapshot("127.0.0.1", "lo", 8080, false)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// Re-approving failed client clears stored log.
+	if err := qm.ApproveClient(c.ID, "/dev/sda", "PC-07"); err != nil {
+		t.Fatal(err)
+	}
+	stAfter, _ := qm.GetClient(c.ID)
+	if stAfter.HasPostInstallLog || stAfter.PostInstallLogUpdatedAt != nil {
+		t.Fatalf("re-approve must clear HasPostInstallLog")
+	}
+	if _, ok := qm.GetClientLog(c.ID); ok {
+		t.Fatalf("re-approve must delete previous client log entry")
+	}
+}
+
+func TestDriverModelRulesPollClientResolution(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	cfg.PostInstall = protocol.PostInstallConfig{
+		Enabled: true,
+		Hook:    protocol.PostInstallHookRunOnce,
+		DriverModelRules: []protocol.ModelDriverRule{
+			{ModelPattern: "OptiPlex 7010", DriverPack: "dell-7010.zip"},
+			{ModelPattern: "OptiPlex", DriverPack: "dell-common.zip"},
+		},
+	}
+	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+
+	cMatched := qm.RegisterClient(protocol.ClientRegistration{
+		MAC:      "aa:bb:cc:dd:ee:01",
+		Model:    "Dell OptiPlex 7010 SFF",
+		Firmware: protocol.FirmwareUEFI,
+		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+	})
+	cUnmatched := qm.RegisterClient(protocol.ClientRegistration{
+		MAC:      "aa:bb:cc:dd:ee:02",
+		Model:    "Lenovo ThinkCentre M720",
+		Firmware: protocol.FirmwareUEFI,
+		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+	})
+	qm.ApproveAll()
+
+	img := protocol.ImageFile{Name: "NVT.TBI", Engine: protocol.EngineTeraByte}
+	p1, err := qm.PollClient(cMatched.ID, "http://127.0.0.1:8080", img)
+	if err != nil || p1.Task == nil {
+		t.Fatalf("PollClient matched failed: %v", err)
+	}
+	if !p1.Task.PostInstall.Enabled || p1.Task.PostInstall.DriverPack != "dell-7010.zip" || len(p1.Task.PostInstall.DriverModelRules) != 0 {
+		t.Fatalf("expected resolved dell-7010.zip with rules cleared on task, got %+v", p1.Task.PostInstall)
+	}
+
+	p2, err := qm.PollClient(cUnmatched.ID, "http://127.0.0.1:8080", img)
+	if err != nil || p2.Task == nil {
+		t.Fatalf("PollClient unmatched failed: %v", err)
+	}
+	if p2.Task.PostInstall.Enabled {
+		t.Fatalf("expected PostInstall auto-disabled when no model rule matches and no fallback/other action is configured, got %+v", p2.Task.PostInstall)
+	}
+}
+
+func TestWebUIEmbedExcludesTests(t *testing.T) {
+	if f, err := webui.FS.Open("app.test.js"); err == nil {
+		_ = f.Close()
+		t.Fatalf("webui.FS must never embed app.test.js")
+	}
+	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+	h := NewHTTPHandler(qm, nil, HTTPOptions{HTTPPort: 8080})
+	defer h.Close()
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/app.test.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /app.test.js = %d, want 404", resp.StatusCode)
+	}
 }

@@ -244,6 +244,10 @@ func (h *HTTPHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.queue.UpdateConfig(cfg); err != nil {
+		if errors.Is(err, ErrConfigPersist) {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -419,8 +423,68 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
 
+	case "logs":
+		h.handleClientLogs(w, r, clientID)
+
 	default:
 		writeJSONError(w, http.StatusNotFound, "hành động không hỗ trợ")
+	}
+}
+
+const maxClientLogUploadBytes = 256 * 1024
+
+func (h *HTTPHandler) handleClientLogs(w http.ResponseWriter, r *http.Request, clientID string) {
+	switch r.Method {
+	case http.MethodGet:
+		entry, ok := h.queue.GetClientLog(clientID)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "chưa có nhật ký Post-Install cho máy trạm này")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, entry)
+
+	case http.MethodPost:
+		defer r.Body.Close()
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxClientLogUploadBytes+1))
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "không thể đọc nhật ký gửi lên: "+err.Error())
+			return
+		}
+		if len(raw) > maxClientLogUploadBytes {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "nhật ký vượt quá giới hạn 256 KiB")
+			return
+		}
+		if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+			var body struct {
+				Log string `json:"log"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "JSON nhật ký không hợp lệ: "+err.Error())
+				return
+			}
+			raw = []byte(body.Log)
+		}
+		sizeBytes, truncated, err := h.queue.UpdateClientLog(clientID, raw)
+		if err != nil {
+			switch {
+			case errors.Is(err, errClientNotFound):
+				writeJSONError(w, http.StatusNotFound, err.Error())
+			case errors.Is(err, errClientLogInvalidState):
+				writeJSONError(w, http.StatusConflict, err.Error())
+			default:
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":     "ok",
+			"size_bytes": sizeBytes,
+			"truncated":  truncated,
+		})
+
+	default:
+		writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodPost)
 	}
 }
 

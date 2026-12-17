@@ -283,6 +283,10 @@ fi
 
 if [[ "${NOGRAPHIC}" -eq 1 ]]; then
     QEMU_ARGS+=(-nographic)
+else
+    # Attach a USB tablet (absolute pointer) in graphical mode so host/guest cursors
+    # stay synchronized without pointer grab on Linux GTK/SDL/Wayland and Windows guests.
+    QEMU_ARGS+=(-usb -device usb-tablet)
 fi
 
 echo "==> Starting QEMU (${MODE}) | Disk: ${DISK_FILE} (${DISK_SIZE}) | MAC: ${MAC_ADDR}"

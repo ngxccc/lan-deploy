@@ -260,20 +260,22 @@ function New-PhysicalMbrDescriptorBytes {
         [uint32]$DiskSigU32,
         [uint64]$PartOffsetBytes
     )
-    # 72-byte (0x48) physical MBR BcdDevicePartitionData payload:
-    #   [0x00..0x03] DeviceType = 6 (Partition)
-    #   [0x04..0x07] Flags = 0
-    #   [0x08..0x0B] Size = 0x48 (72)
-    #   [0x0C..0x0F] Reserved = 0
-    #   [0x10..0x17] Partition start byte offset (8B LE)
-    #   [0x20..0x23] PartitionType = 1 (MBR)
-    #   [0x28..0x2B] MBR Disk Signature (4B LE)
-    #   [0x2C..0x47] zero padding
+    # 72-byte (0x48) physical MBR BcdDevicePartitionData payload (follows 16-byte zero header in 88-byte Element):
+    #   [0x00..0x03] (Element +0x10) DeviceType = 6 (Partition)
+    #   [0x04..0x07] (Element +0x14) Flags = 0
+    #   [0x08..0x0B] (Element +0x18) Size = 0x48 (72)
+    #   [0x0C..0x0F] (Element +0x1C) Reserved = 0
+    #   [0x10..0x17] (Element +0x20) Partition start byte offset (8B LE)
+    #   [0x18..0x1F] (Element +0x28) zero padding
+    #   [0x20..0x23] (Element +0x30) Reserved = 0
+    #   [0x24..0x27] (Element +0x34) PartitionStyle = 1 (MBR; 0 = GPT)
+    #   [0x28..0x2B] (Element +0x38) MBR Disk Signature (4B LE)
+    #   [0x2C..0x47] (Element +0x3C) zero padding
     $buf = New-Object byte[] 72
     [BitConverter]::GetBytes([uint32]6).CopyTo($buf, 0x00)
     [BitConverter]::GetBytes([uint32]0x48).CopyTo($buf, 0x08)
     [BitConverter]::GetBytes($PartOffsetBytes).CopyTo($buf, 0x10)
-    [BitConverter]::GetBytes([uint32]1).CopyTo($buf, 0x20)
+    [BitConverter]::GetBytes([uint32]1).CopyTo($buf, 0x24)
     [BitConverter]::GetBytes($DiskSigU32).CopyTo($buf, 0x28)
     return $buf
 }

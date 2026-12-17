@@ -363,8 +363,10 @@ func InstallBootloader(
 		bootmgrSrc := filepath.Join(winMount, "Windows", "Boot", "PCAT", "bootmgr")
 		bootmgrDst := filepath.Join(winMount, "bootmgr")
 		fontsSrc := filepath.Join(winMount, "Windows", "Boot", "Fonts")
+		resourcesSrc := filepath.Join(winMount, "Windows", "Boot", "Resources")
 		bootDir := filepath.Join(winMount, "Boot")
 		fontsDst := filepath.Join(bootDir, "Fonts")
+		resourcesDst := filepath.Join(bootDir, "Resources")
 		bcdDst := filepath.Join(bootDir, "BCD")
 
 		if _, err := r.Run(ctx, CommandSpec{Name: "ms-sys", Args: []string{"-7", plan.DiskPath}}); err != nil {
@@ -385,6 +387,11 @@ func InstallBootloader(
 		if _, err := os.Stat(fontsSrc); err == nil {
 			if err := copyDirContents(fontsSrc, fontsDst); err != nil {
 				return fmt.Errorf("copy Legacy Boot/Fonts: %w", err)
+			}
+		}
+		if _, err := os.Stat(resourcesSrc); err == nil {
+			if err := copyDirContents(resourcesSrc, resourcesDst); err != nil {
+				return fmt.Errorf("copy Legacy Boot/Resources: %w", err)
 			}
 		}
 		if err := os.WriteFile(bcdDst, patchedBCD, 0644); err != nil {

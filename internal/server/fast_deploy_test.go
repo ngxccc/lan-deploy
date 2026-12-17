@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/protocol"
@@ -434,5 +437,117 @@ func TestMulticastLaunchFailureRollsBackClientsToQueued(t *testing.T) {
 	snap := qm.Snapshot("172.168.2.207", "eth0", 8080, true)
 	if snap.Multicast.Active || snap.Multicast.LastError == "" {
 		t.Fatalf("expected inactive multicast with LastError recorded, got %+v", snap.Multicast)
+	}
+}
+
+func encodeTestUTF16MultiSZ(entries []string) []byte {
+	var u16 []uint16
+	for _, s := range entries {
+		u16 = append(u16, utf16.Encode([]rune(s))...)
+		u16 = append(u16, 0)
+	}
+	u16 = append(u16, 0)
+	buf := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(buf[i*2:i*2+2], v)
+	}
+	return buf
+}
+
+func TestWindowsLanmanShareRegistryParsers(t *testing.T) {
+	raw := encodeTestUTF16MultiSZ([]string{
+		"CSCFlags=0",
+		"MaxUses=4294967295",
+		`Path=D:\Dự án\lan-deploy\images`,
+		"Permissions=0",
+		"ShareName=images",
+		"Type=0",
+	})
+	entries := DecodeUTF16MultiSZ(raw)
+	sh, ok := ParseWindowsLanmanShareMultiSZ("images", entries)
+	if !ok {
+		t.Fatalf("expected disk share parsed from REG_MULTI_SZ, got ok=false (entries=%v)", entries)
+	}
+	if sh.Name != "images" || sh.Path != `D:\Dự án\lan-deploy\images` {
+		t.Fatalf("unexpected share = %+v", sh)
+	}
+
+	// Admin share ($), printer share (Type=1), and special share (Type=0x80000000) must be filtered out
+	if _, ok := ParseWindowsLanmanShareMultiSZ("C$", []string{`Path=C:\`, "Type=0"}); ok {
+		t.Fatal("expected C$ admin share to be skipped")
+	}
+	if _, ok := ParseWindowsLanmanShareMultiSZ("Printer1", []string{`Path=C:\spool`, "Type=1"}); ok {
+		t.Fatal("expected printer share (Type=1) to be skipped")
+	}
+	if _, ok := ParseWindowsLanmanShareMultiSZ("IPC", []string{`Path=C:\ipc`, "Type=2147483648"}); ok {
+		t.Fatal("expected special share (Type=0x80000000) to be skipped")
+	}
+}
+
+func TestSMBDetectorDoesNotPoisonCacheOnTransientErrorAndResolvesSymlinks(t *testing.T) {
+	now := time.Date(2026, 12, 18, 6, 45, 0, 0, time.UTC)
+	calls := 0
+	var nextShares []LocalSMBShare
+	var nextErr error
+
+	det := &SMBDetector{
+		ttl:   15 * time.Second,
+		nowFn: func() time.Time { return now },
+		goos:  "windows",
+		listSharesErrFn: func() ([]LocalSMBShare, error) {
+			calls++
+			return nextShares, nextErr
+		},
+	}
+
+	imgDir := filepath.Join(t.TempDir(), "images")
+	if err := os.MkdirAll(imgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Cold-start timeout must NOT be cached for 15 seconds.
+	nextErr = context.DeadlineExceeded
+	info1 := det.Detect("192.168.50.1", imgDir)
+	if info1.DetectedURL != "" || calls != 1 {
+		t.Fatalf("first call got url=%q calls=%d", info1.DetectedURL, calls)
+	}
+
+	// 2. Immediate retry succeeds and caches the share.
+	nextErr = nil
+	nextShares = []LocalSMBShare{{Name: "images", Path: imgDir}}
+	info2 := det.Detect("192.168.50.1", imgDir)
+	if info2.DetectedURL != "//192.168.50.1/images" || calls != 2 {
+		t.Fatalf("second call got url=%q calls=%d, want //192.168.50.1/images and 2 calls", info2.DetectedURL, calls)
+	}
+
+	// 3. After TTL expires, transient failure retains last known good shares instead of flipping to unshared.
+	now = now.Add(20 * time.Second)
+	nextErr = errors.New("temporary WMI error")
+	nextShares = nil
+	info3 := det.Detect("192.168.50.1", imgDir)
+	if info3.DetectedURL != "//192.168.50.1/images" || calls != 3 {
+		t.Fatalf("stale-fallback call got url=%q calls=%d, want preserved //192.168.50.1/images", info3.DetectedURL, calls)
+	}
+
+	// 4. Symlinked imagesDir still matches the real shared directory path.
+	realRoot := t.TempDir()
+	realImg := filepath.Join(realRoot, "real-images")
+	if err := os.MkdirAll(realImg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkImg := filepath.Join(realRoot, "images-link")
+	if err := os.Symlink(realImg, linkImg); err == nil {
+		symDet := &SMBDetector{
+			ttl:   time.Minute,
+			nowFn: func() time.Time { return now },
+			goos:  "linux",
+			listSharesErrFn: func() ([]LocalSMBShare, error) {
+				return []LocalSMBShare{{Name: "images", Path: realImg}}, nil
+			},
+		}
+		got := symDet.Detect("192.168.50.1", linkImg)
+		if got.DetectedURL != "//192.168.50.1/images" {
+			t.Fatalf("symlink imagesDir match = %q, want //192.168.50.1/images", got.DetectedURL)
+		}
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf16"
+
+	"lan-deploy/internal/protocol"
 )
 
 const (
@@ -12,16 +14,30 @@ const (
 	regfInvalidOffset   = 0xFFFFFFFF
 	regfMaxWalkDepth    = 8
 
-	regTypeSZ    uint32 = 1
-	regTypeDWORD uint32 = 4
+	regTypeSZ     uint32 = 1
+	regTypeBinary uint32 = 3
+	regTypeDWORD  uint32 = 4
 
 	bcdBootMgrObjectGUID = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}"
+	bcdElemAppDevice     = "11000001"
 	bcdElemAppPath       = "12000002"
+	bcdElemOSDevice      = "21000001"
+
+	bcdPartitionElemSize    = 88
+	bcdPartitionPayloadSize = 0x48
+	bcdDeviceTypePartition  = 6
+	bcdPartitionStyleGPT    = 0
+	bcdPartitionStyleMBR    = 1
 )
 
 type regfValue struct {
 	Type uint32
 	Data []byte
+}
+
+type regfSubkey struct {
+	Name   string
+	Offset uint32
 }
 
 func readREGFCell(hive []byte, relOff uint32) ([]byte, error) {
@@ -123,34 +139,46 @@ func readREGFSubkeyOffsets(hive []byte, listOff uint32, depth int) ([]uint32, er
 	}
 }
 
-func findREGFSubkey(hive []byte, parentOff uint32, target string) (uint32, bool, error) {
+func listREGFSubkeys(hive []byte, parentOff uint32) ([]regfSubkey, error) {
 	nk, err := readREGFCell(hive, parentOff)
 	if err != nil {
-		return 0, false, err
+		return nil, err
 	}
 	if len(nk) < 76 || string(nk[0:2]) != "nk" {
-		return 0, false, fmt.Errorf("offset 0x%X is not an nk cell", parentOff)
+		return nil, fmt.Errorf("offset 0x%X is not an nk cell", parentOff)
 	}
 	numSub := binary.LittleEndian.Uint32(nk[20:24])
 	subList := binary.LittleEndian.Uint32(nk[28:32])
 	if numSub == 0 || subList == regfInvalidOffset {
-		return 0, false, nil
+		return nil, nil
 	}
 	offsets, err := readREGFSubkeyOffsets(hive, subList, 0)
 	if err != nil {
-		return 0, false, err
+		return nil, err
 	}
+	out := make([]regfSubkey, 0, len(offsets))
 	for _, off := range offsets {
 		child, err := readREGFCell(hive, off)
 		if err != nil {
-			return 0, false, err
+			return nil, err
 		}
 		name, err := readREGFKeyName(child)
 		if err != nil {
-			return 0, false, err
+			return nil, err
 		}
-		if strings.EqualFold(name, target) {
-			return off, true, nil
+		out = append(out, regfSubkey{Name: name, Offset: off})
+	}
+	return out, nil
+}
+
+func findREGFSubkey(hive []byte, parentOff uint32, target string) (uint32, bool, error) {
+	subkeys, err := listREGFSubkeys(hive, parentOff)
+	if err != nil {
+		return 0, false, err
+	}
+	for _, sk := range subkeys {
+		if strings.EqualFold(sk.Name, target) {
+			return sk.Offset, true, nil
 		}
 	}
 	return 0, false, nil
@@ -321,4 +349,142 @@ func ReadBCDBootMgrPath(hive []byte) (string, bool, error) {
 		return "", false, nil
 	}
 	return decodeUTF16LE(el.Data), true, nil
+}
+
+func isAllZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateBCDPartitionDescriptor verifies an 88-byte Windows BCD device/osdevice Element value
+// (16-byte parent header + 72-byte physical BcdDevicePartitionData) for the target firmware mode.
+//
+// Exact Microsoft binary layout of the 88-byte Element:
+//   - [0x00..0x0F] parent GUID (zeros for physical partition)
+//   - [0x10..0x13] DeviceType = 6 (Partition)
+//   - [0x14..0x17] Flags = 0
+//   - [0x18..0x1B] DataSize = 0x48 (72)
+//   - [0x1C..0x1F] Reserved = 0
+//   - [0x20..0x2F] Partition GUID (GPT) or 8-byte LE byte offset + 8 zero bytes (MBR)
+//   - [0x30..0x33] Reserved = 0
+//   - [0x34..0x37] PartitionStyle: 0 = GPT, 1 = MBR
+//   - [0x38..0x47] Disk GUID (GPT) or 4-byte LE MBR disk signature + 12 zero bytes (MBR)
+//   - [0x48..0x57] 16 zero bytes
+func ValidateBCDPartitionDescriptor(elem []byte, fw protocol.FirmwareMode) error {
+	if len(elem) != bcdPartitionElemSize {
+		return fmt.Errorf("descriptor length=%d, want %d (physical BcdDevicePartitionData)", len(elem), bcdPartitionElemSize)
+	}
+	if !isAllZero(elem[0x00:0x10]) {
+		return fmt.Errorf("non-zero 16-byte parent header at +0x00")
+	}
+	if devType := binary.LittleEndian.Uint32(elem[0x10:0x14]); devType != bcdDeviceTypePartition {
+		return fmt.Errorf("DeviceType=%d at +0x10, want %d (Partition)", devType, bcdDeviceTypePartition)
+	}
+	if flags := binary.LittleEndian.Uint32(elem[0x14:0x18]); flags != 0 {
+		return fmt.Errorf("Flags=0x%X at +0x14, want 0", flags)
+	}
+	if size := binary.LittleEndian.Uint32(elem[0x18:0x1C]); size != bcdPartitionPayloadSize {
+		return fmt.Errorf("DataSize=0x%X at +0x18, want 0x%X", size, bcdPartitionPayloadSize)
+	}
+	if res := binary.LittleEndian.Uint32(elem[0x1C:0x20]); res != 0 {
+		return fmt.Errorf("Reserved=0x%X at +0x1C, want 0", res)
+	}
+	if res30 := binary.LittleEndian.Uint32(elem[0x30:0x34]); res30 != 0 {
+		return fmt.Errorf("unexpected non-zero field 0x%X at +0x30 (PartitionStyle belongs at +0x34)", res30)
+	}
+	if !isAllZero(elem[0x48:0x58]) {
+		return fmt.Errorf("non-zero trailing padding at +0x48..+0x57")
+	}
+
+	style := binary.LittleEndian.Uint32(elem[0x34:0x38])
+	switch fw {
+	case protocol.FirmwareUEFI:
+		if style != bcdPartitionStyleGPT {
+			return fmt.Errorf("PartitionStyle=%d at +0x34, want %d (GPT)", style, bcdPartitionStyleGPT)
+		}
+		if isAllZero(elem[0x20:0x30]) {
+			return fmt.Errorf("GPT PartitionGUID at +0x20 is all zero")
+		}
+		if isAllZero(elem[0x38:0x48]) {
+			return fmt.Errorf("GPT DiskGUID at +0x38 is all zero")
+		}
+	case protocol.FirmwareLegacy:
+		if style != bcdPartitionStyleMBR {
+			return fmt.Errorf("PartitionStyle=%d at +0x34, want %d (MBR)", style, bcdPartitionStyleMBR)
+		}
+		if off := binary.LittleEndian.Uint64(elem[0x20:0x28]); off == 0 {
+			return fmt.Errorf("MBR partition byte offset at +0x20 is 0")
+		}
+		if !isAllZero(elem[0x28:0x30]) {
+			return fmt.Errorf("MBR upper partition bytes at +0x28..+0x2F must be zero")
+		}
+		if sig := binary.LittleEndian.Uint32(elem[0x38:0x3C]); sig == 0 {
+			return fmt.Errorf("MBR disk signature at +0x38 is 0")
+		}
+		if !isAllZero(elem[0x3C:0x48]) {
+			return fmt.Errorf("MBR trailing disk bytes at +0x3C..+0x47 must be zero")
+		}
+	default:
+		return fmt.Errorf("unsupported firmware mode %q", fw)
+	}
+	return nil
+}
+
+// VerifyBCDDeviceDescriptors walks Objects/*/Elements/{11000001,21000001} in a BCD REGF hive
+// and validates that every device/osdevice descriptor matches the exact physical GPT or MBR layout.
+func VerifyBCDDeviceDescriptors(hive []byte, fw protocol.FirmwareMode) error {
+	if err := VerifyREGFChecksum(hive); err != nil {
+		return fmt.Errorf("verify BCD device descriptors: %w", err)
+	}
+	objsOff, found, err := resolveREGFPath(hive, "Objects")
+	if err != nil {
+		return fmt.Errorf("verify BCD device descriptors: walk Objects: %w", err)
+	}
+	if !found {
+		return fmt.Errorf("verify BCD device descriptors: missing Objects key")
+	}
+	objs, err := listREGFSubkeys(hive, objsOff)
+	if err != nil {
+		return fmt.Errorf("verify BCD device descriptors: list Objects: %w", err)
+	}
+
+	checked := 0
+	for _, obj := range objs {
+		elemsOff, hasElems, err := findREGFSubkey(hive, obj.Offset, "Elements")
+		if err != nil {
+			return fmt.Errorf("verify BCD device descriptors: walk %s\\Elements: %w", obj.Name, err)
+		}
+		if !hasElems {
+			continue
+		}
+		for _, elemID := range []string{bcdElemAppDevice, bcdElemOSDevice} {
+			elOff, ok, err := findREGFSubkey(hive, elemsOff, elemID)
+			if err != nil {
+				return fmt.Errorf("verify BCD device descriptors: walk %s\\Elements\\%s: %w", obj.Name, elemID, err)
+			}
+			if !ok {
+				continue
+			}
+			vals, err := readREGFKeyValues(hive, elOff)
+			if err != nil {
+				return fmt.Errorf("verify BCD device descriptors: read %s\\Elements\\%s: %w", obj.Name, elemID, err)
+			}
+			v, ok := vals["element"]
+			if !ok || v.Type != regTypeBinary {
+				return fmt.Errorf("verify BCD device descriptors: %s\\Elements\\%s missing REG_BINARY Element", obj.Name, elemID)
+			}
+			if err := ValidateBCDPartitionDescriptor(v.Data, fw); err != nil {
+				return fmt.Errorf("verify BCD device descriptors: %s\\Elements\\%s: %w", obj.Name, elemID, err)
+			}
+			checked++
+		}
+	}
+	if checked < 3 {
+		return fmt.Errorf("verify BCD device descriptors: found %d partition descriptors (want >=3 for bootmgr + osloader)", checked)
+	}
+	return nil
 }

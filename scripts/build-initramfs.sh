@@ -13,11 +13,11 @@ set -euo pipefail
 #   - /usr/local/bin/lan-deploy-agent + /init bootstrapper
 #
 # Usage:
-#   ./scripts/build-initramfs.sh [--method auto|docker|chroot] [--alpine-ver 3.20] [--modules-dir /lib/modules/<ver>]
+#   ./scripts/build-initramfs.sh [--method auto|docker|chroot] [--alpine-ver 3.24] [--modules-dir /lib/modules/<ver>]
 #
 # Environment variables:
-#   ALPINE_VERSION      Alpine release branch (default: 3.20)
-#   ALPINE_MINIROOT_VER Alpine minirootfs version (default: 3.20.3)
+#   ALPINE_VERSION      Alpine release branch (default: 3.24)
+#   ALPINE_MINIROOT_VER Alpine minirootfs version (default: 3.24.4)
 #   KERNEL_MODULES_DIR  Optional path to /lib/modules/<ver> matching bootassets/vmlinuz
 #   EMBED_IMAGEL        Set to 1 to embed plugins/terabyte/imagel directly into initramfs (default: 0; fetched over HTTP at runtime)
 
@@ -31,8 +31,8 @@ OUT_DIR="${ROOT_DIR}/bootassets"
 OUT_FILE="${OUT_DIR}/initramfs.cpio.gz"
 
 METHOD="auto"
-ALPINE_VERSION="${ALPINE_VERSION:-3.20}"
-ALPINE_MINIROOT_VER="${ALPINE_MINIROOT_VER:-3.20.3}"
+ALPINE_VERSION="${ALPINE_VERSION:-3.24}"
+ALPINE_MINIROOT_VER="${ALPINE_MINIROOT_VER:-3.24.4}"
 KERNEL_MODULES_DIR="${KERNEL_MODULES_DIR:-}"
 EMBED_IMAGEL="${EMBED_IMAGEL:-0}"
 
@@ -135,7 +135,7 @@ inject_common_files() {
     local rootfs="$1"
 
     if [[ ! -x "${rootfs}/usr/bin/hivexregedit" ]]; then
-        echo "ERROR: ${rootfs}/usr/bin/hivexregedit is missing (ensure hivex-perl is installed)." >&2
+        echo "ERROR: ${rootfs}/usr/bin/hivexregedit is missing (ensure hivex-perl is installed on Alpine 3.24+)." >&2
         exit 1
     fi
 

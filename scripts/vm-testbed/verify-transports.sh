@@ -59,7 +59,10 @@ verify_smb() {
     echo "==> [SMB E2E] Starting ephemeral Samba server on 127.0.0.1..."
     sudo rm -rf "${smb_dir}" "${smb_conf}" /tmp/ci-smb-run /tmp/ci-smb-log
     mkdir -p "${smb_dir}" /tmp/ci-smb-run /tmp/ci-smb-log
+    local smb_denied="ci-denied.txt"
     printf '%s' "${smb_content}" > "${smb_dir}/${smb_file}"
+    printf 'denied' > "${smb_dir}/${smb_denied}"
+    chmod 0000 "${smb_dir}/${smb_denied}"
 
     if ! id "${smb_user}" >/dev/null 2>&1; then
         sudo useradd -M -s /sbin/nologin "${smb_user}"
@@ -104,8 +107,9 @@ EOF
         "LAN_DEPLOY_SMB_TEST_PASS=${smb_pass}" \
         "LAN_DEPLOY_SMB_TEST_FILE=${smb_file}" \
         "LAN_DEPLOY_SMB_TEST_CONTENT=${smb_content}" \
-        "${go_bin}" test -v -count=1 ./internal/agent -run '^TestLiveMountSMBRealSamba$' | tee /tmp/smb-e2e.log
+        "LAN_DEPLOY_SMB_TEST_DENIED_FILE=${smb_denied}"         "${go_bin}" test -v -count=1 ./internal/agent -run '^(TestLiveMountSMBRealSamba|TestLiveMountSMBEdgeCases)$' | tee /tmp/smb-e2e.log
     grep -q -- '--- PASS: TestLiveMountSMBRealSamba' /tmp/smb-e2e.log
+    grep -q -- '--- PASS: TestLiveMountSMBEdgeCases' /tmp/smb-e2e.log
 
     sudo pkill -f "smbd -s ${smb_conf}" 2>/dev/null || true
     SMB_CONF_ACTIVE=""

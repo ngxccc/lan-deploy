@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -21,7 +22,15 @@ var (
 	ErrConfigPersist         = errors.New("failed to persist config")
 )
 
-const clientLogTruncatedBanner = "[... log truncated to last 64 KiB ...]\n"
+const (
+	clientLogTruncatedBanner = "[... log truncated to last 64 KiB ...]\n"
+
+	// DefaultClientStaleTimeout is how long a live-polling PXE client may go
+	// without heartbeating before being removed from the dashboard.
+	DefaultClientStaleTimeout = 15 * time.Second
+	// DefaultClientReapInterval is how often the background stale-client reaper runs.
+	DefaultClientReapInterval = 5 * time.Second
+)
 
 type clientLogEntry struct {
 	text      string
@@ -698,6 +707,77 @@ func (q *QueueManager) GetClientLog(clientID string) (protocol.ClientLogResponse
 		Truncated: entry.truncated,
 		UpdatedAt: entry.updatedAt,
 	}, true
+}
+
+func isPrunableClientState(state protocol.ClientState) bool {
+	switch state {
+	case protocol.StatePendingApproval, protocol.StateQueued, protocol.StateRejected, protocol.StateFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// PruneStaleClients removes PXE clients in live-polling states whose LastSeen is older than timeout
+// (e.g. after a machine exits network boot, reboots, or powers off).
+// Active deployment, post-deploy, Windows post-install, and completed clients are never pruned.
+func (q *QueueManager) PruneStaleClients(now time.Time, timeout time.Duration) int {
+	if timeout <= 0 {
+		return 0
+	}
+
+	q.mu.Lock()
+	removed := 0
+	keptOrder := q.clientOrder[:0]
+	for _, id := range q.clientOrder {
+		c, ok := q.clients[id]
+		if !ok {
+			continue
+		}
+		if isPrunableClientState(c.State) && now.Sub(c.LastSeen) > timeout {
+			delete(q.clients, id)
+			delete(q.clientTasks, id)
+			delete(q.clientLogs, id)
+			q.removeFromWaitQueueLocked(id)
+			removed++
+			continue
+		}
+		keptOrder = append(keptOrder, id)
+	}
+	q.clientOrder = keptOrder
+
+	var obs []func()
+	if removed > 0 {
+		q.scheduleLocked()
+		obs = q.snapshotObserversLocked()
+	}
+	q.mu.Unlock()
+
+	if len(obs) > 0 {
+		notifyObservers(obs)
+	}
+	return removed
+}
+
+// StartStaleReaper periodically prunes disconnected PXE clients until ctx is cancelled.
+func (q *QueueManager) StartStaleReaper(ctx context.Context, interval, timeout time.Duration) {
+	if interval <= 0 {
+		interval = DefaultClientReapInterval
+	}
+	if timeout <= 0 {
+		timeout = DefaultClientStaleTimeout
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			q.PruneStaleClients(now, timeout)
+		}
+	}
 }
 
 // GetClient returns a copy of a single client's status.

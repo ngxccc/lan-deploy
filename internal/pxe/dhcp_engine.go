@@ -235,8 +235,12 @@ func (e *dhcpEngine) buildStandaloneReply(req *dhcpPacket, replyType byte, yiadd
 	)
 
 	if includeLease {
-		if req.isPXEClient() {
-			opts = append(opts, dhcpOption{Code: optVendorClass, Value: []byte(pxeVendorClassReply(req))})
+		// Only send Option 60 ("HTTPClient") for UEFI HTTP Boot (required by UEFI 2.5+).
+		// Omit Option 60 ("PXEClient") in Standalone DHCP replies so EDK2 UefiPxeBcDxe
+		// classifies the reply as PxeOfferTypeDhcpOnly (direct TFTP boot of siaddr + file)
+		// instead of PxeOfferTypeDhcpBinl waiting for port 4011 (PXE-E16).
+		if req.isHTTPClient() {
+			opts = append(opts, dhcpOption{Code: optVendorClass, Value: []byte("HTTPClient")})
 		}
 		if guid, ok := req.Options[optClientGUID]; ok && len(guid) > 0 {
 			opts = append(opts, dhcpOption{Code: optClientGUID, Value: guid})

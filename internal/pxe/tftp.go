@@ -346,7 +346,7 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 
 	// Dynamic virtual boot files.
 	switch strings.ToLower(cleaned) {
-	case "grub/grub.cfg", "grub.cfg":
+	case "grub/grub.cfg", "grub.cfg", "efi/ubuntu/grub.cfg":
 		content := GenerateGRUBConfig(serverIPStr, s.cfg.HTTPPort, s.getWinPEISOs())
 		data := []byte(content)
 		return io.NopCloser(bytes.NewReader(data)), int64(len(data)), 0, ""

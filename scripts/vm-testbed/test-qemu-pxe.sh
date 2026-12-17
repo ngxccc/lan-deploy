@@ -113,6 +113,9 @@ if [[ "${MODE}" == "uefi" ]]; then
     else
         QEMU_ARGS+=(-machine q35)
     fi
+    # Modern EDK2 OVMF NetworkPkg requires RngProtocol to initialize its UEFI PXE stack,
+    # which is unavailable under software TCG (-cpu qemu64, no RDRAND) without virtio-rng-pci.
+    QEMU_ARGS+=(-device virtio-rng-pci)
 
     OVMF_CODE=""
     OVMF_VARS_SRC=""
@@ -174,28 +177,32 @@ fi
 # Configure networking (TAP, Bridge, or User-mode NAT)
 # Use e1000 for Legacy SeaBIOS PXE and virtio-net-pci for UEFI OVMF (VirtioNetDxe is built into OVMF)
 NIC_MODEL="e1000"
+NIC_EXTRA=""
 if [[ "${MODE}" == "uefi" ]]; then
     NIC_MODEL="virtio-net-pci"
+    # Disable QEMU's external iPXE option ROM (efi-virtio.rom) so OVMF uses its native
+    # VirtioNetDxe + UEFI PXEv4 stack (Arch=00007 -> shimx64.efi -> grubx64.efi -> grub.cfg).
+    NIC_EXTRA=",romfile="
 fi
 
 if [[ -n "${TAP_IF}" ]]; then
     echo "==> Attaching VM to TAP interface: ${TAP_IF} (Full PXE mode)"
     QEMU_ARGS+=(
         -netdev "tap,id=net0,ifname=${TAP_IF},script=no,downscript=no"
-        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1"
+        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1${NIC_EXTRA}"
     )
 elif [[ -n "${BRIDGE_IF}" ]]; then
     echo "==> Attaching VM to Linux bridge: ${BRIDGE_IF} (Full PXE mode)"
     QEMU_ARGS+=(
         -netdev "bridge,id=net0,br=${BRIDGE_IF}"
-        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1"
+        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1${NIC_EXTRA}"
     )
 else
     if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
         echo "==> Using QEMU user-mode network (host reachable at 10.0.2.2)"
         QEMU_ARGS+=(
             -netdev "user,id=net0"
-            -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR}"
+            -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR}${NIC_EXTRA}"
         )
     else
         echo "==> Using QEMU built-in TFTP user-mode PXE sandbox (bootassets/)"
@@ -208,7 +215,7 @@ else
         fi
         QEMU_ARGS+=(
             -netdev "user,id=net0,tftp=${BOOT_DIR},bootfile=${BOOTFILE}"
-            -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1"
+            -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1${NIC_EXTRA}"
         )
     fi
 fi

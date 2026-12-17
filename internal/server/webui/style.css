@@ -691,6 +691,7 @@ label {
 }
 
 input[type="text"],
+input[type="password"],
 input[type="number"],
 select {
   width: 100%;
@@ -1176,4 +1177,92 @@ input:disabled, select:disabled {
     padding-left: 14px;
     padding-right: 14px;
   }
+}
+
+/* SMB & Multicast Controls */
+.subpanel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.subpanel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.input-action-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.input-action-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.smb-pass-saved {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.setup-cmd-box {
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--background);
+}
+
+.setup-cmd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.setup-cmd-head .help-text {
+  margin-top: 0;
+}
+
+.setup-cmd-code {
+  display: block;
+  font-size: 11px;
+  color: var(--foreground);
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+
+.multicast-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--secondary);
+}
+
+.multicast-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.multicast-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }

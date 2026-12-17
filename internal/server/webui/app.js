@@ -62,7 +62,7 @@
     const img = list.find((i) => i.name === selectedName);
     if (!img) {
       if (list.length === 0) {
-        return 'Thư mục images/ chưa có file ảnh (.tbi, .wim, .img.zst). Hãy chép file ảnh vào images/.';
+        return 'Thư mục images/ chưa có file ảnh (.tbi, .wim, .esd, .img.zst). Hãy chép file ảnh vào images/.';
       }
       return '';
     }
@@ -213,6 +213,64 @@
     return configPersisted ? 'Đã lưu cấu hình vào config.json!' : 'Đã lưu cấu hình!';
   }
 
+  function resolveAutoFillSMBURL(smbDetection, serverIP) {
+    const det = smbDetection || {};
+    const detected = String(det.detected_url || '').trim();
+    if (detected) {
+      return { url: detected, detected: true, shareName: String(det.share_name || '').trim() };
+    }
+    const suggested = String(det.suggested_url || '').trim();
+    if (suggested) {
+      return { url: suggested, detected: false, shareName: '' };
+    }
+    const ip = String(serverIP || '').trim();
+    if (ip) {
+      return { url: `//${ip}/images`, detected: false, shareName: '' };
+    }
+    return { url: '', detected: false, shareName: '' };
+  }
+
+  function formatMulticastBanner(config, multicast) {
+    const cfg = config || {};
+    const mc = multicast || {};
+    const enabled = Boolean(cfg.multicast_enabled);
+    const active = Boolean(mc.active);
+    const waiting = Number(mc.waiting_clients || 0);
+    const activeClients = Number(mc.active_clients || 0);
+    const minClients = Number(cfg.multicast_min_clients || 2);
+    const available = Boolean(mc.available);
+
+    if (!enabled && !active) {
+      return { visible: false, active: false, text: '', canStart: false, canCancel: false, errorText: '' };
+    }
+    if (active) {
+      const imgLabel = mc.image_name ? ` (${mc.image_name})` : '';
+      const portLabel = mc.port_base ? ` • UDP ${mc.port_base}` : '';
+      return {
+        visible: true,
+        active: true,
+        text: `Đang phát đợt ${mc.session_id || ''}${imgLabel}${portLabel} — ${activeClients} máy đang nhận${waiting > 0 ? `, ${waiting} máy chờ đợt kế tiếp` : ''}.`,
+        canStart: false,
+        canCancel: true,
+        errorText: String(mc.last_error || ''),
+      };
+    }
+    let text = `Chế độ Multicast đang bật — đã duyệt ${waiting}/${minClients} máy (tự phát khi đủ ${minClients} máy hoặc bấm "Phát Multicast ngay").`;
+    if (!available) {
+      text = mc.notes || 'Chưa có binary udp-sender trên máy chủ.';
+    } else if (mc.last_error) {
+      text = `Lỗi Multicast gần nhất: ${mc.last_error}`;
+    }
+    return {
+      visible: true,
+      active: false,
+      text,
+      canStart: available && waiting > 0,
+      canCancel: false,
+      errorText: String(mc.last_error || ''),
+    };
+  }
+
   function buildConfigPayload(formState, snapshot) {
     const snap = snapshot || {};
     const snapCfg = snap.config || {};
@@ -242,7 +300,31 @@
       hostname_start_num: parseInt(formState.hostname_start_num, 10) || 1,
       post_action: formState.post_action || 'reboot',
       tbi_image_part_id: snapCfg.tbi_image_part_id || '0x1',
-      smb_share_url: snapCfg.smb_share_url || '',
+      smb_share_url: formState.smb_share_url !== undefined
+        ? String(formState.smb_share_url || '').trim()
+        : (snapCfg.smb_share_url || ''),
+      smb_username: formState.smb_username !== undefined
+        ? String(formState.smb_username || '').trim()
+        : (snapCfg.smb_username || ''),
+      smb_password: formState.smb_password !== undefined
+        ? String(formState.smb_password || '')
+        : '',
+      clear_smb_password: Boolean(formState.clear_smb_password),
+      multicast_enabled: formState.multicast_enabled !== undefined
+        ? Boolean(formState.multicast_enabled)
+        : Boolean(snapCfg.multicast_enabled),
+      multicast_min_clients: formState.multicast_min_clients !== undefined
+        ? (parseInt(formState.multicast_min_clients, 10) || 2)
+        : (snapCfg.multicast_min_clients || 2),
+      multicast_wait_sec: formState.multicast_wait_sec !== undefined
+        ? (parseInt(formState.multicast_wait_sec, 10) || 30)
+        : (snapCfg.multicast_wait_sec || 30),
+      multicast_port_base: formState.multicast_port_base !== undefined
+        ? (parseInt(formState.multicast_port_base, 10) || 9000)
+        : (snapCfg.multicast_port_base || 9000),
+      multicast_max_bitrate: formState.multicast_max_bitrate !== undefined
+        ? String(formState.multicast_max_bitrate || '').trim()
+        : (snapCfg.multicast_max_bitrate || ''),
       post_install: {
         enabled: Boolean(formState.pi_enabled),
         hook: formState.pi_hook || 'runonce',
@@ -366,6 +448,8 @@
     normalizeModelDriverRules,
     hasPostInstallItems,
     formatSaveConfigFeedback,
+    resolveAutoFillSMBURL,
+    formatMulticastBanner,
     buildConfigPayload,
     formatLogModalContent,
     createLogModalController,
@@ -414,6 +498,31 @@
     cfgAssignHost: document.getElementById('cfg-assign-host'),
     cfgHostPrefix: document.getElementById('cfg-host-prefix'),
     cfgHostStart: document.getElementById('cfg-host-start'),
+    cfgSMBURL: document.getElementById('cfg-smb-url'),
+    btnSMBAutofill: document.getElementById('btn-smb-autofill'),
+    smbDetectBadge: document.getElementById('smb-detect-badge'),
+    cfgSMBUser: document.getElementById('cfg-smb-user'),
+    cfgSMBPass: document.getElementById('cfg-smb-pass'),
+    smbPassSavedRow: document.getElementById('smb-pass-saved-row'),
+    cfgSMBClearPass: document.getElementById('cfg-smb-clear-pass'),
+    smbSetupBox: document.getElementById('smb-setup-box'),
+    smbSetupCmd: document.getElementById('smb-setup-cmd'),
+    btnSMBCopyCmd: document.getElementById('btn-smb-copy-cmd'),
+
+    cfgMCEnabled: document.getElementById('cfg-mc-enabled'),
+    mcStatusBadge: document.getElementById('mc-status-badge'),
+    mcNotes: document.getElementById('mc-notes'),
+    mcFields: document.getElementById('mc-fields'),
+    cfgMCMin: document.getElementById('cfg-mc-min'),
+    cfgMCWait: document.getElementById('cfg-mc-wait'),
+    cfgMCPort: document.getElementById('cfg-mc-port'),
+    cfgMCBitrate: document.getElementById('cfg-mc-bitrate'),
+
+    multicastBanner: document.getElementById('multicast-banner'),
+    multicastBannerBadge: document.getElementById('multicast-banner-badge'),
+    multicastBannerText: document.getElementById('multicast-banner-text'),
+    btnMulticastStart: document.getElementById('btn-multicast-start'),
+    btnMulticastCancel: document.getElementById('btn-multicast-cancel'),
     cfgPiEnabled: document.getElementById('cfg-pi-enabled'),
     piFields: document.getElementById('pi-fields'),
     piPostActionWarn: document.getElementById('pi-postaction-warn'),
@@ -519,6 +628,97 @@
     const enabled = els.cfgAssignHost.checked;
     els.cfgHostPrefix.disabled = !enabled;
     els.cfgHostStart.disabled = !enabled;
+  }
+
+  function syncSMBInputs() {
+    if (!els.cfgSMBURL) return;
+    const hasURL = Boolean(String(els.cfgSMBURL.value || '').trim());
+    if (els.cfgSMBUser) els.cfgSMBUser.disabled = !hasURL;
+    if (els.cfgSMBPass) els.cfgSMBPass.disabled = !hasURL || Boolean(els.cfgSMBClearPass && els.cfgSMBClearPass.checked);
+  }
+
+  function syncMulticastInputs() {
+    if (!els.cfgMCEnabled) return;
+    const enabled = els.cfgMCEnabled.checked;
+    const controls = [els.cfgMCMin, els.cfgMCWait, els.cfgMCPort, els.cfgMCBitrate];
+    for (const ctrl of controls) {
+      if (ctrl) ctrl.disabled = !enabled;
+    }
+    if (els.mcFields) els.mcFields.classList.toggle('is-disabled', !enabled);
+  }
+
+  function renderSMBAndMulticast(snap) {
+    const c = snap.config || {};
+    const det = snap.smb_detection || {};
+    const mc = snap.multicast || {};
+
+    if (!state.configDirty) {
+      if (els.cfgSMBURL) els.cfgSMBURL.value = c.smb_share_url || '';
+      if (els.cfgSMBUser) els.cfgSMBUser.value = c.smb_username || '';
+      if (els.cfgSMBPass) els.cfgSMBPass.value = '';
+      if (els.cfgSMBClearPass) els.cfgSMBClearPass.checked = false;
+
+      if (els.cfgMCEnabled) els.cfgMCEnabled.checked = Boolean(c.multicast_enabled);
+      if (els.cfgMCMin) els.cfgMCMin.value = c.multicast_min_clients || 2;
+      if (els.cfgMCWait) els.cfgMCWait.value = c.multicast_wait_sec || 30;
+      if (els.cfgMCPort) els.cfgMCPort.value = c.multicast_port_base || 9000;
+      if (els.cfgMCBitrate) els.cfgMCBitrate.value = c.multicast_max_bitrate || '';
+    }
+
+    if (els.smbPassSavedRow) {
+      els.smbPassSavedRow.classList.toggle('hidden', !c.has_smb_password);
+    }
+
+    if (els.smbDetectBadge) {
+      if (det.detected_url) {
+        els.smbDetectBadge.textContent = `Đã phát hiện: ${det.detected_url}`;
+        els.smbDetectBadge.className = 'badge badge-standalone';
+      } else {
+        els.smbDetectBadge.textContent = 'Chưa share images/';
+        els.smbDetectBadge.className = 'badge badge-proxy';
+      }
+    }
+
+    if (els.smbSetupBox && els.smbSetupCmd) {
+      if (!det.detected_url && det.setup_command) {
+        els.smbSetupCmd.textContent = det.setup_command;
+        els.smbSetupBox.classList.remove('hidden');
+      } else {
+        els.smbSetupBox.classList.add('hidden');
+      }
+    }
+
+    if (els.mcStatusBadge) {
+      if (mc.available) {
+        els.mcStatusBadge.textContent = mc.active ? `Đang phát (${mc.session_id || 'wave'})` : 'udp-sender sẵn sàng';
+        els.mcStatusBadge.className = 'badge badge-standalone';
+      } else {
+        els.mcStatusBadge.textContent = 'Thiếu udp-sender';
+        els.mcStatusBadge.className = 'badge badge-proxy';
+      }
+    }
+    if (els.mcNotes && mc.notes) {
+      els.mcNotes.textContent = mc.notes;
+    }
+
+    const banner = formatMulticastBanner(c, mc);
+    if (els.multicastBanner) {
+      els.multicastBanner.classList.toggle('hidden', !banner.visible);
+      if (els.multicastBannerBadge) {
+        els.multicastBannerBadge.textContent = banner.active ? 'Multicast đang phát' : 'Multicast chờ đợt';
+        els.multicastBannerBadge.className = `badge ${banner.active ? 'badge-standalone' : 'badge-proxy'}`;
+      }
+      if (els.multicastBannerText) {
+        els.multicastBannerText.textContent = banner.text;
+      }
+      if (els.btnMulticastStart) {
+        els.btnMulticastStart.classList.toggle('hidden', banner.active);
+        els.btnMulticastStart.disabled = !banner.canStart;
+      }
+      if (els.btnMulticastCancel) {
+        els.btnMulticastCancel.classList.toggle('hidden', !banner.canCancel);
+      }
+    }
   }
 
   function getSelectedPostInstallScripts() {
@@ -796,9 +996,12 @@
         'Đang ở chế độ Standalone DHCP cô lập: có thể bật Auto-Approve nếu muốn máy tự động vào hàng đợi.';
     }
 
+    renderSMBAndMulticast(snap);
     renderPostInstallConfig(snap);
     syncLayoutInputs();
     syncHostnameInputs();
+    syncSMBInputs();
+    syncMulticastInputs();
     syncPostInstallInputs();
     updateImageWarning();
 
@@ -810,6 +1013,17 @@
       li.innerHTML = `
         <span>${escapeHTML(p.display_name)}</span>
         <span class="${p.available ? 'plugin-ok' : 'plugin-miss'}">${p.available ? 'Sẵn sàng' : 'Thiếu file'}</span>
+      `;
+      els.pluginList.appendChild(li);
+    }
+    if (snap.multicast) {
+      const mc = snap.multicast;
+      const li = document.createElement('li');
+      li.className = 'plugin-item';
+      li.title = mc.notes || '';
+      li.innerHTML = `
+        <span>Multicast (udp-sender)</span>
+        <span class="${mc.available ? 'plugin-ok' : 'plugin-miss'}">${mc.available ? 'Sẵn sàng' : 'Chưa cài'}</span>
       `;
       els.pluginList.appendChild(li);
     }
@@ -1035,6 +1249,15 @@
       hostname_prefix: els.cfgHostPrefix.value,
       hostname_start_num: els.cfgHostStart.value,
       post_action: els.cfgPostAction.value,
+      smb_share_url: els.cfgSMBURL ? els.cfgSMBURL.value : '',
+      smb_username: els.cfgSMBUser ? els.cfgSMBUser.value : '',
+      smb_password: els.cfgSMBPass ? els.cfgSMBPass.value : '',
+      clear_smb_password: Boolean(els.cfgSMBClearPass && els.cfgSMBClearPass.checked),
+      multicast_enabled: Boolean(els.cfgMCEnabled && els.cfgMCEnabled.checked),
+      multicast_min_clients: els.cfgMCMin ? els.cfgMCMin.value : 2,
+      multicast_wait_sec: els.cfgMCWait ? els.cfgMCWait.value : 30,
+      multicast_port_base: els.cfgMCPort ? els.cfgMCPort.value : 9000,
+      multicast_max_bitrate: els.cfgMCBitrate ? els.cfgMCBitrate.value : '',
       pi_enabled: els.cfgPiEnabled.checked,
       pi_hook: els.cfgPiHook.value,
       pi_nic_driver_pack: els.cfgPiNIC.value,
@@ -1058,6 +1281,8 @@
         body: JSON.stringify(payload),
       });
       setConfigDirty(false);
+      if (els.cfgSMBPass) els.cfgSMBPass.value = '';
+      if (els.cfgSMBClearPass) els.cfgSMBClearPass.checked = false;
       state.lastPostInstallKey = '';
       if (state.snapshot) {
         state.snapshot = { ...state.snapshot, config: savedConfig };
@@ -1217,12 +1442,15 @@
     els.configForm.addEventListener('submit', saveConfig);
     els.configForm.addEventListener('input', () => {
       setConfigDirty(true);
+      syncSMBInputs();
       els.configFeedback.textContent = '';
     });
     els.configForm.addEventListener('change', () => {
       setConfigDirty(true);
       syncLayoutInputs();
       syncHostnameInputs();
+      syncSMBInputs();
+      syncMulticastInputs();
       syncPostInstallInputs();
       updateImageWarning();
     });
@@ -1255,6 +1483,70 @@
       }
       setConfigDirty(true);
     });
+
+    if (els.btnSMBAutofill) {
+      els.btnSMBAutofill.addEventListener('click', () => {
+        const snap = state.snapshot || {};
+        const resolved = resolveAutoFillSMBURL(snap.smb_detection, snap.server_ip || window.location.hostname);
+        if (!resolved.url) {
+          els.configFeedback.textContent = 'Không xác định được IP máy chủ để gợi ý SMB Share URL.';
+          els.configFeedback.className = 'feedback-text error';
+          return;
+        }
+        els.cfgSMBURL.value = resolved.url;
+        setConfigDirty(true);
+        syncSMBInputs();
+        els.configFeedback.textContent = resolved.detected
+          ? `Đã tự động điền SMB Share đang mở (${resolved.url}) — bấm "Lưu cấu hình" để áp dụng.`
+          : `Đã điền gợi ý ${resolved.url} — hãy chạy lệnh chia sẻ thư mục images/ rồi bấm "Lưu cấu hình".`;
+        els.configFeedback.className = 'feedback-text';
+      });
+    }
+
+    if (els.btnSMBCopyCmd) {
+      els.btnSMBCopyCmd.addEventListener('click', async () => {
+        const text = (els.smbSetupCmd && els.smbSetupCmd.textContent) || '';
+        if (!text) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          }
+          els.btnSMBCopyCmd.textContent = 'Đã sao chép!';
+          setTimeout(() => { els.btnSMBCopyCmd.textContent = 'Sao chép lệnh'; }, 1800);
+        } catch (err) {
+          logEvent(`Không sao chép được lệnh SMB: ${err.message}`, 'warn');
+        }
+      });
+    }
+
+    if (els.btnMulticastStart) {
+      els.btnMulticastStart.addEventListener('click', async () => {
+        try {
+          const res = await apiRequest('/api/multicast/start', { method: 'POST' });
+          logEvent(`Đã kích hoạt đợt Multicast ${res.session_id || ''} cho ${res.clients || 0} máy.`, 'ok');
+        } catch (err) {
+          logEvent(`Không thể phát Multicast ngay: ${err.message}`, 'err');
+        }
+      });
+    }
+
+    if (els.btnMulticastCancel) {
+      els.btnMulticastCancel.addEventListener('click', async () => {
+        try {
+          await apiRequest('/api/multicast/cancel', { method: 'POST' });
+          logEvent('Đã gửi lệnh hủy đợt phát Multicast.', 'warn');
+        } catch (err) {
+          logEvent(`Lỗi hủy đợt Multicast: ${err.message}`, 'err');
+        }
+      });
+    }
 
     els.btnApproveAll.addEventListener('click', async () => {
       try {

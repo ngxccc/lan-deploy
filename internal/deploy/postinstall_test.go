@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -319,6 +320,9 @@ func TestBuildPostInstallManifestAndRenderers(t *testing.T) {
 		"& $cmdExe /d /c call $localScript 2>&1",
 		"Unsafe script name rejected",
 		"pnputil failed for offline NIC driver pack",
+		"param([string]$BaseDir = 'C:\\ProgramData\\LanDeploy')",
+		"Send-PostInstallLog",
+		"/api/clients/$([System.Uri]::EscapeDataString([string]$Manifest.client_id))/logs",
 	} {
 		if !strings.Contains(ps1, mustContain) {
 			t.Errorf("postinstall.ps1 missing expected token %q", mustContain)
@@ -328,8 +332,14 @@ func TestBuildPostInstallManifestAndRenderers(t *testing.T) {
 		t.Errorf("postinstall.ps1 must not delete postinstall.cmd while cmd.exe is running")
 	}
 
+	if !strings.HasPrefix(ps1, "param([string]$BaseDir = 'C:\\ProgramData\\LanDeploy')\r\n") {
+		t.Errorf("postinstall.ps1 must declare param(...) on line 1 for PS 5.1 compatibility")
+	}
 	cmd := RenderPostInstallCmd()
 	assertCRLFOnly(t, "postinstall.cmd", cmd)
+	if !strings.Contains(cmd, `"%~dp0postinstall.ps1" -BaseDir "%~dp0."`) {
+		t.Errorf("postinstall.cmd must invoke relative ps1 with %%~dp0. BaseDir: %s", cmd)
+	}
 	if !strings.Contains(cmd, "exit /b %RC%") {
 		t.Errorf("postinstall.cmd should exit with exit /b")
 	}
@@ -479,5 +489,179 @@ func assertCRLFOnly(t *testing.T, label, content string) {
 	stripped := strings.ReplaceAll(content, "\r\n", "")
 	if strings.ContainsRune(stripped, '\n') {
 		t.Errorf("%s contains lone LF line ending", label)
+	}
+}
+
+
+func TestDriverModelRulesValidationAndResolution(t *testing.T) {
+	t.Run("validates rules including enabled with rules-only", func(t *testing.T) {
+		cfg := protocol.PostInstallConfig{
+			Enabled: true,
+			DriverModelRules: []protocol.ModelDriverRule{
+				{ModelPattern: "HP Compaq 6000 Pro", DriverPack: "hp-6000.zip"},
+				{ModelPattern: "OptiPlex 7010", DriverPack: "dell-7010"},
+			},
+		}
+		if err := ValidatePostInstallConfig(cfg); err != nil {
+			t.Fatalf("expected rules-only enabled config to be valid, got: %v", err)
+		}
+	})
+
+	t.Run("rejects invalid patterns, unsafe packs, duplicates, and overflow", func(t *testing.T) {
+		badCases := []protocol.PostInstallConfig{
+			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: "", DriverPack: "hp.zip"}}},
+			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: " Dell ", DriverPack: "dell.zip"}}},
+			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: "Dell\nBad", DriverPack: "dell.zip"}}},
+			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: strings.Repeat("A", maxModelPatternLen+1), DriverPack: "dell.zip"}}},
+			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: "Dell", DriverPack: "../evil.zip"}}},
+			{DriverModelRules: []protocol.ModelDriverRule{
+				{ModelPattern: "OptiPlex 7010", DriverPack: "a.zip"},
+				{ModelPattern: "optiplex 7010", DriverPack: "b.zip"},
+			}},
+		}
+		for i, tc := range badCases {
+			if err := ValidatePostInstallConfig(tc); err == nil {
+				t.Errorf("case %d: expected validation error", i)
+			}
+		}
+		tooMany := make([]protocol.ModelDriverRule, maxDriverModelRules+1)
+		for i := range tooMany {
+			tooMany[i] = protocol.ModelDriverRule{
+				ModelPattern: "Model-" + string(rune('A'+(i%26))) + string(rune('0'+(i/26))),
+				DriverPack:   "pack.zip",
+			}
+		}
+		if err := ValidatePostInstallConfig(protocol.PostInstallConfig{DriverModelRules: tooMany}); err == nil {
+			t.Errorf("expected error when exceeding maxDriverModelRules")
+		}
+	})
+
+	t.Run("resolves exact CI, longest substring CI, deterministic tie-break, and fallback", func(t *testing.T) {
+		cfg := protocol.PostInstallConfig{
+			DriverPack: "universal.zip",
+			DriverModelRules: []protocol.ModelDriverRule{
+				{ModelPattern: "OptiPlex", DriverPack: "dell-generic.zip"},
+				{ModelPattern: "7050 SFF", DriverPack: "dell-sff.zip"},
+				{ModelPattern: "OptiPlex 7050 SFF", DriverPack: "dell-7050-sff.zip"},
+				{ModelPattern: "HP Compaq 6000 Pro", DriverPack: "hp-6000.zip"},
+				{ModelPattern: "HP Compaq 6000", DriverPack: "hp-base.zip"},
+			},
+		}
+		if got := ResolveDriverPackForModel("  optiplex 7050 sff  ", cfg); got != "dell-7050-sff.zip" {
+			t.Errorf("exact CI match: got %q", got)
+		}
+		if got := ResolveDriverPackForModel("HP Compaq 6000 Pro AiO", cfg); got != "hp-6000.zip" {
+			t.Errorf("longest substring match: got %q", got)
+		}
+		// Tie-break: "OptiPlex" (len 8) vs "7050 SFF" (len 8) on "OptiPlex 7050 SFF Tower" -> first rule wins
+		tieCfg := protocol.PostInstallConfig{
+			DriverPack: "universal.zip",
+			DriverModelRules: []protocol.ModelDriverRule{
+				{ModelPattern: "OptiPlex", DriverPack: "first-wins.zip"},
+				{ModelPattern: "7050 SFF", DriverPack: "second-loses.zip"},
+			},
+		}
+		if got := ResolveDriverPackForModel("OptiPlex 7050 SFF Tower", tieCfg); got != "first-wins.zip" {
+			t.Errorf("tie-break first-rule-wins: got %q", got)
+		}
+		if got := ResolveDriverPackForModel("Lenovo ThinkCentre M720", cfg); got != "universal.zip" {
+			t.Errorf("fallback to default: got %q", got)
+		}
+		if got := ResolveDriverPackForModel("   ", cfg); got != "universal.zip" {
+			t.Errorf("empty model fallback: got %q", got)
+		}
+	})
+}
+
+func TestHivexRealMerge(t *testing.T) {
+	tmpl := strings.TrimSpace(os.Getenv("LAN_DEPLOY_HIVEX_TEMPLATE"))
+	if tmpl == "" {
+		if os.Getenv("CI") == "true" {
+			t.Skip("LAN_DEPLOY_HIVEX_TEMPLATE not set in this job")
+		}
+		t.Skip("LAN_DEPLOY_HIVEX_TEMPLATE not set")
+	}
+	for _, bin := range []string{"hivexsh", "hivexregedit", "hivexget"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Fatalf("required tool %s missing in PATH: %v", bin, err)
+		}
+	}
+	origBytes, err := os.ReadFile(tmpl)
+	if err != nil {
+		t.Fatalf("read REGF template %q: %v", tmpl, err)
+	}
+
+	// Copy template into temp dir so we never mutate bootassets in place.
+	hivePath := filepath.Join(t.TempDir(), "test.hive")
+	if err := os.WriteFile(hivePath, origBytes, 0o644); err != nil {
+		t.Fatalf("write temp hive: %v", err)
+	}
+
+	// Pre-create parent key chains matching real Windows SYSTEM & SOFTWARE hives
+	// because Win::Hivex::Regedit::_merge_node only creates one missing leaf level.
+	prepScript := strings.Join([]string{
+		"add ControlSet001",
+		"cd ControlSet001",
+		"add Control",
+		"cd Control",
+		"add ComputerName",
+		`cd \`,
+		"cd ControlSet001",
+		"add Services",
+		"cd Services",
+		"add Tcpip",
+		`cd \`,
+		"add Microsoft",
+		"cd Microsoft",
+		"add Windows",
+		"cd Windows",
+		"add CurrentVersion",
+		"commit",
+		"",
+	}, "\n")
+	prepCmd := exec.Command("hivexsh", "-w", hivePath)
+	prepCmd.Stdin = strings.NewReader(prepScript)
+	if out, err := prepCmd.CombinedOutput(); err != nil {
+		t.Fatalf("hivexsh prep failed: %v (%s)", err, string(out))
+	}
+
+	// Run both PatchOfflineHostname and PatchOfflineRunOnce twice to verify idempotency.
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := PatchOfflineHostname(hivePath, "LAB-PC-09"); err != nil {
+			t.Fatalf("PatchOfflineHostname attempt %d failed: %v", attempt, err)
+		}
+		if err := PatchOfflineRunOnce(hivePath, PostInstallRunOnceValueName, PostInstallWindowsCmdPath); err != nil {
+			t.Fatalf("PatchOfflineRunOnce attempt %d failed: %v", attempt, err)
+		}
+	}
+
+	checks := []struct {
+		keyPath string
+		valName string
+		want    string
+	}{
+		{`ControlSet001\Control\ComputerName\ComputerName`, "ComputerName", "LAB-PC-09"},
+		{`ControlSet001\Control\ComputerName\ActiveComputerName`, "ComputerName", "LAB-PC-09"},
+		{`ControlSet001\Services\Tcpip\Parameters`, "Hostname", "LAB-PC-09"},
+		{`ControlSet001\Services\Tcpip\Parameters`, "NV Hostname", "LAB-PC-09"},
+		{`Microsoft\Windows\CurrentVersion\RunOnce`, PostInstallRunOnceValueName, PostInstallWindowsCmdPath},
+	}
+	for _, chk := range checks {
+		out, err := exec.Command("hivexget", hivePath, chk.keyPath, chk.valName).CombinedOutput()
+		if err != nil {
+			t.Fatalf("hivexget %s %s failed: %v (%s)", chk.keyPath, chk.valName, err, string(out))
+		}
+		got := strings.TrimSpace(string(out))
+		if got != chk.want {
+			t.Errorf("hivexget %s %s: got %q, want %q", chk.keyPath, chk.valName, got, chk.want)
+		}
+	}
+
+	patched, err := os.ReadFile(hivePath)
+	if err != nil {
+		t.Fatalf("read patched hive: %v", err)
+	}
+	if err := VerifyREGFChecksum(patched); err != nil {
+		t.Errorf("VerifyREGFChecksum failed after hivexregedit --merge: %v", err)
 	}
 }

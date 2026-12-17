@@ -22,10 +22,13 @@ const (
 	PostInstallWindowsCmdPath        = PostInstallWindowsBaseDir + `\postinstall.cmd`
 	PostInstallWindowsNICDriversDir  = PostInstallWindowsBaseDir + `\nic-drivers`
 
-	DefaultMaxZipFiles          = 2000
-	DefaultMaxZipBytes    int64 = 256 << 20
-	maxPostInstallScripts       = 32
-	maxAssetNameLen             = 128
+	DefaultMaxZipFiles           = 2000
+	DefaultMaxZipBytes     int64 = 256 << 20
+	maxPostInstallScripts        = 32
+	maxDriverModelRules          = 64
+	maxModelPatternLen           = 128
+	maxAssetNameLen              = 128
+	MaxPostInstallLogBytes       = 64 * 1024
 )
 
 var windowsReservedDeviceNames = map[string]struct{}{
@@ -119,6 +122,23 @@ func ValidatePostInstallConfig(cfg protocol.PostInstallConfig) error {
 			return fmt.Errorf("invalid driver_pack: %w", err)
 		}
 	}
+	if len(cfg.DriverModelRules) > maxDriverModelRules {
+		return fmt.Errorf("too many driver_model_rules (%d > %d)", len(cfg.DriverModelRules), maxDriverModelRules)
+	}
+	seenModels := make(map[string]struct{}, len(cfg.DriverModelRules))
+	for _, rule := range cfg.DriverModelRules {
+		if err := validateModelPattern(rule.ModelPattern); err != nil {
+			return fmt.Errorf("invalid driver_model_rules model_pattern: %w", err)
+		}
+		if err := ValidateSafeAssetName(rule.DriverPack); err != nil {
+			return fmt.Errorf("invalid driver_model_rules driver_pack for %q: %w", rule.ModelPattern, err)
+		}
+		key := strings.ToLower(rule.ModelPattern)
+		if _, dup := seenModels[key]; dup {
+			return fmt.Errorf("duplicate driver_model_rules pattern %q", rule.ModelPattern)
+		}
+		seenModels[key] = struct{}{}
+	}
 	if cfg.DriverTool != "" {
 		if err := ValidateSafeAssetName(cfg.DriverTool); err != nil {
 			return fmt.Errorf("invalid driver_tool: %w", err)
@@ -142,10 +162,59 @@ func ValidatePostInstallConfig(cfg protocol.PostInstallConfig) error {
 		}
 		seenScripts[key] = struct{}{}
 	}
-	if cfg.Enabled && cfg.NICDriverPack == "" && cfg.DriverPack == "" && cfg.DriverTool == "" && len(cfg.Scripts) == 0 {
-		return fmt.Errorf("post_install enabled requires at least one of nic_driver_pack, driver_pack, driver_tool, or scripts")
+	if cfg.Enabled && cfg.NICDriverPack == "" && cfg.DriverPack == "" && len(cfg.DriverModelRules) == 0 && cfg.DriverTool == "" && len(cfg.Scripts) == 0 {
+		return fmt.Errorf("post_install enabled requires at least one of nic_driver_pack, driver_pack, driver_model_rules, driver_tool, or scripts")
 	}
 	return nil
+}
+
+func validateModelPattern(pattern string) error {
+	if pattern == "" {
+		return fmt.Errorf("model pattern is empty")
+	}
+	if len(pattern) > maxModelPatternLen {
+		return fmt.Errorf("model pattern %q exceeds %d bytes", pattern, maxModelPatternLen)
+	}
+	if strings.TrimSpace(pattern) != pattern {
+		return fmt.Errorf("model pattern %q cannot have leading or trailing whitespace", pattern)
+	}
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] < 0x20 || pattern[i] == 0x7f {
+			return fmt.Errorf("model pattern %q contains control character", pattern)
+		}
+	}
+	return nil
+}
+
+// ResolveDriverPackForModel picks the most specific matching driver pack for a client's DMI product_name.
+// Precedence: exact case-insensitive match -> longest case-insensitive substring match (first rule wins ties) -> default DriverPack.
+func ResolveDriverPackForModel(model string, cfg protocol.PostInstallConfig) string {
+	normModel := strings.ToLower(strings.TrimSpace(model))
+	if normModel == "" || len(cfg.DriverModelRules) == 0 {
+		return cfg.DriverPack
+	}
+	for _, rule := range cfg.DriverModelRules {
+		pat := strings.ToLower(strings.TrimSpace(rule.ModelPattern))
+		if pat != "" && normModel == pat {
+			return rule.DriverPack
+		}
+	}
+	bestPack := ""
+	bestLen := 0
+	for _, rule := range cfg.DriverModelRules {
+		pat := strings.ToLower(strings.TrimSpace(rule.ModelPattern))
+		if pat == "" {
+			continue
+		}
+		if strings.Contains(normModel, pat) && len(pat) > bestLen {
+			bestLen = len(pat)
+			bestPack = rule.DriverPack
+		}
+	}
+	if bestPack != "" {
+		return bestPack
+	}
+	return cfg.DriverPack
 }
 
 // ResolvePathCaseInsensitive resolves segments under root on case-sensitive mounts (e.g. Linux ntfs-3g).
@@ -384,11 +453,12 @@ func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 }
 
 // RenderPostInstallCmd returns the CRLF Windows batch launcher for C:\ProgramData\LanDeploy\postinstall.cmd.
+// Passing "%~dp0." avoids the trailing-backslash quote-escape bug in CommandLineToArgvW.
 func RenderPostInstallCmd() string {
 	lines := []string{
 		`@echo off`,
 		`setlocal`,
-		`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\ProgramData\LanDeploy\postinstall.ps1"`,
+		`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0postinstall.ps1" -BaseDir "%~dp0."`,
 		`set "RC=%ERRORLEVEL%"`,
 		`endlocal & exit /b %RC%`,
 		``,
@@ -399,8 +469,9 @@ func RenderPostInstallCmd() string {
 // RenderPostInstallPS1 returns the PowerShell 5.1-compatible, ASCII-clean, CRLF Windows post-install runner.
 func RenderPostInstallPS1() string {
 	lines := []string{
+		`param([string]$BaseDir = 'C:\ProgramData\LanDeploy')`,
 		`$ErrorActionPreference = 'Stop'`,
-		`$BaseDir = 'C:\ProgramData\LanDeploy'`,
+		`$BaseDir = [System.IO.Path]::GetFullPath($BaseDir)`,
 		`$LogFile = Join-Path $BaseDir 'postinstall.log'`,
 		`$ManifestPath = Join-Path $BaseDir 'manifest.json'`,
 		`$script:RebootNeeded = $false`,
@@ -441,6 +512,33 @@ func RenderPostInstallPS1() string {
 		`        Invoke-RestMethod -UseBasicParsing -Method Post -Uri $uri -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 15 | Out-Null`,
 		`    } catch {`,
 		`        Write-Log "Progress report failed ($State / $Step): $($_.Exception.Message)"`,
+		`    }`,
+		`}`,
+		``,
+		`function Send-PostInstallLog {`,
+		`    param([object]$Manifest)`,
+		`    if ($null -eq $Manifest -or [string]::IsNullOrWhiteSpace($Manifest.server_url) -or [string]::IsNullOrWhiteSpace($Manifest.client_id)) {`,
+		`        return`,
+		`    }`,
+		`    if (-not (Test-Path -LiteralPath $LogFile)) {`,
+		`        return`,
+		`    }`,
+		`    try {`,
+		`        $rawBytes = [System.IO.File]::ReadAllBytes($LogFile)`,
+		`        if ($null -eq $rawBytes -or $rawBytes.Length -eq 0) {`,
+		`            return`,
+		`        }`,
+		`        $maxBytes = 65536`,
+		`        if ($rawBytes.Length -gt $maxBytes) {`,
+		`            $start = $rawBytes.Length - $maxBytes`,
+		`            $slice = New-Object byte[] $maxBytes`,
+		`            [System.Array]::Copy($rawBytes, $start, $slice, 0, $maxBytes)`,
+		`            $rawBytes = $slice`,
+		`        }`,
+		`        $uri = "$($Manifest.server_url.TrimEnd('/'))/api/clients/$([System.Uri]::EscapeDataString([string]$Manifest.client_id))/logs"`,
+		`        Invoke-RestMethod -UseBasicParsing -Method Post -Uri $uri -ContentType 'text/plain; charset=utf-8' -Body $rawBytes -TimeoutSec 15 | Out-Null`,
+		`    } catch {`,
+		`        Write-Log "Log upload failed: $($_.Exception.Message)"`,
 		`    }`,
 		`}`,
 		``,
@@ -607,6 +705,7 @@ func RenderPostInstallPS1() string {
 		`if (-not (Test-IsAdministrator)) {`,
 		`    $msg = 'Post-install runner requires Administrator privileges'`,
 		`    Write-Log $msg`,
+		`    Send-PostInstallLog -Manifest $manifest`,
 		`    Send-Progress -Manifest $manifest -State 'failed' -Percent 99 -Step 'Windows Post-Install: privilege check failed' -ErrMsg $msg`,
 		`    exit 1`,
 		`}`,
@@ -733,6 +832,7 @@ func RenderPostInstallPS1() string {
 		`        $doneMsg = 'Windows Post-Install completed (reboot recommended)'`,
 		`    }`,
 		`    Write-Log $doneMsg`,
+		`    Send-PostInstallLog -Manifest $manifest`,
 		`    Send-Progress -Manifest $manifest -State 'completed' -Percent 100 -Step $doneMsg`,
 		`    if ($manifest.reboot_after) {`,
 		`        Write-Log 'Scheduling Windows reboot in 15 seconds'`,
@@ -743,6 +843,7 @@ func RenderPostInstallPS1() string {
 		``,
 		`$errSummary = ($script:Errors -join '; ')`,
 		`Write-Log "Post-install finished with errors: $errSummary"`,
+		`Send-PostInstallLog -Manifest $manifest`,
 		`Send-Progress -Manifest $manifest -State 'failed' -Percent 99 -Step 'Windows Post-Install failed' -ErrMsg $errSummary`,
 		`exit 1`,
 		``,
@@ -775,6 +876,14 @@ func PatchOfflineRunOnce(softwareHivePath, valueName, command string) error {
 // InstallSetupCompleteHook installs an idempotent Windows\Setup\Scripts\SetupComplete.cmd hook,
 // preserving any pre-existing SetupComplete.cmd in SetupComplete.landeploy.orig.cmd and calling it in a child cmd /c process.
 func InstallSetupCompleteHook(winMount string) error {
+	return InstallSetupCompleteHookWithTarget(winMount, PostInstallWindowsCmdPath)
+}
+
+// InstallSetupCompleteHookWithTarget installs the idempotent SetupComplete.cmd hook pointing to cmdPath.
+func InstallSetupCompleteHookWithTarget(winMount, cmdPath string) error {
+	if strings.TrimSpace(cmdPath) == "" || strings.ContainsAny(cmdPath, "\"\r\n") {
+		return fmt.Errorf("install setupcomplete hook: invalid command path %q", cmdPath)
+	}
 	scriptsDir, _, err := ResolvePathCaseInsensitive(winMount, "Windows", "Setup", "Scripts")
 	if err != nil {
 		return fmt.Errorf("install setupcomplete hook: %w", err)
@@ -821,7 +930,7 @@ func InstallSetupCompleteHook(winMount string) error {
 		)
 	}
 	lines = append(lines,
-		`call "`+PostInstallWindowsCmdPath+`"`,
+		`call "`+cmdPath+`"`,
 		``,
 	)
 

@@ -586,6 +586,14 @@ func TestHivexRealMerge(t *testing.T) {
 			t.Fatalf("required tool %s missing in PATH: %v", bin, err)
 		}
 	}
+	if !filepath.IsAbs(tmpl) {
+		if _, err := os.Stat(tmpl); os.IsNotExist(err) {
+			alt := filepath.Join("..", "..", tmpl)
+			if _, err2 := os.Stat(alt); err2 == nil {
+				tmpl = alt
+			}
+		}
+	}
 	origBytes, err := os.ReadFile(tmpl)
 	if err != nil {
 		t.Fatalf("read REGF template %q: %v", tmpl, err)

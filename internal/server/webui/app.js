@@ -180,6 +180,39 @@
     return { rules, error: '' };
   }
 
+  function hasPostInstallItems(pi) {
+    if (!pi || typeof pi !== 'object') return false;
+    if (String(pi.nic_driver_pack || '').trim() !== '') return true;
+    if (String(pi.driver_pack || '').trim() !== '') return true;
+    if (String(pi.driver_tool || '').trim() !== '') return true;
+    if (Array.isArray(pi.scripts) && pi.scripts.some((s) => String(s || '').trim() !== '')) {
+      return true;
+    }
+    if (Array.isArray(pi.driver_model_rules) && pi.driver_model_rules.some((r) => (
+      r && (String(r.model_pattern || '').trim() !== '' || String(r.driver_pack || '').trim() !== '')
+    ))) {
+      return true;
+    }
+    return false;
+  }
+
+  function formatSaveConfigFeedback({ requestedPostInstall, savedConfig, configPersisted }) {
+    const requestedEmptyEnabled = Boolean(
+      requestedPostInstall &&
+      requestedPostInstall.enabled &&
+      !hasPostInstallItems(requestedPostInstall)
+    );
+    const savedDisabled = Boolean(
+      savedConfig &&
+      savedConfig.post_install &&
+      !savedConfig.post_install.enabled
+    );
+    if (requestedEmptyEnabled && savedDisabled) {
+      return 'Đã lưu cấu hình (tự động tắt Post-Install vì chưa chọn driver, công cụ, script hoặc quy tắc model nào).';
+    }
+    return configPersisted ? 'Đã lưu cấu hình vào config.json!' : 'Đã lưu cấu hình!';
+  }
+
   function buildConfigPayload(formState, snapshot) {
     const snap = snapshot || {};
     const snapCfg = snap.config || {};
@@ -331,6 +364,8 @@
     shouldShowConfigNavDot,
     getThemeState,
     normalizeModelDriverRules,
+    hasPostInstallItems,
+    formatSaveConfigFeedback,
     buildConfigPayload,
     formatLogModalContent,
     createLogModalController,
@@ -1028,9 +1063,12 @@
         state.snapshot = { ...state.snapshot, config: savedConfig };
         renderConfig(state.snapshot);
       }
-      els.configFeedback.textContent = state.snapshot?.config_persisted
-        ? 'Đã lưu cấu hình vào config.json!'
-        : 'Đã lưu cấu hình!';
+      const feedbackMsg = formatSaveConfigFeedback({
+        requestedPostInstall: payload.post_install,
+        savedConfig,
+        configPersisted: Boolean(state.snapshot && state.snapshot.config_persisted),
+      });
+      els.configFeedback.textContent = feedbackMsg;
       logEvent(`Đã cập nhật cấu hình: ảnh=${payload.image_name || '(chưa chọn)'}, đồng thời=${payload.max_concurrency}, layout=${payload.layout_mode}`, 'ok');
     } catch (err) {
       els.configFeedback.textContent = err.message;

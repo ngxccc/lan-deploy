@@ -252,7 +252,7 @@ func (l *LiveAdapter) PatchOfflineHostname(_ context.Context, systemHivePath, ho
 }
 
 func (l *LiveAdapter) ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (bool, error) {
-	if !req.Config.Enabled {
+	if !req.Config.Enabled || !req.Config.HasItems() {
 		return false, nil
 	}
 	if err := deploy.ValidatePostInstallConfig(req.Config); err != nil {
@@ -475,7 +475,7 @@ func (d *DryRunAdapter) PatchOfflineHostname(_ context.Context, _ string, hostna
 }
 
 func (d *DryRunAdapter) ApplyPostInstall(_ context.Context, _ string, req deploy.PostInstallStageRequest) (bool, error) {
-	if !req.Config.Enabled {
+	if !req.Config.Enabled || !req.Config.HasItems() {
 		return false, nil
 	}
 	manifestBytes, err := deploy.BuildPostInstallManifest(req)

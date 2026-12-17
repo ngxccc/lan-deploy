@@ -1399,3 +1399,82 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 		t.Fatalf("retry reused stale task ID %q", firstTaskID)
 	}
 }
+
+func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
+	h := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
+	defer h.Close()
+
+	// 1. Enabled Post-Install with zero items -> 200 OK, auto-disabled to false, other fields saved.
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "win10.wim"
+	cfg.MaxConcurrency = 6
+	cfg.PostInstall = protocol.PostInstallConfig{
+		Enabled:     true,
+		Hook:        protocol.PostInstallHookRunOnce,
+		RebootAfter: true,
+	}
+	body, _ := json.Marshal(cfg)
+	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/config with enabled empty post_install: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var saved protocol.DeployConfig
+	if err := json.NewDecoder(rec.Body).Decode(&saved); err != nil {
+		t.Fatalf("decode saved config: %v", err)
+	}
+	if saved.PostInstall.Enabled {
+		t.Fatalf("expected returned post_install.enabled=false after auto-disable")
+	}
+	if saved.MaxConcurrency != 6 || saved.ImageName != "win10.wim" {
+		t.Fatalf("expected other settings to be saved, got concurrency=%d image=%q", saved.MaxConcurrency, saved.ImageName)
+	}
+	if qm.Config().PostInstall.Enabled {
+		t.Fatalf("expected QueueManager config post_install.enabled=false")
+	}
+
+	// 2. Invalid fields (bad hook, traversal, non-zip NIC pack, bad model rule) still fail with 400.
+	badConfigs := []struct {
+		name string
+		pi   protocol.PostInstallConfig
+	}{
+		{
+			name: "invalid hook",
+			pi:   protocol.PostInstallConfig{Enabled: true, Hook: "bogus"},
+		},
+		{
+			name: "script traversal",
+			pi:   protocol.PostInstallConfig{Enabled: true, Scripts: []string{"../evil.ps1"}},
+		},
+		{
+			name: "non-zip nic_driver_pack",
+			pi:   protocol.PostInstallConfig{Enabled: true, NICDriverPack: "lan-folder"},
+		},
+		{
+			name: "bad model rule traversal",
+			pi: protocol.PostInstallConfig{
+				Enabled: true,
+				DriverModelRules: []protocol.ModelDriverRule{
+					{ModelPattern: "HP 400", DriverPack: "../escape"},
+				},
+			},
+		},
+	}
+	for _, tc := range badConfigs {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := protocol.DefaultDeployConfig()
+			bad.PostInstall = tc.pi
+			b, _ := json.Marshal(bad)
+			r := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(b))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("%s: expected 400 Bad Request, got %d (%s)", tc.name, w.Code, w.Body.String())
+			}
+		})
+	}
+}

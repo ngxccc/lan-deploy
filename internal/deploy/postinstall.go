@@ -162,9 +162,6 @@ func ValidatePostInstallConfig(cfg protocol.PostInstallConfig) error {
 		}
 		seenScripts[key] = struct{}{}
 	}
-	if cfg.Enabled && cfg.NICDriverPack == "" && cfg.DriverPack == "" && len(cfg.DriverModelRules) == 0 && cfg.DriverTool == "" && len(cfg.Scripts) == 0 {
-		return fmt.Errorf("post_install enabled requires at least one of nic_driver_pack, driver_pack, driver_model_rules, driver_tool, or scripts")
-	}
 	return nil
 }
 
@@ -951,7 +948,7 @@ func InstallSetupCompleteHookWithTarget(winMount, cmdPath string) error {
 // StagePostInstallOnWindows writes manifest.json, postinstall.ps1, postinstall.cmd, optional offline NIC drivers,
 // and installs the configured first-boot Windows hook (RunOnce or SetupComplete.cmd) onto the mounted Windows partition.
 func StagePostInstallOnWindows(winMount string, req PostInstallStageRequest) error {
-	if !req.Config.Enabled {
+	if !req.Config.Enabled || !req.Config.HasItems() {
 		return nil
 	}
 	manifestBytes, err := BuildPostInstallManifest(req)

@@ -701,7 +701,7 @@ func (r *AgentRunner) runPostDeploy(
 			}
 		}
 
-		if task.PostInstall.Enabled {
+		if task.PostInstall.Enabled && task.PostInstall.HasItems() {
 			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 				ClientID:        clientID,
 				State:           protocol.StatePostDeploy,

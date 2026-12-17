@@ -21,9 +21,10 @@ jobs:
           go-version: "1.19"
           cache: false
 
-      - name: Run unit tests and go vet
+      - name: Run unit tests, Web UI tests, and go vet
         run: |
           make test
+          make test-webui
           make vet
 
       - name: Build server and agent binaries
@@ -72,10 +73,27 @@ jobs:
               cp -a "${SRC_MOD}/${sub}" "${TRIM_MOD}/${sub}"
             fi
           done
-          for f in "${SRC_MOD}"/kernel/drivers/net/virtio_net* "${SRC_MOD}"/modules.order "${SRC_MOD}"/modules.builtin*; do
+          for rel in \
+            kernel/drivers/net/virtio_net* \
+            kernel/drivers/net/net_failover* \
+            kernel/net/core/failover*; do
+            rel_dir="$(dirname "${rel}")"
+            for f in "${SRC_MOD}"/${rel}; do
+              if [ -e "$f" ]; then
+                mkdir -p "${TRIM_MOD}/${rel_dir}"
+                cp -a "$f" "${TRIM_MOD}/${rel_dir}/"
+              fi
+            done
+          done
+          for f in "${SRC_MOD}"/modules.order "${SRC_MOD}"/modules.builtin*; do
             [ -e "$f" ] && cp -a "$f" "${TRIM_MOD}/" || true
           done
           depmod -a -b "${TRIM_ROOT}" "${GENERIC_KVER}"
+          VIRTIO_LINE="$(grep -E '(^|/)virtio_net\.ko(\.[^:]+)?:' "${TRIM_MOD}/modules.dep" | head -n 1)"
+          test -n "${VIRTIO_LINE}"
+          for mod in ${VIRTIO_LINE//:/ }; do
+            test -f "${TRIM_MOD}/${mod}" || { echo "Missing virtio_net dep in trimmed modules: ${mod}" >&2; exit 1; }
+          done
           ./scripts/build-initramfs.sh --modules-dir "${TRIM_MOD}"
 
       - name: Verify Linux build outputs
@@ -99,11 +117,17 @@ jobs:
           if-no-files-found: error
 
   build-bcd-templates:
-    name: Generate Windows BCD Templates (Windows)
+    name: Generate BCD Templates & Windows Post-Install E2E (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.19"
+          cache: false
 
       - name: Generate BCD templates
         shell: powershell
@@ -116,6 +140,16 @@ jobs:
           if (-not (Test-Path "bootassets\bcd\bcd_legacy.template")) { throw "Missing bcd_legacy.template" }
           Get-Item bootassets\bcd\bcd_*.template | Format-Table Name, Length
 
+      - name: Run Windows PowerShell 5.1 & SetupComplete Post-Install E2E
+        shell: powershell
+        run: |
+          $out = go test -v -count=1 ./internal/server -run '^TestWindowsPostInstall' 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($out -match '\[no tests to run\]' -or $out -notmatch '--- PASS: TestWindowsPostInstall') {
+              throw "Expected TestWindowsPostInstall to execute and pass on Windows"
+          }
+
       - name: Upload BCD templates artifact
         uses: actions/upload-artifact@v4
         with:
@@ -124,12 +158,18 @@ jobs:
           if-no-files-found: error
 
   e2e-test:
-    name: E2E Test (Dry-Run Queue + Full PXE Legacy)
+    name: E2E Test (Hivex, Dry-Run Queue, Full PXE Legacy & UEFI)
     runs-on: ubuntu-latest
     needs: [build-linux, build-bcd-templates]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.19"
+          cache: false
 
       - name: Download Linux bundle
         uses: actions/download-artifact@v4
@@ -146,10 +186,16 @@ jobs:
       - name: Ensure executables have +x
         run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh scripts/vm-testbed/run-ci-e2e.sh
 
-      - name: Install QEMU for Full PXE E2E
+      - name: Install QEMU, OVMF, and hivex tools for E2E
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf libwin-hivex-perl libhivex-bin
+
+      - name: Verify real hivexregedit offline hive merge
+        run: |
+          OUT="$(LAN_DEPLOY_HIVEX_TEMPLATE=bootassets/bcd/bcd_uefi.template go test -v -count=1 ./internal/deploy -run '^TestHivexRealMerge')"
+          echo "${OUT}"
+          echo "${OUT}" | grep -q -- '--- PASS: TestHivexRealMerge'
 
       - name: Setup isolated Linux bridge for Full PXE
         run: |
@@ -162,8 +208,8 @@ jobs:
           sudo ip route replace 255.255.255.255/32 dev br-landeploy
           sudo iptables -I FORWARD -i br-landeploy -o br-landeploy -j ACCEPT || true
 
-      - name: Run Dry-Run Multi-Client E2E & Full PXE Legacy E2E
-        run: ./scripts/vm-testbed/run-ci-e2e.sh
+      - name: Run Dry-Run Multi-Client E2E & Full PXE Legacy + UEFI E2E
+        run: ENABLE_QEMU_UEFI=1 ./scripts/vm-testbed/run-ci-e2e.sh
 
       - name: Dump logs on failure
         if: failure()
@@ -172,6 +218,7 @@ jobs:
           echo "=== AGENT 1 LOG ===" && tail -n 50 /tmp/agent1.log || true
           echo "=== AGENT 2 LOG ===" && tail -n 50 /tmp/agent2.log || true
           echo "=== QEMU LEGACY LOG ===" && tail -n 100 /tmp/qemu-legacy.log || true
+          echo "=== QEMU UEFI LOG ===" && tail -n 100 /tmp/qemu-uefi.log || true
 
   package-bundle:
     name: Package Final Bundle

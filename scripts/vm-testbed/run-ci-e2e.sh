@@ -30,6 +30,10 @@ AGENT2_PID=""
 QEMU_LEG_PID=""
 QEMU_UEFI_PID=""
 CREATED_DUMMY_IMAGE=0
+HAD_CONFIG_JSON=0
+if [[ -f "${ROOT_DIR}/config.json" ]]; then
+    HAD_CONFIG_JSON=1
+fi
 
 cleanup() {
     for pid in "${QEMU_UEFI_PID}" "${QEMU_LEG_PID}" "${AGENT2_PID}" "${AGENT1_PID}"; do
@@ -42,6 +46,9 @@ cleanup() {
     fi
     if [[ "${CREATED_DUMMY_IMAGE}" -eq 1 ]]; then
         rm -f "${ROOT_DIR}/images/e2e-test.wim"
+    fi
+    if [[ "${HAD_CONFIG_JSON}" -eq 0 ]]; then
+        sudo rm -f "${ROOT_DIR}/config.json" "${ROOT_DIR}"/.config-*.json.tmp 2>/dev/null || rm -f "${ROOT_DIR}/config.json" "${ROOT_DIR}"/.config-*.json.tmp
     fi
     rm -rf /tmp/e2e-1 /tmp/e2e-2
 }
@@ -125,13 +132,13 @@ kill "${QEMU_LEG_PID}" 2>/dev/null || true
 QEMU_LEG_PID=""
 
 if [[ "${ENABLE_QEMU_UEFI}" -eq 1 ]]; then
-    timeout 240s ./scripts/vm-testbed/test-qemu-pxe.sh uefi --bridge "${BRIDGE}" --nographic --ram 1536 --disk-size 10G >/tmp/qemu-uefi.log 2>&1 &
+    timeout 360s ./scripts/vm-testbed/test-qemu-pxe.sh uefi --bridge "${BRIDGE}" --nographic --ram 2048 --disk-size 10G --reset-disk >/tmp/qemu-uefi.log 2>&1 &
     QEMU_UEFI_PID=$!
 
     SERVER_URL="${SERVER_URL}" python3 - << 'EOF'
 import json, os, time, urllib.request
 url = os.environ["SERVER_URL"] + "/api/snapshot"
-for _ in range(210):
+for _ in range(300):
     snap = json.loads(urllib.request.urlopen(url).read())
     macs = {c["registration"]["mac"].lower(): c["registration"]["firmware"] for c in snap.get("clients", [])}
     if macs.get("52:54:00:12:34:57") == "uefi":

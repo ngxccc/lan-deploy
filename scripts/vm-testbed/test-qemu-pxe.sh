@@ -108,7 +108,11 @@ fi
 MAC_ADDR="52:54:00:12:34:56"
 if [[ "${MODE}" == "uefi" ]]; then
     MAC_ADDR="52:54:00:12:34:57"
-    QEMU_ARGS+=(-machine "q35,smm=on")
+    if [[ "${SECBOOT}" -eq 1 ]]; then
+        QEMU_ARGS+=(-machine "q35,smm=on")
+    else
+        QEMU_ARGS+=(-machine q35)
+    fi
 
     OVMF_CODE=""
     OVMF_VARS_SRC=""

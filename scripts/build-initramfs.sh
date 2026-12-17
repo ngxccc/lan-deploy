@@ -191,6 +191,8 @@ build_via_docker() {
         set -eu
         apk update
         apk add --no-cache ${ALPINE_PKGS[*]}
+        perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
+        perl -c /usr/bin/hivexregedit
         # Attempt ms-sys from edge/testing; fall back cleanly if unavailable
         if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
             echo 'NOTE: ms-sys package not found in Alpine edge/testing; falling back to built-in MBR/TeraByte bootcode handling.'
@@ -241,6 +243,8 @@ build_via_chroot() {
         set -eu
         apk update
         apk add --no-cache ${ALPINE_PKGS[*]}
+        perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
+        perl -c /usr/bin/hivexregedit
         if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
             echo 'NOTE: ms-sys package not found in Alpine edge/testing; falling back to built-in MBR/TeraByte bootcode handling.'
         fi

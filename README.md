@@ -24,7 +24,9 @@
   - Tự động đồng bộ thời gian từ Server xuống đồng hồ phần cứng (RTC) của máy trạm (hữu ích khi dàn máy cũ cạn pin CMOS) và tự động thiết lập tên máy (`ComputerName`) trong Windows sau khi bung xong.
 - **Tự động cài đầy đủ Driver & Phần mềm khi vào Windows (Windows Post-Install):**
   - Khi khởi động lần đầu vào Windows, máy con tự chạy `C:\ProgramData\LanDeploy\postinstall.ps1` (qua `RunOnce` hoặc `SetupComplete.cmd`) để cài đủ driver màn hình/GPU, âm thanh, chipset, LAN/Wi-Fi (`pnputil.exe`), chạy công cụ **BYOB SDIO** và các script `.ps1`/`.cmd`/`.bat` theo thứ tự.
-  - Hỗ trợ chép sẵn gói driver mạng offline (`.zip`) vào `C:` trong pha Linux PXE, tự nhả slot hàng đợi (`post_install`) cho máy kế tiếp bung ngay và báo tiến độ về Web UI.
+  - Hỗ trợ chép sẵn gói driver mạng offline (`.zip`) vào `C:` trong pha Linux PXE, ánh xạ tự động **Model máy (DMI) → gói driver** theo từng dòng máy trong phòng thực hành, tự tải `postinstall.log` về máy chủ để xem trực tiếp trên Web UI, tự nhả slot hàng đợi (`post_install`) cho máy kế tiếp bung ngay và báo tiến độ thời gian thực.
+- **Lưu cấu hình tự động (`config.json`):**
+  - Mọi thiết lập trên Web UI được lưu nguyên tử vào `config.json` (có thể đổi đường dẫn qua `-config`) và tự khôi phục khi khởi động lại server; chế độ ProxyDHCP luôn ép `auto_approve=false` cả khi nạp lẫn khi lưu.
 - **Menu WinPE cứu hộ tùy chọn:**
   - Chỉ cần thả file `.iso` (NHV Boot / Anhdv Boot) vào `bootassets/winpe/` để mở mục boot cứu hộ thủ công ngay từ menu PXE.
 - **Đóng gói gọn nhẹ, không phụ thuộc bên ngoài:**
@@ -168,6 +170,7 @@ Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine
 | `-iface` | *(tự nhận)* | Tên giao diện mạng cụ thể (ví dụ `eth0`, `Ethernet`). |
 | `-http-port` | `8080` | Cổng HTTP phục vụ Web UI Dashboard và truyền tải ảnh OS / `imagel` / `initramfs`. |
 | `-dir` | `.` | Thư mục gốc chứa `bootassets/`, `images/`, `plugins/`, `postinstall/`. |
+| `-config` | `<dir>/config.json` | Đường dẫn file JSON lưu cấu hình triển khai (ghi nguyên tử khi bấm Lưu trên Web UI). |
 | `-pool-start` | *(trống)* | IP đầu dải cấp phát (bắt buộc khi dùng `-mode standalone`). |
 | `-pool-end` | *(trống)* | IP cuối dải cấp phát (bắt buộc khi dùng `-mode standalone`). |
 | `-mask` | `255.255.255.0` | Subnet mask cho chế độ `-mode standalone`. |
@@ -218,7 +221,8 @@ sudo ./dist/lan-deploy-server-linux-amd64 -mode standalone -ip 192.168.50.1 \
 
 1. Đặt gói driver vào `postinstall/drivers/`, công cụ SDIO vào `postinstall/tools/`, và script `.ps1`/`.cmd`/`.bat` vào `postinstall/scripts/` (xem chi tiết từng định dạng tại `postinstall/README.md`).
 2. Trên Web UI Dashboard, vào mục **Cấu hình bung ảnh**, bật **Tự động cài driver & phần mềm khi vào Windows (Post-Install)**, chọn cơ chế `RunOnce` (khuyến nghị) hoặc `SetupComplete.cmd` (cho ảnh Sysprep), chọn gói cần chạy, đặt **Sau khi bung xong = Khởi động lại (Reboot)** rồi lưu cấu hình.
-3. Sau khi bung xong `C:`, Agent ghi runner vào `C:\ProgramData\LanDeploy`, gắn hook và chuyển máy sang trạng thái **Cài driver (Windows)** (`99%`) để nhả slot PXE ngay. Khi vào Windows, máy tự tải gói qua HTTP, cài driver/script, dọn file tạm (giữ `postinstall.log`) và báo **Hoàn tất (100%)**.
+3. Nếu phòng máy có nhiều dòng phần cứng khác nhau, có thể khai báo thêm mục **Ánh xạ model máy (DMI) → gói driver** (ưu tiên khớp chính xác model, sau đó khớp chuỗi con dài nhất, không khớp thì dùng gói mặc định).
+4. Sau khi bung xong `C:`, Agent ghi runner vào `C:\ProgramData\LanDeploy`, gắn hook và chuyển máy sang trạng thái **Cài driver (Windows)** (`99%`) để nhả slot PXE ngay. Khi vào Windows, máy tự tải gói qua HTTP, cài driver/script, gửi phần cuối `postinstall.log` (tối đa 64 KB) về máy chủ để xem qua nút **Xem log** trên Web UI, dọn file tạm (giữ `postinstall.log`) và báo **Hoàn tất (100%)**.
 
 ---
 

@@ -143,6 +143,10 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 	serverURL := fmt.Sprintf("http://%s:%d", serverIP, httpPort)
 
 	var b strings.Builder
+	b.WriteString("if serial --unit=0 --speed=115200; then\n")
+	b.WriteString("    terminal_input --append serial\n")
+	b.WriteString("    terminal_output --append serial\n")
+	b.WriteString("fi\n\n")
 	b.WriteString("set default=0\n")
 	b.WriteString("set timeout=5\n")
 	b.WriteString("set timeout_style=menu\n\n")

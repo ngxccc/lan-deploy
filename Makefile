@@ -2,7 +2,7 @@
 
 DIST_DIR := dist
 
-.PHONY: all build server-win server-linux agent-linux test vet \
+.PHONY: all build server-win server-linux agent-linux test test-webui vet \
         bootassets initramfs run-dev dry-run-agent-legacy dry-run-agent-uefi \
         vm-qemu-legacy vm-qemu-uefi vm-vbox clean help
 
@@ -15,6 +15,7 @@ help:
 	@echo "  make server-linux          Build Linux amd64 server (dist/lan-deploy-server-linux-amd64)"
 	@echo "  make agent-linux           Build static Linux amd64 agent (dist/lan-deploy-agent-linux-amd64)"
 	@echo "  make test                  Run Go unit tests"
+	@echo "  make test-webui            Run Web UI Node.js unit tests (zero dependencies)"
 	@echo "  make vet                   Run go vet across all packages"
 	@echo "  make bootassets            Download/extract PXE boot assets (Debian/Ubuntu)"
 	@echo "  make initramfs             Build minimal Alpine initramfs (bootassets/initramfs.cpio.gz)"
@@ -40,6 +41,9 @@ agent-linux:
 
 test:
 	go test -v ./...
+
+test-webui:
+	node --test internal/server/webui/app.test.js
 
 vet:
 	go vet ./...

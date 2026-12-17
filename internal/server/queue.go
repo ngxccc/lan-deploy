@@ -161,9 +161,7 @@ func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	if cfg.TBIImagePartID == "" {
 		cfg.TBIImagePartID = def.TBIImagePartID
 	}
-	if cfg.PostInstall.Hook == "" {
-		cfg.PostInstall.Hook = def.PostInstall.Hook
-	}
+	cfg.PostInstall = cfg.PostInstall.Normalize()
 	return cloneConfig(cfg)
 }
 
@@ -622,7 +620,7 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 func resolveClientPostInstall(model string, pi protocol.PostInstallConfig) protocol.PostInstallConfig {
 	pi.DriverPack = deploy.ResolveDriverPackForModel(model, pi)
 	pi.DriverModelRules = nil
-	if pi.Enabled && pi.NICDriverPack == "" && pi.DriverPack == "" && pi.DriverTool == "" && len(pi.Scripts) == 0 {
+	if pi.Enabled && !pi.HasItems() {
 		pi.Enabled = false
 	}
 	return pi

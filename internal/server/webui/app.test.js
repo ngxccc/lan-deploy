@@ -248,3 +248,53 @@ test('HTML, CSS, and JS keep deduplication and safe DOM invariants', () => {
   assert.match(js, /els\.logModalBody\.textContent\s*=/);
   assert.doesNotMatch(js, /els\.logModalBody\.innerHTML/);
 });
+
+test('buildConfigPayload allows empty enabled post_install and formatSaveConfigFeedback reports auto-disable', () => {
+  const res = app.buildConfigPayload({
+    image_name: 'win10.wim',
+    layout_mode: 'split_cd',
+    c_size_gb: '100',
+    allow_scale_down: true,
+    max_concurrency: '4',
+    auto_approve: false,
+    sync_rtc: true,
+    assign_hostname: true,
+    hostname_prefix: 'PC-',
+    hostname_start_num: '1',
+    post_action: 'reboot',
+    pi_enabled: true,
+    pi_hook: 'runonce',
+    pi_nic_driver_pack: '',
+    pi_driver_pack: '',
+    pi_model_rules: [],
+    pi_driver_tool: '',
+    pi_scripts: [],
+    pi_reboot_after: true,
+    pi_keep_staged_files: false,
+  }, {
+    dhcp_mode: 'proxy',
+    images: [{ name: 'win10.wim', engine: 'wimlib', engine_ready: true }],
+    config: {},
+  });
+
+  assert.equal(res.error, '');
+  assert.equal(res.payload.post_install.enabled, true);
+  assert.equal(app.hasPostInstallItems(res.payload.post_install), false);
+
+  const feedback = app.formatSaveConfigFeedback({
+    requestedPostInstall: res.payload.post_install,
+    savedConfig: { post_install: { enabled: false } },
+    configPersisted: true,
+  });
+  assert.equal(
+    feedback,
+    'Đã lưu cấu hình (tự động tắt Post-Install vì chưa chọn driver, công cụ, script hoặc quy tắc model nào).'
+  );
+
+  const normalFeedback = app.formatSaveConfigFeedback({
+    requestedPostInstall: { enabled: true, driver_pack: 'AllDrivers' },
+    savedConfig: { post_install: { enabled: true } },
+    configPersisted: true,
+  });
+  assert.equal(normalFeedback, 'Đã lưu cấu hình vào config.json!');
+});

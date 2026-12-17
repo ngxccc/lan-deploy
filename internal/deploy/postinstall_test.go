@@ -111,8 +111,8 @@ func TestValidateSafeAssetNameAndConfig(t *testing.T) {
 	if err := ValidatePostInstallConfig(protocol.PostInstallConfig{
 		Enabled: true,
 		Hook:    protocol.PostInstallHookRunOnce,
-	}); err == nil {
-		t.Errorf("enabled config with no packs/tools/scripts should fail")
+	}); err != nil {
+		t.Errorf("enabled config with no packs/tools/scripts should be allowed (auto-disabled on normalize): %v", err)
 	}
 
 	if err := ValidatePostInstallConfig(protocol.PostInstallConfig{
@@ -671,5 +671,24 @@ func TestHivexRealMerge(t *testing.T) {
 	}
 	if err := VerifyREGFChecksum(patched); err != nil {
 		t.Errorf("VerifyREGFChecksum failed after hivexregedit --merge: %v", err)
+	}
+}
+
+func TestStagePostInstallNoOpWhenEnabledButEmpty(t *testing.T) {
+	winMount := t.TempDir()
+	err := StagePostInstallOnWindows(winMount, PostInstallStageRequest{
+		ClientID:  "client-empty",
+		ServerURL: "http://192.168.1.10:8080",
+		Config: protocol.PostInstallConfig{
+			Enabled: true,
+			Hook:    protocol.PostInstallHookRunOnce,
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected nil no-op for enabled-but-empty PostInstallConfig, got: %v", err)
+	}
+	stageDir := filepath.Join(winMount, "ProgramData", PostInstallDirName)
+	if _, statErr := os.Stat(stageDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no staged directory %s to be created for empty PostInstallConfig", stageDir)
 	}
 }

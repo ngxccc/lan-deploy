@@ -25,9 +25,14 @@ if [ -d /lib/modules ]; then
     find /sys -name modalias -type f -exec cat {} + 2>/dev/null \
         | sort -u \
         | xargs -r modprobe -a -b -q 2>/dev/null || true
-    for mod in ahci sd_mod nvme virtio_pci virtio_blk virtio_net e1000 e1000e r8169 tg3 igb fat vfat nls_cp437 nls_iso8859-1 fuse cifs; do
+    for mod in ahci sd_mod nvme virtio_pci virtio_blk virtio_net e1000 e1000e r8169 tg3 igb fat vfat nls_utf8 nls_cp437 nls_iso8859-1 fuse; do
         modprobe -q "${mod}" 2>/dev/null || true
     done
+    if ! grep -qw cifs /proc/filesystems 2>/dev/null; then
+        if ! modprobe cifs 2>&1; then
+            echo "[init] WARNING: failed to load cifs kernel module (SMB share mount will be unavailable)"
+        fi
+    fi
     mdev -s 2>/dev/null || true
 fi
 
@@ -88,6 +93,7 @@ echo " Interface : ${NET_IFACE:-none}"
 echo " IP Address: $(ip -4 -o addr show dev "${NET_IFACE:-eth0}" 2>/dev/null | awk '{print $4}' | tr '\n' ' ')"
 echo " Server URL: ${SERVER_URL:-<auto/unset>}"
 echo " Firmware  : $([ -d /sys/firmware/efi ] && echo 'UEFI' || echo 'Legacy BIOS')"
+echo " CIFS/SMB  : $(grep -qw cifs /proc/filesystems 2>/dev/null && echo 'ready' || echo 'UNAVAILABLE')"
 echo "============================================================"
 
 if [ "${DEBUG_SHELL}" -eq 1 ]; then

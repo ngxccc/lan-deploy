@@ -243,10 +243,49 @@ func (l *LiveAdapter) DownloadPlugin(ctx context.Context, rawURL, destPath strin
 	return os.Chmod(destPath, 0755)
 }
 
+// hasKernelFilesystem checks whether fsName (e.g. "cifs") is listed in /proc/filesystems content.
+func hasKernelFilesystem(procFilesystems, fsName string) bool {
+	target := strings.TrimSpace(fsName)
+	if target == "" {
+		return false
+	}
+	for _, line := range strings.Split(procFilesystems, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if fields[len(fields)-1] == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *LiveAdapter) ensureCIFSModule(ctx context.Context) error {
+	if raw, err := os.ReadFile("/proc/filesystems"); err == nil && hasKernelFilesystem(string(raw), "cifs") {
+		return nil
+	}
+	out, modErr := exec.CommandContext(ctx, "modprobe", "cifs").CombinedOutput()
+	if raw, err := os.ReadFile("/proc/filesystems"); err == nil && hasKernelFilesystem(string(raw), "cifs") {
+		return nil
+	}
+	detail := strings.TrimSpace(string(out))
+	if detail == "" && modErr != nil {
+		detail = modErr.Error()
+	}
+	if detail == "" {
+		detail = "cifs not listed in /proc/filesystems"
+	}
+	return fmt.Errorf("cifs kernel module unavailable (%s): update bootassets/initramfs.cpio.gz to match bootassets/vmlinuz", detail)
+}
+
 func (l *LiveAdapter) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
 	share := NormalizeSMBShareURL(shareURL)
 	if share == "" {
 		return nil, errors.New("mount SMB: empty share URL")
+	}
+	if err := l.ensureCIFSModule(ctx); err != nil {
+		return nil, fmt.Errorf("mount SMB %s failed: %w", share, err)
 	}
 	if err := os.MkdirAll(mountPoint, 0755); err != nil {
 		return nil, fmt.Errorf("create smb mount dir: %w", err)

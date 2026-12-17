@@ -161,7 +161,9 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 	reader, totalSize, errCode, errMsg := s.openTFTPTarget(req.Filename)
 	if errCode != 0 || reader == nil {
 		_, _ = transferConn.WriteTo(buildTFTPError(errCode, errMsg), peer)
-		s.logf("TFTP RRQ %q from %s rejected (%d: %s)", req.Filename, peer.String(), errCode, errMsg)
+		if errCode != tftpErrFileNotFound || !isOptionalBootProbe(req.Filename) {
+			s.logf("TFTP RRQ %q from %s rejected (%d: %s)", req.Filename, peer.String(), errCode, errMsg)
+		}
 		return
 	}
 	defer reader.Close()
@@ -243,6 +245,26 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 }
 
 var errTFTPClientAborted = errors.New("client aborted transfer")
+
+// optionalBootProbes lists standard UEFI shimx64.efi and Ubuntu grubx64.efi
+// optional TFTP probes that routinely return RFC 1350 Error 1 (file not found)
+// during normal network boots. We still send the TFTP ERROR packet to the client
+// while suppressing noisy console rejection logs.
+var optionalBootProbes = map[string]struct{}{
+	"revocations.efi":              {},
+	"grub/x86_64-efi/command.lst":  {},
+	"grub/x86_64-efi/fs.lst":       {},
+	"grub/x86_64-efi/crypto.lst":   {},
+	"grub/x86_64-efi/terminal.lst": {},
+}
+
+func isOptionalBootProbe(rawName string) bool {
+	normalized := strings.ReplaceAll(strings.TrimSpace(rawName), "\\", "/")
+	trimmed := strings.TrimLeft(normalized, "/")
+	cleaned := strings.ToLower(path.Clean(trimmed))
+	_, ok := optionalBootProbes[cleaned]
+	return ok
+}
 
 func sendAndAwaitACK(
 	ctx context.Context,

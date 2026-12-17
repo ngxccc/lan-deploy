@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -131,38 +132,67 @@ func (ts *testControlServer) lastState() protocol.ClientState {
 	return ts.updates[len(ts.updates)-1].State
 }
 
-// recordingAdapter wraps DryRunAdapter to observe lifecycle ordering, mounts, and RTC timestamps.
-type recordingAdapter struct {
-	*DryRunAdapter
-	mu                 sync.Mutex
-	events             []string
-	syncedUnix         int64
-	mountedSMB         string
-	mountedSMBUser     string
-	mountedSMBPass     string
-	mountedNTFS        []string
-	downloadedImage    string
-	streamedURL        string
-	multicastRecvDest  string
-	lastRestoreSpec    deploy.CommandSpec
-	onRestoreTick      func()
-	pendingPostInstall bool
+// recordingHost wraps DryRunHost to observe command specs, mounts, and lifecycle ordering.
+type recordingHost struct {
+	*DryRunHost
+	mu                sync.Mutex
+	events            []string
+	runCommands       []deploy.CommandSpec
+	streamCommands    []deploy.CommandSpec
+	mountedSMB        string
+	mountedSMBUser    string
+	mountedSMBPass    string
+	mountedNTFS       []string
+	lastRestoreSpec   deploy.CommandSpec
+	multicastRecvDest string
+	onRestoreTick     func()
+	onBeforeUmountWin func(winMount string)
 }
 
-func (r *recordingAdapter) record(ev string) {
+func (r *recordingHost) record(ev string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, ev)
 }
 
-func (r *recordingAdapter) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
+func (r *recordingHost) Run(ctx context.Context, spec deploy.CommandSpec) ([]byte, error) {
+	r.mu.Lock()
+	r.runCommands = append(r.runCommands, spec)
+	r.mu.Unlock()
+	r.record("run:" + spec.Name)
+	return r.DryRunHost.Run(ctx, spec)
+}
+
+func (r *recordingHost) RunStream(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
+	r.mu.Lock()
+	r.streamCommands = append(r.streamCommands, spec)
+	if spec.Name == "udp-receiver" {
+		for i := 0; i+1 < len(spec.Args); i++ {
+			if spec.Args[i] == "--file" {
+				r.multicastRecvDest = spec.Args[i+1]
+			}
+		}
+		r.mu.Unlock()
+		r.record("multicast-recv:" + r.multicastRecvDest)
+		return r.DryRunHost.RunStream(ctx, spec, onLine)
+	}
+	r.lastRestoreSpec = spec
+	r.mu.Unlock()
+	r.record("restore")
+	if r.onRestoreTick != nil {
+		r.onRestoreTick()
+	}
+	return r.DryRunHost.RunStream(ctx, spec, onLine)
+}
+
+func (r *recordingHost) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
 	r.mu.Lock()
 	r.mountedSMB = shareURL
 	r.mountedSMBUser = username
 	r.mountedSMBPass = password
 	r.mu.Unlock()
 	r.record("mount-smb:" + shareURL)
-	unmount, err := r.DryRunAdapter.MountSMB(ctx, shareURL, username, password, mountPoint)
+	unmount, err := r.DryRunHost.MountSMB(ctx, shareURL, username, password, mountPoint)
 	return func() {
 		r.record("umount-smb")
 		if unmount != nil {
@@ -171,29 +201,16 @@ func (r *recordingAdapter) MountSMB(ctx context.Context, shareURL, username, pas
 	}, err
 }
 
-func (r *recordingAdapter) OpenImageStream(ctx context.Context, rawURL string) (io.ReadCloser, int64, error) {
-	r.mu.Lock()
-	r.streamedURL = rawURL
-	r.mu.Unlock()
-	r.record("open-stream:" + rawURL)
-	return r.DryRunAdapter.OpenImageStream(ctx, rawURL)
-}
-
-func (r *recordingAdapter) ReceiveMulticastFile(ctx context.Context, portBase int, serverIP, destPath string, totalBytes int64, onProgress func(written, total int64, mbps float64)) error {
-	r.mu.Lock()
-	r.multicastRecvDest = destPath
-	r.mu.Unlock()
-	r.record("multicast-recv:" + destPath)
-	return r.DryRunAdapter.ReceiveMulticastFile(ctx, portBase, serverIP, destPath, totalBytes, onProgress)
-}
-
-func (r *recordingAdapter) MountNTFS(ctx context.Context, device, mountPoint string) (func(), error) {
+func (r *recordingHost) MountNTFS(ctx context.Context, device, mountPoint string) (func(), error) {
 	r.mu.Lock()
 	r.mountedNTFS = append(r.mountedNTFS, device)
 	r.mu.Unlock()
 	r.record("mount-ntfs:" + device)
-	unmount, err := r.DryRunAdapter.MountNTFS(ctx, device, mountPoint)
+	unmount, err := r.DryRunHost.MountNTFS(ctx, device, mountPoint)
 	return func() {
+		if r.onBeforeUmountWin != nil && filepath.Base(mountPoint) == "mnt-win" {
+			r.onBeforeUmountWin(mountPoint)
+		}
 		r.record("umount-ntfs:" + device)
 		if unmount != nil {
 			unmount()
@@ -201,9 +218,9 @@ func (r *recordingAdapter) MountNTFS(ctx context.Context, device, mountPoint str
 	}, err
 }
 
-func (r *recordingAdapter) MountFAT(ctx context.Context, device, mountPoint string) (func(), error) {
+func (r *recordingHost) MountFAT(ctx context.Context, device, mountPoint string) (func(), error) {
 	r.record("mount-fat:" + device)
-	unmount, err := r.DryRunAdapter.MountFAT(ctx, device, mountPoint)
+	unmount, err := r.DryRunHost.MountFAT(ctx, device, mountPoint)
 	return func() {
 		r.record("umount-fat:" + device)
 		if unmount != nil {
@@ -212,71 +229,58 @@ func (r *recordingAdapter) MountFAT(ctx context.Context, device, mountPoint stri
 	}, err
 }
 
-func (r *recordingAdapter) DownloadImage(ctx context.Context, rawURL, destPath string, onProgress func(written, total int64, mbps float64)) error {
-	r.mu.Lock()
-	r.downloadedImage = destPath
-	r.mu.Unlock()
-	r.record("download-image:" + destPath)
-	return r.DryRunAdapter.DownloadImage(ctx, rawURL, destPath, onProgress)
+type recordingTransport struct {
+	*DryRunTransport
+	mu              sync.Mutex
+	downloadedImage string
+	streamedURL     string
+	openStreamErr   error
 }
 
-func (r *recordingAdapter) RunRestore(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
-	r.mu.Lock()
-	r.lastRestoreSpec = spec
-	r.mu.Unlock()
-	r.record("restore")
-	if r.onRestoreTick != nil {
-		r.onRestoreTick()
+func (r *recordingTransport) DownloadFile(ctx context.Context, rawURL, destPath string, mode os.FileMode, onProgress func(written, total int64, mbps float64)) error {
+	if strings.Contains(rawURL, "/images/") {
+		r.mu.Lock()
+		r.downloadedImage = destPath
+		r.mu.Unlock()
 	}
-	return r.DryRunAdapter.RunRestore(ctx, spec, onLine)
+	return r.DryRunTransport.DownloadFile(ctx, rawURL, destPath, mode, onProgress)
 }
 
-func (r *recordingAdapter) SyncRTC(ctx context.Context, unixTime int64) error {
+func (r *recordingTransport) OpenStream(ctx context.Context, rawURL string) (io.ReadCloser, int64, error) {
 	r.mu.Lock()
-	r.syncedUnix = unixTime
+	r.streamedURL = rawURL
+	err := r.openStreamErr
 	r.mu.Unlock()
-	r.record("sync-rtc")
-	return r.DryRunAdapter.SyncRTC(ctx, unixTime)
-}
-
-func (r *recordingAdapter) ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (bool, error) {
-	r.record("post-install")
-	pending, err := r.DryRunAdapter.ApplyPostInstall(ctx, winMount, req)
 	if err != nil {
-		return false, err
+		return nil, 0, err
 	}
-	if r.pendingPostInstall {
-		pending = true
-	}
-	return pending, nil
-}
-
-func (r *recordingAdapter) SyncFilesystems(ctx context.Context) error {
-	r.record("sync-fs")
-	return r.DryRunAdapter.SyncFilesystems(ctx)
+	return r.DryRunTransport.OpenStream(ctx, rawURL)
 }
 
 func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 	cases := []struct {
-		name     string
-		firmware protocol.FirmwareMode
-		bcdURL   string
-		bcdData  []byte
-		disk     protocol.DiskInfo
+		name         string
+		firmware     protocol.FirmwareMode
+		bcdURL       string
+		bcdData      []byte
+		disk         protocol.DiskInfo
+		wantBootTool string
 	}{
 		{
-			name:     "UEFI_GPT",
-			firmware: protocol.FirmwareUEFI,
-			bcdURL:   protocol.RouteBootBCDUEFI,
-			bcdData:  buildTestUEFIBCDTemplate(),
-			disk:     protocol.DiskInfo{Path: "/dev/nvme0n1", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "nvme"},
+			name:         "UEFI_GPT",
+			firmware:     protocol.FirmwareUEFI,
+			bcdURL:       protocol.RouteBootBCDUEFI,
+			bcdData:      buildTestUEFIBCDTemplate(),
+			disk:         protocol.DiskInfo{Path: "/dev/nvme0n1", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "nvme"},
+			wantBootTool: "efibootmgr",
 		},
 		{
-			name:     "Legacy_MBR",
-			firmware: protocol.FirmwareLegacy,
-			bcdURL:   protocol.RouteBootBCDLegacy,
-			bcdData:  buildTestLegacyBCDTemplate(),
-			disk:     protocol.DiskInfo{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"},
+			name:         "Legacy_MBR",
+			firmware:     protocol.FirmwareLegacy,
+			bcdURL:       protocol.RouteBootBCDLegacy,
+			bcdData:      buildTestLegacyBCDTemplate(),
+			disk:         protocol.DiskInfo{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"},
+			wantBootTool: "ms-sys",
 		},
 	}
 
@@ -310,11 +314,10 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 				return fakeClock
 			}
 
-			rec := &recordingAdapter{
-				DryRunAdapter: &DryRunAdapter{
-					HTTPClient: ctrl.srv.Client(),
-					MockMAC:    "02:00:00:00:00:11",
-					MockDisks:  []protocol.DiskInfo{tc.disk},
+			rec := &recordingHost{
+				DryRunHost: &DryRunHost{
+					MockMAC:   "02:00:00:00:00:11",
+					MockDisks: []protocol.DiskInfo{tc.disk},
 				},
 				onRestoreTick: func() {
 					clockMu.Lock()
@@ -327,10 +330,11 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 				ServerURL:    ctrl.srv.URL,
 				WorkDir:      t.TempDir(),
 				MockFirmware: string(tc.firmware),
+				DryRun:       true,
 				PollInterval: 10 * time.Millisecond,
 				HTTPClient:   ctrl.srv.Client(),
 				Now:          nowFn,
-			}, rec)
+			}, rec, &DryRunTransport{HTTPClient: ctrl.srv.Client()})
 			if err != nil {
 				t.Fatalf("NewRunner: %v", err)
 			}
@@ -341,9 +345,32 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 			if got := ctrl.lastState(); got != protocol.StateCompleted {
 				t.Fatalf("final server state = %s, want completed", got)
 			}
-			if rec.syncedUnix != 1734300095 {
-				t.Errorf("synced RTC unix = %d, want 1734300095 (+95s elapsed)", rec.syncedUnix)
+
+			var sawDate, sawHWClock, sawBootTool, sawHivex bool
+			for _, spec := range rec.runCommands {
+				switch spec.String() {
+				case "date -s @1734300095":
+					sawDate = true
+				case "hwclock --systohc --utc":
+					sawHWClock = true
+				}
+				if spec.Name == tc.wantBootTool {
+					sawBootTool = true
+				}
+				if spec.Name == "hivexregedit" {
+					sawHivex = true
+				}
 			}
+			if !sawDate || !sawHWClock {
+				t.Errorf("expected RTC commands date -s @1734300095 and hwclock --systohc --utc; runs=%v", rec.runCommands)
+			}
+			if !sawBootTool {
+				t.Errorf("expected %s to run through CommandRunner; runs=%v", tc.wantBootTool, rec.runCommands)
+			}
+			if !sawHivex {
+				t.Errorf("expected hivexregedit to run through CommandRunner; runs=%v", rec.runCommands)
+			}
+
 			ctrl.mu.Lock()
 			prevPct := -1.0
 			for _, upd := range ctrl.updates {
@@ -353,18 +380,19 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 				prevPct = upd.ProgressPercent
 			}
 			ctrl.mu.Unlock()
+
 			syncIdx := -1
 			lastUmountIdx := -1
 			for i, ev := range rec.events {
 				if strings.HasPrefix(ev, "umount-ntfs:") || strings.HasPrefix(ev, "umount-fat:") {
 					lastUmountIdx = i
 				}
-				if ev == "sync-fs" {
+				if ev == "run:sync" {
 					syncIdx = i
 				}
 			}
 			if syncIdx < 0 || lastUmountIdx < 0 || lastUmountIdx > syncIdx {
-				t.Errorf("expected unmounts before sync-fs; events=%v", rec.events)
+				t.Errorf("expected unmounts before run:sync; events=%v", rec.events)
 			}
 		})
 	}
@@ -392,8 +420,9 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 		ServerURL:    ctrl404.srv.URL,
 		WorkDir:      t.TempDir(),
 		MockFirmware: "uefi",
+		DryRun:       true,
 		HTTPClient:   ctrl404.srv.Client(),
-	}, &DryRunAdapter{HTTPClient: ctrl404.srv.Client(), MockMAC: "02:00:00:00:00:11"})
+	}, &DryRunHost{MockMAC: "02:00:00:00:00:11"}, nil)
 	if err := r404.Run(context.Background()); err != nil {
 		t.Fatalf("expected 404 BCD template to skip cleanly in dry-run, got: %v", err)
 	}
@@ -406,8 +435,9 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 		ServerURL:    ctrl500.srv.URL,
 		WorkDir:      t.TempDir(),
 		MockFirmware: "uefi",
+		DryRun:       true,
 		HTTPClient:   ctrl500.srv.Client(),
-	}, &DryRunAdapter{HTTPClient: ctrl500.srv.Client(), MockMAC: "02:00:00:00:00:11"})
+	}, &DryRunHost{MockMAC: "02:00:00:00:00:11"}, nil)
 	if err := r500.Run(context.Background()); err == nil {
 		t.Fatalf("expected HTTP 500 BCD error to fail in dry-run")
 	}
@@ -420,8 +450,9 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 		ServerURL:    ctrlBad.srv.URL,
 		WorkDir:      t.TempDir(),
 		MockFirmware: "uefi",
+		DryRun:       true,
 		HTTPClient:   ctrlBad.srv.Client(),
-	}, &DryRunAdapter{HTTPClient: ctrlBad.srv.Client(), MockMAC: "02:00:00:00:00:11"})
+	}, &DryRunHost{MockMAC: "02:00:00:00:00:11"}, nil)
 	if err := rBad.Run(context.Background()); err == nil {
 		t.Fatalf("expected corrupt BCD hive to fail in dry-run")
 	}
@@ -432,24 +463,28 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 	deadSrv := httptest.NewServer(http.NewServeMux())
 	deadURL := deadSrv.URL + protocol.RouteBootBCDUEFI
 	deadSrv.Close()
-	dry := &DryRunAdapter{HTTPClient: &http.Client{Timeout: 2 * time.Second}}
-	if _, skipped, err := dry.FetchBCDTemplate(context.Background(), deadURL); err == nil || skipped {
+	rDead, _ := NewRunner(RunnerConfig{
+		ServerURL:  deadSrv.URL,
+		DryRun:     true,
+		HTTPClient: &http.Client{Timeout: 2 * time.Second},
+	}, &DryRunHost{}, nil)
+	if _, skipped, err := rDead.fetchBCDTemplate(context.Background(), deadURL); err == nil || skipped {
 		t.Fatalf("expected transport error on unreachable BCD server, got skipped=%v err=%v", skipped, err)
 	}
 }
 
-func TestLiveAdapterFreeBytesAtMissingSubdirAndDryRunNilCtx(t *testing.T) {
+func TestLiveHostFreeBytesAtMissingSubdirAndDryRunNilCtx(t *testing.T) {
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		missingSubdir := filepath.Join(t.TempDir(), "images", "nested")
-		free := (&LiveAdapter{}).FreeBytesAt(missingSubdir)
+		free := (&LiveHost{}).FreeBytesAt(missingSubdir)
 		if free == 0 {
-			t.Fatalf("LiveAdapter.FreeBytesAt(%s) = 0, want > 0 via existing parent statfs", missingSubdir)
+			t.Fatalf("LiveHost.FreeBytesAt(%s) = 0, want > 0 via existing parent statfs", missingSubdir)
 		}
 	}
 
-	dry := &DryRunAdapter{StepDelay: time.Millisecond}
-	if err := dry.RunRestore(nil, deploy.CommandSpec{Name: "wimapply"}, nil); err != nil {
-		t.Fatalf("DryRunAdapter.RunRestore(nil ctx, StepDelay>0) failed: %v", err)
+	dry := &DryRunHost{StepDelay: time.Millisecond}
+	if err := dry.RunStream(nil, deploy.CommandSpec{Name: "wimapply"}, nil); err != nil {
+		t.Fatalf("DryRunHost.RunStream(nil ctx, StepDelay>0) failed: %v", err)
 	}
 }
 
@@ -469,13 +504,13 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 		ServerURL:    ctrlSmall.srv.URL,
 		WorkDir:      t.TempDir(),
 		MockFirmware: "uefi",
+		DryRun:       true,
 		HTTPClient:   ctrlSmall.srv.Client(),
-	}, &DryRunAdapter{
-		HTTPClient: ctrlSmall.srv.Client(),
+	}, &DryRunHost{
 		MockDisks: []protocol.DiskInfo{{
 			Path: "/dev/sda", SizeBytes: 16 * 1024 * 1024 * 1024, Transport: "sata",
 		}},
-	})
+	}, nil)
 	if err := rSmall.Run(context.Background()); err == nil {
 		t.Fatalf("expected error for 16 GiB disk in dry-run")
 	}
@@ -496,8 +531,9 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 		ServerURL:    ctrlHost.srv.URL,
 		WorkDir:      t.TempDir(),
 		MockFirmware: "legacy",
+		DryRun:       true,
 		HTTPClient:   ctrlHost.srv.Client(),
-	}, &DryRunAdapter{HTTPClient: ctrlHost.srv.Client()})
+	}, &DryRunHost{}, nil)
 	if err := rHost.Run(context.Background()); err == nil {
 		t.Fatalf("expected error for invalid hostname in dry-run")
 	}
@@ -515,23 +551,26 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 		AllowScaleDown: true,
 	}
 	ctrlLowRAM := newTestControlServer(t, taskLowRAM, 1734300000, http.StatusNotFound, nil)
-	recLowRAM := &recordingAdapter{
-		DryRunAdapter: &DryRunAdapter{
-			HTTPClient: ctrlLowRAM.srv.Client(),
-			FreeBytes:  512 * 1024 * 1024, // only 512 MiB tmpfs free
+	recLowRAMHost := &recordingHost{
+		DryRunHost: &DryRunHost{
+			FreeBytes: 512 * 1024 * 1024, // only 512 MiB tmpfs free
 		},
+	}
+	recLowRAMTransport := &recordingTransport{
+		DryRunTransport: &DryRunTransport{HTTPClient: ctrlLowRAM.srv.Client()},
 	}
 	rLowRAM, _ := NewRunner(RunnerConfig{
 		ServerURL:    ctrlLowRAM.srv.URL,
 		WorkDir:      t.TempDir(),
 		MockFirmware: "legacy",
+		DryRun:       true,
 		HTTPClient:   ctrlLowRAM.srv.Client(),
-	}, recLowRAM)
+	}, recLowRAMHost, recLowRAMTransport)
 	if err := rLowRAM.Run(context.Background()); err != nil {
 		t.Fatalf("low-RAM D: staging failed: %v", err)
 	}
-	if !strings.Contains(recLowRAM.downloadedImage, "mnt-stage-d") {
-		t.Errorf("expected image staged under mnt-stage-d, got %q", recLowRAM.downloadedImage)
+	if !strings.Contains(recLowRAMTransport.downloadedImage, "mnt-stage-d") {
+		t.Errorf("expected image staged under mnt-stage-d, got %q", recLowRAMTransport.downloadedImage)
 	}
 
 	// 4. Low RAM + Full C: (no D: partition) fails with clear message
@@ -542,11 +581,9 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 		ServerURL:    ctrlLowRAMFullC.srv.URL,
 		WorkDir:      t.TempDir(),
 		MockFirmware: "legacy",
+		DryRun:       true,
 		HTTPClient:   ctrlLowRAMFullC.srv.Client(),
-	}, &DryRunAdapter{
-		HTTPClient: ctrlLowRAMFullC.srv.Client(),
-		FreeBytes:  512 * 1024 * 1024,
-	})
+	}, &DryRunHost{FreeBytes: 512 * 1024 * 1024}, nil)
 	if err := rLowRAMFullC.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "insufficient RAM/tmpfs") {
 		t.Fatalf("expected insufficient RAM/tmpfs error for Full C:, got: %v", err)
 	}
@@ -564,20 +601,21 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 		AllowScaleDown: true,
 	}
 	ctrlSMB := newTestControlServer(t, taskSMB, 1734300000, http.StatusNotFound, nil)
-	recSMB := &recordingAdapter{
-		DryRunAdapter: &DryRunAdapter{HTTPClient: ctrlSMB.srv.Client()},
-	}
+	recSMBHost := &recordingHost{DryRunHost: &DryRunHost{}}
+	recSMBTransport := &recordingTransport{DryRunTransport: &DryRunTransport{HTTPClient: ctrlSMB.srv.Client()}}
 	rSMB, _ := NewRunner(RunnerConfig{
 		ServerURL:    ctrlSMB.srv.URL,
 		WorkDir:      t.TempDir(),
 		MockFirmware: "legacy",
+		DryRun:       true,
 		HTTPClient:   ctrlSMB.srv.Client(),
-	}, recSMB)
+	}, recSMBHost, recSMBTransport)
 	if err := rSMB.Run(context.Background()); err != nil {
 		t.Fatalf("SMB path failed: %v", err)
 	}
-	if recSMB.mountedSMB != "//192.168.10.1/images" || recSMB.mountedSMBUser != "LAB\\deploy" || recSMB.mountedSMBPass != "s3cr3t" || recSMB.downloadedImage != "" {
-		t.Errorf("expected SMB mount with credentials and no HTTP download; smb=%q user=%q dl=%q", recSMB.mountedSMB, recSMB.mountedSMBUser, recSMB.downloadedImage)
+	if recSMBHost.mountedSMB != "//192.168.10.1/images" || recSMBHost.mountedSMBUser != "LAB\\deploy" || recSMBHost.mountedSMBPass != "s3cr3t" || recSMBTransport.downloadedImage != "" {
+		t.Errorf("expected SMB mount with credentials and no HTTP download; smb=%q user=%q dl=%q",
+			recSMBHost.mountedSMB, recSMBHost.mountedSMBUser, recSMBTransport.downloadedImage)
 	}
 }
 
@@ -606,17 +644,37 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 		}
 	}
 
-	t.Run("dry-run validates post-install and completes at 100%", func(t *testing.T) {
+	t.Run("dry-run stages real manifest/scripts/hook in temp winMount and completes at 100%", func(t *testing.T) {
 		ctrl := newTestControlServer(t, baseTask(), 1734300000, http.StatusNotFound, nil)
-		rec := &recordingAdapter{
-			DryRunAdapter: &DryRunAdapter{HTTPClient: ctrl.srv.Client()},
+		var stagedManifest deploy.PostInstallManifest
+		var stagedFilesOK bool
+		rec := &recordingHost{
+			DryRunHost: &DryRunHost{},
+			onBeforeUmountWin: func(winMount string) {
+				stageDir := filepath.Join(winMount, "ProgramData", deploy.PostInstallDirName)
+				raw, err := os.ReadFile(filepath.Join(stageDir, "manifest.json"))
+				if err != nil {
+					return
+				}
+				if err := json.Unmarshal(raw, &stagedManifest); err != nil {
+					return
+				}
+				if _, err := os.Stat(filepath.Join(stageDir, "postinstall.ps1")); err != nil {
+					return
+				}
+				if _, err := os.Stat(filepath.Join(stageDir, "postinstall.cmd")); err != nil {
+					return
+				}
+				stagedFilesOK = true
+			},
 		}
 		runner, err := NewRunner(RunnerConfig{
 			ServerURL:    ctrl.srv.URL,
 			WorkDir:      t.TempDir(),
 			MockFirmware: "uefi",
+			DryRun:       true,
 			HTTPClient:   ctrl.srv.Client(),
-		}, rec)
+		}, rec, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -626,32 +684,33 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 		if got := ctrl.lastState(); got != protocol.StateCompleted {
 			t.Fatalf("expected StateCompleted in dry-run, got %s", got)
 		}
-		postIdx, umountIdx := -1, -1
+		if !stagedFilesOK || stagedManifest.DriverPack != "all-drivers.zip" || stagedManifest.DriverTool != "SDIO_R752" {
+			t.Fatalf("expected real Post-Install staging files in temp winMount; ok=%v manifest=%+v", stagedFilesOK, stagedManifest)
+		}
+		hivexIdx, umountIdx := -1, -1
 		for i, ev := range rec.events {
-			if ev == "post-install" {
-				postIdx = i
+			if ev == "run:hivexregedit" {
+				hivexIdx = i
 			}
 			if strings.HasPrefix(ev, "umount-ntfs:") {
 				umountIdx = i
 			}
 		}
-		if postIdx < 0 || umountIdx < 0 || postIdx > umountIdx {
-			t.Fatalf("expected post-install before umount-ntfs; events=%v", rec.events)
+		if hivexIdx < 0 || umountIdx < 0 || hivexIdx > umountIdx {
+			t.Fatalf("expected hivexregedit (post-install RunOnce) before umount-ntfs; events=%v", rec.events)
 		}
 	})
 
-	t.Run("live pending handoff finishes at StatePostInstall 99%", func(t *testing.T) {
+	t.Run("live mode handoff finishes at StatePostInstall 99%", func(t *testing.T) {
 		ctrl := newTestControlServer(t, baseTask(), 1734300000, http.StatusNotFound, nil)
-		rec := &recordingAdapter{
-			DryRunAdapter:      &DryRunAdapter{HTTPClient: ctrl.srv.Client()},
-			pendingPostInstall: true,
-		}
+		rec := &recordingHost{DryRunHost: &DryRunHost{}}
 		runner, err := NewRunner(RunnerConfig{
 			ServerURL:    ctrl.srv.URL,
 			WorkDir:      t.TempDir(),
 			MockFirmware: "uefi",
+			DryRun:       false, // live Post-Install handoff policy exercised directly via host seam
 			HTTPClient:   ctrl.srv.Client(),
-		}, rec)
+		}, rec, &DryRunTransport{HTTPClient: ctrl.srv.Client()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -674,8 +733,9 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 			ServerURL:    ctrl.srv.URL,
 			WorkDir:      t.TempDir(),
 			MockFirmware: "uefi",
+			DryRun:       true,
 			HTTPClient:   ctrl.srv.Client(),
-		}, &DryRunAdapter{HTTPClient: ctrl.srv.Client()})
+		}, &DryRunHost{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -691,7 +751,7 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 	})
 }
 
-func TestLiveAdapterApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
+func TestLiveApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
 	w, err := zw.Create("intel/e1d68x64.inf")
@@ -719,8 +779,16 @@ func TestLiveAdapterApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testi
 		t.Fatal(err)
 	}
 
-	live := &LiveAdapter{HTTPClient: srv.Client()}
-	pending, err := live.ApplyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:  srv.URL,
+		DryRun:     false,
+		HTTPClient: srv.Client(),
+	}, &LiveHost{}, &HTTPArtifactTransport{HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pending, err := runner.applyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
 		ClientID:  "c-live",
 		ServerURL: srv.URL,
 		Config: protocol.PostInstallConfig{
@@ -731,7 +799,7 @@ func TestLiveAdapterApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testi
 		},
 	})
 	if err != nil {
-		t.Fatalf("LiveAdapter.ApplyPostInstall failed: %v", err)
+		t.Fatalf("applyPostInstall failed: %v", err)
 	}
 	if !pending {
 		t.Fatalf("expected pending=true")
@@ -761,9 +829,10 @@ func TestPollForTaskStopsCleanlyOnStatePostInstall(t *testing.T) {
 
 	runner, err := NewRunner(RunnerConfig{
 		ServerURL:    srv.URL,
+		DryRun:       true,
 		PollInterval: 5 * time.Millisecond,
 		HTTPClient:   srv.Client(),
-	}, &DryRunAdapter{HTTPClient: srv.Client()})
+	}, &DryRunHost{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -773,7 +842,7 @@ func TestPollForTaskStopsCleanlyOnStatePostInstall(t *testing.T) {
 	}
 }
 
-func TestLiveAdapterApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T) {
+func TestLiveApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "10000")
 		w.WriteHeader(http.StatusOK)
@@ -794,8 +863,15 @@ func TestLiveAdapterApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T
 	if err := os.MkdirAll(filepath.Join(winMount, "ProgramData"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	live := &LiveAdapter{HTTPClient: srv.Client()}
-	_, err := live.ApplyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:  srv.URL,
+		DryRun:     false,
+		HTTPClient: srv.Client(),
+	}, &LiveHost{}, &HTTPArtifactTransport{HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runner.applyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
 		ClientID:  "c-interrupted",
 		ServerURL: srv.URL,
 		Config: protocol.PostInstallConfig{
@@ -813,21 +889,23 @@ func TestLiveAdapterApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T
 	}
 }
 
-type failOncePartitionAdapter struct {
-	*DryRunAdapter
+type failOncePartitionHost struct {
+	*DryRunHost
 	mu    sync.Mutex
 	calls int
 }
 
-func (a *failOncePartitionAdapter) RunPartitionPlan(ctx context.Context, plan *deploy.PartitionPlan) error {
-	a.mu.Lock()
-	a.calls++
-	c := a.calls
-	a.mu.Unlock()
-	if c == 1 {
-		return fmt.Errorf("execute partition plan: command \"sgdisk --zap-all /dev/sda\" failed: exec: \"sgdisk\": executable file not found in $PATH")
+func (a *failOncePartitionHost) Run(ctx context.Context, spec deploy.CommandSpec) ([]byte, error) {
+	if spec.Name == "sgdisk" {
+		a.mu.Lock()
+		a.calls++
+		c := a.calls
+		a.mu.Unlock()
+		if c == 1 {
+			return nil, fmt.Errorf("command %q failed: exec: \"sgdisk\": executable file not found in $PATH", spec.String())
+		}
 	}
-	return a.DryRunAdapter.RunPartitionPlan(ctx, plan)
+	return a.DryRunHost.Run(ctx, spec)
 }
 
 func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
@@ -899,9 +977,8 @@ func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
 	defer srv.Close()
 
 	workDir := t.TempDir()
-	dry := &DryRunAdapter{
-		HTTPClient: srv.Client(),
-		MockMAC:    "aa:bb:cc:dd:ee:99",
+	dry := &DryRunHost{
+		MockMAC: "aa:bb:cc:dd:ee:99",
 		MockDisks: []protocol.DiskInfo{
 			{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata", Removable: false},
 		},
@@ -911,10 +988,11 @@ func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
 		ServerURL:     srv.URL,
 		WorkDir:       workDir,
 		MockFirmware:  "uefi",
+		DryRun:        true,
 		PollInterval:  10 * time.Millisecond,
 		RetryInterval: 10 * time.Millisecond,
 		HTTPClient:    srv.Client(),
-	}, &failOncePartitionAdapter{DryRunAdapter: dry})
+	}, &failOncePartitionHost{DryRunHost: dry}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -987,32 +1065,35 @@ func TestAgentRunnerPartcloneDirectHTTPStreamingZeroStaging(t *testing.T) {
 		PostAction:     protocol.PostActionIdle,
 	}
 	ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
-	rec := &recordingAdapter{
-		DryRunAdapter: &DryRunAdapter{
-			HTTPClient: ctrl.srv.Client(),
-			FreeBytes:  128 * 1024 * 1024, // only 128 MiB RAM free, yet Full C: succeeds via streaming
+	recHost := &recordingHost{
+		DryRunHost: &DryRunHost{
+			FreeBytes: 128 * 1024 * 1024, // only 128 MiB RAM free, yet Full C: succeeds via streaming
 		},
+	}
+	recTransport := &recordingTransport{
+		DryRunTransport: &DryRunTransport{HTTPClient: ctrl.srv.Client()},
 	}
 	runner, err := NewRunner(RunnerConfig{
 		ServerURL:    ctrl.srv.URL,
 		WorkDir:      t.TempDir(),
 		MockFirmware: "uefi",
+		DryRun:       true,
 		HTTPClient:   ctrl.srv.Client(),
-	}, rec)
+	}, recHost, recTransport)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := runner.Run(context.Background()); err != nil {
 		t.Fatalf("direct HTTP streaming failed: %v", err)
 	}
-	if rec.downloadedImage != "" {
-		t.Fatalf("expected zero-staging streaming without DownloadImage, got %q", rec.downloadedImage)
+	if recTransport.downloadedImage != "" {
+		t.Fatalf("expected zero-staging streaming without DownloadFile, got %q", recTransport.downloadedImage)
 	}
-	if !strings.HasSuffix(rec.streamedURL, "/images/win11.img.zst") {
-		t.Fatalf("expected OpenImageStream on /images/win11.img.zst, got %q", rec.streamedURL)
+	if !strings.HasSuffix(recTransport.streamedURL, "/images/win11.img.zst") {
+		t.Fatalf("expected OpenStream on /images/win11.img.zst, got %q", recTransport.streamedURL)
 	}
-	if rec.lastRestoreSpec.Name != "partclone.ntfs" || rec.lastRestoreSpec.PipeFrom == nil || rec.lastRestoreSpec.PipeFrom.Name != "zstd" || rec.lastRestoreSpec.PipeFrom.StdinReader == nil {
-		t.Fatalf("unexpected streaming restore spec: %#v", rec.lastRestoreSpec)
+	if recHost.lastRestoreSpec.Name != "partclone.ntfs" || recHost.lastRestoreSpec.PipeFrom == nil || recHost.lastRestoreSpec.PipeFrom.Name != "zstd" || recHost.lastRestoreSpec.PipeFrom.StdinReader == nil {
+		t.Fatalf("unexpected streaming restore spec: %#v", recHost.lastRestoreSpec)
 	}
 	if ctrl.lastState() != protocol.StateCompleted {
 		t.Fatalf("final state = %s, want completed", ctrl.lastState())
@@ -1039,30 +1120,33 @@ func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
 			},
 		}
 		ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
-		rec := &recordingAdapter{
-			DryRunAdapter: &DryRunAdapter{
-				HTTPClient: ctrl.srv.Client(),
-				FreeBytes:  128 * 1024 * 1024,
+		recHost := &recordingHost{
+			DryRunHost: &DryRunHost{
+				FreeBytes: 128 * 1024 * 1024,
 			},
+		}
+		recTransport := &recordingTransport{
+			DryRunTransport: &DryRunTransport{HTTPClient: ctrl.srv.Client()},
 		}
 		runner, err := NewRunner(RunnerConfig{
 			ServerURL:    ctrl.srv.URL,
 			WorkDir:      t.TempDir(),
 			MockFirmware: "uefi",
+			DryRun:       true,
 			HTTPClient:   ctrl.srv.Client(),
-		}, rec)
+		}, recHost, recTransport)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := runner.Run(context.Background()); err != nil {
 			t.Fatalf("multicast partclone stream failed: %v", err)
 		}
-		if rec.downloadedImage != "" || rec.multicastRecvDest != "" || rec.streamedURL != "" {
+		if recTransport.downloadedImage != "" || recHost.multicastRecvDest != "" || recTransport.streamedURL != "" {
 			t.Fatalf("expected pure 3-stage multicast stream without download/staging; dl=%q recv=%q stream=%q",
-				rec.downloadedImage, rec.multicastRecvDest, rec.streamedURL)
+				recTransport.downloadedImage, recHost.multicastRecvDest, recTransport.streamedURL)
 		}
-		if rec.lastRestoreSpec.PipeFrom == nil || rec.lastRestoreSpec.PipeFrom.PipeFrom == nil || rec.lastRestoreSpec.PipeFrom.PipeFrom.Name != "udp-receiver" {
-			t.Fatalf("expected udp-receiver | zstd | partclone.ntfs, got %s", rec.lastRestoreSpec.String())
+		if recHost.lastRestoreSpec.PipeFrom == nil || recHost.lastRestoreSpec.PipeFrom.PipeFrom == nil || recHost.lastRestoreSpec.PipeFrom.PipeFrom.Name != "udp-receiver" {
+			t.Fatalf("expected udp-receiver | zstd | partclone.ntfs, got %s", recHost.lastRestoreSpec.String())
 		}
 	})
 
@@ -1086,29 +1170,32 @@ func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
 			},
 		}
 		ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
-		rec := &recordingAdapter{
-			DryRunAdapter: &DryRunAdapter{
-				HTTPClient: ctrl.srv.Client(),
-				FreeBytes:  512 * 1024 * 1024,
+		recHost := &recordingHost{
+			DryRunHost: &DryRunHost{
+				FreeBytes: 512 * 1024 * 1024,
 			},
+		}
+		recTransport := &recordingTransport{
+			DryRunTransport: &DryRunTransport{HTTPClient: ctrl.srv.Client()},
 		}
 		runner, err := NewRunner(RunnerConfig{
 			ServerURL:    ctrl.srv.URL,
 			WorkDir:      t.TempDir(),
 			MockFirmware: "legacy",
+			DryRun:       true,
 			HTTPClient:   ctrl.srv.Client(),
-		}, rec)
+		}, recHost, recTransport)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := runner.Run(context.Background()); err != nil {
 			t.Fatalf("multicast seekable wave failed: %v", err)
 		}
-		if !strings.Contains(rec.multicastRecvDest, "mnt-stage-d") {
-			t.Fatalf("expected multicast file staged on D:, got %q", rec.multicastRecvDest)
+		if !strings.Contains(recHost.multicastRecvDest, "mnt-stage-d") {
+			t.Fatalf("expected multicast file staged on D:, got %q", recHost.multicastRecvDest)
 		}
-		if rec.downloadedImage != "" {
-			t.Fatalf("expected multicast receive without HTTP download, got %q", rec.downloadedImage)
+		if recTransport.downloadedImage != "" {
+			t.Fatalf("expected multicast receive without HTTP download, got %q", recTransport.downloadedImage)
 		}
 		if ctrl.lastState() != protocol.StateCompleted {
 			t.Fatalf("final state = %s, want completed", ctrl.lastState())
@@ -1132,55 +1219,95 @@ func TestHasKernelFilesystem(t *testing.T) {
 	}
 }
 
-type smbFailPartitionGuardAdapter struct {
-	*DryRunAdapter
+type smbFailPartitionGuardHost struct {
+	*DryRunHost
 	partitioned bool
 	smbErr      error
 }
 
-func (a *smbFailPartitionGuardAdapter) RunPartitionPlan(ctx context.Context, plan *deploy.PartitionPlan) error {
-	a.partitioned = true
-	return a.DryRunAdapter.RunPartitionPlan(ctx, plan)
+func (a *smbFailPartitionGuardHost) Run(ctx context.Context, spec deploy.CommandSpec) ([]byte, error) {
+	if spec.Name == "wipefs" || spec.Name == "sgdisk" || spec.Name == "sfdisk" {
+		a.partitioned = true
+	}
+	return a.DryRunHost.Run(ctx, spec)
 }
 
-func (a *smbFailPartitionGuardAdapter) MountSMB(context.Context, string, string, string, string) (func(), error) {
+func (a *smbFailPartitionGuardHost) MountSMB(context.Context, string, string, string, string) (func(), error) {
 	return nil, a.smbErr
 }
 
-func TestExecuteDeployment_DoesNotWipeDiskWhenSMBMountFails(t *testing.T) {
-	task := &protocol.DeployTask{
-		TaskID:         "task-smb-fail-guard",
-		ImageName:      "NVT.TBI",
-		ImageURL:       "/images/NVT.TBI",
-		ImageSizeBytes: 13 * 1024 * 1024 * 1024,
-		Engine:         protocol.EngineTeraByte,
-		Firmware:       protocol.FirmwareUEFI,
-		LayoutMode:     protocol.LayoutSplitCD,
-		CSizeGB:        100,
-		AllowScaleDown: true,
-		PostAction:     protocol.PostActionIdle,
-		SMBShareURL:    "//172.168.2.203/images",
-	}
-	ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
-	guard := &smbFailPartitionGuardAdapter{
-		DryRunAdapter: &DryRunAdapter{HTTPClient: ctrl.srv.Client()},
-		smbErr:        fmt.Errorf("cifs kernel module unavailable"),
-	}
-	runner, err := NewRunner(RunnerConfig{
-		ServerURL:    ctrl.srv.URL,
-		WorkDir:      t.TempDir(),
-		MockFirmware: "uefi",
-		HTTPClient:   ctrl.srv.Client(),
-	}, guard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.Run(context.Background()); err == nil {
-		t.Fatal("expected deployment to fail when SMB mount fails")
-	}
-	if guard.partitioned {
-		t.Fatal("RunPartitionPlan must NOT wipe the target disk when SMB mount fails")
-	}
+func TestExecuteDeployment_DoesNotWipeDiskWhenSMBMountOrHTTPStreamFails(t *testing.T) {
+	t.Run("SMB mount failure leaves disk untouched", func(t *testing.T) {
+		task := &protocol.DeployTask{
+			TaskID:         "task-smb-fail-guard",
+			ImageName:      "NVT.TBI",
+			ImageURL:       "/images/NVT.TBI",
+			ImageSizeBytes: 13 * 1024 * 1024 * 1024,
+			Engine:         protocol.EngineTeraByte,
+			Firmware:       protocol.FirmwareUEFI,
+			LayoutMode:     protocol.LayoutSplitCD,
+			CSizeGB:        100,
+			AllowScaleDown: true,
+			PostAction:     protocol.PostActionIdle,
+			SMBShareURL:    "//172.168.2.203/images",
+		}
+		ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
+		guard := &smbFailPartitionGuardHost{
+			DryRunHost: &DryRunHost{},
+			smbErr:     fmt.Errorf("cifs kernel module unavailable"),
+		}
+		runner, err := NewRunner(RunnerConfig{
+			ServerURL:    ctrl.srv.URL,
+			WorkDir:      t.TempDir(),
+			MockFirmware: "uefi",
+			DryRun:       true,
+			HTTPClient:   ctrl.srv.Client(),
+		}, guard, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background()); err == nil {
+			t.Fatal("expected deployment to fail when SMB mount fails")
+		}
+		if guard.partitioned {
+			t.Fatal("ExecutePlan must NOT wipe the target disk when SMB mount fails")
+		}
+	})
+
+	t.Run("Partclone HTTP stream open failure leaves disk untouched", func(t *testing.T) {
+		task := &protocol.DeployTask{
+			TaskID:         "task-stream-fail-guard",
+			ImageName:      "win11.img.zst",
+			ImageURL:       "/images/missing.img.zst",
+			Engine:         protocol.EnginePartclone,
+			Firmware:       protocol.FirmwareUEFI,
+			LayoutMode:     protocol.LayoutFullC,
+			AllowScaleDown: true,
+			PostAction:     protocol.PostActionIdle,
+		}
+		ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
+		guard := &smbFailPartitionGuardHost{DryRunHost: &DryRunHost{}}
+		transport := &recordingTransport{
+			DryRunTransport: &DryRunTransport{HTTPClient: ctrl.srv.Client()},
+			openStreamErr:   errors.New("GET /images/missing.img.zst returned HTTP 404"),
+		}
+		runner, err := NewRunner(RunnerConfig{
+			ServerURL:    ctrl.srv.URL,
+			WorkDir:      t.TempDir(),
+			MockFirmware: "uefi",
+			DryRun:       true,
+			HTTPClient:   ctrl.srv.Client(),
+		}, guard, transport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background()); err == nil {
+			t.Fatal("expected deployment to fail when HTTP stream open fails")
+		}
+		if guard.partitioned {
+			t.Fatal("ExecutePlan must NOT wipe the target disk when HTTP image stream fails to open")
+		}
+	})
 }
 
 func TestLiveMountSMBRealSamba(t *testing.T) {
@@ -1193,11 +1320,11 @@ func TestLiveMountSMBRealSamba(t *testing.T) {
 	expectedFile := strings.TrimSpace(os.Getenv("LAN_DEPLOY_SMB_TEST_FILE"))
 	expectedContent := os.Getenv("LAN_DEPLOY_SMB_TEST_CONTENT")
 
-	adapter := &LiveAdapter{Logf: t.Logf}
+	host := &LiveHost{Logf: t.Logf}
 	mntDir := filepath.Join(t.TempDir(), "mnt-smb")
-	unmount, err := adapter.MountSMB(context.Background(), shareURL, user, pass, mntDir)
+	unmount, err := host.MountSMB(context.Background(), shareURL, user, pass, mntDir)
 	if err != nil {
-		t.Fatalf("LiveAdapter.MountSMB(%q) failed: %v", shareURL, err)
+		t.Fatalf("LiveHost.MountSMB(%q) failed: %v", shareURL, err)
 	}
 	defer unmount()
 
@@ -1213,7 +1340,7 @@ func TestLiveMountSMBRealSamba(t *testing.T) {
 
 	// Verify wrong password fails cleanly with a non-nil error.
 	badMnt := filepath.Join(t.TempDir(), "mnt-smb-bad")
-	if badUnmount, err := adapter.MountSMB(context.Background(), shareURL, user, pass+"-wrong", badMnt); err == nil {
+	if badUnmount, err := host.MountSMB(context.Background(), shareURL, user, pass+"-wrong", badMnt); err == nil {
 		if badUnmount != nil {
 			badUnmount()
 		}

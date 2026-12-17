@@ -29,7 +29,14 @@ type RestoreRequest struct {
 type DeployEngine interface {
 	Name() protocol.EngineType
 	BuildCommand(binaryPath string, req RestoreRequest) (CommandSpec, error)
-	ParseProgress(line string) (percent float64, speedMBps float64, ok bool)
+}
+
+// StreamingEngine is implemented by imaging engines that consume an unseekable input stream
+// directly without staging the image on tmpfs or D:.
+type StreamingEngine interface {
+	DeployEngine
+	BuildStreamCommand(binaryPath string, req RestoreRequest, stream io.Reader) (CommandSpec, error)
+	BuildMulticastStreamCommand(binaryPath string, req RestoreRequest, portBase int, serverIP string) (CommandSpec, error)
 }
 
 // GetEngine returns the DeployEngine implementation for the requested engine type.
@@ -173,7 +180,9 @@ func ResolveTeraByteDiskID(targetDisk string, probedDisks []protocol.DiskInfo) (
 	return "", fmt.Errorf("target disk %q not resolved within bus family %s", targetDisk, target.family)
 }
 
-func parseProgressLine(line string) (float64, float64, bool) {
+// ParseProgress extracts percentage (0..100) and transfer rate in MB/s from stdout/stderr
+// progress lines emitted by TeraByte imagel, partclone, or wimlib-imagex.
+func ParseProgress(line string) (percent float64, speedMBps float64, ok bool) {
 	pct, ok := parsePercent(line)
 	if !ok {
 		return 0, 0, false
@@ -281,10 +290,6 @@ func (a *TeraByteAdapter) BuildCommand(binaryPath string, req RestoreRequest) (C
 		args = append(args, "--cd", "-x")
 	}
 	return CommandSpec{Name: bin, Args: args}, nil
-}
-
-func (a *TeraByteAdapter) ParseProgress(line string) (float64, float64, bool) {
-	return parseProgressLine(line)
 }
 
 // PartcloneAdapter restores `.img.zst` or `.partclone` images into a target NTFS partition
@@ -397,10 +402,6 @@ func (a *PartcloneAdapter) BuildMulticastStreamCommand(binaryPath string, req Re
 	}, nil
 }
 
-func (a *PartcloneAdapter) ParseProgress(line string) (float64, float64, bool) {
-	return parseProgressLine(line)
-}
-
 // WimlibAdapter applies a Windows `.wim` or `.esd` image directly onto a target NTFS partition
 // using `wimlib-imagex apply <wim> <index> <part>`.
 type WimlibAdapter struct{}
@@ -433,10 +434,6 @@ func (a *WimlibAdapter) BuildCommand(binaryPath string, req RestoreRequest) (Com
 		Name: bin,
 		Args: []string{"apply", req.ImagePath, imageIndex, req.TargetPartPath},
 	}, nil
-}
-
-func (a *WimlibAdapter) ParseProgress(line string) (float64, float64, bool) {
-	return parseProgressLine(line)
 }
 
 var (

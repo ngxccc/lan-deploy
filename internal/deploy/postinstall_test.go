@@ -3,9 +3,11 @@ package deploy
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -447,7 +449,21 @@ func TestStagePostInstallOnWindows(t *testing.T) {
 		{name: "realtek/rt640x64.inf", content: "[Version]\r\n"},
 	})
 
-	var patchedHive, patchedVal, patchedCmd string
+	var patchedHive, regPayload string
+	runner := &stubCommandRunner{
+		runFunc: func(_ context.Context, spec CommandSpec) ([]byte, error) {
+			if spec.Name != "hivexregedit" || len(spec.Args) != 3 || spec.Args[0] != "--merge" {
+				return nil, fmt.Errorf("unexpected command: %s", spec.String())
+			}
+			patchedHive = spec.Args[1]
+			raw, err := os.ReadFile(spec.Args[2])
+			if err != nil {
+				return nil, err
+			}
+			regPayload = string(raw)
+			return nil, nil
+		},
+	}
 	req := PostInstallStageRequest{
 		ClientID:         "c-123",
 		ServerURL:        "http://192.168.1.50:8080",
@@ -459,18 +475,15 @@ func TestStagePostInstallOnWindows(t *testing.T) {
 			DriverPack:    "gpu-and-audio.zip",
 			Scripts:       []string{"01-setup.ps1"},
 		},
-		PatchRunOnceFn: func(hive, val, cmd string) error {
-			patchedHive, patchedVal, patchedCmd = hive, val, cmd
-			return nil
-		},
 	}
 
-	if err := StagePostInstallOnWindows(winMount, req); err != nil {
+	if err := StagePostInstallOnWindows(context.Background(), runner, winMount, req); err != nil {
 		t.Fatalf("StagePostInstallOnWindows failed: %v", err)
 	}
 
-	if patchedHive != softwareHive || patchedVal != PostInstallRunOnceValueName || patchedCmd != PostInstallWindowsCmdPath {
-		t.Fatalf("unexpected RunOnce patch args: hive=%q val=%q cmd=%q", patchedHive, patchedVal, patchedCmd)
+	wantReg := GenerateRunOnceRegFile(PostInstallRunOnceValueName, PostInstallWindowsCmdPath)
+	if patchedHive != softwareHive || regPayload != wantReg {
+		t.Fatalf("unexpected RunOnce merge: hive=%q wantHive=%q regMatch=%v", patchedHive, softwareHive, regPayload == wantReg)
 	}
 
 	stageDir := filepath.Join(winMount, "programdata", PostInstallDirName)
@@ -491,7 +504,6 @@ func assertCRLFOnly(t *testing.T, label, content string) {
 		t.Errorf("%s contains lone LF line ending", label)
 	}
 }
-
 
 func TestDriverModelRulesValidationAndResolution(t *testing.T) {
 	t.Run("validates rules including enabled with rules-only", func(t *testing.T) {
@@ -635,10 +647,10 @@ func TestHivexRealMerge(t *testing.T) {
 
 	// Run both PatchOfflineHostname and PatchOfflineRunOnce twice to verify idempotency.
 	for attempt := 1; attempt <= 2; attempt++ {
-		if err := PatchOfflineHostname(hivePath, "LAB-PC-09"); err != nil {
+		if err := PatchOfflineHostname(context.Background(), nil, hivePath, "LAB-PC-09"); err != nil {
 			t.Fatalf("PatchOfflineHostname attempt %d failed: %v", attempt, err)
 		}
-		if err := PatchOfflineRunOnce(hivePath, PostInstallRunOnceValueName, PostInstallWindowsCmdPath); err != nil {
+		if err := PatchOfflineRunOnce(context.Background(), nil, hivePath, PostInstallRunOnceValueName, PostInstallWindowsCmdPath); err != nil {
 			t.Fatalf("PatchOfflineRunOnce attempt %d failed: %v", attempt, err)
 		}
 	}
@@ -676,7 +688,7 @@ func TestHivexRealMerge(t *testing.T) {
 
 func TestStagePostInstallNoOpWhenEnabledButEmpty(t *testing.T) {
 	winMount := t.TempDir()
-	err := StagePostInstallOnWindows(winMount, PostInstallStageRequest{
+	err := StagePostInstallOnWindows(context.Background(), nil, winMount, PostInstallStageRequest{
 		ClientID:  "client-empty",
 		ServerURL: "http://192.168.1.10:8080",
 		Config: protocol.PostInstallConfig{

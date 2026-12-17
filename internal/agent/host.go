@@ -1,0 +1,388 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"lan-deploy/internal/deploy"
+	"lan-deploy/internal/protocol"
+)
+
+// HostAdapter isolates low-level Linux host interactions (hardware probing, shell-free
+// command execution, filesystem mounts, free-space queries, and host power actions).
+// All deployment business logic (partition planning, restore transport selection, BCD
+// patching, bootloader installation, offline registry edits, Post-Install staging,
+// and RTC sync) runs once inside AgentRunner and internal/deploy above this seam.
+type HostAdapter interface {
+	deploy.CommandRunner
+	ProbeHardware(serverHost string) protocol.ClientRegistration
+	FreeBytesAt(path string) uint64
+	MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (unmount func(), err error)
+	MountNTFS(ctx context.Context, device, mountPoint string) (unmount func(), err error)
+	MountFAT(ctx context.Context, device, mountPoint string) (unmount func(), err error)
+	PowerAction(ctx context.Context, action protocol.PostAction) error
+}
+
+// BuildSMBCredentialsContent formats a mount.cifs credentials file payload for username/password,
+// splitting optional DOMAIN\user syntax into separate domain and username lines.
+func BuildSMBCredentialsContent(username, password string) (string, error) {
+	u := strings.TrimSpace(username)
+	if u == "" {
+		return "", errors.New("SMB username is required when building credentials file")
+	}
+	if strings.ContainsAny(u, "\r\n\x00") {
+		return "", errors.New("SMB username contains invalid control characters")
+	}
+	if strings.ContainsAny(password, "\r\n\x00") {
+		return "", errors.New("SMB password contains invalid control characters")
+	}
+
+	var b strings.Builder
+	if idx := strings.IndexByte(u, '\\'); idx > 0 && idx < len(u)-1 {
+		b.WriteString("domain=")
+		b.WriteString(u[:idx])
+		b.WriteByte('\n')
+		u = u[idx+1:]
+	}
+	b.WriteString("username=")
+	b.WriteString(u)
+	b.WriteByte('\n')
+	b.WriteString("password=")
+	b.WriteString(password)
+	b.WriteByte('\n')
+	return b.String(), nil
+}
+
+// LiveHost executes real Linux hardware probes, mounts, shell-free commands, and power actions.
+type LiveHost struct {
+	Logf func(string, ...interface{})
+}
+
+func (l *LiveHost) log(format string, args ...interface{}) {
+	if l.Logf != nil {
+		l.Logf(format, args...)
+	}
+}
+
+func (l *LiveHost) Run(ctx context.Context, spec deploy.CommandSpec) ([]byte, error) {
+	return deploy.RunCommand(ctx, spec)
+}
+
+func (l *LiveHost) RunStream(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
+	return deploy.RunCommandStream(ctx, spec, onLine)
+}
+
+func (l *LiveHost) ProbeHardware(serverHost string) protocol.ClientRegistration {
+	return deploy.ProbeHardware(serverHost)
+}
+
+func (l *LiveHost) FreeBytesAt(path string) uint64 {
+	return freeBytesAt(path)
+}
+
+func (l *LiveHost) ensureCIFSModule(ctx context.Context) error {
+	if raw, err := os.ReadFile("/proc/filesystems"); err == nil && deploy.HasKernelFilesystem(string(raw), "cifs") {
+		return nil
+	}
+	out, modErr := l.Run(ctx, deploy.CommandSpec{Name: "modprobe", Args: []string{"cifs"}})
+	if raw, err := os.ReadFile("/proc/filesystems"); err == nil && deploy.HasKernelFilesystem(string(raw), "cifs") {
+		return nil
+	}
+	detail := strings.TrimSpace(string(out))
+	if detail == "" && modErr != nil {
+		detail = modErr.Error()
+	}
+	if detail == "" {
+		detail = "cifs not listed in /proc/filesystems"
+	}
+	return fmt.Errorf("cifs kernel module unavailable (%s): update bootassets/initramfs.cpio.gz to match bootassets/vmlinuz", detail)
+}
+
+func (l *LiveHost) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
+	share := protocol.NormalizeSMBShareURL(shareURL)
+	if share == "" {
+		return nil, errors.New("mount SMB: empty share URL")
+	}
+	if err := l.ensureCIFSModule(ctx); err != nil {
+		return nil, fmt.Errorf("mount SMB %s failed: %w", share, err)
+	}
+	if err := os.MkdirAll(mountPoint, 0o755); err != nil {
+		return nil, fmt.Errorf("create smb mount dir: %w", err)
+	}
+
+	baseOpt := "guest,ro"
+	if strings.TrimSpace(username) != "" {
+		credContent, err := BuildSMBCredentialsContent(username, password)
+		if err != nil {
+			return nil, fmt.Errorf("prepare SMB credentials: %w", err)
+		}
+		credFile, err := os.CreateTemp("", "lan-deploy-smb-*")
+		if err != nil {
+			return nil, fmt.Errorf("create SMB credentials temp file: %w", err)
+		}
+		credPath := credFile.Name()
+		defer func() { _ = os.Remove(credPath) }()
+		if err := credFile.Chmod(0o600); err != nil {
+			_ = credFile.Close()
+			return nil, fmt.Errorf("chmod SMB credentials file: %w", err)
+		}
+		if _, err := credFile.WriteString(credContent); err != nil {
+			_ = credFile.Close()
+			return nil, fmt.Errorf("write SMB credentials file: %w", err)
+		}
+		if err := credFile.Close(); err != nil {
+			return nil, fmt.Errorf("close SMB credentials file: %w", err)
+		}
+		baseOpt = "credentials=" + credPath + ",ro"
+	}
+
+	optionAttempts := []string{
+		baseOpt + ",vers=3.0",
+		baseOpt + ",vers=2.0",
+		baseOpt,
+	}
+	var errs []string
+	for _, opt := range optionAttempts {
+		spec := deploy.CommandSpec{
+			Name: "mount",
+			Args: []string{"-t", "cifs", share, mountPoint, "-o", opt},
+		}
+		if _, err := l.Run(ctx, spec); err == nil {
+			return func() {
+				_, _ = deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}})
+			}, nil
+		} else {
+			errs = append(errs, err.Error())
+		}
+	}
+	return nil, fmt.Errorf("mount SMB %s failed: %s", share, strings.Join(errs, " / "))
+}
+
+func (l *LiveHost) MountNTFS(ctx context.Context, device, mountPoint string) (func(), error) {
+	if err := os.MkdirAll(mountPoint, 0o755); err != nil {
+		return nil, err
+	}
+	if _, err := l.Run(ctx, deploy.CommandSpec{Name: "ntfs-3g", Args: []string{device, mountPoint}}); err != nil {
+		return nil, fmt.Errorf("mount NTFS %s: %w", device, err)
+	}
+	return func() {
+		_, _ = deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}})
+	}, nil
+}
+
+func (l *LiveHost) MountFAT(ctx context.Context, device, mountPoint string) (func(), error) {
+	if err := os.MkdirAll(mountPoint, 0o755); err != nil {
+		return nil, err
+	}
+	if _, err := l.Run(ctx, deploy.CommandSpec{Name: "mount", Args: []string{device, mountPoint}}); err != nil {
+		return nil, fmt.Errorf("mount FAT %s: %w", device, err)
+	}
+	return func() {
+		_, _ = deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}})
+	}, nil
+}
+
+func (l *LiveHost) PowerAction(ctx context.Context, action protocol.PostAction) error {
+	switch strings.ToLower(strings.TrimSpace(string(action))) {
+	case string(protocol.PostActionReboot):
+		l.log("[AGENT] Executing post-action: reboot")
+		_, err := l.Run(ctx, deploy.CommandSpec{Name: "reboot", Args: []string{"-f"}})
+		return err
+	case string(protocol.PostActionShutdown), "poweroff":
+		l.log("[AGENT] Executing post-action: poweroff")
+		_, err := l.Run(ctx, deploy.CommandSpec{Name: "poweroff", Args: []string{"-f"}})
+		return err
+	default:
+		l.log("[AGENT] PostAction=%s: staying idle", action)
+		return nil
+	}
+}
+
+// DryRunHost simulates destructive Linux host calls (disk commands, mounts, power actions)
+// while providing real temporary mount directories with a minimal Windows tree skeleton so
+// deploy.InstallBootloader, deploy.PatchOfflineHostname, and deploy.StagePostInstallOnWindows
+// execute their real staging and validation paths end-to-end.
+type DryRunHost struct {
+	MockMAC   string
+	MockDisks []protocol.DiskInfo
+	FreeBytes uint64 // defaults to 16 GiB when 0
+	StepDelay time.Duration
+	Logf      func(string, ...interface{})
+}
+
+func (d *DryRunHost) log(format string, args ...interface{}) {
+	if d.Logf != nil {
+		d.Logf(format, args...)
+	}
+}
+
+func (d *DryRunHost) ProbeHardware(serverHost string) protocol.ClientRegistration {
+	reg := deploy.ProbeHardware(serverHost)
+	if strings.TrimSpace(d.MockMAC) != "" {
+		reg.MAC = strings.TrimSpace(d.MockMAC)
+	} else if reg.MAC == "" {
+		reg.MAC = "02:00:00:00:00:01"
+	}
+	if reg.IP == "" {
+		reg.IP = "127.0.0.1"
+	}
+	if reg.Model == "" {
+		reg.Model = "DryRun Virtual PC"
+	}
+	if len(d.MockDisks) > 0 {
+		reg.Disks = append([]protocol.DiskInfo(nil), d.MockDisks...)
+	} else {
+		reg.Disks = []protocol.DiskInfo{{
+			Path:      "/dev/sda",
+			Model:     "DryRun Virtual SSD 250GB",
+			SizeBytes: 250 * 1000 * 1000 * 1000,
+			Transport: "sata",
+			Removable: false,
+			PartTable: "unknown",
+		}}
+	}
+	return reg
+}
+
+func (d *DryRunHost) FreeBytesAt(_ string) uint64 {
+	if d.FreeBytes > 0 {
+		return d.FreeBytes
+	}
+	return 16 * 1024 * 1024 * 1024
+}
+
+func (d *DryRunHost) Run(ctx context.Context, spec deploy.CommandSpec) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := spec.Validate(); err != nil {
+		return nil, err
+	}
+	d.log("[DRY-RUN] run: %s", spec.String())
+	return nil, nil
+}
+
+func (d *DryRunHost) RunStream(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+	d.log("[DRY-RUN] stream: %s", spec.String())
+
+	samples := []string{
+		"Progress: 25% Rate: 95.4 MB/s",
+		"Progress: 60% Rate: 112.8 MB/s",
+		"Progress: 90% Rate: 118.2 MB/s",
+		"Progress: 100% Rate: 115.0 MB/s",
+	}
+	if spec.Name == "udp-receiver" {
+		samples = []string{
+			"bytes= 50M re-xmits=000000 (  0.0%) slice=0112",
+			"bytes= 100M re-xmits=000000 (  0.0%) slice=0112",
+		}
+	}
+
+	for _, line := range samples {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if onLine != nil {
+			onLine(line)
+		}
+		if d.StepDelay > 0 {
+			if err := sleepWithContext(ctx, d.StepDelay); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (d *DryRunHost) MountSMB(_ context.Context, shareURL, username, password, mountPoint string) (func(), error) {
+	share := protocol.NormalizeSMBShareURL(shareURL)
+	if share == "" {
+		return nil, errors.New("mount SMB: empty share URL")
+	}
+	authMode := "guest"
+	if strings.TrimSpace(username) != "" {
+		if _, err := BuildSMBCredentialsContent(username, password); err != nil {
+			return nil, fmt.Errorf("prepare SMB credentials: %w", err)
+		}
+		authMode = "user=" + strings.TrimSpace(username)
+	}
+	if err := os.MkdirAll(mountPoint, 0o755); err != nil {
+		return nil, err
+	}
+	d.log("[DRY-RUN] mount SMB %s (%s) -> %s", share, authMode, mountPoint)
+	return func() {
+		d.log("[DRY-RUN] umount %s", mountPoint)
+		_ = os.RemoveAll(mountPoint)
+	}, nil
+}
+
+func (d *DryRunHost) MountNTFS(_ context.Context, device, mountPoint string) (func(), error) {
+	if err := seedDryRunWindowsTree(mountPoint); err != nil {
+		return nil, fmt.Errorf("prepare dry-run NTFS mount %s: %w", mountPoint, err)
+	}
+	d.log("[DRY-RUN] mount NTFS %s -> %s", device, mountPoint)
+	return func() {
+		d.log("[DRY-RUN] umount %s", mountPoint)
+		_ = os.RemoveAll(mountPoint)
+	}, nil
+}
+
+func (d *DryRunHost) MountFAT(_ context.Context, device, mountPoint string) (func(), error) {
+	if err := os.MkdirAll(mountPoint, 0o755); err != nil {
+		return nil, err
+	}
+	d.log("[DRY-RUN] mount FAT %s -> %s", device, mountPoint)
+	return func() {
+		d.log("[DRY-RUN] umount %s", mountPoint)
+		_ = os.RemoveAll(mountPoint)
+	}, nil
+}
+
+func (d *DryRunHost) PowerAction(_ context.Context, action protocol.PostAction) error {
+	d.log("[DRY-RUN] PostAction=%s (skipping host power action)", action)
+	return nil
+}
+
+// seedDryRunWindowsTree creates a minimal synthetic Windows directory skeleton inside mountPoint
+// so deploy.InstallBootloader, deploy.PatchOfflineHostname, and deploy.StagePostInstallOnWindows
+// exercise their real file copy, manifest rendering, and hook installation paths in dry-run mode.
+func seedDryRunWindowsTree(mountPoint string) error {
+	dirs := []string{
+		filepath.Join(mountPoint, "Windows", "Boot", "EFI"),
+		filepath.Join(mountPoint, "Windows", "Boot", "PCAT"),
+		filepath.Join(mountPoint, "Windows", "System32", "config"),
+		filepath.Join(mountPoint, "Windows", "Setup", "Scripts"),
+		filepath.Join(mountPoint, "ProgramData"),
+	}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	files := map[string][]byte{
+		filepath.Join(mountPoint, "Windows", "Boot", "EFI", "bootmgfw.efi"):    []byte("DRYRUN-EFI"),
+		filepath.Join(mountPoint, "Windows", "Boot", "PCAT", "bootmgr"):        []byte("DRYRUN-BOOTMGR"),
+		filepath.Join(mountPoint, "Windows", "System32", "config", "SYSTEM"):   []byte("regf"),
+		filepath.Join(mountPoint, "Windows", "System32", "config", "SOFTWARE"): []byte("regf"),
+	}
+	for path, data := range files {
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}

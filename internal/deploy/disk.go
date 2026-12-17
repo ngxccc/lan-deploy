@@ -59,15 +59,15 @@ type PartitionPlan struct {
 // network identity, and block devices on a Linux client.
 func ProbeHardware(serverIP string) protocol.ClientRegistration {
 	reg := protocol.ClientRegistration{
-		Model:      readTrimmedFile("/sys/class/dmi/id/product_name"),
-		Vendor:     readTrimmedFile("/sys/class/dmi/id/sys_vendor"),
-		Serial:     readTrimmedFile("/sys/class/dmi/id/product_serial"),
-		RAMBytes:   readMemTotalBytes("/proc/meminfo"),
-		Firmware:   detectFirmware("/sys/firmware/efi"),
+		Model:         readTrimmedFile("/sys/class/dmi/id/product_name"),
+		Vendor:        readTrimmedFile("/sys/class/dmi/id/sys_vendor"),
+		Serial:        readTrimmedFile("/sys/class/dmi/id/product_serial"),
+		RAMBytes:      readMemTotalBytes("/proc/meminfo"),
+		Firmware:      detectFirmware("/sys/firmware/efi"),
 		SecureBoot:    detectSecureBoot("/sys/firmware/efi/efivars"),
 		CIFSSupported: detectKernelFilesystem("/proc/filesystems", "cifs"),
 		Arch:          runtime.GOARCH,
-		Disks:      scanBlockDevices("/sys/block", "/dev"),
+		Disks:         scanBlockDevices("/sys/block", "/dev"),
 	}
 	reg.IP, reg.MAC = detectNetworkIdentity(serverIP)
 	return reg
@@ -609,11 +609,13 @@ func PlanPartitions(
 	return plan, nil
 }
 
-// ExecutePlan runs every command in a PartitionPlan sequentially on the host.
-func ExecutePlan(ctx context.Context, plan *PartitionPlan, logf func(string, ...interface{})) error {
+// ExecutePlan runs every command in a PartitionPlan sequentially through runner
+// (defaulting to OSCommandRunner when runner is nil).
+func ExecutePlan(ctx context.Context, runner CommandRunner, plan *PartitionPlan, logf func(string, ...interface{})) error {
 	if plan == nil {
 		return fmt.Errorf("partition plan is nil")
 	}
+	r := commandRunnerOrDefault(runner)
 	log := func(format string, args ...interface{}) {
 		if logf != nil {
 			logf(format, args...)
@@ -629,7 +631,7 @@ func ExecutePlan(ctx context.Context, plan *PartitionPlan, logf func(string, ...
 			return fmt.Errorf("step %d/%d invalid command: %w", i+1, len(plan.Commands), err)
 		}
 		log("[DISK] step %d/%d: %s", i+1, len(plan.Commands), spec.String())
-		if _, err := RunCommand(ctx, spec); err != nil {
+		if _, err := r.Run(ctx, spec); err != nil {
 			return err
 		}
 	}

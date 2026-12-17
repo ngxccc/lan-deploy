@@ -1,7 +1,9 @@
 package deploy
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,18 +11,20 @@ import (
 	"unicode/utf16"
 )
 
-// SyncRTC sets the Linux system clock to serverUnixTime and writes it to the hardware RTC.
-func SyncRTC(serverUnixTime int64) error {
+// SyncRTC sets the Linux system clock to serverUnixTime and writes it to the hardware RTC
+// through runner (defaulting to OSCommandRunner when nil).
+func SyncRTC(ctx context.Context, runner CommandRunner, serverUnixTime int64) error {
 	if serverUnixTime <= 0 {
 		return fmt.Errorf("sync RTC: invalid server unix timestamp %d", serverUnixTime)
 	}
 
+	r := commandRunnerOrDefault(runner)
 	dateArg := fmt.Sprintf("@%d", serverUnixTime)
-	if out, err := exec.Command("date", "-s", dateArg).CombinedOutput(); err != nil {
-		return fmt.Errorf("date -s %s failed: %w (%s)", dateArg, err, strings.TrimSpace(string(out)))
+	if _, err := r.Run(ctx, CommandSpec{Name: "date", Args: []string{"-s", dateArg}}); err != nil {
+		return fmt.Errorf("date -s %s failed: %w", dateArg, err)
 	}
-	if out, err := exec.Command("hwclock", "--systohc", "--utc").CombinedOutput(); err != nil {
-		return fmt.Errorf("hwclock --systohc --utc failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	if _, err := r.Run(ctx, CommandSpec{Name: "hwclock", Args: []string{"--systohc", "--utc"}}); err != nil {
+		return fmt.Errorf("hwclock --systohc --utc failed: %w", err)
 	}
 	return nil
 }
@@ -87,16 +91,12 @@ func GenerateHostnameRegFile(hostname string) string {
 	return sb.String()
 }
 
-func mergeOfflineRegHive(opLabel, hiveLabel, hivePath, tmpPattern, regContent string) error {
+func mergeOfflineRegHive(ctx context.Context, runner CommandRunner, opLabel, hiveLabel, hivePath, tmpPattern, regContent string) error {
 	if strings.TrimSpace(hivePath) == "" {
 		return fmt.Errorf("%s: %s hive path is required", opLabel, hiveLabel)
 	}
 	if _, err := os.Stat(hivePath); err != nil {
 		return fmt.Errorf("%s: %s hive not accessible: %w", opLabel, hiveLabel, err)
-	}
-	hivexBin, err := exec.LookPath("hivexregedit")
-	if err != nil {
-		return fmt.Errorf("%s: hivexregedit not found in PATH: %w", opLabel, err)
 	}
 
 	tmpFile, err := os.CreateTemp("", tmpPattern)
@@ -114,18 +114,25 @@ func mergeOfflineRegHive(opLabel, hiveLabel, hivePath, tmpPattern, regContent st
 		return fmt.Errorf("%s: close temp reg file: %w", opLabel, err)
 	}
 
-	cmd := exec.Command(hivexBin, "--merge", hivePath, tmpPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s: hivexregedit --merge failed: %w (%s)", opLabel, err, strings.TrimSpace(string(out)))
+	r := commandRunnerOrDefault(runner)
+	spec := CommandSpec{
+		Name: "hivexregedit",
+		Args: []string{"--merge", hivePath, tmpPath},
+	}
+	if _, err := r.Run(ctx, spec); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return fmt.Errorf("%s: hivexregedit not found in PATH: %w", opLabel, err)
+		}
+		return fmt.Errorf("%s: hivexregedit --merge failed: %w", opLabel, err)
 	}
 	return nil
 }
 
 // PatchOfflineHostname validates newHostname and merges the hostname updates into an
 // offline Windows SYSTEM registry hive using `hivexregedit --merge`.
-func PatchOfflineHostname(systemHivePath string, newHostname string) error {
+func PatchOfflineHostname(ctx context.Context, runner CommandRunner, systemHivePath string, newHostname string) error {
 	if err := ValidateHostname(newHostname); err != nil {
 		return err
 	}
-	return mergeOfflineRegHive("patch offline hostname", "SYSTEM", systemHivePath, "lan-deploy-hostname-*.reg", GenerateHostnameRegFile(newHostname))
+	return mergeOfflineRegHive(ctx, runner, "patch offline hostname", "SYSTEM", systemHivePath, "lan-deploy-hostname-*.reg", GenerateHostnameRegFile(newHostname))
 }

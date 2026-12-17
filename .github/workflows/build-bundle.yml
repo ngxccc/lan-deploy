@@ -89,11 +89,15 @@ jobs:
             [ -e "$f" ] && cp -a "$f" "${TRIM_MOD}/" || true
           done
           depmod -a -b "${TRIM_ROOT}" "${GENERIC_KVER}"
-          VIRTIO_LINE="$(grep -E '(^|/)virtio_net\.ko(\.[^:]+)?:' "${TRIM_MOD}/modules.dep" | head -n 1)"
-          test -n "${VIRTIO_LINE}"
-          for mod in ${VIRTIO_LINE//:/ }; do
-            test -f "${TRIM_MOD}/${mod}" || { echo "Missing virtio_net dep in trimmed modules: ${mod}" >&2; exit 1; }
-          done
+          if grep -Eq '(^|/)virtio_net\.ko(\.[^:]+)?:' "${SRC_MOD}/modules.dep"; then
+            SRC_VIRTIO_LINE="$(grep -E '(^|/)virtio_net\.ko(\.[^:]+)?:' "${SRC_MOD}/modules.dep" | head -n 1)"
+            for mod in ${SRC_VIRTIO_LINE//:/ }; do
+              test -f "${TRIM_MOD}/${mod}" || { echo "Missing virtio_net dep from source modules.dep: ${mod}" >&2; exit 1; }
+            done
+            grep -Eq '(^|/)virtio_net\.ko(\.[^:]+)?:' "${TRIM_MOD}/modules.dep" || { echo "virtio_net missing from trimmed modules.dep" >&2; exit 1; }
+          else
+            grep -Eq '(^|/)virtio_net\.ko' "${SRC_MOD}/modules.builtin" || { echo "virtio_net not found in source modules.dep or modules.builtin" >&2; exit 1; }
+          fi
           ./scripts/build-initramfs.sh --modules-dir "${TRIM_MOD}"
 
       - name: Verify Linux build outputs
@@ -143,6 +147,7 @@ jobs:
       - name: Run Windows PowerShell 5.1 & SetupComplete Post-Install E2E
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Continue'
           $out = go test -v -count=1 ./internal/server -run '^TestWindowsPostInstall' 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -193,9 +198,9 @@ jobs:
 
       - name: Verify real hivexregedit offline hive merge
         run: |
-          OUT="$(LAN_DEPLOY_HIVEX_TEMPLATE=bootassets/bcd/bcd_uefi.template go test -v -count=1 ./internal/deploy -run '^TestHivexRealMerge')"
-          echo "${OUT}"
-          echo "${OUT}" | grep -q -- '--- PASS: TestHivexRealMerge'
+          set -o pipefail
+          LAN_DEPLOY_HIVEX_TEMPLATE=bootassets/bcd/bcd_uefi.template go test -v -count=1 ./internal/deploy -run '^TestHivexRealMerge' | tee /tmp/hivex-test.log
+          grep -q -- '--- PASS: TestHivexRealMerge' /tmp/hivex-test.log
 
       - name: Setup isolated Linux bridge for Full PXE
         run: |

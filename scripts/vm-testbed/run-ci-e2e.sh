@@ -129,6 +129,7 @@ else:
     raise SystemExit("Timed out waiting for Full PXE Legacy agent (52:54:00:12:34:56)")
 EOF
 kill "${QEMU_LEG_PID}" 2>/dev/null || true
+wait "${QEMU_LEG_PID}" 2>/dev/null || true
 QEMU_LEG_PID=""
 
 if [[ "${ENABLE_QEMU_UEFI}" -eq 1 ]]; then

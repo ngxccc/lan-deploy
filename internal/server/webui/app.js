@@ -1018,11 +1018,16 @@
     }
 
     try {
-      await apiRequest('/api/config', {
+      const savedConfig = await apiRequest('/api/config', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       setConfigDirty(false);
+      state.lastPostInstallKey = '';
+      if (state.snapshot) {
+        state.snapshot = { ...state.snapshot, config: savedConfig };
+        renderConfig(state.snapshot);
+      }
       els.configFeedback.textContent = state.snapshot?.config_persisted
         ? 'Đã lưu cấu hình vào config.json!'
         : 'Đã lưu cấu hình!';

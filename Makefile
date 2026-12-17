@@ -3,7 +3,7 @@
 DIST_DIR := dist
 
 .PHONY: all build server-win server-linux agent-linux test test-webui vet \
-        bootassets initramfs verify-fast-deploy run-dev dry-run-agent-legacy dry-run-agent-uefi \
+        bootassets initramfs verify-transports run-dev dry-run-agent-legacy dry-run-agent-uefi \
         vm-qemu-legacy vm-qemu-uefi vm-vbox clean help
 
 all: build
@@ -19,7 +19,7 @@ help:
 	@echo "  make vet                   Run go vet across all packages"
 	@echo "  make bootassets            Download/extract PXE boot assets (Debian/Ubuntu)"
 	@echo "  make initramfs             Build minimal Alpine initramfs (auto-trims host /lib/modules on Linux)"
-	@echo "  make verify-fast-deploy    Verify real Samba SMB mount & udpcast Multicast loopback on Linux"
+	@echo "  make verify-transports    Verify real Samba SMB mount & udpcast Multicast loopback on Linux"
 	@echo "  make run-dev               Run server in HTTP/UI-only mode (-no-pxe) on :8080"
 	@echo "  make dry-run-agent-legacy  Simulate Legacy BIOS agent against local server"
 	@echo "  make dry-run-agent-uefi    Simulate UEFI agent against local server"
@@ -62,8 +62,8 @@ initramfs: agent-linux
 		KERNEL_MODULES_DIR="$(KERNEL_MODULES_DIR)" ./scripts/build-initramfs.sh; \
 	fi
 
-verify-fast-deploy:
-	./scripts/vm-testbed/verify-fast-deploy.sh all
+verify-transports:
+	./scripts/vm-testbed/verify-transports.sh all
 
 run-dev:
 	go run ./cmd/server -no-pxe -http-port 8080 -dir .

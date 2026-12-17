@@ -1208,3 +1208,70 @@ func TestMinRequiredDiskBytesAndImageAwarePlanning(t *testing.T) {
 		t.Fatal("expected error for 40 GiB disk with 20 GiB image (50 GiB required)")
 	}
 }
+
+func TestRealBCDTemplatesPatchable(t *testing.T) {
+	uefiTpl := strings.TrimSpace(os.Getenv("LAN_DEPLOY_UEFI_BCD_TEMPLATE"))
+	legacyTpl := strings.TrimSpace(os.Getenv("LAN_DEPLOY_LEGACY_BCD_TEMPLATE"))
+	if uefiTpl == "" && legacyTpl == "" {
+		t.Skip("set LAN_DEPLOY_UEFI_BCD_TEMPLATE / LAN_DEPLOY_LEGACY_BCD_TEMPLATE to verify real BCD templates")
+	}
+
+	vhdMarker := []byte{'.', 0, 'v', 0, 'h', 0, 'd', 0}
+
+	if uefiTpl != "" {
+		raw, err := os.ReadFile(uefiTpl)
+		if err != nil {
+			t.Fatalf("read UEFI BCD template %s: %v", uefiTpl, err)
+		}
+		if bytes.Contains(raw, vhdMarker) {
+			t.Fatalf("UEFI BCD template %s unexpectedly contains a .vhd device reference", uefiTpl)
+		}
+		patched, err := PatchUEFIBCD(raw, "a91ce4d2-a1dc-4c62-bd3c-2da56143bfe0", "9dbde752-16c4-41d9-b63f-7ef3928f4a59")
+		if err != nil {
+			t.Fatalf("PatchUEFIBCD failed: %v", err)
+		}
+		if err := VerifyREGFChecksum(patched); err != nil {
+			t.Fatalf("VerifyREGFChecksum(patched UEFI) failed: %v", err)
+		}
+		oldDisk, _ := EncodeWindowsGUID(PlaceholderUEFIDiskGUID)
+		oldPart, _ := EncodeWindowsGUID(PlaceholderUEFIPartGUID)
+		if bytes.Contains(patched, oldDisk[:]) {
+			t.Fatalf("patched UEFI BCD still contains placeholder disk GUID %s", PlaceholderUEFIDiskGUID)
+		}
+		if bytes.Contains(patched, oldPart[:]) {
+			t.Fatalf("patched UEFI BCD still contains placeholder partition GUID %s", PlaceholderUEFIPartGUID)
+		}
+		if outPath := strings.TrimSpace(os.Getenv("LAN_DEPLOY_PATCHED_UEFI_BCD_OUT")); outPath != "" {
+			if err := os.WriteFile(outPath, patched, 0o644); err != nil {
+				t.Fatalf("write patched UEFI BCD %s: %v", outPath, err)
+			}
+		}
+	}
+
+	if legacyTpl != "" {
+		raw, err := os.ReadFile(legacyTpl)
+		if err != nil {
+			t.Fatalf("read Legacy BCD template %s: %v", legacyTpl, err)
+		}
+		if bytes.Contains(raw, vhdMarker) {
+			t.Fatalf("Legacy BCD template %s unexpectedly contains a .vhd device reference", legacyTpl)
+		}
+		patched, err := PatchLegacyBCD(raw, 0x12345678, 1048576)
+		if err != nil {
+			t.Fatalf("PatchLegacyBCD failed: %v", err)
+		}
+		if err := VerifyREGFChecksum(patched); err != nil {
+			t.Fatalf("VerifyREGFChecksum(patched Legacy) failed: %v", err)
+		}
+		var oldSig [4]byte
+		binary.LittleEndian.PutUint32(oldSig[:], PlaceholderMBRSignature)
+		if bytes.Contains(patched, oldSig[:]) {
+			t.Fatalf("patched Legacy BCD still contains placeholder MBR signature 0x%08X", PlaceholderMBRSignature)
+		}
+		if outPath := strings.TrimSpace(os.Getenv("LAN_DEPLOY_PATCHED_LEGACY_BCD_OUT")); outPath != "" {
+			if err := os.WriteFile(outPath, patched, 0o644); err != nil {
+				t.Fatalf("write patched Legacy BCD %s: %v", outPath, err)
+			}
+		}
+	}
+}

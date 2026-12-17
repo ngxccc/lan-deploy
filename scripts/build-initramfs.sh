@@ -207,22 +207,24 @@ apk add --no-cache ${ALPINE_PKGS[*]}
 perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
 perl -c /usr/bin/hivexregedit
 ${VERIFY_ROOTFS_BINARIES_SH}
-# Attempt ms-sys from edge/testing; compile from source if unavailable
+# Attempt ms-sys from edge/testing; compile pinned commit from source if unavailable
 if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
     echo 'NOTE: ms-sys package not found in Alpine edge/testing; building ms-sys from source...'
     apk add --no-cache --virtual .ms-sys-build build-base linux-headers curl tar
     mkdir -p /tmp/ms-sys-src
-    if curl -fsSL https://github.com/pbatard/ms-sys/archive/refs/heads/master.tar.gz -o /tmp/ms-sys.tar.gz; then
+    if curl -fsSL https://github.com/pbatard/ms-sys/archive/318df77ec01fbdc4084263fa9a828f662ce3c685.tar.gz -o /tmp/ms-sys.tar.gz; then
         tar -xzf /tmp/ms-sys.tar.gz -C /tmp/ms-sys-src --strip-components=1
         make -C /tmp/ms-sys-src bin/ms-sys
         install -m 755 /tmp/ms-sys-src/bin/ms-sys /usr/bin/ms-sys
         strip /usr/bin/ms-sys 2>/dev/null || true
     else
-        echo 'WARN: failed to download ms-sys source; Legacy MBR/NTFS bootcode step will be skipped if ms-sys is absent.'
+        echo 'ERROR: failed to download/build ms-sys' >&2
+        exit 1
     fi
     rm -rf /tmp/ms-sys-src /tmp/ms-sys.tar.gz
     apk del .ms-sys-build
 fi
+test -x /usr/bin/ms-sys && /usr/bin/ms-sys --version
 "
 
 inject_common_files() {

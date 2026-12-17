@@ -81,7 +81,9 @@ fi
 for req in \
     "${BUNDLE_DIR}/dist/lan-deploy-server.exe" \
     "${BUNDLE_DIR}/bootassets/initramfs.cpio.gz" \
-    "${BUNDLE_DIR}/bootassets/vmlinuz"; do
+    "${BUNDLE_DIR}/bootassets/vmlinuz" \
+    "${BUNDLE_DIR}/bootassets/bcd/bcd_uefi.template" \
+    "${BUNDLE_DIR}/bootassets/bcd/bcd_legacy.template"; do
     if [[ ! -s "${req}" ]]; then
         echo "ERROR: Required bundle asset missing or empty: ${req}" >&2
         exit 1
@@ -114,11 +116,15 @@ rm -f "${OUT_ABS}/lan-deploy-bundle.zip"
 cp -f "${BUNDLE_ABS}/dist/lan-deploy-server.exe" "${OUT_ABS}/lan-deploy-server.exe"
 cp -f "${BUNDLE_ABS}/bootassets/initramfs.cpio.gz" "${OUT_ABS}/initramfs.cpio.gz"
 cp -f "${BUNDLE_ABS}/bootassets/vmlinuz" "${OUT_ABS}/vmlinuz"
+cp -f "${BUNDLE_ABS}/bootassets/bcd/bcd_uefi.template" "${OUT_ABS}/bcd_uefi.template"
+cp -f "${BUNDLE_ABS}/bootassets/bcd/bcd_legacy.template" "${OUT_ABS}/bcd_legacy.template"
 
 ASSETS=(
     lan-deploy-server.exe
     initramfs.cpio.gz
     vmlinuz
+    bcd_uefi.template
+    bcd_legacy.template
     lan-deploy-bundle.zip
 )
 

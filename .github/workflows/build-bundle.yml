@@ -143,11 +143,44 @@ jobs:
           if (-not (Test-Path "bootassets\bcd\bcd_legacy.template")) { throw "Missing bcd_legacy.template" }
           Get-Item bootassets\bcd\bcd_*.template | Format-Table Name, Length
 
+          $patchedUefi = Join-Path $env:TEMP "patched_uefi.bcd"
+          $patchedLeg  = Join-Path $env:TEMP "patched_legacy.bcd"
+          try {
+              $env:LAN_DEPLOY_UEFI_BCD_TEMPLATE = "$PWD\bootassets\bcd\bcd_uefi.template"
+              $env:LAN_DEPLOY_LEGACY_BCD_TEMPLATE = "$PWD\bootassets\bcd\bcd_legacy.template"
+              $env:LAN_DEPLOY_PATCHED_UEFI_BCD_OUT = $patchedUefi
+              $env:LAN_DEPLOY_PATCHED_LEGACY_BCD_OUT = $patchedLeg
+              $ErrorActionPreference = 'Continue'
+              $testOut = go test -v -count=1 ./internal/deploy -run '^TestRealBCDTemplatesPatchable$' 2>&1 | Out-String
+              Write-Host $testOut
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              if ($testOut -match '\[no tests to run\]' -or $testOut -notmatch '--- PASS: TestRealBCDTemplatesPatchable') {
+                  throw "Expected TestRealBCDTemplatesPatchable to execute and pass"
+              }
+              $ErrorActionPreference = 'Stop'
+              bcdedit.exe /store $patchedUefi /enum all
+              if ($LASTEXITCODE -ne 0) { throw "bcdedit failed on Go-patched UEFI BCD (exit $LASTEXITCODE)" }
+              bcdedit.exe /store $patchedLeg /enum all
+              if ($LASTEXITCODE -ne 0) { throw "bcdedit failed on Go-patched Legacy BCD (exit $LASTEXITCODE)" }
+          }
+          finally {
+              Remove-Item -Force -ErrorAction SilentlyContinue $patchedUefi, $patchedLeg
+          }
+
+      - name: Windows Vet & Unit Tests
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -count=1 ./internal/pxe ./internal/protocol ./internal/deploy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Windows E2E
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
-          $out = go test -v -count=1 ./internal/server -run '^TestWindowsPostInstall' 2>&1 | Out-String
+          $out = go test -v -count=1 ./internal/server -run '^(TestWindowsPostInstall|TestGenerateStrongSMBPassword|TestAutoSMBProvisioner|TestHTTPAutoSMBShareEndpoint)' 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($out -match '\[no tests to run\]' -or $out -notmatch '--- PASS: TestWindowsPostInstall') {

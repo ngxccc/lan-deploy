@@ -193,7 +193,7 @@ jobs:
       - name: Install E2E tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf libwin-hivex-perl libhivex-bin samba cifs-utils udpcast
+          sudo apt-get install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf libwin-hivex-perl libhivex-bin samba cifs-utils udpcast
 
       - name: Hivex E2E
         run: |

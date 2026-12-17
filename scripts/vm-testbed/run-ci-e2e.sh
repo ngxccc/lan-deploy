@@ -112,49 +112,57 @@ else:
     raise SystemExit(f"Dry-run clients did not complete: {states}")
 EOF
 
-timeout 240s ./scripts/vm-testbed/test-qemu-pxe.sh legacy --bridge "${BRIDGE}" --nographic --ram 1536 --disk-size 10G >/tmp/qemu-legacy.log 2>&1 &
+timeout 300s ./scripts/vm-testbed/test-qemu-pxe.sh legacy --bridge "${BRIDGE}" --nographic --ram 1536 --disk-size 10G >/tmp/qemu-legacy.log 2>&1 &
 QEMU_LEG_PID=$!
-
-SERVER_URL="${SERVER_URL}" python3 - << 'EOF'
-import json, os, time, urllib.request
-url = os.environ["SERVER_URL"] + "/api/snapshot"
-for _ in range(210):
-    snap = json.loads(urllib.request.urlopen(url).read())
-    by_mac = {c["registration"]["mac"].lower(): c["registration"] for c in snap.get("clients", [])}
-    reg = by_mac.get("52:54:00:12:34:56")
-    if reg and reg.get("firmware") == "legacy":
-        if not reg.get("cifs_supported"):
-            raise SystemExit(f"Full PXE Legacy agent missing cifs kernel support: {reg}")
-        print("Full PXE Legacy agent registered (cifs_supported=True):", reg.get("firmware"))
-        break
-    time.sleep(1)
-else:
-    raise SystemExit("Timed out waiting for Full PXE Legacy agent (52:54:00:12:34:56)")
-EOF
-kill "${QEMU_LEG_PID}" 2>/dev/null || true
-wait "${QEMU_LEG_PID}" 2>/dev/null || true
-QEMU_LEG_PID=""
 
 if [[ "${ENABLE_QEMU_UEFI}" -eq 1 ]]; then
     timeout 360s ./scripts/vm-testbed/test-qemu-pxe.sh uefi --bridge "${BRIDGE}" --nographic --ram 2048 --disk-size 10G --reset-disk >/tmp/qemu-uefi.log 2>&1 &
     QEMU_UEFI_PID=$!
+fi
 
-    SERVER_URL="${SERVER_URL}" python3 - << 'EOF'
-import json, os, time, urllib.request
+SERVER_URL="${SERVER_URL}" ENABLE_QEMU_UEFI="${ENABLE_QEMU_UEFI}" QEMU_LEG_PID="${QEMU_LEG_PID}" QEMU_UEFI_PID="${QEMU_UEFI_PID}" python3 - << 'EOF'
+import json, os, signal, time, urllib.request
+
 url = os.environ["SERVER_URL"] + "/api/snapshot"
-for _ in range(300):
+targets = {
+    "52:54:00:12:34:56": ("legacy", "Legacy", int(os.environ["QEMU_LEG_PID"])),
+}
+if os.environ.get("ENABLE_QEMU_UEFI") == "1":
+    targets["52:54:00:12:34:57"] = ("uefi", "UEFI", int(os.environ["QEMU_UEFI_PID"]))
+
+verified = set()
+max_wait = 300 if os.environ.get("ENABLE_QEMU_UEFI") == "1" else 210
+
+for _ in range(max_wait):
     snap = json.loads(urllib.request.urlopen(url).read())
     by_mac = {c["registration"]["mac"].lower(): c["registration"] for c in snap.get("clients", [])}
-    reg = by_mac.get("52:54:00:12:34:57")
-    if reg and reg.get("firmware") == "uefi":
-        if not reg.get("cifs_supported"):
-            raise SystemExit(f"Full PXE UEFI agent missing cifs kernel support: {reg}")
-        print("Full PXE UEFI agent registered (cifs_supported=True):", reg.get("firmware"))
+    for mac, (want_fw, label, pid) in targets.items():
+        if mac in verified:
+            continue
+        reg = by_mac.get(mac)
+        if reg and reg.get("firmware") == want_fw:
+            if not reg.get("cifs_supported"):
+                raise SystemExit(f"Full PXE {label} agent missing cifs kernel support: {reg}")
+            print(f"Full PXE {label} agent registered (cifs_supported=True): {reg.get('firmware')}", flush=True)
+            verified.add(mac)
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+    if len(verified) == len(targets):
         break
     time.sleep(1)
 else:
-    raise SystemExit("Timed out waiting for Full PXE UEFI agent (52:54:00:12:34:57)")
+    missing = [f"{targets[m][1]} ({m})" for m in targets if m not in verified]
+    raise SystemExit("Timed out waiting for Full PXE agent(s): " + ", ".join(missing))
 EOF
+
+kill "${QEMU_LEG_PID}" 2>/dev/null || true
+wait "${QEMU_LEG_PID}" 2>/dev/null || true
+QEMU_LEG_PID=""
+
+if [[ -n "${QEMU_UEFI_PID}" ]]; then
     kill "${QEMU_UEFI_PID}" 2>/dev/null || true
+    wait "${QEMU_UEFI_PID}" 2>/dev/null || true
     QEMU_UEFI_PID=""
 fi

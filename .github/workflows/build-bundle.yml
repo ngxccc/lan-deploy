@@ -46,7 +46,7 @@ jobs:
             bootassets/grubx64.efi
             bootassets/vmlinuz
             bootassets/initramfs.cpio.gz
-          key: bootassets-initramfs-v1-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/fetch-bootassets.sh', 'scripts/initramfs/**', 'cmd/agent/**', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go') }}
+          key: bootassets-initramfs-v1-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/fetch-bootassets.sh', 'scripts/initramfs/**', 'cmd/agent/**', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go') }}
 
       - name: Install kernel
         if: steps.bootassets-cache.outputs.cache-hit != 'true'
@@ -65,108 +65,7 @@ jobs:
       - name: Build initramfs
         if: steps.bootassets-cache.outputs.cache-hit != 'true'
         run: |
-          GENERIC_KVER="$(basename "$(ls -1d /lib/modules/*-generic | sort -V | tail -n 1)")"
-          SRC_MOD="/lib/modules/${GENERIC_KVER}"
-          TRIM_ROOT="/tmp/trimmed-mods"
-          TRIM_MOD="${TRIM_ROOT}/lib/modules/${GENERIC_KVER}"
-          rm -rf "${TRIM_ROOT}"
-          mkdir -p "${TRIM_MOD}/kernel/drivers/net" "${TRIM_MOD}/kernel/drivers" "${TRIM_MOD}/kernel/fs" "${TRIM_MOD}/kernel/net"
-          for sub in \
-            kernel/drivers/net/ethernet \
-            kernel/drivers/net/phy \
-            kernel/drivers/net/mdio \
-            kernel/drivers/ata \
-            kernel/drivers/nvme \
-            kernel/drivers/scsi \
-            kernel/drivers/block \
-            kernel/drivers/virtio \
-            kernel/drivers/pci \
-            kernel/fs/fat \
-            kernel/fs/fuse \
-            kernel/fs/nls \
-            kernel/fs/smb \
-            kernel/fs/cifs \
-            kernel/fs/netfs \
-            kernel/fs/fscache \
-            kernel/net/dns_resolver \
-            kernel/net/ipv4 \
-            kernel/net/packet \
-            kernel/crypto \
-            kernel/arch/x86/crypto \
-            kernel/lib; do
-            if [ -d "${SRC_MOD}/${sub}" ]; then
-              mkdir -p "${TRIM_MOD}/$(dirname "${sub}")"
-              cp -a "${SRC_MOD}/${sub}" "${TRIM_MOD}/${sub}"
-            fi
-          done
-          for rel in \
-            kernel/drivers/net/virtio_net* \
-            kernel/drivers/net/net_failover* \
-            kernel/net/core/failover*; do
-            rel_dir="$(dirname "${rel}")"
-            for f in "${SRC_MOD}"/${rel}; do
-              if [ -e "$f" ]; then
-                mkdir -p "${TRIM_MOD}/${rel_dir}"
-                cp -a "$f" "${TRIM_MOD}/${rel_dir}/"
-              fi
-            done
-          done
-          for f in "${SRC_MOD}"/modules.order "${SRC_MOD}"/modules.builtin*; do
-            [ -e "$f" ] && cp -a "$f" "${TRIM_MOD}/" || true
-          done
-          SRC_MOD="${SRC_MOD}" TRIM_MOD="${TRIM_MOD}" python3 - << 'PYDEP'
-          import os
-          import shutil
-
-          src_mod = os.environ["SRC_MOD"]
-          trim_mod = os.environ["TRIM_MOD"]
-          dep_map = {}
-          with open(os.path.join(src_mod, "modules.dep"), "r", encoding="utf-8") as f:
-              for line in f:
-                  line = line.strip()
-                  if not line or ":" not in line:
-                      continue
-                  mod, deps = line.split(":", 1)
-                  dep_map[mod.strip()] = [d for d in deps.strip().split() if d]
-
-          present = set()
-          for root, _, files in os.walk(trim_mod):
-              for fn in files:
-                  if ".ko" in fn:
-                      rel = os.path.relpath(os.path.join(root, fn), trim_mod)
-                      present.add(rel)
-
-          queue = list(present)
-          copied = 0
-          while queue:
-              cur = queue.pop()
-              for dep in dep_map.get(cur, []):
-                  if dep in present:
-                      continue
-                  src_file = os.path.join(src_mod, dep)
-                  dst_file = os.path.join(trim_mod, dep)
-                  if not os.path.exists(src_file):
-                      raise SystemExit(f"Missing kernel module dependency {dep} required by {cur}")
-                  os.makedirs(os.path.dirname(dst_file), exist_ok=True)
-                  shutil.copy2(src_file, dst_file)
-                  present.add(dep)
-                  queue.append(dep)
-                  copied += 1
-
-          print(f"Resolved transitive kernel module dependencies: +{copied} modules ({len(present)} total)")
-          PYDEP
-          depmod -a -b "${TRIM_ROOT}" "${GENERIC_KVER}"
-          for req_mod in virtio_net cifs; do
-            if grep -Eq "(^|/)${req_mod}\.ko(\.[^:]+)?:" "${SRC_MOD}/modules.dep"; then
-              SRC_MOD_LINE="$(grep -E "(^|/)${req_mod}\.ko(\.[^:]+)?:" "${SRC_MOD}/modules.dep" | head -n 1)"
-              for mod in ${SRC_MOD_LINE//:/ }; do
-                test -f "${TRIM_MOD}/${mod}" || { echo "Missing ${req_mod} dep from source modules.dep: ${mod}" >&2; exit 1; }
-              done
-              grep -Eq "(^|/)${req_mod}\.ko(\.[^:]+)?:" "${TRIM_MOD}/modules.dep" || { echo "${req_mod} missing from trimmed modules.dep" >&2; exit 1; }
-            else
-              grep -Eq "(^|/)${req_mod}\.ko" "${SRC_MOD}/modules.builtin" || { echo "${req_mod} not found in source modules.dep or modules.builtin" >&2; exit 1; }
-            fi
-          done
+          TRIM_MOD="$(./scripts/trim-kernel-modules.sh --out /tmp/trimmed-mods --print-path)"
           ./scripts/build-initramfs.sh --modules-dir "${TRIM_MOD}"
 
       - name: Verify outputs
@@ -266,7 +165,7 @@ jobs:
           path: bootassets/bcd
 
       - name: Set permissions
-        run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh scripts/vm-testbed/run-ci-e2e.sh
+        run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh scripts/vm-testbed/run-ci-e2e.sh scripts/vm-testbed/verify-fast-deploy.sh
 
       - name: Install E2E tools
         run: |
@@ -280,67 +179,10 @@ jobs:
           grep -q -- '--- PASS: TestHivexRealMerge' /tmp/hivex-test.log
 
       - name: Samba E2E
-        run: |
-          set -euo pipefail
-          SMB_DIR="/tmp/ci-smb-images"
-          SMB_CONF="/tmp/ci-smb.conf"
-          SMB_USER="landeploy"
-          SMB_PASS="CiSmbTest@123"
-          SMB_FILE="ci-probe.txt"
-          SMB_CONTENT="lan-deploy-smb-ok"
-          sudo rm -rf "${SMB_DIR}" "${SMB_CONF}" /tmp/ci-smb-run /tmp/ci-smb-log
-          mkdir -p "${SMB_DIR}" /tmp/ci-smb-run /tmp/ci-smb-log
-          printf '%s' "${SMB_CONTENT}" > "${SMB_DIR}/${SMB_FILE}"
-          if ! id "${SMB_USER}" >/dev/null 2>&1; then
-            sudo useradd -M -s /sbin/nologin "${SMB_USER}"
-          fi
-          printf '%s\n%s\n' "${SMB_PASS}" "${SMB_PASS}" | sudo smbpasswd -a -s "${SMB_USER}"
-          sudo smbpasswd -e "${SMB_USER}"
-          sudo chown -R "${SMB_USER}:${SMB_USER}" "${SMB_DIR}"
-          cat > "${SMB_CONF}" << EOF
-          [global]
-            workgroup = WORKGROUP
-            server role = standalone server
-            security = user
-            map to guest = never
-            interfaces = 127.0.0.1
-            bind interfaces only = yes
-            pid directory = /tmp/ci-smb-run
-            lock directory = /tmp/ci-smb-run
-            state directory = /tmp/ci-smb-run
-            cache directory = /tmp/ci-smb-run
-            log file = /tmp/ci-smb-log/%m.log
-            max log size = 50
-            load printers = no
-            printing = bsd
-          [images]
-            path = ${SMB_DIR}
-            read only = yes
-            guest ok = no
-            valid users = ${SMB_USER}
-          EOF
-          sudo smbd -s "${SMB_CONF}" -D
-          trap 'sudo pkill -f "smbd -s ${SMB_CONF}" 2>/dev/null || true' EXIT
-          sleep 1
-          sudo -E env             "PATH=${PATH}"             "LAN_DEPLOY_SMB_TEST_URL=//127.0.0.1/images"             "LAN_DEPLOY_SMB_TEST_USER=${SMB_USER}"             "LAN_DEPLOY_SMB_TEST_PASS=${SMB_PASS}"             "LAN_DEPLOY_SMB_TEST_FILE=${SMB_FILE}"             "LAN_DEPLOY_SMB_TEST_CONTENT=${SMB_CONTENT}"             "$(which go)" test -v -count=1 ./internal/agent -run '^TestLiveMountSMBRealSamba$' | tee /tmp/smb-e2e.log
-          grep -q -- '--- PASS: TestLiveMountSMBRealSamba' /tmp/smb-e2e.log
+        run: ./scripts/vm-testbed/verify-fast-deploy.sh smb
 
       - name: Multicast E2E
-        run: |
-          set -euo pipefail
-          SRC="/tmp/ci-mcast-src.bin"
-          DST="/tmp/ci-mcast-dst.bin"
-          rm -f "${SRC}" "${DST}"
-          dd if=/dev/urandom of="${SRC}" bs=1M count=2 status=none
-          udp-sender --nopointopoint --nokbd --interface lo --portbase 9000 --min-receivers 1 --min-wait 1 --max-wait 10 --file "${SRC}" >/tmp/mcast-sender.log 2>&1 &
-          SENDER_PID=$!
-          sleep 1
-          udp-receiver --nokbd --interface lo --portbase 9000 --start-timeout 20 --receive-timeout 20 --file "${DST}" >/tmp/mcast-receiver.log 2>&1
-          wait "${SENDER_PID}"
-          SRC_HASH="$(sha256sum "${SRC}" | awk '{print $1}')"
-          DST_HASH="$(sha256sum "${DST}" | awk '{print $1}')"
-          test "${SRC_HASH}" = "${DST_HASH}"
-          echo "Verified udpcast loopback transfer SHA-256: ${SRC_HASH}"
+        run: ./scripts/vm-testbed/verify-fast-deploy.sh multicast
 
       - name: Setup PXE bridge
         run: |
@@ -372,6 +214,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Download Linux bundle
         uses: actions/download-artifact@v4
         with:
@@ -395,66 +240,4 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          mkdir -p bundle/images bundle/plugins/terabyte bundle/plugins/multicast bundle/bootassets/winpe \
-            bundle/postinstall/drivers bundle/postinstall/tools bundle/postinstall/scripts
-          (cd bundle && zip -qr ../lan-deploy-bundle.zip .)
-          cp -f bundle/dist/lan-deploy-server.exe ./lan-deploy-server.exe
-          cp -f bundle/bootassets/initramfs.cpio.gz ./initramfs.cpio.gz
-          cp -f bundle/bootassets/vmlinuz ./vmlinuz
-
-          sha256sum lan-deploy-server.exe initramfs.cpio.gz vmlinuz lan-deploy-bundle.zip > SHA256SUMS.txt
-
-          PREV_SUMS="/tmp/prev-SHA256SUMS.txt"
-          rm -f "${PREV_SUMS}"
-          if gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release download latest --repo "${{ github.repository }}" -p SHA256SUMS.txt -O "${PREV_SUMS}" 2>/dev/null || true
-          fi
-
-          SHORT_SHA="${GITHUB_SHA::7}"
-          NOTES_FILE="/tmp/release-notes.md"
-          {
-            echo "Build & full E2E verified for commit \`${SHORT_SHA}\`."
-            echo ""
-            echo "| File | Dung lượng | Trạng thái | SHA-256 |"
-            echo "| :--- | :---: | :---: | :--- |"
-            for f in lan-deploy-server.exe initramfs.cpio.gz vmlinuz lan-deploy-bundle.zip; do
-              size="$(du -h "$f" | awk '{print $1}')"
-              cur_hash="$(sha256sum "$f" | awk '{print $1}')"
-              prev_hash=""
-              if [[ -f "${PREV_SUMS}" ]]; then
-                prev_hash="$(awk -v fn="$f" '$2 == fn {print $1; exit}' "${PREV_SUMS}")"
-              fi
-              if [[ -n "${prev_hash}" && "${cur_hash}" == "${prev_hash}" ]]; then
-                status="Không đổi"
-              else
-                status="**MỚI**"
-              fi
-              echo "| \`$f\` | ${size} | ${status} | \`${cur_hash:0:12}\` |"
-            done
-          } > "${NOTES_FILE}"
-
-          if gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload latest \
-              lan-deploy-server.exe \
-              initramfs.cpio.gz \
-              vmlinuz \
-              lan-deploy-bundle.zip \
-              SHA256SUMS.txt \
-              --repo "${{ github.repository }}" --clobber
-            gh release edit latest \
-              --repo "${{ github.repository }}" \
-              --title "LAN Deploy Latest Bundle (${SHORT_SHA} - E2E Verified)" \
-              --notes-file "${NOTES_FILE}"
-          else
-            gh release create latest \
-              lan-deploy-server.exe \
-              initramfs.cpio.gz \
-              vmlinuz \
-              lan-deploy-bundle.zip \
-              SHA256SUMS.txt \
-              --repo "${{ github.repository }}" \
-              --title "LAN Deploy Latest Bundle (${SHORT_SHA} - E2E Verified)" \
-              --notes-file "${NOTES_FILE}"
-          fi
+        run: ./scripts/package-release.sh --bundle-dir bundle --out-dir . --publish --repo "${{ github.repository }}" --tag latest --sha "${GITHUB_SHA}"

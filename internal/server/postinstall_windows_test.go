@@ -65,12 +65,20 @@ func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
 		tmp := t.TempDir()
 		ps1Path := filepath.Join(tmp, "postinstall.ps1")
 		ps1 := deploy.RenderPostInstallPS1()
+		for i := 0; i < len(ps1); i++ {
+			if ps1[i] > 127 {
+				t.Fatalf("postinstall.ps1 contains non-ASCII byte 0x%x at offset %d", ps1[i], i)
+			}
+		}
+		if !strings.Contains(ps1, "\r\n") || strings.Contains(strings.ReplaceAll(ps1, "\r\n", ""), "\n") {
+			t.Fatalf("postinstall.ps1 must use CRLF line endings")
+		}
 		if err := os.WriteFile(ps1Path, []byte(ps1), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		parseCmd := exec.Command(psExe, "-NoProfile", "-NonInteractive", "-Command",
-			`$tokens=$null; $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$tokens, [ref]$errs); if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.ToString() }; exit 1 }`,
-			ps1Path)
+			`$tokens=$null; $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:LAN_DEPLOY_PS1, [ref]$tokens, [ref]$errs); if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.ToString() }; exit 1 }`)
+		parseCmd.Env = append(os.Environ(), "LAN_DEPLOY_PS1="+ps1Path)
 		if out, err := parseCmd.CombinedOutput(); err != nil {
 			t.Fatalf("PowerShell 5.1 AST parse failed: %v\n%s", err, string(out))
 		}

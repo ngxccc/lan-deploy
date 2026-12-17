@@ -646,7 +646,11 @@ func (q *QueueManager) UpdateClientLog(clientID string, raw []byte) (int, bool, 
 	cleaned := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	truncated := false
 	if len(cleaned) > deploy.MaxPostInstallLogBytes {
-		start := len(cleaned) - deploy.MaxPostInstallLogBytes
+		tailBudget := deploy.MaxPostInstallLogBytes - len(clientLogTruncatedBanner)
+		if tailBudget < 0 {
+			tailBudget = 0
+		}
+		start := len(cleaned) - tailBudget
 		for start < len(cleaned) && !utf8.RuneStart(cleaned[start]) {
 			start++
 		}

@@ -339,9 +339,12 @@ func InstallBootloader(
 		bcdDst := filepath.Join(bootDir, "BCD")
 
 		if _, err := r.Run(ctx, CommandSpec{Name: "ms-sys", Args: []string{"-7", plan.DiskPath}}); err != nil {
-			return fmt.Errorf("ms-sys -7 %s failed: %w", plan.DiskPath, err)
-		}
-		if _, err := r.Run(ctx, CommandSpec{Name: "ms-sys", Args: []string{"-n", plan.WindowsPartPath}}); err != nil {
+			if errors.Is(err, exec.ErrNotFound) {
+				log("[WARN] ms-sys not found in PATH; skipping Legacy MBR bootcode write")
+			} else {
+				return fmt.Errorf("ms-sys -7 %s failed: %w", plan.DiskPath, err)
+			}
+		} else if _, err := r.Run(ctx, CommandSpec{Name: "ms-sys", Args: []string{"-n", plan.WindowsPartPath}}); err != nil {
 			return fmt.Errorf("ms-sys -n %s failed: %w", plan.WindowsPartPath, err)
 		}
 		if err := os.MkdirAll(fontsDst, 0755); err != nil {

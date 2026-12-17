@@ -207,9 +207,21 @@ apk add --no-cache ${ALPINE_PKGS[*]}
 perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
 perl -c /usr/bin/hivexregedit
 ${VERIFY_ROOTFS_BINARIES_SH}
-# Attempt ms-sys from edge/testing; fall back cleanly if unavailable
+# Attempt ms-sys from edge/testing; compile from source if unavailable
 if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
-    echo 'NOTE: ms-sys package not found in Alpine edge/testing; falling back to built-in MBR/TeraByte bootcode handling.'
+    echo 'NOTE: ms-sys package not found in Alpine edge/testing; building ms-sys from source...'
+    apk add --no-cache --virtual .ms-sys-build build-base gettext-dev curl tar
+    mkdir -p /tmp/ms-sys-src
+    if curl -fsSL https://github.com/pbatard/ms-sys/archive/refs/heads/master.tar.gz -o /tmp/ms-sys.tar.gz; then
+        tar -xzf /tmp/ms-sys.tar.gz -C /tmp/ms-sys-src --strip-components=1
+        make -C /tmp/ms-sys-src PREFIX=/usr
+        make -C /tmp/ms-sys-src PREFIX=/usr install
+        strip /usr/bin/ms-sys 2>/dev/null || true
+    else
+        echo 'WARN: failed to download ms-sys source; Legacy MBR/NTFS bootcode step will be skipped if ms-sys is absent.'
+    fi
+    rm -rf /tmp/ms-sys-src /tmp/ms-sys.tar.gz
+    apk del .ms-sys-build
 fi
 "
 

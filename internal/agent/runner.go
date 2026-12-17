@@ -464,9 +464,6 @@ func (r *AgentRunner) ExecuteDeployment(
 	if err != nil {
 		return fmt.Errorf("plan partitions: %w", err)
 	}
-	if err := r.sys.RunPartitionPlan(ctx, plan); err != nil {
-		return fmt.Errorf("execute partition plan: %w", err)
-	}
 
 	engine, err := deploy.GetEngine(task.Engine)
 	if err != nil {
@@ -491,6 +488,18 @@ func (r *AgentRunner) ExecuteDeployment(
 		}
 	}
 
+	partitioned := false
+	ensurePartitioned := func() error {
+		if partitioned {
+			return nil
+		}
+		if err := r.sys.RunPartitionPlan(ctx, plan); err != nil {
+			return fmt.Errorf("execute partition plan: %w", err)
+		}
+		partitioned = true
+		return nil
+	}
+
 	restoreReq := deploy.RestoreRequest{
 		ImagePath:       task.ImageName,
 		TargetDisk:      plan.DiskPath,
@@ -502,7 +511,7 @@ func (r *AgentRunner) ExecuteDeployment(
 		ProbedDisks:     reg.Disks,
 	}
 
-	if err := r.runRestoreStage(ctx, clientID, task, plan, engine, binaryPath, restoreReq); err != nil {
+	if err := r.runRestoreStage(ctx, clientID, task, plan, engine, binaryPath, restoreReq, ensurePartitioned); err != nil {
 		return err
 	}
 
@@ -538,6 +547,7 @@ func (r *AgentRunner) runRestoreStage(
 	engine deploy.DeployEngine,
 	binaryPath string,
 	restoreReq deploy.RestoreRequest,
+	ensurePartitioned func() error,
 ) error {
 	// Path 1: Zero-staging Multicast streaming directly into partclone.
 	if task.Multicast != nil && task.Multicast.StreamToEngine && task.Engine == protocol.EnginePartclone {
@@ -548,6 +558,9 @@ func (r *AgentRunner) runRestoreStage(
 		cmdSpec, err := partclone.BuildMulticastStreamCommand(binaryPath, restoreReq, task.Multicast.PortBase, task.Multicast.ServerIP)
 		if err != nil {
 			return fmt.Errorf("build multicast stream command: %w", err)
+		}
+		if err := ensurePartitioned(); err != nil {
+			return err
 		}
 		r.log("[DEPLOY] Streaming Multicast wave %s directly into partclone: %s", task.Multicast.SessionID, cmdSpec.String())
 		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
@@ -579,6 +592,9 @@ func (r *AgentRunner) runRestoreStage(
 		if err != nil {
 			return fmt.Errorf("build HTTP stream command: %w", err)
 		}
+		if err := ensurePartitioned(); err != nil {
+			return err
+		}
 		r.log("[DEPLOY] Direct HTTP streaming into partclone (zero staging): %s", cmdSpec.String())
 		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 			ClientID:        clientID,
@@ -593,6 +609,15 @@ func (r *AgentRunner) runRestoreStage(
 	}
 
 	// Path 3: File-backed restore (SMB zero-copy mount, Multicast file wave, or HTTP download + restore).
+	// For non-SMB file staging, partition before acquireImage so low-RAM hosts can stage onto D:.
+	// For SMB mounts (tmpfs mount point), mount and validate first so a failed SMB mount leaves the disk untouched.
+	usesSMB := task.Multicast == nil && strings.TrimSpace(task.SMBShareURL) != ""
+	if !usesSMB {
+		if err := ensurePartitioned(); err != nil {
+			return err
+		}
+	}
+
 	localImagePath, releaseImage, err := r.acquireImage(ctx, clientID, task, plan)
 	if err != nil {
 		return err
@@ -603,6 +628,10 @@ func (r *AgentRunner) runRestoreStage(
 	cmdSpec, err := engine.BuildCommand(binaryPath, restoreReq)
 	if err != nil {
 		return fmt.Errorf("build restore command: %w", err)
+	}
+
+	if err := ensurePartitioned(); err != nil {
+		return err
 	}
 
 	r.log("[DEPLOY] Running restore: %s", cmdSpec.String())

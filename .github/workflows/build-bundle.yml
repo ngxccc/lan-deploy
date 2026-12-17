@@ -175,8 +175,9 @@ jobs:
       - name: Hivex E2E
         run: |
           set -o pipefail
-          LAN_DEPLOY_HIVEX_TEMPLATE="$PWD/bootassets/bcd/bcd_uefi.template" go test -v -count=1 ./internal/deploy -run '^TestHivexRealMerge' | tee /tmp/hivex-test.log
+          LAN_DEPLOY_HIVEX_TEMPLATE="$PWD/bootassets/bcd/bcd_uefi.template" go test -v -count=1 ./internal/deploy -run '^(TestHivexRealMerge|TestHivexEdgeCases)$' | tee /tmp/hivex-test.log
           grep -q -- '--- PASS: TestHivexRealMerge' /tmp/hivex-test.log
+          grep -q -- '--- PASS: TestHivexEdgeCases' /tmp/hivex-test.log
 
       - name: Samba E2E
         run: ./scripts/vm-testbed/verify-transports.sh smb

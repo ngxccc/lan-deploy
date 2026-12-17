@@ -458,7 +458,7 @@ func TestPatchLegacyBCDAndChecksum(t *testing.T) {
 		binary.LittleEndian.PutUint32(elem[0x10:0x14], 0x00000006) // Partition device type
 		binary.LittleEndian.PutUint32(elem[0x18:0x1C], 0x00000048) // DataSize = 72
 		binary.LittleEndian.PutUint64(elem[0x20:0x28], offset)     // Partition byte offset
-		binary.LittleEndian.PutUint32(elem[0x30:0x34], 0x00000001) // DiskType = MBR (1)
+		binary.LittleEndian.PutUint32(elem[0x34:0x38], 0x00000001) // PartitionStyle = MBR (1)
 		binary.LittleEndian.PutUint32(elem[0x38:0x3C], sig)        // MBR 4-byte disk signature
 		return elem
 	}
@@ -1240,6 +1240,9 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		if err := VerifyBCDSystemStoreDescription(raw); err != nil {
 			t.Fatalf("UEFI BCD template %s failed system store Description check: %v", uefiTpl, err)
 		}
+		if err := VerifyBCDDeviceDescriptors(raw, protocol.FirmwareUEFI); err != nil {
+			t.Fatalf("UEFI BCD template %s failed device descriptor check: %v", uefiTpl, err)
+		}
 		if bmPath, ok, err := ReadBCDBootMgrPath(raw); err != nil {
 			t.Fatalf("ReadBCDBootMgrPath(UEFI) failed: %v", err)
 		} else if !ok || !strings.EqualFold(bmPath, `\EFI\Microsoft\Boot\bootmgfw.efi`) {
@@ -1251,6 +1254,9 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		}
 		if err := VerifyBCDSystemStoreDescription(patched); err != nil {
 			t.Fatalf("VerifyBCDSystemStoreDescription(patched UEFI) failed: %v", err)
+		}
+		if err := VerifyBCDDeviceDescriptors(patched, protocol.FirmwareUEFI); err != nil {
+			t.Fatalf("VerifyBCDDeviceDescriptors(patched UEFI) failed: %v", err)
 		}
 		oldDisk, _ := EncodeWindowsGUID(PlaceholderUEFIDiskGUID)
 		oldPart, _ := EncodeWindowsGUID(PlaceholderUEFIPartGUID)
@@ -1282,6 +1288,9 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		if err := VerifyBCDSystemStoreDescription(raw); err != nil {
 			t.Fatalf("Legacy BCD template %s failed system store Description check: %v", legacyTpl, err)
 		}
+		if err := VerifyBCDDeviceDescriptors(raw, protocol.FirmwareLegacy); err != nil {
+			t.Fatalf("Legacy BCD template %s failed device descriptor check: %v", legacyTpl, err)
+		}
 		if bmPath, ok, err := ReadBCDBootMgrPath(raw); err != nil {
 			t.Fatalf("ReadBCDBootMgrPath(Legacy) failed: %v", err)
 		} else if ok && strings.Contains(strings.ToLower(bmPath), ".efi") {
@@ -1293,6 +1302,9 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		}
 		if err := VerifyBCDSystemStoreDescription(patched); err != nil {
 			t.Fatalf("VerifyBCDSystemStoreDescription(patched Legacy) failed: %v", err)
+		}
+		if err := VerifyBCDDeviceDescriptors(patched, protocol.FirmwareLegacy); err != nil {
+			t.Fatalf("VerifyBCDDeviceDescriptors(patched Legacy) failed: %v", err)
 		}
 		var oldSig [4]byte
 		binary.LittleEndian.PutUint32(oldSig[:], PlaceholderMBRSignature)
@@ -1492,5 +1504,47 @@ func TestVerifyBCDSystemStoreDescription(t *testing.T) {
 	_ = UpdateREGFChecksum(truncated)
 	if err := VerifyBCDSystemStoreDescription(truncated); err == nil {
 		t.Fatal("expected error for truncated REGF hive")
+	}
+}
+
+func TestValidateBCDPartitionDescriptor(t *testing.T) {
+	// Valid 88-byte MBR descriptor: PartitionStyle=1 at +0x34, Reserved=0 at +0x30
+	validMBR := make([]byte, 88)
+	binary.LittleEndian.PutUint32(validMBR[0x10:0x14], 6)
+	binary.LittleEndian.PutUint32(validMBR[0x18:0x1C], 0x48)
+	binary.LittleEndian.PutUint64(validMBR[0x20:0x28], PlaceholderMBROffset)
+	binary.LittleEndian.PutUint32(validMBR[0x34:0x38], 1)
+	binary.LittleEndian.PutUint32(validMBR[0x38:0x3C], PlaceholderMBRSignature)
+	if err := ValidateBCDPartitionDescriptor(validMBR, protocol.FirmwareLegacy); err != nil {
+		t.Fatalf("ValidateBCDPartitionDescriptor(validMBR) failed: %v", err)
+	}
+	if err := ValidateBCDPartitionDescriptor(validMBR, protocol.FirmwareUEFI); err == nil {
+		t.Fatal("expected MBR descriptor to fail UEFI validation")
+	}
+
+	// Regression test: off-by-4 bug putting PartitionStyle=1 at +0x30 instead of +0x34 causes 0xc000000e
+	buggyMBR := make([]byte, 88)
+	binary.LittleEndian.PutUint32(buggyMBR[0x10:0x14], 6)
+	binary.LittleEndian.PutUint32(buggyMBR[0x18:0x1C], 0x48)
+	binary.LittleEndian.PutUint64(buggyMBR[0x20:0x28], PlaceholderMBROffset)
+	binary.LittleEndian.PutUint32(buggyMBR[0x30:0x34], 1) // wrong offset!
+	binary.LittleEndian.PutUint32(buggyMBR[0x38:0x3C], PlaceholderMBRSignature)
+	if err := ValidateBCDPartitionDescriptor(buggyMBR, protocol.FirmwareLegacy); err == nil || !strings.Contains(err.Error(), "+0x30") {
+		t.Fatalf("expected +0x30 error for buggy MBR descriptor, got: %v", err)
+	}
+
+	// Valid 88-byte GPT descriptor: PartitionStyle=0 at +0x34, Reserved=0 at +0x30
+	validGPT := make([]byte, 88)
+	binary.LittleEndian.PutUint32(validGPT[0x10:0x14], 6)
+	binary.LittleEndian.PutUint32(validGPT[0x18:0x1C], 0x48)
+	partGUID, _ := EncodeWindowsGUID(PlaceholderUEFIPartGUID)
+	diskGUID, _ := EncodeWindowsGUID(PlaceholderUEFIDiskGUID)
+	copy(validGPT[0x20:0x30], partGUID[:])
+	copy(validGPT[0x38:0x48], diskGUID[:])
+	if err := ValidateBCDPartitionDescriptor(validGPT, protocol.FirmwareUEFI); err != nil {
+		t.Fatalf("ValidateBCDPartitionDescriptor(validGPT) failed: %v", err)
+	}
+	if err := ValidateBCDPartitionDescriptor(validGPT, protocol.FirmwareLegacy); err == nil {
+		t.Fatal("expected GPT descriptor to fail Legacy validation")
 	}
 }

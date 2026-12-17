@@ -3,16 +3,16 @@ package server
 import (
 	"bufio"
 	"bytes"
-	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"lan-deploy/internal/protocol"
 )
@@ -26,11 +26,12 @@ type LocalSMBShare struct {
 // SMBDetector inspects local Windows/Samba SMB shares with a short TTL cache so
 // Snapshot() and SSE broadcasts never shell out on every request.
 type SMBDetector struct {
-	mu           sync.Mutex
-	ttl          time.Duration
-	nowFn        func() time.Time
-	listSharesFn func() []LocalSMBShare
-	goos         string
+	mu              sync.Mutex
+	ttl             time.Duration
+	nowFn           func() time.Time
+	listSharesFn    func() []LocalSMBShare
+	listSharesErrFn func() ([]LocalSMBShare, error)
+	goos            string
 
 	lastCheck time.Time
 	hasCache  bool
@@ -40,10 +41,11 @@ type SMBDetector struct {
 // NewSMBDetector creates an SMBDetector with a 15-second share discovery cache.
 func NewSMBDetector() *SMBDetector {
 	return &SMBDetector{
-		ttl:          15 * time.Second,
-		nowFn:        time.Now,
-		listSharesFn: listLocalSMBShares,
-		goos:         runtime.GOOS,
+		ttl:             15 * time.Second,
+		nowFn:           time.Now,
+		listSharesFn:    listLocalSMBShares,
+		listSharesErrFn: listLocalSMBSharesWithErr,
+		goos:            runtime.GOOS,
 	}
 }
 
@@ -80,9 +82,28 @@ func (d *SMBDetector) Detect(serverIP, imagesDir string) protocol.SMBDetectionIn
 
 	shares := d.getShares()
 	detectedURL, shareName := MatchImagesDirToShares(absDir, ip, shares)
+	if detectedURL == "" {
+		// Retry with symlink-resolved paths when local directories exist on disk.
+		if evalDir, err := filepath.EvalSymlinks(absDir); err == nil && evalDir != "" {
+			resolvedShares := resolveShareSymlinks(shares)
+			detectedURL, shareName = MatchImagesDirToShares(evalDir, ip, resolvedShares)
+		}
+	}
 	info.DetectedURL = detectedURL
 	info.ShareName = shareName
 	return info
+}
+
+func resolveShareSymlinks(shares []LocalSMBShare) []LocalSMBShare {
+	out := make([]LocalSMBShare, 0, len(shares))
+	for _, sh := range shares {
+		resolved := sh.Path
+		if p, err := filepath.EvalSymlinks(sh.Path); err == nil && p != "" {
+			resolved = p
+		}
+		out = append(out, LocalSMBShare{Name: sh.Name, Path: resolved})
+	}
+	return out
 }
 
 // Invalidate clears the cached share list so the next Detect call queries the OS immediately.
@@ -112,8 +133,28 @@ func (d *SMBDetector) getShares() []LocalSMBShare {
 		d.mu.Unlock()
 		return out
 	}
+	listErrFn := d.listSharesErrFn
 	listFn := d.listSharesFn
+	prevCached := append([]LocalSMBShare(nil), d.cached...)
+	hadCache := d.hasCache
 	d.mu.Unlock()
+
+	if listErrFn != nil {
+		shares, err := listErrFn()
+		if err != nil {
+			// Do not poison the TTL cache on transient discovery failures (e.g. cold-start timeout).
+			if hadCache {
+				return prevCached
+			}
+			return nil
+		}
+		d.mu.Lock()
+		d.cached = append([]LocalSMBShare(nil), shares...)
+		d.lastCheck = now
+		d.hasCache = true
+		d.mu.Unlock()
+		return shares
+	}
 
 	var shares []LocalSMBShare
 	if listFn != nil {
@@ -219,6 +260,74 @@ func MatchImagesDirToShares(imagesDir, serverIP string, shares []LocalSMBShare) 
 		}
 	}
 	return detectedURL, shareName
+}
+
+// DecodeUTF16MultiSZ decodes a Windows REG_MULTI_SZ UTF-16LE byte buffer into non-empty strings.
+func DecodeUTF16MultiSZ(raw []byte) []string {
+	if len(raw) < 2 {
+		return nil
+	}
+	u16 := make([]uint16, len(raw)/2)
+	for i := range u16 {
+		u16[i] = binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
+	}
+	var out []string
+	start := 0
+	for i, ch := range u16 {
+		if ch == 0 {
+			if i == start {
+				break // double-NUL terminates REG_MULTI_SZ
+			}
+			out = append(out, string(utf16.Decode(u16[start:i])))
+			start = i + 1
+		}
+	}
+	if start < len(u16) {
+		if tail := string(utf16.Decode(u16[start:])); tail != "" {
+			out = append(out, tail)
+		}
+	}
+	return out
+}
+
+// ParseWindowsLanmanShareMultiSZ extracts a disk share from a single REG_MULTI_SZ value
+// stored under HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Shares.
+func ParseWindowsLanmanShareMultiSZ(valueName string, entries []string) (LocalSMBShare, bool) {
+	name := strings.TrimSpace(valueName)
+	var sharePath string
+	var shareType uint64
+	hasType := false
+
+	for _, entry := range entries {
+		eq := strings.IndexByte(entry, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(entry[:eq]))
+		val := strings.TrimSpace(entry[eq+1:])
+		switch key {
+		case "path":
+			sharePath = val
+		case "sharename":
+			if val != "" {
+				name = val
+			}
+		case "type":
+			if parsed, err := strconv.ParseUint(val, 10, 64); err == nil {
+				shareType = parsed
+				hasType = true
+			}
+		}
+	}
+
+	if name == "" || sharePath == "" || strings.HasSuffix(name, "$") {
+		return LocalSMBShare{}, false
+	}
+	// Type 0 = STYPE_DISKTREE; exclude printers (1), devices (2), IPC (3), and special/admin shares (0x80000000).
+	if hasType && shareType != 0 {
+		return LocalSMBShare{}, false
+	}
+	return LocalSMBShare{Name: name, Path: sharePath}, true
 }
 
 // ParseWindowsSMBSharesJSON parses JSON output from `Get-SmbShare | Select-Object Name,Path | ConvertTo-Json`,
@@ -338,25 +447,21 @@ func filterValidShares(in []LocalSMBShare) []LocalSMBShare {
 	return out
 }
 
-func listLocalSMBShares() []LocalSMBShare {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	if runtime.GOOS == "windows" {
-		out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command",
-			"Get-SmbShare | Where-Object { $_.Path -ne '' } | Select-Object Name,Path | ConvertTo-Json -Compress").Output()
-		if err != nil {
-			return nil
+func dedupeLocalSMBShares(in []LocalSMBShare) []LocalSMBShare {
+	valid := filterValidShares(in)
+	seen := make(map[string]struct{}, len(valid))
+	out := make([]LocalSMBShare, 0, len(valid))
+	for _, s := range valid {
+		normPath, ci := normalizePathForSMBMatch(s.Path)
+		if ci || runtime.GOOS == "windows" {
+			normPath = strings.ToLower(normPath)
 		}
-		return ParseWindowsSMBSharesJSON(out)
+		key := strings.ToLower(s.Name) + "\x00" + normPath
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, s)
 	}
-
-	var shares []LocalSMBShare
-	if raw, err := os.ReadFile("/etc/samba/smb.conf"); err == nil {
-		shares = append(shares, ParseSambaConfShares(string(raw))...)
-	}
-	if out, err := exec.CommandContext(ctx, "net", "usershare", "info", "--long").Output(); err == nil {
-		shares = append(shares, ParseNetUsershareInfo(string(out))...)
-	}
-	return shares
+	return out
 }

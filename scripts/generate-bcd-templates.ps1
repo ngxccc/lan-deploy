@@ -182,6 +182,35 @@ function Ensure-BootMgrObject {
     }
 }
 
+function Set-BcdSystemStoreFlags {
+    param([string]$StorePath)
+    # BcdOpenSystemStore (and Sysprep_Specialize_Bcd / spbcd.dll) rejects any BCD hive
+    # whose Description key lacks System=1 (REG_DWORD) with 0xC0000098 (STATUS_FILE_INVALID).
+    $mountKey = "HKLM\LANDEPLOY_BCD_TMP"
+    & reg.exe unload $mountKey 2>&1 | Out-Null
+    $global:LASTEXITCODE = 0
+
+    $out = & reg.exe load $mountKey $StorePath 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        throw "reg load $StorePath failed (exit $LASTEXITCODE): $out"
+    }
+    try {
+        $descKey = "$mountKey\Description"
+        $out = & reg.exe add $descKey /v System /t REG_DWORD /d 1 /f 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "reg add System=1 failed: $out" }
+        $out = & reg.exe add $descKey /v TreatAsSystem /t REG_DWORD /d 1 /f 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "reg add TreatAsSystem=1 failed: $out" }
+    }
+    finally {
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+        $unloadOut = & reg.exe unload $mountKey 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) {
+            throw "reg unload $mountKey failed (exit $LASTEXITCODE): $unloadOut"
+        }
+    }
+}
+
 function New-PhysicalMbrDescriptorBytes {
     param(
         [uint32]$DiskSigU32,
@@ -265,6 +294,7 @@ try {
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "nx", "OptIn") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "default", $uefiOsGuid) | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/displayorder", $uefiOsGuid, "/addfirst") | Out-Null
+    Set-BcdSystemStoreFlags -StorePath $UefiOut
     Remove-BcdTempArtifacts -BasePath $UefiOut
 
     $uefiBcdBytes = [System.IO.File]::ReadAllBytes($UefiOut)
@@ -321,6 +351,7 @@ try {
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "nx", "OptIn") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "default", $legOsGuid) | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/displayorder", $legOsGuid, "/addfirst") | Out-Null
+    Set-BcdSystemStoreFlags -StorePath $LegacyOut
     Remove-BcdTempArtifacts -BasePath $LegacyOut
 
     $legBcdBytes = [System.IO.File]::ReadAllBytes($LegacyOut)

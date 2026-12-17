@@ -399,28 +399,16 @@ jobs:
           mkdir -p bundle/images bundle/plugins/terabyte bundle/plugins/multicast bundle/bootassets/winpe \
             bundle/postinstall/drivers bundle/postinstall/tools bundle/postinstall/scripts
           (cd bundle && zip -qr ../lan-deploy-bundle.zip .)
-          cp -f bundle/dist/lan-deploy-server.exe ./lan-deploy-server.exe
-          cp -f bundle/bootassets/initramfs.cpio.gz ./initramfs.cpio.gz
-          cp -f bundle/bootassets/vmlinuz ./vmlinuz
           SHORT_SHA="${GITHUB_SHA::7}"
           NOTES="Automated build & full E2E verified bundle (${GITHUB_SHA})."
           if gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload latest \
-              lan-deploy-bundle.zip \
-              lan-deploy-server.exe \
-              initramfs.cpio.gz \
-              vmlinuz \
-              --repo "${{ github.repository }}" --clobber
+            gh release upload latest lan-deploy-bundle.zip --repo "${{ github.repository }}" --clobber
             gh release edit latest \
               --repo "${{ github.repository }}" \
               --title "LAN Deploy Latest Bundle (${SHORT_SHA} - E2E Verified)" \
               --notes "${NOTES}"
           else
-            gh release create latest \
-              lan-deploy-bundle.zip \
-              lan-deploy-server.exe \
-              initramfs.cpio.gz \
-              vmlinuz \
+            gh release create latest lan-deploy-bundle.zip \
               --repo "${{ github.repository }}" \
               --title "LAN Deploy Latest Bundle (${SHORT_SHA} - E2E Verified)" \
               --notes "${NOTES}"

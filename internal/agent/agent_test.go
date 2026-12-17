@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,8 +138,13 @@ type recordingAdapter struct {
 	events             []string
 	syncedUnix         int64
 	mountedSMB         string
+	mountedSMBUser     string
+	mountedSMBPass     string
 	mountedNTFS        []string
 	downloadedImage    string
+	streamedURL        string
+	multicastRecvDest  string
+	lastRestoreSpec    deploy.CommandSpec
 	onRestoreTick      func()
 	pendingPostInstall bool
 }
@@ -149,18 +155,36 @@ func (r *recordingAdapter) record(ev string) {
 	r.events = append(r.events, ev)
 }
 
-func (r *recordingAdapter) MountSMB(ctx context.Context, shareURL, mountPoint string) (func(), error) {
+func (r *recordingAdapter) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
 	r.mu.Lock()
 	r.mountedSMB = shareURL
+	r.mountedSMBUser = username
+	r.mountedSMBPass = password
 	r.mu.Unlock()
 	r.record("mount-smb:" + shareURL)
-	unmount, err := r.DryRunAdapter.MountSMB(ctx, shareURL, mountPoint)
+	unmount, err := r.DryRunAdapter.MountSMB(ctx, shareURL, username, password, mountPoint)
 	return func() {
 		r.record("umount-smb")
 		if unmount != nil {
 			unmount()
 		}
 	}, err
+}
+
+func (r *recordingAdapter) OpenImageStream(ctx context.Context, rawURL string) (io.ReadCloser, int64, error) {
+	r.mu.Lock()
+	r.streamedURL = rawURL
+	r.mu.Unlock()
+	r.record("open-stream:" + rawURL)
+	return r.DryRunAdapter.OpenImageStream(ctx, rawURL)
+}
+
+func (r *recordingAdapter) ReceiveMulticastFile(ctx context.Context, portBase int, serverIP, destPath string, totalBytes int64, onProgress func(written, total int64, mbps float64)) error {
+	r.mu.Lock()
+	r.multicastRecvDest = destPath
+	r.mu.Unlock()
+	r.record("multicast-recv:" + destPath)
+	return r.DryRunAdapter.ReceiveMulticastFile(ctx, portBase, serverIP, destPath, totalBytes, onProgress)
 }
 
 func (r *recordingAdapter) MountNTFS(ctx context.Context, device, mountPoint string) (func(), error) {
@@ -197,6 +221,9 @@ func (r *recordingAdapter) DownloadImage(ctx context.Context, rawURL, destPath s
 }
 
 func (r *recordingAdapter) RunRestore(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
+	r.mu.Lock()
+	r.lastRestoreSpec = spec
+	r.mu.Unlock()
 	r.record("restore")
 	if r.onRestoreTick != nil {
 		r.onRestoreTick()
@@ -529,6 +556,8 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 		TaskID:         "task-smb",
 		ImageName:      "win10.tbi",
 		SMBShareURL:    "//192.168.10.1/images",
+		SMBUsername:    "LAB\\deploy",
+		SMBPassword:    "s3cr3t",
 		Engine:         protocol.EngineTeraByte,
 		Firmware:       protocol.FirmwareLegacy,
 		LayoutMode:     protocol.LayoutFullC,
@@ -547,8 +576,8 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 	if err := rSMB.Run(context.Background()); err != nil {
 		t.Fatalf("SMB path failed: %v", err)
 	}
-	if recSMB.mountedSMB != "//192.168.10.1/images" || recSMB.downloadedImage != "" {
-		t.Errorf("expected SMB mount without HTTP download; smb=%q dl=%q", recSMB.mountedSMB, recSMB.downloadedImage)
+	if recSMB.mountedSMB != "//192.168.10.1/images" || recSMB.mountedSMBUser != "LAB\\deploy" || recSMB.mountedSMBPass != "s3cr3t" || recSMB.downloadedImage != "" {
+		t.Errorf("expected SMB mount with credentials and no HTTP download; smb=%q user=%q dl=%q", recSMB.mountedSMB, recSMB.mountedSMBUser, recSMB.downloadedImage)
 	}
 }
 
@@ -910,4 +939,180 @@ func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
 	if state != protocol.StateCompleted {
 		t.Fatalf("final state = %s, want completed", state)
 	}
+}
+
+
+func TestSMBHelpersNormalizeAndCredentials(t *testing.T) {
+	if got := NormalizeSMBShareURL(`\\172.168.2.207\images\`); got != "//172.168.2.207/images" {
+		t.Fatalf("NormalizeSMBShareURL UNC = %q", got)
+	}
+	if got := NormalizeSMBShareURL("SMB://172.168.2.207/images/"); got != "//172.168.2.207/images" {
+		t.Fatalf("NormalizeSMBShareURL smb:// = %q", got)
+	}
+
+	cred, err := BuildSMBCredentialsContent(`WORKGROUP\deploy`, "pass#123")
+	if err != nil {
+		t.Fatalf("BuildSMBCredentialsContent domain user: %v", err)
+	}
+	want := "domain=WORKGROUP\nusername=deploy\npassword=pass#123\n"
+	if cred != want {
+		t.Fatalf("cred = %q, want %q", cred, want)
+	}
+
+	plainCred, err := BuildSMBCredentialsContent("admin", "secret")
+	if err != nil {
+		t.Fatalf("BuildSMBCredentialsContent plain user: %v", err)
+	}
+	if plainCred != "username=admin\npassword=secret\n" {
+		t.Fatalf("plainCred = %q", plainCred)
+	}
+
+	if _, err := BuildSMBCredentialsContent("bad\nuser", "x"); err == nil {
+		t.Fatalf("expected newline in username to be rejected")
+	}
+	if _, err := BuildSMBCredentialsContent("user", "bad\npass"); err == nil {
+		t.Fatalf("expected newline in password to be rejected")
+	}
+}
+
+func TestAgentRunnerPartcloneDirectHTTPStreamingZeroStaging(t *testing.T) {
+	task := &protocol.DeployTask{
+		TaskID:         "task-stream",
+		ImageName:      "win11.img.zst",
+		ImageURL:       "/images/win11.img.zst",
+		ImageSizeBytes: 12 * 1024 * 1024 * 1024, // 12 GiB > tiny tmpfs below, proving zero staging!
+		Engine:         protocol.EnginePartclone,
+		Firmware:       protocol.FirmwareUEFI,
+		LayoutMode:     protocol.LayoutFullC,
+		AllowScaleDown: true,
+		PostAction:     protocol.PostActionIdle,
+	}
+	ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
+	rec := &recordingAdapter{
+		DryRunAdapter: &DryRunAdapter{
+			HTTPClient: ctrl.srv.Client(),
+			FreeBytes:  128 * 1024 * 1024, // only 128 MiB RAM free, yet Full C: succeeds via streaming
+		},
+	}
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:    ctrl.srv.URL,
+		WorkDir:      t.TempDir(),
+		MockFirmware: "uefi",
+		HTTPClient:   ctrl.srv.Client(),
+	}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(context.Background()); err != nil {
+		t.Fatalf("direct HTTP streaming failed: %v", err)
+	}
+	if rec.downloadedImage != "" {
+		t.Fatalf("expected zero-staging streaming without DownloadImage, got %q", rec.downloadedImage)
+	}
+	if !strings.HasSuffix(rec.streamedURL, "/images/win11.img.zst") {
+		t.Fatalf("expected OpenImageStream on /images/win11.img.zst, got %q", rec.streamedURL)
+	}
+	if rec.lastRestoreSpec.Name != "partclone.ntfs" || rec.lastRestoreSpec.PipeFrom == nil || rec.lastRestoreSpec.PipeFrom.Name != "zstd" || rec.lastRestoreSpec.PipeFrom.StdinReader == nil {
+		t.Fatalf("unexpected streaming restore spec: %#v", rec.lastRestoreSpec)
+	}
+	if ctrl.lastState() != protocol.StateCompleted {
+		t.Fatalf("final state = %s, want completed", ctrl.lastState())
+	}
+}
+
+func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
+	t.Run("partclone multicast direct 3-stage stream", func(t *testing.T) {
+		task := &protocol.DeployTask{
+			TaskID:         "task-mcast-pc",
+			ImageName:      "lab.img.zst",
+			ImageURL:       "/images/lab.img.zst",
+			ImageSizeBytes: 10 * 1024 * 1024 * 1024,
+			Engine:         protocol.EnginePartclone,
+			Firmware:       protocol.FirmwareUEFI,
+			LayoutMode:     protocol.LayoutFullC,
+			AllowScaleDown: true,
+			PostAction:     protocol.PostActionIdle,
+			Multicast: &protocol.MulticastTask{
+				SessionID:      "wave-1",
+				ServerIP:       "172.168.2.207",
+				PortBase:       9000,
+				StreamToEngine: true,
+			},
+		}
+		ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
+		rec := &recordingAdapter{
+			DryRunAdapter: &DryRunAdapter{
+				HTTPClient: ctrl.srv.Client(),
+				FreeBytes:  128 * 1024 * 1024,
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{
+			ServerURL:    ctrl.srv.URL,
+			WorkDir:      t.TempDir(),
+			MockFirmware: "uefi",
+			HTTPClient:   ctrl.srv.Client(),
+		}, rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background()); err != nil {
+			t.Fatalf("multicast partclone stream failed: %v", err)
+		}
+		if rec.downloadedImage != "" || rec.multicastRecvDest != "" || rec.streamedURL != "" {
+			t.Fatalf("expected pure 3-stage multicast stream without download/staging; dl=%q recv=%q stream=%q",
+				rec.downloadedImage, rec.multicastRecvDest, rec.streamedURL)
+		}
+		if rec.lastRestoreSpec.PipeFrom == nil || rec.lastRestoreSpec.PipeFrom.PipeFrom == nil || rec.lastRestoreSpec.PipeFrom.PipeFrom.Name != "udp-receiver" {
+			t.Fatalf("expected udp-receiver | zstd | partclone.ntfs, got %s", rec.lastRestoreSpec.String())
+		}
+	})
+
+	t.Run("terabyte seekable multicast wave stages on D when RAM is low", func(t *testing.T) {
+		task := &protocol.DeployTask{
+			TaskID:         "task-mcast-tbi",
+			ImageName:      "NVT.TBI",
+			ImageURL:       "/images/NVT.TBI",
+			ImageSizeBytes: 13 * 1024 * 1024 * 1024,
+			Engine:         protocol.EngineTeraByte,
+			Firmware:       protocol.FirmwareLegacy,
+			LayoutMode:     protocol.LayoutSplitCD,
+			CSizeGB:        100,
+			AllowScaleDown: true,
+			PostAction:     protocol.PostActionIdle,
+			Multicast: &protocol.MulticastTask{
+				SessionID:      "wave-2",
+				ServerIP:       "172.168.2.207",
+				PortBase:       9000,
+				StreamToEngine: false,
+			},
+		}
+		ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
+		rec := &recordingAdapter{
+			DryRunAdapter: &DryRunAdapter{
+				HTTPClient: ctrl.srv.Client(),
+				FreeBytes:  512 * 1024 * 1024,
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{
+			ServerURL:    ctrl.srv.URL,
+			WorkDir:      t.TempDir(),
+			MockFirmware: "legacy",
+			HTTPClient:   ctrl.srv.Client(),
+		}, rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background()); err != nil {
+			t.Fatalf("multicast seekable wave failed: %v", err)
+		}
+		if !strings.Contains(rec.multicastRecvDest, "mnt-stage-d") {
+			t.Fatalf("expected multicast file staged on D:, got %q", rec.multicastRecvDest)
+		}
+		if rec.downloadedImage != "" {
+			t.Fatalf("expected multicast receive without HTTP download, got %q", rec.downloadedImage)
+		}
+		if ctrl.lastState() != protocol.StateCompleted {
+			t.Fatalf("final state = %s, want completed", ctrl.lastState())
+		}
+	})
 }

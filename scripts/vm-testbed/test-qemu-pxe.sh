@@ -44,6 +44,7 @@ RAM_MB="2048"
 CPUS="2"
 RESET_DISK=0
 NOGRAPHIC=0
+BOOT_DISK=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -59,6 +60,7 @@ while [[ $# -gt 0 ]]; do
         --cpus)        CPUS="$2"; shift 2 ;;
         --reset-disk)  RESET_DISK=1; shift ;;
         --nographic)   NOGRAPHIC=1; shift ;;
+        --boot-disk)   BOOT_DISK=1; shift ;;
         *)
             echo "Unknown option: $1" >&2
             exit 1
@@ -95,8 +97,15 @@ QEMU_ARGS=(
     -name "lan-deploy-client-${MODE}"
     -m "${RAM_MB}"
     -smp "${CPUS}"
-    -drive "file=${DISK_FILE},format=qcow2,if=virtio,cache=writeback"
 )
+if [[ "${BOOT_DISK}" -eq 1 ]]; then
+    QEMU_ARGS+=(
+        -drive "file=${DISK_FILE},format=qcow2,if=none,id=disk0,cache=writeback"
+        -device "virtio-blk-pci,drive=disk0,bootindex=1"
+    )
+else
+    QEMU_ARGS+=(-drive "file=${DISK_FILE},format=qcow2,if=virtio,cache=writeback")
+fi
 
 # Enable KVM hardware acceleration if available
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then
@@ -187,23 +196,28 @@ if [[ "${MODE}" == "uefi" ]]; then
     NIC_EXTRA=",romfile="
 fi
 
+NIC_BOOT=",bootindex=1"
+if [[ "${BOOT_DISK}" -eq 1 ]]; then
+    NIC_BOOT=""
+fi
+
 if [[ -n "${TAP_IF}" ]]; then
     echo "==> Attaching VM to TAP interface: ${TAP_IF} (Full PXE mode)"
     QEMU_ARGS+=(
         -netdev "tap,id=net0,ifname=${TAP_IF},script=no,downscript=no"
-        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1${NIC_EXTRA}"
+        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR}${NIC_BOOT}${NIC_EXTRA}"
     )
 elif [[ -n "${BRIDGE_IF}" ]]; then
     echo "==> Attaching VM to Linux bridge: ${BRIDGE_IF} (Full PXE mode)"
     QEMU_ARGS+=(
         -netdev "bridge,id=net0,br=${BRIDGE_IF}"
-        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1${NIC_EXTRA}"
+        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR}${NIC_BOOT}${NIC_EXTRA}"
     )
 elif [[ -n "${MCAST_ADDR}" ]]; then
     echo "==> Attaching VM to QEMU multicast L2 switch: ${MCAST_ADDR} (Full PXE mode)"
     QEMU_ARGS+=(
         -netdev "socket,id=net0,mcast=${MCAST_ADDR},localaddr=127.0.0.1"
-        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1${NIC_EXTRA}"
+        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR}${NIC_BOOT}${NIC_EXTRA}"
     )
 else
     if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
@@ -248,7 +262,9 @@ if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
         -append "${CMDLINE}"
     )
 else
-    if [[ "${MODE}" == "legacy" ]]; then
+    if [[ "${BOOT_DISK}" -eq 1 ]]; then
+        QEMU_ARGS+=(-boot "order=cn,menu=on")
+    elif [[ "${MODE}" == "legacy" ]]; then
         QEMU_ARGS+=(-boot "order=nc,menu=on")
     fi
 fi

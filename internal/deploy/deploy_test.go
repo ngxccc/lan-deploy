@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -828,5 +829,112 @@ func TestCommandSpecExecutionAndPipelines(t *testing.T) {
 
 	if err := RunCommandStream(context.Background(), helperSpec("huge-line", "", nil), nil); err != nil {
 		t.Fatalf("RunCommandStream must drain oversized >256KiB lines without deadlock, got: %v", err)
+	}
+}
+
+func TestPartcloneStreamingAndMulticastCommands(t *testing.T) {
+	pc := &PartcloneAdapter{}
+
+	// 1. Direct HTTP stream for compressed .img.zst -> zstd -dc | partclone.ntfs -r -s - -o /dev/sda1
+	stream := strings.NewReader("fake-zst-stream")
+	specZst, err := pc.BuildStreamCommand("", RestoreRequest{
+		ImagePath:      "win10.img.zst",
+		TargetPartPath: "/dev/sda1",
+	}, stream)
+	if err != nil {
+		t.Fatalf("BuildStreamCommand(.img.zst): %v", err)
+	}
+	if err := specZst.Validate(); err != nil {
+		t.Fatalf("Validate(.img.zst stream): %v", err)
+	}
+	if specZst.Name != "partclone.ntfs" || specZst.PipeFrom == nil || specZst.PipeFrom.Name != "zstd" {
+		t.Fatalf("expected zstd -> partclone.ntfs pipeline, got %+v", specZst)
+	}
+	if specZst.PipeFrom.StdinReader != stream {
+		t.Fatalf("expected StdinReader attached to zstd stage")
+	}
+	if got := strings.Join(specZst.PipeFrom.Args, " "); got != "-dc" {
+		t.Fatalf("expected zstd args '-dc', got %q", got)
+	}
+
+	// 2. Direct HTTP stream for uncompressed .partclone -> partclone.ntfs -r -s - -o /dev/nvme0n1p3
+	streamRaw := strings.NewReader("fake-raw-stream")
+	specRaw, err := pc.BuildStreamCommand("", RestoreRequest{
+		ImagePath:      "win11.partclone",
+		TargetPartPath: "/dev/nvme0n1p3",
+	}, streamRaw)
+	if err != nil {
+		t.Fatalf("BuildStreamCommand(.partclone): %v", err)
+	}
+	if specRaw.PipeFrom != nil || specRaw.StdinReader != streamRaw {
+		t.Fatalf("expected single-stage StdinReader on partclone.ntfs, got %+v", specRaw)
+	}
+
+	// 3. Reject conflicting StdinReader + Stdin or StdinReader + PipeFrom
+	badSpec := CommandSpec{Name: "cat", Stdin: "a", StdinReader: strings.NewReader("b")}
+	if err := badSpec.Validate(); err == nil {
+		t.Fatalf("expected Validate error when combining Stdin and StdinReader")
+	}
+
+	// 4. Live execution of StdinReader pipeline via OS pipe (cat -> tr) on Unix
+	if runtime.GOOS != "windows" {
+	if _, err := RunCommand(context.Background(), CommandSpec{
+		Name: "tr",
+		Args: []string{"a-z", "A-Z"},
+		PipeFrom: &CommandSpec{
+			Name:        "cat",
+			StdinReader: strings.NewReader("stream-ok"),
+		},
+	}); err != nil {
+		t.Fatalf("RunCommand StdinReader pipeline failed: %v", err)
+	}
+	}
+
+	// 5. Multicast 3-stage stream: udp-receiver | zstd -dc | partclone.ntfs
+	mcStream, err := pc.BuildMulticastStreamCommand("", RestoreRequest{
+		ImagePath:      "lab.img.zst",
+		TargetPartPath: "/dev/sda3",
+	}, 9000, "172.168.2.207")
+	if err != nil {
+		t.Fatalf("BuildMulticastStreamCommand: %v", err)
+	}
+	if err := mcStream.Validate(); err != nil {
+		t.Fatalf("Validate(multicast stream): %v", err)
+	}
+	if mcStream.PipeFrom == nil || mcStream.PipeFrom.PipeFrom == nil || mcStream.PipeFrom.PipeFrom.Name != "udp-receiver" {
+		t.Fatalf("expected 3-stage udp-receiver | zstd | partclone.ntfs, got %s", mcStream.String())
+	}
+	if !strings.Contains(mcStream.String(), "--portbase 9000") || !strings.Contains(mcStream.String(), "--mcast-rdv-address 172.168.2.207") {
+		t.Fatalf("unexpected multicast pipeline string: %s", mcStream.String())
+	}
+
+	// 6. Multicast file receiver for seekable formats (.tbi/.wim/.esd)
+	mcFile, err := BuildMulticastReceiveFileCommand(9002, "172.168.2.207", "/tmp/NVT.TBI")
+	if err != nil {
+		t.Fatalf("BuildMulticastReceiveFileCommand: %v", err)
+	}
+	if !strings.Contains(mcFile.String(), "--file /tmp/NVT.TBI") || !strings.Contains(mcFile.String(), "--portbase 9002") {
+		t.Fatalf("unexpected multicast file receiver: %s", mcFile.String())
+	}
+	if _, err := BuildMulticastReceiveFileCommand(9001, "172.168.2.207", "/tmp/NVT.TBI"); err == nil {
+		t.Fatalf("expected odd portbase 9001 to be rejected")
+	}
+
+	// 7. Bitrate validation and progress parser
+	for _, valid := range []string{"", "80m", "800M", "100000k", "1g"} {
+		if err := ValidateMulticastBitrate(valid); err != nil {
+			t.Errorf("ValidateMulticastBitrate(%q) unexpected error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"0m", "80mb", "80m;rm", "-10m", "abc"} {
+		if err := ValidateMulticastBitrate(invalid); err == nil {
+			t.Errorf("ValidateMulticastBitrate(%q) expected error, got nil", invalid)
+		}
+	}
+	if b, ok := ParseUDPCastProgress("bytes= 123 456 789 re-xmits=000000 (  0.0%) slice=0112"); !ok || b != 123456789 {
+		t.Errorf("ParseUDPCastProgress spaced bytes = (%d, %v), want (123456789, true)", b, ok)
+	}
+	if b, ok := ParseUDPCastProgress("bytes= 512M re-xmits=0"); !ok || b != 512*1024*1024 {
+		t.Errorf("ParseUDPCastProgress M suffix = (%d, %v), want (%d, true)", b, ok, 512*1024*1024)
 	}
 }

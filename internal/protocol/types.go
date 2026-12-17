@@ -15,8 +15,11 @@ const (
 	RouteBootBCDUEFI       = "/boot/bcd/uefi"
 	RouteClientsRegister   = "/api/clients/register"
 	RouteClientsPrefix     = "/api/clients"
+	RouteMulticastStart    = "/api/multicast/start"
+	RouteMulticastCancel   = "/api/multicast/cancel"
 	TeraBytePluginRelPath  = "plugins/terabyte/imagel"
 	TeraBytePluginRoute    = "/plugins/terabyte/imagel"
+	MulticastPluginRelPath = "plugins/multicast/udp-sender"
 )
 
 // FirmwareMode indicates whether a client booted in Legacy BIOS or UEFI mode.
@@ -174,9 +177,18 @@ type DeployConfig struct {
 	HostnamePrefix   string              `json:"hostname_prefix"`    // e.g. "PC-"
 	HostnameStartNum int                 `json:"hostname_start_num"` // e.g. 1 -> PC-01
 	PostAction       PostAction          `json:"post_action"`        // reboot, shutdown, idle
-	TBIImagePartID   string              `json:"tbi_image_part_id"`  // e.g. "0x1" for single-partition C: .tbi
-	SMBShareURL      string              `json:"smb_share_url"`      // optional SMB share path if used instead of HTTP
-	PostInstall      PostInstallConfig   `json:"post_install"`       // optional Windows first-boot driver/tool/script runner
+	TBIImagePartID      string              `json:"tbi_image_part_id"`               // e.g. "0x1" for single-partition C: .tbi
+	SMBShareURL         string              `json:"smb_share_url"`                   // optional SMB share path if used instead of HTTP
+	SMBUsername         string              `json:"smb_username,omitempty"`          // optional SMB username (supports DOMAIN\user)
+	SMBPassword         string              `json:"smb_password,omitempty"`          // optional SMB password (masked in API snapshots)
+	HasSMBPassword      bool                `json:"has_smb_password,omitempty"`      // read-only indicator in API/SSE snapshots
+	ClearSMBPassword    bool                `json:"clear_smb_password,omitempty"`    // request-only flag to clear saved SMB password
+	MulticastEnabled    bool                `json:"multicast_enabled"`               // use udpcast wave delivery instead of unicast
+	MulticastMinClients int                 `json:"multicast_min_clients"`           // minimum queued clients to auto-start a wave (default 2)
+	MulticastWaitSec    int                 `json:"multicast_wait_sec"`              // max seconds udp-sender waits for late joiners (default 30)
+	MulticastPortBase   int                 `json:"multicast_port_base"`             // even UDP port base for udpcast (default 9000)
+	MulticastMaxBitrate string              `json:"multicast_max_bitrate,omitempty"` // optional rate cap e.g. "80m" or "800m"
+	PostInstall         PostInstallConfig   `json:"post_install"`                    // optional Windows first-boot driver/tool/script runner
 }
 
 // DefaultDeployConfig returns safe, production defaults aligned with the Final Decision Spec.
@@ -192,8 +204,11 @@ func DefaultDeployConfig() DeployConfig {
 		AssignHostname:   true,
 		HostnamePrefix:   "PC-",
 		HostnameStartNum: 1,
-		PostAction:       PostActionReboot,
-		TBIImagePartID:   "0x1",
+		PostAction:          PostActionReboot,
+		TBIImagePartID:      "0x1",
+		MulticastMinClients: 2,
+		MulticastWaitSec:    30,
+		MulticastPortBase:   9000,
 		PostInstall: PostInstallConfig{
 			Enabled:         false,
 			Hook:            PostInstallHookRunOnce,
@@ -222,7 +237,18 @@ type DeployTask struct {
 	PostAction       PostAction          `json:"post_action"`
 	BCDTemplateURL   string              `json:"bcd_template_url,omitempty"`
 	SMBShareURL      string              `json:"smb_share_url,omitempty"`
+	SMBUsername      string              `json:"smb_username,omitempty"`
+	SMBPassword      string              `json:"smb_password,omitempty"`
+	Multicast        *MulticastTask      `json:"multicast,omitempty"`
 	PostInstall      PostInstallConfig   `json:"post_install"`
+}
+
+// MulticastTask carries udpcast wave parameters dispatched to all clients in a multicast batch.
+type MulticastTask struct {
+	SessionID      string `json:"session_id"`
+	ServerIP       string `json:"server_ip"`
+	PortBase       int    `json:"port_base"`
+	StreamToEngine bool   `json:"stream_to_engine"` // true for partclone direct pipe; false for seekable .tbi/.wim/.esd
 }
 
 // ClientStatus represents the server's live state for a registered client.
@@ -297,7 +323,32 @@ type ServerSnapshot struct {
 	Clients       []ClientStatus     `json:"clients"`
 	ActiveSlots     int                `json:"active_slots"`
 	MaxSlots        int                `json:"max_slots"`
+	SMBDetection    SMBDetectionInfo   `json:"smb_detection"`
+	Multicast       MulticastStatus    `json:"multicast"`
 	ConfigPersisted bool               `json:"config_persisted,omitempty"`
 	ConfigRestored  bool               `json:"config_restored,omitempty"`
 	ServerTime      time.Time          `json:"server_time"`
+}
+
+// SMBDetectionInfo reports any locally shared SMB folder covering images/ plus a ready-to-use setup command.
+type SMBDetectionInfo struct {
+	DetectedURL  string `json:"detected_url,omitempty"`
+	SuggestedURL string `json:"suggested_url,omitempty"`
+	ShareName    string `json:"share_name,omitempty"`
+	ImagesDir    string `json:"images_dir,omitempty"`
+	SetupCommand string `json:"setup_command,omitempty"`
+}
+
+// MulticastStatus reports udp-sender availability and active/waiting multicast wave state.
+type MulticastStatus struct {
+	Available      bool   `json:"available"`
+	BinaryPath     string `json:"binary_path,omitempty"`
+	Notes          string `json:"notes,omitempty"`
+	Active         bool   `json:"active"`
+	SessionID      string `json:"session_id,omitempty"`
+	ImageName      string `json:"image_name,omitempty"`
+	WaitingClients int    `json:"waiting_clients"`
+	ActiveClients  int    `json:"active_clients"`
+	PortBase       int    `json:"port_base,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
 }

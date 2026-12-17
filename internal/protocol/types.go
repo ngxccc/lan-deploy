@@ -84,16 +84,23 @@ const (
 	PostInstallHookSetupComplete PostInstallHook = "setupcomplete"
 )
 
+// ModelDriverRule maps a client DMI product_name pattern to a driver pack under postinstall/drivers/.
+type ModelDriverRule struct {
+	ModelPattern string `json:"model_pattern"` // case-insensitive exact or substring match on DMI product_name
+	DriverPack   string `json:"driver_pack"`   // folder or .zip under postinstall/drivers/
+}
+
 // PostInstallConfig controls Windows first-boot driver, tool, and script automation.
 type PostInstallConfig struct {
-	Enabled         bool            `json:"enabled"`
-	Hook            PostInstallHook `json:"hook"`                      // runonce (default) or setupcomplete
-	NICDriverPack   string          `json:"nic_driver_pack,omitempty"` // .zip under postinstall/drivers/ staged offline onto C:
-	DriverPack      string          `json:"driver_pack,omitempty"`     // folder or .zip under postinstall/drivers/ fetched via HTTP in Windows
-	DriverTool      string          `json:"driver_tool,omitempty"`     // folder or .zip under postinstall/tools/ (e.g. SDIO) fetched via HTTP in Windows
-	Scripts         []string        `json:"scripts,omitempty"`         // ordered filenames under postinstall/scripts/ (.ps1, .cmd, .bat)
-	RebootAfter     bool            `json:"reboot_after"`
-	KeepStagedFiles bool            `json:"keep_staged_files"`
+	Enabled          bool              `json:"enabled"`
+	Hook             PostInstallHook   `json:"hook"`                         // runonce (default) or setupcomplete
+	NICDriverPack    string            `json:"nic_driver_pack,omitempty"`    // .zip under postinstall/drivers/ staged offline onto C:
+	DriverPack       string            `json:"driver_pack,omitempty"`        // default folder or .zip under postinstall/drivers/ fetched via HTTP in Windows
+	DriverModelRules []ModelDriverRule `json:"driver_model_rules,omitempty"` // optional DMI product_name -> driver_pack overrides
+	DriverTool       string            `json:"driver_tool,omitempty"`        // folder or .zip under postinstall/tools/ (e.g. SDIO) fetched via HTTP in Windows
+	Scripts          []string          `json:"scripts,omitempty"`            // ordered filenames under postinstall/scripts/ (.ps1, .cmd, .bat)
+	RebootAfter      bool              `json:"reboot_after"`
+	KeepStagedFiles  bool              `json:"keep_staged_files"`
 }
 
 // PostInstallItem describes a single driver pack, tool pack, or script discovered under postinstall/.
@@ -233,8 +240,19 @@ type ClientStatus struct {
 	Warnings         []string           `json:"warnings,omitempty"`
 	FirstSeen        time.Time          `json:"first_seen"`
 	LastSeen         time.Time          `json:"last_seen"`
-	StartedAt        *time.Time         `json:"started_at,omitempty"`
-	FinishedAt       *time.Time         `json:"finished_at,omitempty"`
+	StartedAt               *time.Time         `json:"started_at,omitempty"`
+	FinishedAt              *time.Time         `json:"finished_at,omitempty"`
+	HasPostInstallLog       bool               `json:"has_postinstall_log,omitempty"`
+	PostInstallLogUpdatedAt *time.Time         `json:"postinstall_log_updated_at,omitempty"`
+}
+
+// ClientLogResponse is returned by GET /api/clients/{id}/logs for on-demand Web UI inspection.
+type ClientLogResponse struct {
+	ClientID  string    `json:"client_id"`
+	Log       string    `json:"log"`
+	SizeBytes int       `json:"size_bytes"`
+	Truncated bool      `json:"truncated"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // ProgressUpdate is sent periodically by the client agent to the server.
@@ -277,7 +295,9 @@ type ServerSnapshot struct {
 	Plugins       []PluginStatus     `json:"plugins"`
 	PostInstall   PostInstallCatalog `json:"post_install"`
 	Clients       []ClientStatus     `json:"clients"`
-	ActiveSlots   int                `json:"active_slots"`
-	MaxSlots      int                `json:"max_slots"`
-	ServerTime    time.Time          `json:"server_time"`
+	ActiveSlots     int                `json:"active_slots"`
+	MaxSlots        int                `json:"max_slots"`
+	ConfigPersisted bool               `json:"config_persisted,omitempty"`
+	ConfigRestored  bool               `json:"config_restored,omitempty"`
+	ServerTime      time.Time          `json:"server_time"`
 }

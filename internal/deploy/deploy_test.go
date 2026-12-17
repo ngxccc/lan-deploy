@@ -1156,3 +1156,55 @@ func TestDeployCommandsUseCommandRunnerSeam(t *testing.T) {
 		t.Fatalf("expected efibootmgr invocation, got %+v", efiRunner.runs)
 	}
 }
+
+func TestMinRequiredDiskBytesAndImageAwarePlanning(t *testing.T) {
+	const gib = 1024 * 1024 * 1024
+
+	// 1. MinRequiredDiskBytes clamps small images to 2 GiB and scales larger images by 2.5x.
+	if got := MinRequiredDiskBytes(0); got != 32*gib {
+		t.Fatalf("MinRequiredDiskBytes(0) = %d, want 32 GiB", got)
+	}
+	if got := MinRequiredDiskBytes(50 * 1024 * 1024); got != 2*gib {
+		t.Fatalf("MinRequiredDiskBytes(50 MiB) = %d, want 2 GiB", got)
+	}
+	if got := MinRequiredDiskBytes(10 * gib); got != 25*gib {
+		t.Fatalf("MinRequiredDiskBytes(10 GiB) = %d, want 25 GiB", got)
+	}
+
+	// 2. Light 50 MiB image on 20 GiB disk with default Split C/D (100 GiB) silently scales to Full C: with 0 warnings.
+	disk20 := protocol.DiskInfo{Path: "/dev/vda", SizeBytes: 20 * gib, Transport: "virtio"}
+	plan20, err := PlanPartitionsForImage(disk20, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 100, true, 50*1024*1024)
+	if err != nil {
+		t.Fatalf("PlanPartitionsForImage 20GiB + 50MiB failed: %v", err)
+	}
+	if plan20.EffectiveLayout != protocol.LayoutFullC {
+		t.Fatalf("expected LayoutFullC, got %s", plan20.EffectiveLayout)
+	}
+	if len(plan20.Warnings) != 0 {
+		t.Fatalf("expected 0 warnings for default Split C/D auto-fit on light image, got %v", plan20.Warnings)
+	}
+	if w := AssessDiskCapacityForImage(disk20, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 100, true, 50*1024*1024); len(w) != 0 {
+		t.Fatalf("expected AssessDiskCapacityForImage 0 warnings, got %v", w)
+	}
+
+	// 3. Explicit non-default CSizeGB (e.g. 60 GiB) on 20 GiB disk still emits scale-down warning.
+	planCustom, err := PlanPartitionsForImage(disk20, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 60, true, 50*1024*1024)
+	if err != nil {
+		t.Fatalf("PlanPartitionsForImage custom CSizeGB failed: %v", err)
+	}
+	if len(planCustom.Warnings) == 0 {
+		t.Fatalf("expected warning when explicit CSizeGB=60 exceeds disk capacity")
+	}
+
+	// 4. Reject 1 GiB disk even for tiny image (< 2 GiB floor).
+	disk1 := protocol.DiskInfo{Path: "/dev/vda", SizeBytes: 1 * gib, Transport: "virtio"}
+	if _, err := PlanPartitionsForImage(disk1, protocol.FirmwareLegacy, protocol.LayoutFullC, 100, true, 50*1024*1024); err == nil {
+		t.Fatal("expected error for 1 GiB disk (< 2 GiB minimum)")
+	}
+
+	// 5. Reject 40 GiB disk when 20 GiB image requires 50 GiB (2.5x).
+	disk40 := protocol.DiskInfo{Path: "/dev/vda", SizeBytes: 40 * gib, Transport: "virtio"}
+	if _, err := PlanPartitionsForImage(disk40, protocol.FirmwareUEFI, protocol.LayoutFullC, 100, true, 20*gib); err == nil {
+		t.Fatal("expected error for 40 GiB disk with 20 GiB image (50 GiB required)")
+	}
+}

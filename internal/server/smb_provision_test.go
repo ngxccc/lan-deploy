@@ -1,0 +1,160 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"lan-deploy/internal/protocol"
+)
+
+func TestGenerateStrongSMBPassword(t *testing.T) {
+	seen := make(map[string]struct{})
+	for i := 0; i < 20; i++ {
+		pw, err := generateStrongSMBPassword()
+		if err != nil {
+			t.Fatalf("generateStrongSMBPassword: %v", err)
+		}
+		if len(pw) != 16 {
+			t.Fatalf("password length = %d, want 16", len(pw))
+		}
+		var hasUpper, hasLower, hasDigit, hasSpecial bool
+		for j := 0; j < len(pw); j++ {
+			c := pw[j]
+			switch {
+			case c >= 'A' && c <= 'Z':
+				hasUpper = true
+			case c >= 'a' && c <= 'z':
+				hasLower = true
+			case c >= '0' && c <= '9':
+				hasDigit = true
+			case strings.ContainsRune("@#_-+=", rune(c)):
+				hasSpecial = true
+			default:
+				t.Fatalf("unexpected char %q in password %q", c, pw)
+			}
+		}
+		if !hasUpper || !hasLower || !hasDigit || !hasSpecial {
+			t.Fatalf("password %q lacks required complexity classes", pw)
+		}
+		seen[pw] = struct{}{}
+	}
+	if len(seen) < 18 {
+		t.Fatalf("expected high entropy unique passwords, got %d/20 unique", len(seen))
+	}
+}
+
+func TestAutoSMBProvisioner_WindowsCreateAndUpdate(t *testing.T) {
+	imagesDir := t.TempDir()
+
+	for _, userExists := range []bool{false, true} {
+		var cmds []string
+		p := &AutoSMBProvisioner{
+			goos: "windows",
+			randPass: func() (string, error) {
+				return "Str0ng@Pass12345", nil
+			},
+			runCmd: func(_ context.Context, name string, args ...string) (string, error) {
+				line := name + " " + strings.Join(args, " ")
+				cmds = append(cmds, line)
+				if name == "net" && len(args) >= 2 && args[0] == "user" && len(args) == 2 && !userExists {
+					return "The user name could not be found.", errors.New("exit status 2")
+				}
+				return "The command completed successfully.", nil
+			},
+		}
+
+		res, err := p.Provision(context.Background(), "192.168.50.1", imagesDir)
+		if err != nil {
+			t.Fatalf("Provision (userExists=%v) error: %v", userExists, err)
+		}
+		if res.ShareURL != "//192.168.50.1/images" || res.Username != defaultAutoSMBUsername || res.Password != "Str0ng@Pass12345" {
+			t.Fatalf("unexpected AutoSMBResult: %+v", res)
+		}
+
+		joined := strings.Join(cmds, "\n")
+		if userExists {
+			if !strings.Contains(joined, "net user lan-deploy-smb Str0ng@Pass12345 /Y") {
+				t.Fatalf("expected password update command, got:\n%s", joined)
+			}
+		} else {
+			if !strings.Contains(joined, "net user lan-deploy-smb Str0ng@Pass12345 /add /Y") {
+				t.Fatalf("expected user create command, got:\n%s", joined)
+			}
+		}
+		if !strings.Contains(joined, "icacls "+imagesDir+" /grant lan-deploy-smb:(OI)(CI)RX") {
+			t.Fatalf("expected icacls read grant, got:\n%s", joined)
+		}
+		if !strings.Contains(joined, "net share images="+imagesDir+" /grant:lan-deploy-smb,READ") {
+			t.Fatalf("expected net share read grant, got:\n%s", joined)
+		}
+		if !strings.Contains(joined, "netsh advfirewall firewall add rule name=LAN-Deploy SMB-In dir=in action=allow protocol=TCP localport=445 profile=any") {
+			t.Fatalf("expected explicit TCP 445 firewall rule, got:\n%s", joined)
+		}
+	}
+}
+
+func TestAutoSMBProvisioner_UnsupportedOS(t *testing.T) {
+	p := &AutoSMBProvisioner{goos: "linux"}
+	if _, err := p.Provision(context.Background(), "192.168.50.1", t.TempDir()); !errors.Is(err, errAutoSMBUnsupportedOS) {
+		t.Fatalf("expected errAutoSMBUnsupportedOS, got %v", err)
+	}
+}
+
+func TestHTTPAutoSMBShareEndpoint(t *testing.T) {
+	workDir := t.TempDir()
+	imagesDir := filepath.Join(workDir, "images")
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll images: %v", err)
+	}
+	scanner := NewScanner(workDir)
+
+	store := NewConfigStore(protocol.DHCPModeStandalone, protocol.DefaultDeployConfig(), nil)
+	queue := NewQueueManager(QueueOptions{
+		ConfigStore: store,
+		Scanner:     scanner,
+	})
+	handler := NewHTTPHandler(queue, scanner, HTTPOptions{
+		ServerIP: "192.168.50.1",
+		HTTPPort: 8080,
+	})
+	defer handler.Close()
+
+	handler.smbProvisioner = &AutoSMBProvisioner{
+		goos:     "windows",
+		randPass: func() (string, error) { return "Auto#Pass9876543", nil },
+		runCmd: func(_ context.Context, _ string, _ ...string) (string, error) {
+			return "OK", nil
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/smb/auto-share", bytes.NewReader(nil))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/smb/auto-share status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		ShareURL string `json:"share_url"`
+		Username string `json:"username"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.ShareURL != "//192.168.50.1/images" || resp.Username != defaultAutoSMBUsername {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+
+	saved := queue.Config()
+	if saved.SMBShareURL != "//192.168.50.1/images" || saved.SMBUsername != defaultAutoSMBUsername || saved.SMBPassword != "Auto#Pass9876543" {
+		t.Fatalf("expected persisted SMB config, got URL=%q User=%q PassLen=%d", saved.SMBShareURL, saved.SMBUsername, len(saved.SMBPassword))
+	}
+}

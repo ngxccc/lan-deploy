@@ -85,6 +85,17 @@ func (d *SMBDetector) Detect(serverIP, imagesDir string) protocol.SMBDetectionIn
 	return info
 }
 
+// Invalidate clears the cached share list so the next Detect call queries the OS immediately.
+func (d *SMBDetector) Invalidate() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.hasCache = false
+	d.cached = nil
+	d.mu.Unlock()
+}
+
 func (d *SMBDetector) getShares() []LocalSMBShare {
 	d.mu.Lock()
 	nowFn := d.nowFn

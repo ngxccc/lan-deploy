@@ -23,6 +23,7 @@ const (
 	gibBytes        uint64 = 1024 * 1024 * 1024
 
 	minSupportedDiskBytes uint64 = 32 * gibBytes
+	minDynamicDiskBytes   uint64 = 2 * gibBytes
 	minScaleDownDiskBytes uint64 = 40 * gibBytes
 	minDataPartBytes      uint64 = 10 * gibBytes
 
@@ -373,12 +374,27 @@ type diskCapacityResult struct {
 	warnings         []string
 }
 
+// MinRequiredDiskBytes computes the minimum disk size required for an image.
+// When imageSizeBytes > 0, it uses max(2 GiB, imageSizeBytes * 2.5) to account
+// for decompression overhead; otherwise it falls back to 32 GiB.
+func MinRequiredDiskBytes(imageSizeBytes int64) uint64 {
+	if imageSizeBytes <= 0 {
+		return minSupportedDiskBytes
+	}
+	scaled := uint64(imageSizeBytes) * 5 / 2
+	if scaled < minDynamicDiskBytes {
+		return minDynamicDiskBytes
+	}
+	return scaled
+}
+
 func evaluateDiskCapacity(
 	disk protocol.DiskInfo,
 	fw protocol.FirmwareMode,
 	layout protocol.PartitionLayoutMode,
 	cSizeGB int,
 	allowScaleDown bool,
+	imageSizeBytes int64,
 ) (diskCapacityResult, error) {
 	if cSizeGB <= 0 {
 		cSizeGB = 100
@@ -397,9 +413,10 @@ func evaluateDiskCapacity(
 		startBytes = gptWinStartSector * sectorSizeBytes // 217 MiB
 	}
 
-	if disk.SizeBytes < minSupportedDiskBytes {
-		return diskCapacityResult{}, fmt.Errorf("disk %s is too small (%.1f GiB); minimum required is 32 GiB",
-			disk.Path, float64(disk.SizeBytes)/float64(gibBytes))
+	minRequired := MinRequiredDiskBytes(imageSizeBytes)
+	if disk.SizeBytes < minRequired {
+		return diskCapacityResult{}, fmt.Errorf("disk %s is too small (%.1f GiB); minimum required is %.0f GiB",
+			disk.Path, float64(disk.SizeBytes)/float64(gibBytes), float64(minRequired)/float64(gibBytes))
 	}
 	usableBytes := disk.SizeBytes - startBytes - trailingAlignBytes
 	requestedCBytes := uint64(cSizeGB) * gibBytes
@@ -410,15 +427,20 @@ func evaluateDiskCapacity(
 		effectiveCSizeGB: cSizeGB,
 	}
 
+	canScaleDown := allowScaleDown && (disk.SizeBytes >= minScaleDownDiskBytes || (imageSizeBytes > 0 && disk.SizeBytes >= minRequired))
+	isDefaultSplit := layout == protocol.LayoutSplitCD && cSizeGB == 100 && imageSizeBytes > 0
+
 	// Handle 120 GB SSD (~111 GiB real capacity) and smaller drives gracefully when AllowScaleDown is enabled.
 	if usableBytes < requestedCBytes {
-		if allowScaleDown && disk.SizeBytes >= minScaleDownDiskBytes {
+		if canScaleDown {
 			res.effectiveLayout = protocol.LayoutFullC
 			res.effectiveCSizeGB = int(usableBytes / gibBytes)
-			res.warnings = append(res.warnings, fmt.Sprintf(
-				"disk %s usable capacity (%.1f GiB) is smaller than requested C: (%d GiB); automatically adjusted to Full C: (%d GiB)",
-				disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB, res.effectiveCSizeGB,
-			))
+			if !isDefaultSplit {
+				res.warnings = append(res.warnings, fmt.Sprintf(
+					"disk %s usable capacity (%.1f GiB) is smaller than requested C: (%d GiB); automatically adjusted to Full C: (%d GiB)",
+					disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB, res.effectiveCSizeGB,
+				))
+			}
 		} else {
 			return diskCapacityResult{}, fmt.Errorf("disk %s usable capacity (%.1f GiB) is smaller than requested C: (%d GiB) and scale-down is not permitted",
 				disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB)
@@ -429,7 +451,7 @@ func evaluateDiskCapacity(
 		// for D: as having insufficient room for a separate Data partition.
 		notEnoughForD := remaining < minDataPartBytes || (cSizeGB == 100 && disk.SizeBytes <= 120*1000*1000*1000+gibBytes && remaining < 15*gibBytes)
 		if notEnoughForD {
-			if allowScaleDown && disk.SizeBytes >= minScaleDownDiskBytes {
+			if canScaleDown {
 				res.effectiveLayout = protocol.LayoutFullC
 				res.effectiveCSizeGB = int(usableBytes / gibBytes)
 				res.warnings = append(res.warnings, fmt.Sprintf(
@@ -462,10 +484,22 @@ func AssessDiskCapacity(
 	cSizeGB int,
 	allowScaleDown bool,
 ) []string {
+	return AssessDiskCapacityForImage(disk, fw, layout, cSizeGB, allowScaleDown, 0)
+}
+
+// AssessDiskCapacityForImage evaluates disk capacity using imageSizeBytes to size the minimum threshold.
+func AssessDiskCapacityForImage(
+	disk protocol.DiskInfo,
+	fw protocol.FirmwareMode,
+	layout protocol.PartitionLayoutMode,
+	cSizeGB int,
+	allowScaleDown bool,
+	imageSizeBytes int64,
+) []string {
 	if disk.SizeBytes == 0 {
 		return nil
 	}
-	res, err := evaluateDiskCapacity(disk, fw, layout, cSizeGB, allowScaleDown)
+	res, err := evaluateDiskCapacity(disk, fw, layout, cSizeGB, allowScaleDown, imageSizeBytes)
 	if err != nil {
 		return []string{err.Error()}
 	}
@@ -481,6 +515,18 @@ func PlanPartitions(
 	cSizeGB int,
 	allowScaleDown bool,
 ) (*PartitionPlan, error) {
+	return PlanPartitionsForImage(disk, fw, layout, cSizeGB, allowScaleDown, 0)
+}
+
+// PlanPartitionsForImage computes a partition plan using imageSizeBytes for minimum capacity checks.
+func PlanPartitionsForImage(
+	disk protocol.DiskInfo,
+	fw protocol.FirmwareMode,
+	layout protocol.PartitionLayoutMode,
+	cSizeGB int,
+	allowScaleDown bool,
+	imageSizeBytes int64,
+) (*PartitionPlan, error) {
 	if strings.TrimSpace(disk.Path) == "" {
 		return nil, fmt.Errorf("target disk path is empty")
 	}
@@ -495,7 +541,7 @@ func PlanPartitions(
 		return nil, fmt.Errorf("unsupported partition layout mode: %q", layout)
 	}
 
-	capEval, err := evaluateDiskCapacity(disk, fw, layout, cSizeGB, allowScaleDown)
+	capEval, err := evaluateDiskCapacity(disk, fw, layout, cSizeGB, allowScaleDown, imageSizeBytes)
 	if err != nil {
 		return nil, err
 	}

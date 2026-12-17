@@ -312,10 +312,7 @@ h1, h2, h3, p {
 }
 
 .sidebar-status-box {
-  padding: 10px;
-  border-radius: calc(var(--radius) - 2px);
-  border: 1px solid var(--border);
-  background: var(--secondary);
+  padding: 4px 2px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -410,24 +407,24 @@ h1, h2, h3, p {
   width: 100%;
   max-width: 1320px;
   margin: 0 auto;
-  padding: 20px 24px 32px;
+  padding: 24px 28px 40px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 32px;
 }
 
 .workspace-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
-  gap: 20px;
+  gap: 32px;
   align-items: start;
 }
 
 .workspace-section {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 18px 20px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
 }
 
 .section-head {
@@ -460,15 +457,14 @@ h1, h2, h3, p {
 .kpi-strip {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  overflow: hidden;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   margin-bottom: 16px;
 }
 
 .kpi-cell {
-  padding: 10px 14px;
-  background: var(--background);
+  padding: 12px 14px;
+  background: transparent;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -738,14 +734,15 @@ input:disabled, select:disabled {
 }
 
 .subpanel {
-  background: var(--secondary);
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  padding: 12px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding: 14px 0 4px;
 }
 
 .safety-box.locked {
-  border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
+  border-top-color: color-mix(in srgb, var(--status-warning) 45%, transparent);
 }
 
 .help-text {
@@ -837,9 +834,8 @@ input:disabled, select:disabled {
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  overflow: hidden;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
 
 .plugin-item {
@@ -889,8 +885,8 @@ input:disabled, select:disabled {
 .table-wrap {
   width: 100%;
   overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
 
 .clients-table {
@@ -1033,10 +1029,10 @@ input:disabled, select:disabled {
 .event-log {
   height: 180px;
   overflow-y: auto;
-  background: var(--secondary);
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  padding: 10px 12px;
+  background: transparent;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
   font-family: var(--mono);
   font-size: 12px;
   display: flex;

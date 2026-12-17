@@ -500,6 +500,7 @@
     cfgHostStart: document.getElementById('cfg-host-start'),
     cfgSMBURL: document.getElementById('cfg-smb-url'),
     btnSMBAutofill: document.getElementById('btn-smb-autofill'),
+    btnSMBAutoshare: document.getElementById('btn-smb-autoshare'),
     smbDetectBadge: document.getElementById('smb-detect-badge'),
     cfgSMBUser: document.getElementById('cfg-smb-user'),
     cfgSMBPass: document.getElementById('cfg-smb-pass'),
@@ -1500,6 +1501,32 @@
           ? `Đã tự động điền SMB Share đang mở (${resolved.url}) — bấm "Lưu cấu hình" để áp dụng.`
           : `Đã điền gợi ý ${resolved.url} — hãy chạy lệnh chia sẻ thư mục images/ rồi bấm "Lưu cấu hình".`;
         els.configFeedback.className = 'feedback-text';
+      });
+    }
+
+    if (els.btnSMBAutoshare) {
+      els.btnSMBAutoshare.addEventListener('click', async () => {
+        els.btnSMBAutoshare.disabled = true;
+        const origLabel = els.btnSMBAutoshare.textContent;
+        els.btnSMBAutoshare.textContent = 'Đang tạo...';
+        try {
+          const res = await apiRequest('/api/smb/auto-share', { method: 'POST' });
+          if (els.cfgSMBURL) els.cfgSMBURL.value = res.share_url || '';
+          if (els.cfgSMBUser) els.cfgSMBUser.value = res.username || '';
+          if (els.cfgSMBPass) els.cfgSMBPass.value = '';
+          if (els.cfgSMBClearPass) els.cfgSMBClearPass.checked = false;
+          setConfigDirty(false);
+          syncSMBInputs();
+          await refreshSnapshot();
+          els.configFeedback.textContent = `Đã tạo user riêng (${res.username}), chia sẻ images/ và lưu cấu hình SMB (${res.share_url}).`;
+          els.configFeedback.className = 'feedback-text ok';
+        } catch (err) {
+          els.configFeedback.textContent = `Không tạo được SMB Share: ${err.message}`;
+          els.configFeedback.className = 'feedback-text error';
+        } finally {
+          els.btnSMBAutoshare.disabled = false;
+          els.btnSMBAutoshare.textContent = origLabel;
+        }
       });
     }
 

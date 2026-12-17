@@ -476,7 +476,7 @@ func (r *AgentRunner) ExecuteDeployment(
 		CurrentStep:     "Planning disk partitions",
 	})
 
-	plan, err := deploy.PlanPartitions(targetDisk, fw, task.LayoutMode, task.CSizeGB, task.AllowScaleDown)
+	plan, err := deploy.PlanPartitionsForImage(targetDisk, fw, task.LayoutMode, task.CSizeGB, task.AllowScaleDown, task.ImageSizeBytes)
 	if err != nil {
 		return fmt.Errorf("plan partitions: %w", err)
 	}

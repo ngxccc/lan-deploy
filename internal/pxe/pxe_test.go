@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"lan-deploy/internal/protocol"
 )
@@ -1083,5 +1084,64 @@ func TestTFTPSuppressesOptionalBootProbeLogs(t *testing.T) {
 	}
 	if !strings.Contains(joined, `"../revocations.efi"`) || !strings.Contains(joined, "rejected (2:") {
 		t.Fatalf("expected traversal rejection to be logged, got: %v", logs)
+	}
+}
+
+func TestFindInterfaceByIPv4(t *testing.T) {
+	if got := findInterfaceByIPv4(nil); got != nil {
+		t.Fatalf("expected nil for nil IP, got %+v", got)
+	}
+	if got := findInterfaceByIPv4(net.IPv4(192, 0, 2, 254)); got != nil {
+		t.Fatalf("expected nil for unassigned TEST-NET-1 IP, got %+v", got)
+	}
+
+	lo := findInterfaceByIPv4(net.IPv4(127, 0, 0, 1))
+	if lo == nil {
+		t.Fatal("expected loopback interface for 127.0.0.1, got nil")
+	}
+	if lo.Index <= 0 || lo.Name == "" {
+		t.Fatalf("invalid loopback interface metadata: %+v", lo)
+	}
+}
+
+func TestEncodeInterfaceIndexBE(t *testing.T) {
+	v := encodeInterfaceIndexBE(25)
+	raw := (*[4]byte)(unsafe.Pointer(&v))[:]
+	want := []byte{0, 0, 0, 25}
+	if !bytes.Equal(raw, want) {
+		t.Fatalf("encodeInterfaceIndexBE(25) memory bytes = %v, want %v", raw, want)
+	}
+}
+
+func TestListenDHCPPacketConn(t *testing.T) {
+	lo := findInterfaceByIPv4(net.IPv4(127, 0, 0, 1))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srvConn, err := listenDHCPPacketConn(ctx, "127.0.0.1:0", lo, nil)
+	if err != nil {
+		t.Fatalf("listenDHCPPacketConn failed: %v", err)
+	}
+	defer srvConn.Close()
+
+	cliConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("client ListenPacket failed: %v", err)
+	}
+	defer cliConn.Close()
+
+	payload := []byte("dhcp-probe")
+	if _, err := cliConn.WriteTo(payload, srvConn.LocalAddr()); err != nil {
+		t.Fatalf("WriteTo failed: %v", err)
+	}
+
+	buf := make([]byte, 64)
+	_ = srvConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err := srvConn.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom failed: %v", err)
+	}
+	if string(buf[:n]) != string(payload) {
+		t.Fatalf("received %q, want %q", string(buf[:n]), string(payload))
 	}
 }

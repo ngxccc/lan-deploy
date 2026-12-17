@@ -122,8 +122,13 @@ func (s *Service) Start(ctx context.Context) error {
 		}
 	}
 
+	var serverIface *net.Interface
+	if s.bindHost == "" {
+		serverIface = findInterfaceByIPv4(serverIP)
+	}
+
 	dhcpAddr := fmt.Sprintf("%s:%d", s.bindHost, s.dhcpPort)
-	dhcpConn, err := net.ListenPacket("udp4", dhcpAddr)
+	dhcpConn, err := listenDHCPPacketConn(ctx, dhcpAddr, serverIface, s.logf)
 	if err != nil {
 		cleanup()
 		s.mu.Unlock()
@@ -134,7 +139,7 @@ func (s *Service) Start(ctx context.Context) error {
 	var proxyConn net.PacketConn
 	if s.cfg.Mode == protocol.DHCPModeProxy {
 		proxyAddr := fmt.Sprintf("%s:%d", s.bindHost, s.proxyPort)
-		proxyConn, err = net.ListenPacket("udp4", proxyAddr)
+		proxyConn, err = listenDHCPPacketConn(ctx, proxyAddr, serverIface, s.logf)
 		if err != nil {
 			cleanup()
 			s.mu.Unlock()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -170,6 +171,13 @@ func (q *QueueManager) MaskedConfig() protocol.DeployConfig {
 	return q.configStore.Masked()
 }
 
+// InvalidateSMBDetection clears the cached SMB share discovery state on the queue manager.
+func (q *QueueManager) InvalidateSMBDetection() {
+	if q != nil && q.smbDetector != nil {
+		q.smbDetector.Invalidate()
+	}
+}
+
 // UpdateConfig validates, atomically persists, and applies new deployment settings.
 // In ProxyDHCP mode, enabling AutoApprove is strictly rejected.
 func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
@@ -178,9 +186,22 @@ func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
 		return err
 	}
 
+	if committed.SMBShareURL != "" {
+		if fwErr := EnsureSMBFirewallRule(); fwErr != nil {
+			log.Printf("[SMB] Không mở được Firewall TCP 445 cho SMB: %v", fwErr)
+		}
+	}
+
+	imgSize := q.resolveImageSize(committed.ImageName)
 	q.mu.Lock()
 	if committed.HostnameStartNum != prev.HostnameStartNum {
 		q.nextHostSeq = committed.HostnameStartNum
+	}
+	for _, c := range q.clients {
+		if c.State == protocol.StatePendingApproval || c.State == protocol.StateQueued || c.State == protocol.StateFailed {
+			internalDisks := deploy.SelectInternalDisks(c.Registration.Disks)
+			c.Warnings = buildClientWarnings(c.Registration, internalDisks, c.TargetDisk, committed, imgSize)
+		}
 	}
 	pending := q.scheduleLocked()
 	obs := q.snapshotObserversLocked()
@@ -214,7 +235,8 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		selectedDisk = internalDisks[0].Path
 	}
 
-	warnings := buildClientWarnings(reg, internalDisks, selectedDisk, cfg)
+	imgSize := q.resolveImageSize(cfg.ImageName)
+	warnings := buildClientWarnings(reg, internalDisks, selectedDisk, cfg, imgSize)
 
 	existing, exists := q.clients[id]
 	if exists && (existing.State == protocol.StateQueued || existing.State == protocol.StateDeploying || existing.State == protocol.StatePostDeploy || existing.State == protocol.StatePostInstall || existing.State == protocol.StateFailed) {
@@ -251,7 +273,7 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		if status.TargetDisk == "" || !diskExists(internalDisks, status.TargetDisk) {
 			status.TargetDisk = selectedDisk
 		}
-		status.Warnings = buildClientWarnings(reg, internalDisks, status.TargetDisk, cfg)
+		status.Warnings = buildClientWarnings(reg, internalDisks, status.TargetDisk, cfg, imgSize)
 		status.CurrentStep = "Đang chờ quản trị viên duyệt"
 	} else {
 		status = &protocol.ClientStatus{
@@ -314,7 +336,8 @@ func (q *QueueManager) ApproveClient(clientID, targetDisk, customHostname string
 	cfg := q.configStore.Get()
 	// Recalculate warnings for the explicitly chosen disk.
 	internalDisks := deploy.SelectInternalDisks(c.Registration.Disks)
-	c.Warnings = buildClientWarnings(c.Registration, internalDisks, disk, cfg)
+	imgSize := q.resolveImageSize(cfg.ImageName)
+	c.Warnings = buildClientWarnings(c.Registration, internalDisks, disk, cfg, imgSize)
 
 	q.enqueueApprovedLocked(c, disk, customHostname, cfg)
 	pending := q.scheduleLocked()
@@ -1268,7 +1291,19 @@ func diskExists(disks []protocol.DiskInfo, path string) bool {
 	return false
 }
 
-func buildClientWarnings(reg protocol.ClientRegistration, internalDisks []protocol.DiskInfo, selectedDisk string, cfg protocol.DeployConfig) []string {
+func (q *QueueManager) resolveImageSize(imageName string) int64 {
+	if q == nil || q.scanner == nil || strings.TrimSpace(imageName) == "" {
+		return 0
+	}
+	for _, img := range q.scanner.ScanImages() {
+		if img.Name == imageName {
+			return img.SizeBytes
+		}
+	}
+	return 0
+}
+
+func buildClientWarnings(reg protocol.ClientRegistration, internalDisks []protocol.DiskInfo, selectedDisk string, cfg protocol.DeployConfig, imageSizeBytes int64) []string {
 	warnings := make([]string, 0)
 
 	if len(internalDisks) == 0 {
@@ -1285,7 +1320,7 @@ func buildClientWarnings(reg protocol.ClientRegistration, internalDisks []protoc
 			chosen = &internalDisks[0]
 		}
 
-		warnings = append(warnings, deploy.AssessDiskCapacity(*chosen, reg.Firmware, cfg.LayoutMode, cfg.CSizeGB, cfg.AllowScaleDown)...)
+		warnings = append(warnings, deploy.AssessDiskCapacityForImage(*chosen, reg.Firmware, cfg.LayoutMode, cfg.CSizeGB, cfg.AllowScaleDown, imageSizeBytes)...)
 	}
 
 	if reg.Firmware == protocol.FirmwareUEFI && reg.SecureBoot {

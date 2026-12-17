@@ -37,6 +37,7 @@ SERVER_URL="http://10.0.2.2:8080"
 DRY_RUN=0
 BRIDGE_IF=""
 TAP_IF=""
+MCAST_ADDR=""
 SECBOOT=0
 DISK_SIZE="120G"
 RAM_MB="2048"
@@ -51,6 +52,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run)     DRY_RUN=1; shift ;;
         --bridge)      BRIDGE_IF="$2"; shift 2 ;;
         --tap)         TAP_IF="$2"; shift 2 ;;
+        --mcast)       MCAST_ADDR="$2"; shift 2 ;;
         --secboot)     SECBOOT=1; shift ;;
         --disk-size)   DISK_SIZE="$2"; shift 2 ;;
         --ram)         RAM_MB="$2"; shift 2 ;;
@@ -195,6 +197,12 @@ elif [[ -n "${BRIDGE_IF}" ]]; then
     echo "==> Attaching VM to Linux bridge: ${BRIDGE_IF} (Full PXE mode)"
     QEMU_ARGS+=(
         -netdev "bridge,id=net0,br=${BRIDGE_IF}"
+        -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1${NIC_EXTRA}"
+    )
+elif [[ -n "${MCAST_ADDR}" ]]; then
+    echo "==> Attaching VM to QEMU multicast L2 switch: ${MCAST_ADDR} (Full PXE mode)"
+    QEMU_ARGS+=(
+        -netdev "socket,id=net0,mcast=${MCAST_ADDR},localaddr=127.0.0.1"
         -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1${NIC_EXTRA}"
     )
 else

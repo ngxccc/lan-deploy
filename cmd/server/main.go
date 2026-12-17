@@ -87,6 +87,13 @@ func main() {
 			firewallApplied = true
 			log.Printf("[Firewall] Đã mở các cổng PXE/TFTP/HTTP (%d).", *httpPortFlag)
 		}
+		if strings.TrimSpace(queueMgr.Config().SMBShareURL) != "" {
+			if err := server.EnsureSMBFirewallRule(); err != nil {
+				log.Printf("[Cảnh báo] Không thể tự động mở Firewall TCP 445 cho SMB: %v", err)
+			} else {
+				log.Printf("[Firewall] Đã mở cổng SMB (TCP 445).")
+			}
+		}
 	}
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

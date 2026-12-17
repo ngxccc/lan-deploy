@@ -37,6 +37,7 @@ type HTTPHandler struct {
 	pxeActive     func() bool
 
 	mux              *http.ServeMux
+	smbProvisioner   *AutoSMBProvisioner
 	sseMu            sync.Mutex
 	sseClients       map[chan []byte]struct{}
 	unsubscribeQueue func()
@@ -54,8 +55,9 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		ipxeGenerator: opts.IPXEGenerator,
 		grubGenerator: opts.GRUBGenerator,
 		pxeActive:     opts.PXEActive,
-		mux:           http.NewServeMux(),
-		sseClients:    make(map[chan []byte]struct{}),
+		mux:            http.NewServeMux(),
+		smbProvisioner: NewAutoSMBProvisioner(),
+		sseClients:     make(map[chan []byte]struct{}),
 	}
 
 	if queue != nil {
@@ -80,6 +82,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/api/snapshot", h.handleSnapshot)
 	h.mux.HandleFunc("/api/events", h.handleEvents)
 	h.mux.HandleFunc("/api/config", h.handleConfig)
+	h.mux.HandleFunc("/api/smb/auto-share", h.handleSMBAutoShare)
 	h.mux.HandleFunc(protocol.RoutePostInstallFiles, h.handlePostInstallFiles)
 	h.mux.HandleFunc(protocol.RouteClientsRegister, h.handleClientRegister)
 	h.mux.HandleFunc("/api/clients/approve-all", h.handleApproveAll)
@@ -273,6 +276,51 @@ func (h *HTTPHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, h.queue.MaskedConfig())
+}
+
+func (h *HTTPHandler) handleSMBAutoShare(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if h.scanner == nil || h.queue == nil {
+		writeJSONError(w, http.StatusInternalServerError, "máy chủ chưa sẵn sàng để cấu hình SMB")
+		return
+	}
+
+	provisioner := h.smbProvisioner
+	if provisioner == nil {
+		provisioner = NewAutoSMBProvisioner()
+	}
+	res, err := provisioner.Provision(r.Context(), h.serverIP, h.scanner.ImagesDir())
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, errAutoSMBUnsupportedOS) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+
+	cfg := h.queue.Config()
+	cfg.SMBShareURL = res.ShareURL
+	cfg.SMBUsername = res.Username
+	cfg.SMBPassword = res.Password
+	cfg.ClearSMBPassword = false
+
+	if err := h.queue.UpdateConfig(cfg); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "đã share SMB nhưng lưu cấu hình thất bại: "+err.Error())
+		return
+	}
+	h.queue.InvalidateSMBDetection()
+	h.BroadcastSnapshot()
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"share_url":  res.ShareURL,
+		"username":   res.Username,
+		"share_name": res.ShareName,
+		"config":     h.queue.MaskedConfig(),
+	})
 }
 
 func (h *HTTPHandler) handlePostInstallFiles(w http.ResponseWriter, r *http.Request) {

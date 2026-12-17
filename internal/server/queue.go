@@ -1,18 +1,34 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/protocol"
 )
 
-var errClientTerminal = errors.New("client already in terminal state")
+var (
+	errClientTerminal        = errors.New("client already in terminal state")
+	errClientNotFound        = errors.New("client not found")
+	errClientLogInvalidState = errors.New("client state does not accept post-install logs")
+	ErrConfigPersist         = errors.New("failed to persist config")
+)
+
+const clientLogTruncatedBanner = "[... log truncated to last 64 KiB ...]\n"
+
+type clientLogEntry struct {
+	text      string
+	sizeBytes int
+	truncated bool
+	updatedAt time.Time
+}
 
 // QueueManager manages registered PXE clients, safety-gate approvals, and the Smart Concurrency Queue.
 type QueueManager struct {
@@ -20,13 +36,17 @@ type QueueManager struct {
 	dhcpMode     protocol.DHCPMode
 	config       protocol.DeployConfig
 	scanner      *Scanner
-	clients      map[string]*protocol.ClientStatus
-	clientOrder  []string
-	waitQueue    []string
-	clientTasks  map[string]string // clientID -> current TaskID
-	nextHostSeq  int
-	taskSeq      uint64
-	anonClientID uint64
+	clients         map[string]*protocol.ClientStatus
+	clientOrder     []string
+	waitQueue       []string
+	clientTasks     map[string]string // clientID -> current TaskID
+	clientLogs      map[string]clientLogEntry
+	configSaveFn    func(protocol.DeployConfig) error
+	configPersisted bool
+	configRestored  bool
+	nextHostSeq     int
+	taskSeq         uint64
+	anonClientID    uint64
 
 	observerSeq uint64
 	observers   map[uint64]func()
@@ -51,9 +71,26 @@ func NewQueueManager(mode protocol.DHCPMode, cfg protocol.DeployConfig, scanner 
 		clientOrder: make([]string, 0),
 		waitQueue:   make([]string, 0),
 		clientTasks: make(map[string]string),
+		clientLogs:  make(map[string]clientLogEntry),
 		nextHostSeq: cfg.HostnameStartNum,
 		observers:   make(map[uint64]func()),
 	}
+}
+
+// SetConfigSaver registers an atomic persistence callback invoked before committing config updates.
+func (q *QueueManager) SetConfigSaver(fn func(protocol.DeployConfig) error) {
+	q.mu.Lock()
+	q.configSaveFn = fn
+	q.configPersisted = fn != nil
+	q.mu.Unlock()
+}
+
+// SetConfigStatus records whether server config persistence is active and whether config.json was restored at startup.
+func (q *QueueManager) SetConfigStatus(persisted, restored bool) {
+	q.mu.Lock()
+	q.configPersisted = persisted
+	q.configRestored = restored
+	q.mu.Unlock()
 }
 
 // Subscribe registers an observer invoked after queue/config mutations (outside internal locks).
@@ -136,7 +173,30 @@ func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 		out.PostInstall.Scripts = make([]string, len(cfg.PostInstall.Scripts))
 		copy(out.PostInstall.Scripts, cfg.PostInstall.Scripts)
 	}
+	if cfg.PostInstall.DriverModelRules != nil {
+		out.PostInstall.DriverModelRules = make([]protocol.ModelDriverRule, len(cfg.PostInstall.DriverModelRules))
+		copy(out.PostInstall.DriverModelRules, cfg.PostInstall.DriverModelRules)
+	}
 	return out
+}
+
+func validateDeployConfig(mode protocol.DHCPMode, cfg protocol.DeployConfig) error {
+	if mode == protocol.DHCPModeProxy && cfg.AutoApprove {
+		return errors.New("không thể bật Auto-Approve khi đang chạy chế độ ProxyDHCP (bảo vệ máy lạ trong mạng LAN)")
+	}
+	if cfg.MaxConcurrency < 1 || cfg.MaxConcurrency > 20 {
+		return errors.New("số máy bung đồng thời (MaxConcurrency) phải từ 1 đến 20")
+	}
+	if cfg.LayoutMode != "" && cfg.LayoutMode != protocol.LayoutSplitCD && cfg.LayoutMode != protocol.LayoutFullC {
+		return fmt.Errorf("chế độ chia ổ đĩa không hợp lệ: %s", cfg.LayoutMode)
+	}
+	if cfg.PostAction != "" && cfg.PostAction != protocol.PostActionReboot && cfg.PostAction != protocol.PostActionShutdown && cfg.PostAction != protocol.PostActionIdle {
+		return fmt.Errorf("hành động sau khi bung không hợp lệ: %s", cfg.PostAction)
+	}
+	if err := deploy.ValidatePostInstallConfig(cfg.PostInstall); err != nil {
+		return fmt.Errorf("cấu hình Post-Install không hợp lệ: %w", err)
+	}
+	return nil
 }
 
 // DHCPMode returns the active DHCP operating mode.
@@ -158,25 +218,9 @@ func (q *QueueManager) Config() protocol.DeployConfig {
 func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
 	q.mu.Lock()
 
-	if q.dhcpMode == protocol.DHCPModeProxy && cfg.AutoApprove {
+	if err := validateDeployConfig(q.dhcpMode, cfg); err != nil {
 		q.mu.Unlock()
-		return errors.New("không thể bật Auto-Approve khi đang chạy chế độ ProxyDHCP (bảo vệ máy lạ trong mạng LAN)")
-	}
-	if cfg.MaxConcurrency < 1 || cfg.MaxConcurrency > 20 {
-		q.mu.Unlock()
-		return errors.New("số máy bung đồng thời (MaxConcurrency) phải từ 1 đến 20")
-	}
-	if cfg.LayoutMode != "" && cfg.LayoutMode != protocol.LayoutSplitCD && cfg.LayoutMode != protocol.LayoutFullC {
-		q.mu.Unlock()
-		return fmt.Errorf("chế độ chia ổ đĩa không hợp lệ: %s", cfg.LayoutMode)
-	}
-	if cfg.PostAction != "" && cfg.PostAction != protocol.PostActionReboot && cfg.PostAction != protocol.PostActionShutdown && cfg.PostAction != protocol.PostActionIdle {
-		q.mu.Unlock()
-		return fmt.Errorf("hành động sau khi bung không hợp lệ: %s", cfg.PostAction)
-	}
-	if err := deploy.ValidatePostInstallConfig(cfg.PostInstall); err != nil {
-		q.mu.Unlock()
-		return fmt.Errorf("cấu hình Post-Install không hợp lệ: %w", err)
+		return err
 	}
 
 	prevStart := q.config.HostnameStartNum
@@ -189,6 +233,14 @@ func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
 	if q.scanner != nil && cfg.ImageName != "" {
 		if img, ok := q.scanner.FindImage(cfg.ImageName); ok {
 			cfg.Engine = img.Engine
+		}
+	}
+
+	// Persist before committing in-memory state so disk errors never leave mutated config or promoted slots.
+	if q.configSaveFn != nil {
+		if err := q.configSaveFn(cloneConfig(cfg)); err != nil {
+			q.mu.Unlock()
+			return fmt.Errorf("%w: %v", ErrConfigPersist, err)
 		}
 	}
 
@@ -257,6 +309,9 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		status.ErrorMessage = ""
 		status.StartedAt = nil
 		status.FinishedAt = nil
+		status.HasPostInstallLog = false
+		status.PostInstallLogUpdatedAt = nil
+		delete(q.clientLogs, status.ID)
 		if status.TargetDisk == "" || !diskExists(internalDisks, status.TargetDisk) {
 			status.TargetDisk = selectedDisk
 		}
@@ -484,7 +539,7 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string, img pro
 			PostAction:       q.config.PostAction,
 			BCDTemplateURL:   base + bcdRoute,
 			SMBShareURL:      strings.TrimSpace(q.config.SMBShareURL),
-			PostInstall:      cloneConfig(q.config).PostInstall,
+			PostInstall:      resolveClientPostInstall(c.Registration.Model, cloneConfig(q.config).PostInstall),
 		}
 	}
 
@@ -564,6 +619,85 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 	return nil
 }
 
+func resolveClientPostInstall(model string, pi protocol.PostInstallConfig) protocol.PostInstallConfig {
+	pi.DriverPack = deploy.ResolveDriverPackForModel(model, pi)
+	pi.DriverModelRules = nil
+	if pi.Enabled && pi.NICDriverPack == "" && pi.DriverPack == "" && pi.DriverTool == "" && len(pi.Scripts) == 0 {
+		pi.Enabled = false
+	}
+	return pi
+}
+
+// UpdateClientLog stores a bounded 64 KiB UTF-8-safe tail of a client's Windows Post-Install log.
+func (q *QueueManager) UpdateClientLog(clientID string, raw []byte) (int, bool, error) {
+	q.mu.Lock()
+
+	c, ok := q.findClientLocked(clientID)
+	if !ok {
+		q.mu.Unlock()
+		return 0, false, fmt.Errorf("%w: %s", errClientNotFound, clientID)
+	}
+	if c.State != protocol.StatePostInstall && c.State != protocol.StateCompleted && c.State != protocol.StateFailed {
+		q.mu.Unlock()
+		return 0, false, fmt.Errorf("%w (%s)", errClientLogInvalidState, c.State)
+	}
+
+	// Strip optional UTF-8 BOM produced by Windows PowerShell 5.1 Add-Content -Encoding UTF8.
+	cleaned := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	truncated := false
+	if len(cleaned) > deploy.MaxPostInstallLogBytes {
+		start := len(cleaned) - deploy.MaxPostInstallLogBytes
+		for start < len(cleaned) && !utf8.RuneStart(cleaned[start]) {
+			start++
+		}
+		cleaned = cleaned[start:]
+		truncated = true
+	}
+	text := string(cleaned)
+	if truncated {
+		text = clientLogTruncatedBanner + text
+	}
+
+	now := time.Now()
+	q.clientLogs[c.ID] = clientLogEntry{
+		text:      text,
+		sizeBytes: len(text),
+		truncated: truncated,
+		updatedAt: now,
+	}
+	c.HasPostInstallLog = true
+	c.PostInstallLogUpdatedAt = &now
+	c.LastSeen = now
+
+	obs := q.snapshotObserversLocked()
+	q.mu.Unlock()
+
+	notifyObservers(obs)
+	return len(text), truncated, nil
+}
+
+// GetClientLog returns the latest stored Windows Post-Install log for clientID.
+func (q *QueueManager) GetClientLog(clientID string) (protocol.ClientLogResponse, bool) {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+
+	c, ok := q.findClientLocked(clientID)
+	if !ok {
+		return protocol.ClientLogResponse{}, false
+	}
+	entry, hasLog := q.clientLogs[c.ID]
+	if !hasLog {
+		return protocol.ClientLogResponse{}, false
+	}
+	return protocol.ClientLogResponse{
+		ClientID:  c.ID,
+		Log:       entry.text,
+		SizeBytes: entry.sizeBytes,
+		Truncated: entry.truncated,
+		UpdatedAt: entry.updatedAt,
+	}, true
+}
+
 // GetClient returns a copy of a single client's status.
 func (q *QueueManager) GetClient(clientID string) (protocol.ClientStatus, bool) {
 	q.mu.RLock()
@@ -583,6 +717,8 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	dhcpMode := q.dhcpMode
 	activeSlots := q.countActiveLocked()
 	maxSlots := q.config.MaxConcurrency
+	configPersisted := q.configPersisted
+	configRestored := q.configRestored
 	clients := make([]protocol.ClientStatus, 0, len(q.clientOrder))
 	for _, id := range q.clientOrder {
 		if c, ok := q.clients[id]; ok {
@@ -619,9 +755,11 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 		Plugins:       plugins,
 		PostInstall:   postInstall,
 		Clients:       clients,
-		ActiveSlots:   activeSlots,
-		MaxSlots:      maxSlots,
-		ServerTime:    time.Now(),
+		ActiveSlots:     activeSlots,
+		MaxSlots:        maxSlots,
+		ConfigPersisted: configPersisted,
+		ConfigRestored:  configRestored,
+		ServerTime:      time.Now(),
 	}
 }
 
@@ -633,6 +771,9 @@ func (q *QueueManager) enqueueApprovedLocked(c *protocol.ClientStatus, targetDis
 	c.ErrorMessage = ""
 	c.StartedAt = nil
 	c.FinishedAt = nil
+	c.HasPostInstallLog = false
+	c.PostInstallLogUpdatedAt = nil
+	delete(q.clientLogs, c.ID)
 	c.CurrentStep = "Đang chờ lượt trong hàng đợi"
 
 	custom := strings.TrimSpace(customHostname)
@@ -830,6 +971,10 @@ func cloneClientStatus(c *protocol.ClientStatus) protocol.ClientStatus {
 	if c.FinishedAt != nil {
 		t := *c.FinishedAt
 		out.FinishedAt = &t
+	}
+	if c.PostInstallLogUpdatedAt != nil {
+		t := *c.PostInstallLogUpdatedAt
+		out.PostInstallLogUpdatedAt = &t
 	}
 	return out
 }

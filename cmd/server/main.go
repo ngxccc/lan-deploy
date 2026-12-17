@@ -25,6 +25,7 @@ func main() {
 	ifaceFlag := flag.String("iface", "", "Tên card mạng (ví dụ: eth0, enp3s0)")
 	httpPortFlag := flag.Int("http-port", 8080, "Cổng HTTP cho Web UI và tải ảnh")
 	dirFlag := flag.String("dir", ".", "Thư mục gốc chứa images/, plugins/, bootassets/")
+	configFlag := flag.String("config", "", "Đường dẫn file lưu cấu hình JSON (mặc định: <dir>/config.json)")
 	poolStartFlag := flag.String("pool-start", "", "IP đầu dải cấp phát (chỉ dùng cho chế độ standalone)")
 	poolEndFlag := flag.String("pool-end", "", "IP cuối dải cấp phát (chỉ dùng cho chế độ standalone)")
 	maskFlag := flag.String("mask", "255.255.255.0", "Subnet mask (chỉ dùng cho chế độ standalone)")
@@ -52,23 +53,53 @@ func main() {
 	}
 
 	scanner := server.NewScanner(rootDir)
-	cfg := protocol.DefaultDeployConfig()
+	configPath := strings.TrimSpace(*configFlag)
+	if configPath == "" {
+		configPath = scanner.ConfigPath()
+	}
 
-	// Auto-select first ready image, or first discovered image as default.
-	images := scanner.ScanImages()
-	for _, img := range images {
-		if img.EngineReady {
-			cfg.ImageName = img.Name
+	cfg, configRestored, cfgWarnings, err := server.LoadConfig(configPath, dhcpMode)
+	if err != nil {
+		log.Printf("[Cảnh báo] Không thể khôi phục cấu hình từ %s (%v) — dùng cấu hình mặc định (giữ nguyên file cũ).", configPath, err)
+		cfg = protocol.DefaultDeployConfig()
+		configRestored = false
+	} else if configRestored {
+		log.Printf("[Config] Đã khôi phục cấu hình triển khai từ %s.", configPath)
+	}
+	for _, w := range cfgWarnings {
+		log.Printf("[Cảnh báo] %s", w)
+	}
+
+	// Auto-select an image only when none is configured or the persisted image no longer exists.
+	needAutoImage := cfg.ImageName == ""
+	if !needAutoImage {
+		if img, ok := scanner.FindImage(cfg.ImageName); ok {
 			cfg.Engine = img.Engine
-			break
+		} else {
+			needAutoImage = true
 		}
 	}
-	if cfg.ImageName == "" && len(images) > 0 {
-		cfg.ImageName = images[0].Name
-		cfg.Engine = images[0].Engine
+	if needAutoImage {
+		images := scanner.ScanImages()
+		cfg.ImageName = ""
+		for _, img := range images {
+			if img.EngineReady {
+				cfg.ImageName = img.Name
+				cfg.Engine = img.Engine
+				break
+			}
+		}
+		if cfg.ImageName == "" && len(images) > 0 {
+			cfg.ImageName = images[0].Name
+			cfg.Engine = images[0].Engine
+		}
 	}
 
 	queueMgr := server.NewQueueManager(dhcpMode, cfg, scanner)
+	queueMgr.SetConfigSaver(func(nextCfg protocol.DeployConfig) error {
+		return server.SaveConfigAtomic(configPath, dhcpMode, nextCfg)
+	})
+	queueMgr.SetConfigStatus(true, configRestored)
 
 	// Setup firewall rules unless disabled.
 	firewallApplied := false

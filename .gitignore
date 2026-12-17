@@ -37,3 +37,7 @@ postinstall/tools/*
 !postinstall/scripts/
 postinstall/scripts/*
 !postinstall/scripts/README.md
+
+# Persisted runtime server config
+config.json
+.config-*.json.tmp

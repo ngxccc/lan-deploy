@@ -7,23 +7,192 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
+	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/protocol"
 )
 
 const maxConfigFileBytes = 1 << 20 // 1 MiB safety cap for config.json
 
-// LoadConfig loads persisted DeployConfig from path, merging onto DefaultDeployConfig().
-// If path does not exist, it returns defaults with restored=false and err=nil.
-// In ProxyDHCP mode, persisted auto_approve=true is coerced to false with a warning.
-func LoadConfig(path string, mode protocol.DHCPMode) (protocol.DeployConfig, bool, []string, error) {
-	def := protocol.DefaultDeployConfig()
-	if mode != protocol.DHCPModeStandalone {
-		mode = protocol.DHCPModeProxy
+// ErrConfigPersist is returned when atomic persistence fails before committing an update.
+var ErrConfigPersist = errors.New("failed to persist config")
+
+// ConfigPersistFunc writes a normalized DeployConfig durably before in-memory commit.
+type ConfigPersistFunc func(protocol.DeployConfig) error
+
+// ConfigStore owns deployment configuration normalization, validation, ProxyDHCP safety-gate
+// enforcement, secret masking, and atomic persistence.
+type ConfigStore struct {
+	mu        sync.RWMutex
+	mode      protocol.DHCPMode
+	config    protocol.DeployConfig
+	persistFn ConfigPersistFunc
+	persisted bool
+	restored  bool
+}
+
+// NewConfigStore constructs an in-memory or custom-persisted ConfigStore with invariants enforced.
+func NewConfigStore(mode protocol.DHCPMode, initial protocol.DeployConfig, persistFn ConfigPersistFunc) *ConfigStore {
+	mode = canonicalDHCPMode(mode)
+	cfg := normalizeConfig(initial)
+	if mode == protocol.DHCPModeProxy {
+		cfg.AutoApprove = false
 	}
+	return &ConfigStore{
+		mode:      mode,
+		config:    cfg,
+		persistFn: persistFn,
+		persisted: persistFn != nil,
+	}
+}
+
+// OpenConfigStore restores DeployConfig from path (merging over DefaultDeployConfig()) and binds
+// atomic disk persistence to path. Missing files return defaults with restored=false and err=nil.
+// Corrupt or invalid files are left untouched on disk while returning a usable default ConfigStore
+// alongside the load error.
+func OpenConfigStore(path string, mode protocol.DHCPMode) (*ConfigStore, []string, error) {
+	mode = canonicalDHCPMode(mode)
+	path = strings.TrimSpace(path)
+
+	var persistFn ConfigPersistFunc
+	if path != "" {
+		persistFn = func(next protocol.DeployConfig) error {
+			return writeConfigAtomic(path, mode, next)
+		}
+	}
+
+	store := NewConfigStore(mode, protocol.DefaultDeployConfig(), persistFn)
 	if path == "" {
-		return def, false, nil, nil
+		return store, nil, nil
 	}
+
+	loaded, restored, warnings, err := readConfigFile(path, mode)
+	if err != nil {
+		return store, warnings, err
+	}
+
+	store.mu.Lock()
+	store.config = loaded
+	store.restored = restored
+	store.mu.Unlock()
+	return store, warnings, nil
+}
+
+// Mode returns the canonical DHCP operating mode enforced by this store.
+func (s *ConfigStore) Mode() protocol.DHCPMode {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.mode
+}
+
+// Status reports whether persistence is active and whether startup restored an existing file.
+func (s *ConfigStore) Status() (persisted, restored bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.persisted, s.restored
+}
+
+// Get returns a deep copy of the active DeployConfig (including raw SMB credentials for internal callers).
+func (s *ConfigStore) Get() protocol.DeployConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneConfig(s.config)
+}
+
+// Masked returns a deep copy safe for REST/SSE responses with SMBPassword redacted.
+func (s *ConfigStore) Masked() protocol.DeployConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maskConfigSecrets(s.config)
+}
+
+// InitImageFromScanner ensures an existing scanned image is selected on startup without writing to disk.
+func (s *ConfigStore) InitImageFromScanner(scanner *Scanner) {
+	if scanner == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	needAuto := strings.TrimSpace(s.config.ImageName) == ""
+	if !needAuto {
+		if img, ok := scanner.FindImage(s.config.ImageName); ok {
+			s.config.Engine = img.Engine
+			return
+		}
+		needAuto = true
+	}
+	if !needAuto {
+		return
+	}
+
+	images := scanner.ScanImages()
+	s.config.ImageName = ""
+	for _, img := range images {
+		if img.EngineReady {
+			s.config.ImageName = img.Name
+			s.config.Engine = img.Engine
+			return
+		}
+	}
+	if len(images) > 0 {
+		s.config.ImageName = images[0].Name
+		s.config.Engine = images[0].Engine
+	}
+}
+
+// Update validates, preserves or clears saved SMB secrets, normalizes, persists atomically,
+// and commits next only after persistence succeeds. Returns previous and committed configs.
+func (s *ConfigStore) Update(next protocol.DeployConfig, scanner *Scanner) (prev protocol.DeployConfig, committed protocol.DeployConfig, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := validateDeployConfig(s.mode, next); err != nil {
+		return protocol.DeployConfig{}, protocol.DeployConfig{}, err
+	}
+
+	// Preserve saved SMB password when omitted unless explicitly cleared or SMBShareURL is emptied.
+	if next.ClearSMBPassword || strings.TrimSpace(next.SMBShareURL) == "" {
+		next.SMBPassword = ""
+	} else if next.SMBPassword == "" && s.config.SMBPassword != "" {
+		next.SMBPassword = s.config.SMBPassword
+	}
+
+	next = normalizeConfig(next)
+	if s.mode == protocol.DHCPModeProxy {
+		next.AutoApprove = false
+	}
+
+	// Sync engine with scanned image when available.
+	if scanner != nil && next.ImageName != "" {
+		if img, ok := scanner.FindImage(next.ImageName); ok {
+			next.Engine = img.Engine
+		}
+	}
+
+	// Persist before committing in-memory state so disk failures never leave mutated config.
+	if s.persistFn != nil {
+		if err := s.persistFn(cloneConfig(next)); err != nil {
+			return protocol.DeployConfig{}, protocol.DeployConfig{}, fmt.Errorf("%w: %v", ErrConfigPersist, err)
+		}
+	}
+
+	prev = cloneConfig(s.config)
+	s.config = next
+	return prev, cloneConfig(s.config), nil
+}
+
+func canonicalDHCPMode(mode protocol.DHCPMode) protocol.DHCPMode {
+	if mode == protocol.DHCPModeStandalone {
+		return protocol.DHCPModeStandalone
+	}
+	return protocol.DHCPModeProxy
+}
+
+func readConfigFile(path string, mode protocol.DHCPMode) (protocol.DeployConfig, bool, []string, error) {
+	def := protocol.DefaultDeployConfig()
 
 	f, err := os.Open(path)
 	if err != nil {
@@ -64,8 +233,7 @@ func LoadConfig(path string, mode protocol.DHCPMode) (protocol.DeployConfig, boo
 	return cfg, true, warnings, nil
 }
 
-// SaveConfigAtomic writes cfg to path atomically via a same-directory temp file, Sync, Close, and Rename.
-func SaveConfigAtomic(path string, mode protocol.DHCPMode, cfg protocol.DeployConfig) error {
+func writeConfigAtomic(path string, mode protocol.DHCPMode, cfg protocol.DeployConfig) error {
 	if path == "" {
 		return errors.New("config path is empty")
 	}
@@ -117,5 +285,112 @@ func SaveConfigAtomic(path string, mode protocol.DHCPMode, cfg protocol.DeployCo
 		return fmt.Errorf("rename config into place: %w", err)
 	}
 	cleanupTmp = false
+	return nil
+}
+
+func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
+	def := protocol.DefaultDeployConfig()
+	if cfg.Engine == "" {
+		cfg.Engine = def.Engine
+	}
+	if cfg.LayoutMode == "" {
+		cfg.LayoutMode = def.LayoutMode
+	}
+	if cfg.CSizeGB <= 0 {
+		cfg.CSizeGB = def.CSizeGB
+	}
+	if cfg.MaxConcurrency <= 0 {
+		cfg.MaxConcurrency = def.MaxConcurrency
+	}
+	if cfg.MaxConcurrency > 20 {
+		cfg.MaxConcurrency = 20
+	}
+	if cfg.HostnamePrefix == "" {
+		cfg.HostnamePrefix = def.HostnamePrefix
+	}
+	if cfg.HostnameStartNum < 1 {
+		cfg.HostnameStartNum = def.HostnameStartNum
+	}
+	if cfg.PostAction == "" {
+		cfg.PostAction = def.PostAction
+	}
+	if cfg.TBIImagePartID == "" {
+		cfg.TBIImagePartID = def.TBIImagePartID
+	}
+	cfg.SMBShareURL = protocol.NormalizeSMBShareURL(cfg.SMBShareURL)
+	cfg.SMBUsername = strings.TrimSpace(cfg.SMBUsername)
+	if cfg.SMBShareURL == "" {
+		cfg.SMBPassword = ""
+	}
+	cfg.HasSMBPassword = false
+	cfg.ClearSMBPassword = false
+
+	if cfg.MulticastMinClients <= 0 {
+		cfg.MulticastMinClients = def.MulticastMinClients
+	}
+	if cfg.MulticastWaitSec <= 0 {
+		cfg.MulticastWaitSec = def.MulticastWaitSec
+	}
+	if cfg.MulticastPortBase <= 0 {
+		cfg.MulticastPortBase = def.MulticastPortBase
+	}
+	cfg.MulticastMaxBitrate = strings.TrimSpace(cfg.MulticastMaxBitrate)
+
+	cfg.PostInstall = cfg.PostInstall.Normalize()
+	return cloneConfig(cfg)
+}
+
+func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
+	out := cfg
+	if cfg.PostInstall.Scripts != nil {
+		out.PostInstall.Scripts = make([]string, len(cfg.PostInstall.Scripts))
+		copy(out.PostInstall.Scripts, cfg.PostInstall.Scripts)
+	}
+	if cfg.PostInstall.DriverModelRules != nil {
+		out.PostInstall.DriverModelRules = make([]protocol.ModelDriverRule, len(cfg.PostInstall.DriverModelRules))
+		copy(out.PostInstall.DriverModelRules, cfg.PostInstall.DriverModelRules)
+	}
+	return out
+}
+
+func maskConfigSecrets(cfg protocol.DeployConfig) protocol.DeployConfig {
+	out := cloneConfig(cfg)
+	out.HasSMBPassword = out.SMBPassword != ""
+	out.SMBPassword = ""
+	out.ClearSMBPassword = false
+	return out
+}
+
+func validateDeployConfig(mode protocol.DHCPMode, cfg protocol.DeployConfig) error {
+	if mode == protocol.DHCPModeProxy && cfg.AutoApprove {
+		return errors.New("không thể bật Auto-Approve khi đang chạy chế độ ProxyDHCP (bảo vệ máy lạ trong mạng LAN)")
+	}
+	if cfg.MaxConcurrency < 1 || cfg.MaxConcurrency > 20 {
+		return errors.New("số máy bung đồng thời (MaxConcurrency) phải từ 1 đến 20")
+	}
+	if cfg.LayoutMode != "" && cfg.LayoutMode != protocol.LayoutSplitCD && cfg.LayoutMode != protocol.LayoutFullC {
+		return fmt.Errorf("chế độ chia ổ đĩa không hợp lệ: %s", cfg.LayoutMode)
+	}
+	if cfg.PostAction != "" && cfg.PostAction != protocol.PostActionReboot && cfg.PostAction != protocol.PostActionShutdown && cfg.PostAction != protocol.PostActionIdle {
+		return fmt.Errorf("hành động sau khi bung không hợp lệ: %s", cfg.PostAction)
+	}
+	if err := protocol.ValidateSMBConfig(cfg.SMBShareURL, cfg.SMBUsername, cfg.SMBPassword); err != nil {
+		return err
+	}
+	if cfg.MulticastMinClients != 0 && (cfg.MulticastMinClients < 1 || cfg.MulticastMinClients > 100) {
+		return errors.New("số máy tối thiểu để phát Multicast phải từ 1 đến 100")
+	}
+	if cfg.MulticastWaitSec != 0 && (cfg.MulticastWaitSec < 5 || cfg.MulticastWaitSec > 600) {
+		return errors.New("thời gian chờ Multicast (WaitSec) phải từ 5 đến 600 giây")
+	}
+	if cfg.MulticastPortBase != 0 && (cfg.MulticastPortBase < 1024 || cfg.MulticastPortBase > 65500 || cfg.MulticastPortBase%2 != 0) {
+		return errors.New("cổng UDP Multicast (PortBase) phải là số chẵn từ 1024 đến 65500")
+	}
+	if err := deploy.ValidateMulticastBitrate(cfg.MulticastMaxBitrate); err != nil {
+		return err
+	}
+	if err := deploy.ValidatePostInstallConfig(cfg.PostInstall); err != nil {
+		return fmt.Errorf("cấu hình Post-Install không hợp lệ: %w", err)
+	}
 	return nil
 }

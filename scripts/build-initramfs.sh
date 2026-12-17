@@ -94,7 +94,11 @@ fi
 echo "==> Building initramfs using method: ${METHOD} (Alpine ${ALPINE_VERSION})"
 
 WORK_DIR="$(mktemp -d)"
+DOCKER_CID=""
 cleanup() {
+    if [[ -n "${DOCKER_CID}" ]]; then
+        docker rm -f "${DOCKER_CID}" >/dev/null 2>&1 || true
+    fi
     if [[ -d "${WORK_DIR}/rootfs" ]]; then
         umount "${WORK_DIR}/rootfs/proc" 2>/dev/null || true
         umount "${WORK_DIR}/rootfs/sys" 2>/dev/null || true
@@ -195,6 +199,20 @@ fi
 echo "==> Verified all required runtime binaries & shared libs in Alpine rootfs ('"${#REQUIRED_ROOTFS_BINS[@]}"' tools OK)"
 '
 
+# Single provisioning script shared by both Docker and chroot rootfs builders.
+ALPINE_PROVISION_SH="
+set -eu
+apk update
+apk add --no-cache ${ALPINE_PKGS[*]}
+perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
+perl -c /usr/bin/hivexregedit
+${VERIFY_ROOTFS_BINARIES_SH}
+# Attempt ms-sys from edge/testing; fall back cleanly if unavailable
+if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
+    echo 'NOTE: ms-sys package not found in Alpine edge/testing; falling back to built-in MBR/TeraByte bootcode handling.'
+fi
+"
+
 inject_common_files() {
     local rootfs="$1"
 
@@ -255,33 +273,8 @@ inject_common_files() {
            "${rootfs}/tmp/"*
 }
 
-build_via_docker() {
-    local rootfs="${WORK_DIR}/rootfs"
-    mkdir -p "${rootfs}"
-
-    local cid
-    cid="$(docker create "alpine:${ALPINE_VERSION}" /bin/sh -c "
-        set -eu
-        apk update
-        apk add --no-cache ${ALPINE_PKGS[*]}
-        perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
-        perl -c /usr/bin/hivexregedit
-        ${VERIFY_ROOTFS_BINARIES_SH}
-        # Attempt ms-sys from edge/testing; fall back cleanly if unavailable
-        if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
-            echo 'NOTE: ms-sys package not found in Alpine edge/testing; falling back to built-in MBR/TeraByte bootcode handling.'
-        fi
-    ")"
-
-    trap 'docker rm -f "'"${cid}"'" >/dev/null 2>&1 || true; cleanup' EXIT
-
-    echo "==> Installing Alpine packages inside temporary container..."
-    docker start -a "${cid}"
-
-    echo "==> Exporting container rootfs..."
-    docker export "${cid}" | tar -C "${rootfs}" -xf -
-    docker rm -f "${cid}" >/dev/null 2>&1 || true
-
+pack_initramfs() {
+    local rootfs="$1"
     inject_common_files "${rootfs}"
 
     echo "==> Packing initramfs -> ${OUT_FILE}"
@@ -291,13 +284,28 @@ build_via_docker() {
     )
 }
 
-build_via_chroot() {
+prepare_rootfs_docker() {
+    local rootfs="$1"
+    mkdir -p "${rootfs}"
+
+    DOCKER_CID="$(docker create "alpine:${ALPINE_VERSION}" /bin/sh -c "${ALPINE_PROVISION_SH}")"
+
+    echo "==> Installing Alpine packages inside temporary container..."
+    docker start -a "${DOCKER_CID}"
+
+    echo "==> Exporting container rootfs..."
+    docker export "${DOCKER_CID}" | tar -C "${rootfs}" -xf -
+    docker rm -f "${DOCKER_CID}" >/dev/null 2>&1 || true
+    DOCKER_CID=""
+}
+
+prepare_rootfs_chroot() {
+    local rootfs="$1"
     if [[ "${EUID}" -ne 0 ]]; then
         echo "ERROR: '--method chroot' requires root privileges (run with sudo), or install Docker for rootless build." >&2
         exit 1
     fi
 
-    local rootfs="${WORK_DIR}/rootfs"
     mkdir -p "${rootfs}"
 
     local tarball="alpine-minirootfs-${ALPINE_MINIROOT_VER}-x86_64.tar.gz"
@@ -313,43 +321,28 @@ build_via_chroot() {
     mount --bind /dev "${rootfs}/dev"
 
     echo "==> Installing Alpine packages inside chroot..."
-    chroot "${rootfs}" /bin/sh -c "
-        set -eu
-        apk update
-        apk add --no-cache ${ALPINE_PKGS[*]}
-        perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
-        perl -c /usr/bin/hivexregedit
-        ${VERIFY_ROOTFS_BINARIES_SH}
-        if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
-            echo 'NOTE: ms-sys package not found in Alpine edge/testing; falling back to built-in MBR/TeraByte bootcode handling.'
-        fi
-    "
+    chroot "${rootfs}" /bin/sh -c "${ALPINE_PROVISION_SH}"
 
     umount "${rootfs}/dev"
     umount "${rootfs}/sys"
     umount "${rootfs}/proc"
-
-    inject_common_files "${rootfs}"
-
-    echo "==> Packing initramfs -> ${OUT_FILE}"
-    (
-        cd "${rootfs}"
-        find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "${OUT_FILE}"
-    )
 }
 
+ROOTFS="${WORK_DIR}/rootfs"
 case "${METHOD}" in
     docker)
-        build_via_docker
+        prepare_rootfs_docker "${ROOTFS}"
         ;;
     chroot)
-        build_via_chroot
+        prepare_rootfs_chroot "${ROOTFS}"
         ;;
     *)
         echo "ERROR: Invalid --method '${METHOD}'. Use 'auto', 'docker', or 'chroot'." >&2
         exit 1
         ;;
 esac
+
+pack_initramfs "${ROOTFS}"
 
 echo ""
 echo "==> Initramfs built successfully:"

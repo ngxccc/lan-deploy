@@ -115,6 +115,8 @@ func main() {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
+	go queueMgr.StartStaleReaper(ctx, server.DefaultClientReapInterval, server.DefaultClientStaleTimeout)
+
 	var pxeSvc *pxe.Service
 	if !*noPXEFlag {
 		poolStart, poolEnd := resolveStandalonePool(serverIP, *poolStartFlag, *poolEndFlag)

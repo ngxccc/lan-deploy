@@ -1478,3 +1478,176 @@ func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
 		})
 	}
 }
+
+func TestPruneStaleClientsAndRequeue(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	cfg.MaxConcurrency = 1
+
+	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+
+	var observerCalls int32
+	unsub := qm.Subscribe(func() {
+		atomic.AddInt32(&observerCalls, 1)
+	})
+	defer unsub()
+
+	mkReg := func(mac string) protocol.ClientRegistration {
+		return protocol.ClientRegistration{
+			MAC:      mac,
+			IP:       "192.168.1.50",
+			Model:    "Dell OptiPlex 7010",
+			Firmware: protocol.FirmwareUEFI,
+			Disks: []protocol.DiskInfo{
+				{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata", Removable: false},
+			},
+		}
+	}
+
+	// Register clients covering every lifecycle state.
+	cDeploying := qm.RegisterClient(mkReg("00:11:22:33:44:01"))
+	cPostDeploy := qm.RegisterClient(mkReg("00:11:22:33:44:02"))
+	cPostInstall := qm.RegisterClient(mkReg("00:11:22:33:44:03"))
+	cCompleted := qm.RegisterClient(mkReg("00:11:22:33:44:04"))
+	cPendingStale := qm.RegisterClient(mkReg("00:11:22:33:44:05"))
+	cPendingFresh := qm.RegisterClient(mkReg("00:11:22:33:44:06"))
+	cQueuedStale := qm.RegisterClient(mkReg("00:11:22:33:44:07"))
+	cQueuedFresh := qm.RegisterClient(mkReg("00:11:22:33:44:08"))
+	cRejectedStale := qm.RegisterClient(mkReg("00:11:22:33:44:09"))
+	cFailedStale := qm.RegisterClient(mkReg("00:11:22:33:44:0a"))
+
+	// Transition clients to their target states.
+	if err := qm.ApproveClient(cDeploying.ID, "", ""); err != nil {
+		t.Fatalf("approve deploying: %v", err)
+	}
+	if err := qm.ApproveClient(cQueuedStale.ID, "", ""); err != nil {
+		t.Fatalf("approve queued stale: %v", err)
+	}
+	if err := qm.ApproveClient(cQueuedFresh.ID, "", ""); err != nil {
+		t.Fatalf("approve queued fresh: %v", err)
+	}
+	if err := qm.RejectClient(cRejectedStale.ID); err != nil {
+		t.Fatalf("reject stale: %v", err)
+	}
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+		ClientID:     cFailedStale.ID,
+		State:        protocol.StateFailed,
+		ErrorMessage: "disk error",
+	}); err != nil {
+		t.Fatalf("fail stale: %v", err)
+	}
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+		ClientID: cPostDeploy.ID,
+		State:    protocol.StatePostDeploy,
+	}); err != nil {
+		t.Fatalf("post_deploy: %v", err)
+	}
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+		ClientID: cPostInstall.ID,
+		State:    protocol.StatePostInstall,
+	}); err != nil {
+		t.Fatalf("post_install: %v", err)
+	}
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+		ClientID: cCompleted.ID,
+		State:    protocol.StateCompleted,
+	}); err != nil {
+		t.Fatalf("completed: %v", err)
+	}
+
+	// Verify initial queue positions before pruning: cQueuedStale=1, cQueuedFresh=2.
+	if st, ok := qm.GetClient(cQueuedStale.ID); !ok || st.QueuePosition != 1 {
+		t.Fatalf("cQueuedStale initial QueuePosition = %d (ok=%v), want 1", st.QueuePosition, ok)
+	}
+	if st, ok := qm.GetClient(cQueuedFresh.ID); !ok || st.QueuePosition != 2 {
+		t.Fatalf("cQueuedFresh initial QueuePosition = %d (ok=%v), want 2", st.QueuePosition, ok)
+	}
+
+	// Set deterministic timestamps: stale clients last seen 30s ago; fresh clients 5s ago.
+	now := time.Now().Add(time.Minute)
+	staleTime := now.Add(-30 * time.Second)
+	freshTime := now.Add(-5 * time.Second)
+
+	qm.mu.Lock()
+	for _, id := range []string{
+		cDeploying.ID, cPostDeploy.ID, cPostInstall.ID, cCompleted.ID,
+		cPendingStale.ID, cQueuedStale.ID, cRejectedStale.ID, cFailedStale.ID,
+	} {
+		qm.clients[id].LastSeen = staleTime
+	}
+	qm.clients[cPendingFresh.ID].LastSeen = freshTime
+	qm.clients[cQueuedFresh.ID].LastSeen = freshTime
+	qm.mu.Unlock()
+
+	// Non-positive timeout must be a safe no-op.
+	if got := qm.PruneStaleClients(now, 0); got != 0 {
+		t.Fatalf("PruneStaleClients(0) = %d, want 0", got)
+	}
+
+	beforeObs := atomic.LoadInt32(&observerCalls)
+	removed := qm.PruneStaleClients(now, DefaultClientStaleTimeout)
+	if removed != 4 {
+		t.Fatalf("PruneStaleClients removed = %d, want 4 (pending, queued, rejected, failed)", removed)
+	}
+	if atomic.LoadInt32(&observerCalls) <= beforeObs {
+		t.Fatalf("expected SSE observer notification after pruning stale clients")
+	}
+
+	// Pruned clients must be gone.
+	for _, id := range []string{cPendingStale.ID, cQueuedStale.ID, cRejectedStale.ID, cFailedStale.ID} {
+		if _, ok := qm.GetClient(id); ok {
+			t.Fatalf("expected stale client %s to be pruned", id)
+		}
+	}
+
+	// Fresh clients and protected states must remain intact.
+	for _, tc := range []struct {
+		id    string
+		state protocol.ClientState
+	}{
+		{cDeploying.ID, protocol.StateDeploying},
+		{cPostDeploy.ID, protocol.StatePostDeploy},
+		{cPostInstall.ID, protocol.StatePostInstall},
+		{cCompleted.ID, protocol.StateCompleted},
+		{cPendingFresh.ID, protocol.StatePendingApproval},
+		{cQueuedFresh.ID, protocol.StateQueued},
+	} {
+		got, ok := qm.GetClient(tc.id)
+		if !ok {
+			t.Fatalf("expected client %s (%s) to be retained", tc.id, tc.state)
+		}
+		if got.State != tc.state {
+			t.Fatalf("client %s state = %s, want %s", tc.id, got.State, tc.state)
+		}
+	}
+
+	// Remaining queued client must be compacted to QueuePosition 1.
+	if st, _ := qm.GetClient(cQueuedFresh.ID); st.QueuePosition != 1 {
+		t.Fatalf("cQueuedFresh QueuePosition after prune = %d, want 1", st.QueuePosition)
+	}
+
+	// A pruned client must be able to re-register cleanly when booting PXE again.
+	reReg := qm.RegisterClient(mkReg("00:11:22:33:44:05"))
+	if reReg.State != protocol.StatePendingApproval {
+		t.Fatalf("re-registered pruned client state = %s, want pending_approval", reReg.State)
+	}
+	if _, ok := qm.GetClient(cPendingStale.ID); !ok {
+		t.Fatalf("expected re-registered client %s to exist", cPendingStale.ID)
+	}
+
+	// StartStaleReaper must exit cleanly on context cancellation.
+	reaperCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		qm.StartStaleReaper(reaperCtx, 10*time.Millisecond, DefaultClientStaleTimeout)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("StartStaleReaper did not stop promptly on ctx.Done()")
+	}
+}

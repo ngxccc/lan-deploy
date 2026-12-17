@@ -234,6 +234,10 @@ func (p *dhcpPacket) vendorClass() string {
 	return string(p.Options[optVendorClass])
 }
 
+func (p *dhcpPacket) isHTTPClient() bool {
+	return strings.HasPrefix(p.vendorClass(), "HTTPClient")
+}
+
 func (p *dhcpPacket) isPXEClient() bool {
 	vc := p.vendorClass()
 	return strings.HasPrefix(vc, "PXEClient") || strings.HasPrefix(vc, "HTTPClient")

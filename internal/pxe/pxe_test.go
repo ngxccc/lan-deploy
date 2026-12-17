@@ -906,3 +906,100 @@ func TestServiceContextCancelClearsIsRunning(t *testing.T) {
 	}
 	t.Fatalf("expected IsRunning() == false after parent context cancellation")
 }
+
+func TestStandaloneDHCPUEFIPXEAndHTTPClient(t *testing.T) {
+	srvIP := net.IPv4(192, 168, 55, 1).To4()
+	poolStart := net.IPv4(192, 168, 55, 50).To4()
+	poolEnd := net.IPv4(192, 168, 55, 60).To4()
+
+	svc := NewService(Config{
+		Mode:       protocol.DHCPModeStandalone,
+		ServerIP:   srvIP,
+		HTTPPort:   8080,
+		PoolStart:  poolStart,
+		PoolEnd:    poolEnd,
+		SubnetMask: net.IPv4(255, 255, 255, 0).To4(),
+		Gateway:    srvIP,
+		DNS:        srvIP,
+	}, nil)
+	pool, err := newLeasePool(poolStart, poolEnd, srvIP, time.Hour)
+	if err != nil {
+		t.Fatalf("newLeasePool: %v", err)
+	}
+	svc.pool = pool
+	svc.engine = newDHCPEngine(svc.cfg, pool, nil)
+
+	// 1. Standalone DHCP for UEFI-x64 (arch=7, PXEClient): must OMIT Option 60 so EDK2
+	// treats it as PxeOfferTypeDhcpOnly instead of BINL (PXE-E16), while setting siaddr/file/Opt66/Opt67.
+	uefiDisc := makeTestDHCPRequest("52:54:00:12:34:57", dhcpDiscover,
+		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00007:UNDI:003016")},
+		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x07}},
+	)
+	uefiOffer, err := parseDHCPPacket(svc.engine.handleStandaloneDHCP(uefiDisc))
+	if err != nil {
+		t.Fatalf("parse uefiOffer: %v", err)
+	}
+	if _, hasOpt60 := uefiOffer.Options[optVendorClass]; hasOpt60 {
+		t.Fatalf("standalone UEFI PXE OFFER must omit Option 60, got %q", string(uefiOffer.Options[optVendorClass]))
+	}
+	if !uefiOffer.SIAddr.Equal(srvIP) {
+		t.Fatalf("uefiOffer siaddr = %s, want %s", uefiOffer.SIAddr, srvIP)
+	}
+	if uefiOffer.File != "shimx64.efi" || string(uefiOffer.Options[optBootfileName]) != "shimx64.efi" {
+		t.Fatalf("uefiOffer bootfile = %q / opt67=%q, want shimx64.efi", uefiOffer.File, string(uefiOffer.Options[optBootfileName]))
+	}
+	if string(uefiOffer.Options[optTFTPServerName]) != srvIP.String() {
+		t.Fatalf("uefiOffer opt66 = %q, want %q", string(uefiOffer.Options[optTFTPServerName]), srvIP.String())
+	}
+
+	uefiReq := makeTestDHCPRequest("52:54:00:12:34:57", dhcpRequest,
+		dhcpOption{Code: optRequestedIP, Value: uefiOffer.YIAddr.To4()},
+		dhcpOption{Code: optServerID, Value: srvIP},
+		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00007:UNDI:003016")},
+		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x07}},
+	)
+	uefiAck, err := parseDHCPPacket(svc.engine.handleStandaloneDHCP(uefiReq))
+	if err != nil {
+		t.Fatalf("parse uefiAck: %v", err)
+	}
+	if _, hasOpt60 := uefiAck.Options[optVendorClass]; hasOpt60 {
+		t.Fatalf("standalone UEFI PXE ACK must omit Option 60, got %q", string(uefiAck.Options[optVendorClass]))
+	}
+	if uefiAck.File != "shimx64.efi" || string(uefiAck.Options[optBootfileName]) != "shimx64.efi" {
+		t.Fatalf("uefiAck bootfile = %q / opt67=%q, want shimx64.efi", uefiAck.File, string(uefiAck.Options[optBootfileName]))
+	}
+
+	// 2. Standalone DHCP for UEFI-HTTP-x64 (arch=16, HTTPClient): MUST include Option 60 = "HTTPClient".
+	httpDisc := makeTestDHCPRequest("52:54:00:12:34:58", dhcpDiscover,
+		dhcpOption{Code: optVendorClass, Value: []byte("HTTPClient:Arch:00016:UNDI:003001")},
+		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x10}},
+	)
+	httpOffer, err := parseDHCPPacket(svc.engine.handleStandaloneDHCP(httpDisc))
+	if err != nil {
+		t.Fatalf("parse httpOffer: %v", err)
+	}
+	if got := string(httpOffer.Options[optVendorClass]); got != "HTTPClient" {
+		t.Fatalf("standalone UEFI HTTP OFFER Option 60 = %q, want HTTPClient", got)
+	}
+	wantURL := "http://192.168.55.1:8080/boot/assets/shimx64.efi"
+	if httpOffer.File != wantURL || string(httpOffer.Options[optBootfileName]) != wantURL {
+		t.Fatalf("httpOffer bootfile = %q / opt67=%q, want %q", httpOffer.File, string(httpOffer.Options[optBootfileName]), wantURL)
+	}
+
+	// 3. ProxyDHCP (buildProxyReply) still includes Option 60 "PXEClient" and Option 43 (USE_BOOTFILE).
+	proxyEngine := newDHCPEngine(Config{
+		Mode:     protocol.DHCPModeProxy,
+		ServerIP: srvIP,
+		HTTPPort: 8080,
+	}, nil, nil)
+	proxyOffer, err := parseDHCPPacket(proxyEngine.handleProxyDHCP67(uefiDisc))
+	if err != nil {
+		t.Fatalf("parse proxyOffer: %v", err)
+	}
+	if got := string(proxyOffer.Options[optVendorClass]); got != "PXEClient" {
+		t.Fatalf("proxyOffer Option 60 = %q, want PXEClient", got)
+	}
+	if !bytes.Equal(proxyOffer.Options[optVendorSpecific], buildPXEVendorOptions()) {
+		t.Fatalf("proxyOffer Option 43 = %x, want %x", proxyOffer.Options[optVendorSpecific], buildPXEVendorOptions())
+	}
+}

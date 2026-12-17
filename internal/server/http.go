@@ -108,6 +108,24 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "đường dẫn không hợp lệ")
 		return
 	}
+	// UEFI HTTP Boot shimx64.efi constructs "/boot/assets//grubx64.efi" when loading its
+	// second-stage binary. Collapse repeated slashes before ServeMux so Go does not emit
+	// a 301 Moved Permanently redirect (which shim rejects as EFI_HTTP_ERROR 0x23).
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		strings.HasPrefix(r.URL.Path, protocol.RouteBootAssetsPrefix) &&
+		strings.Contains(r.URL.Path, "//") {
+		r2 := r.Clone(r.Context())
+		for strings.Contains(r2.URL.Path, "//") {
+			r2.URL.Path = strings.ReplaceAll(r2.URL.Path, "//", "/")
+		}
+		if r2.URL.RawPath != "" {
+			for strings.Contains(r2.URL.RawPath, "//") {
+				r2.URL.RawPath = strings.ReplaceAll(r2.URL.RawPath, "//", "/")
+			}
+		}
+		h.mux.ServeHTTP(w, r2)
+		return
+	}
 	h.mux.ServeHTTP(w, r)
 }
 

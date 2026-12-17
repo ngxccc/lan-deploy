@@ -1238,3 +1238,69 @@ func TestWebUIEmbedExcludesTests(t *testing.T) {
 		t.Fatalf("GET /app.test.js = %d, want 404", resp.StatusCode)
 	}
 }
+
+func TestBootAssetsDoubleSlashNoRedirect(t *testing.T) {
+	rootDir := t.TempDir()
+	bootDir := filepath.Join(rootDir, "bootassets")
+	if err := os.MkdirAll(bootDir, 0o755); err != nil {
+		t.Fatalf("mkdir bootassets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bootDir, "grubx64.efi"), []byte("GRUB-EFI-PAYLOAD"), 0o644); err != nil {
+		t.Fatalf("write grubx64.efi: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "secret"), []byte("SECRET"), 0o644); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+
+	scanner := NewScanner(rootDir)
+	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
+	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
+	defer handler.Close()
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	// Disable automatic redirects so a 301 from ServeMux would fail the assertion.
+	noRedirClient := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req, err := http.NewRequest(method, ts.URL+"/boot/assets//grubx64.efi", nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		resp, err := noRedirClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s /boot/assets//grubx64.efi: %v", method, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s /boot/assets//grubx64.efi status = %d, want 200 OK (no 301 redirect)", method, resp.StatusCode)
+		}
+		if method == http.MethodGet && string(body) != "GRUB-EFI-PAYLOAD" {
+			t.Fatalf("body = %q, want GRUB-EFI-PAYLOAD", string(body))
+		}
+	}
+
+	for _, rawPath := range []string{
+		"/boot/assets/..%2fetc/passwd",
+		"/boot/assets/../secret",
+		"/boot/assets//../secret",
+	} {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+rawPath, nil)
+		if err != nil {
+			t.Fatalf("new traversal req %q: %v", rawPath, err)
+		}
+		resp, err := noRedirClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %q: %v", rawPath, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("GET %q status = %d, want 403 or 400", rawPath, resp.StatusCode)
+		}
+	}
+}

@@ -298,3 +298,101 @@ test('buildConfigPayload allows empty enabled post_install and formatSaveConfigF
   });
   assert.equal(normalFeedback, 'Đã lưu cấu hình vào config.json!');
 });
+
+test('resolveAutoFillSMBURL prefers detected share and falls back to suggested URL', () => {
+  assert.deepEqual(
+    app.resolveAutoFillSMBURL({ detected_url: '//172.168.2.207/LanDeploy/images', share_name: 'LanDeploy', suggested_url: '//172.168.2.207/images' }, '172.168.2.207'),
+    { url: '//172.168.2.207/LanDeploy/images', detected: true, shareName: 'LanDeploy' }
+  );
+  assert.deepEqual(
+    app.resolveAutoFillSMBURL({ suggested_url: '//172.168.2.207/images' }, '172.168.2.207'),
+    { url: '//172.168.2.207/images', detected: false, shareName: '' }
+  );
+  assert.deepEqual(
+    app.resolveAutoFillSMBURL({}, '172.168.2.207'),
+    { url: '//172.168.2.207/images', detected: false, shareName: '' }
+  );
+});
+
+test('formatMulticastBanner reflects waiting, active, and missing udp-sender states', () => {
+  const hidden = app.formatMulticastBanner({ multicast_enabled: false }, { active: false });
+  assert.equal(hidden.visible, false);
+
+  const waiting = app.formatMulticastBanner(
+    { multicast_enabled: true, multicast_min_clients: 3 },
+    { available: true, active: false, waiting_clients: 2 }
+  );
+  assert.equal(waiting.visible, true);
+  assert.equal(waiting.canStart, true);
+  assert.equal(waiting.canCancel, false);
+  assert.match(waiting.text, /2\/3/);
+
+  const active = app.formatMulticastBanner(
+    { multicast_enabled: true },
+    { available: true, active: true, session_id: 'wave-1', image_name: 'lab.img.zst', port_base: 9000, active_clients: 5, waiting_clients: 1 }
+  );
+  assert.equal(active.visible, true);
+  assert.equal(active.canStart, false);
+  assert.equal(active.canCancel, true);
+  assert.match(active.text, /wave-1/);
+  assert.match(active.text, /5 máy/);
+});
+
+test('buildConfigPayload handles SMB auth/clear flags, Multicast fields, and new DOM controls exist', () => {
+  const res = app.buildConfigPayload({
+    image_name: 'win11.esd',
+    layout_mode: 'split_cd',
+    c_size_gb: '100',
+    allow_scale_down: true,
+    max_concurrency: '4',
+    auto_approve: false,
+    sync_rtc: true,
+    assign_hostname: true,
+    hostname_prefix: 'PC-',
+    hostname_start_num: '1',
+    post_action: 'reboot',
+    smb_share_url: '  //172.168.2.207/images  ',
+    smb_username: 'LAB\\deploy',
+    smb_password: '',
+    clear_smb_password: true,
+    multicast_enabled: true,
+    multicast_min_clients: '5',
+    multicast_wait_sec: '45',
+    multicast_port_base: '9002',
+    multicast_max_bitrate: '800m',
+    pi_enabled: false,
+    pi_hook: 'runonce',
+    pi_nic_driver_pack: '',
+    pi_driver_pack: '',
+    pi_model_rules: [],
+    pi_driver_tool: '',
+    pi_scripts: [],
+    pi_reboot_after: false,
+    pi_keep_staged_files: false,
+  }, {
+    dhcp_mode: 'proxy',
+    images: [{ name: 'win11.esd', engine: 'wimlib', engine_ready: true }],
+    config: {},
+  });
+
+  assert.equal(res.error, '');
+  assert.equal(res.payload.engine, 'wimlib');
+  assert.equal(res.payload.smb_share_url, '//172.168.2.207/images');
+  assert.equal(res.payload.smb_username, 'LAB\\deploy');
+  assert.equal(res.payload.clear_smb_password, true);
+  assert.equal(res.payload.multicast_enabled, true);
+  assert.equal(res.payload.multicast_min_clients, 5);
+  assert.equal(res.payload.multicast_wait_sec, 45);
+  assert.equal(res.payload.multicast_port_base, 9002);
+  assert.equal(res.payload.multicast_max_bitrate, '800m');
+
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /id="cfg-smb-url"/);
+  assert.match(html, /id="btn-smb-autofill"/);
+  assert.match(html, /id="cfg-smb-user"/);
+  assert.match(html, /id="cfg-smb-pass"/);
+  assert.match(html, /id="cfg-mc-enabled"/);
+  assert.match(html, /id="multicast-banner"/);
+  assert.match(html, /id="btn-multicast-start"/);
+  assert.match(html, /id="btn-multicast-cancel"/);
+});

@@ -168,6 +168,17 @@
             <div class="kpi-cell"><span class="kpi-label">Hoàn tất</span><strong class="kpi-value tabular-nums" data-kpi="completed">0</strong></div>
           </div>
 
+          <div id="multicast-banner" class="multicast-banner hidden">
+            <div class="multicast-banner-info">
+              <span id="multicast-banner-badge" class="badge badge-standalone">Multicast</span>
+              <span id="multicast-banner-text">Đang chờ máy trạm vào đợt phát Multicast...</span>
+            </div>
+            <div class="multicast-banner-actions">
+              <button id="btn-multicast-start" class="btn btn-primary btn-sm" type="button">Phát Multicast ngay</button>
+              <button id="btn-multicast-cancel" class="btn btn-danger btn-sm hidden" type="button">Hủy đợt</button>
+            </div>
+          </div>
+
           <div class="table-wrap">
             <table class="clients-table">
               <thead>
@@ -264,6 +275,82 @@
                   <div class="form-group form-group-sm">
                     <label for="cfg-host-start">Số bắt đầu</label>
                     <input id="cfg-host-start" type="number" min="1" max="999" value="1">
+                  </div>
+                </div>
+              </div>
+
+              <div class="subpanel">
+                <div class="subpanel-head">
+                  <span class="subpanel-title">Truyền ảnh nhanh qua SMB (không cần tải nháp)</span>
+                  <span id="smb-detect-badge" class="badge badge-proxy">Chưa share</span>
+                </div>
+                <p class="help-text">
+                  Đọc trực tiếp file <code>.tbi</code>, <code>.wim</code>, <code>.esd</code> từ thư mục chia sẻ mạng thay vì tải nháp vào RAM/ổ D:.
+                </p>
+                <div class="form-group mt-8">
+                  <label for="cfg-smb-url">SMB Share URL (tùy chọn)</label>
+                  <div class="input-action-row">
+                    <input id="cfg-smb-url" type="text" placeholder="//172.168.2.207/images">
+                    <button type="button" id="btn-smb-autofill" class="btn btn-outline btn-sm">Tự động điền</button>
+                  </div>
+                </div>
+                <div class="form-row mt-8">
+                  <div class="form-group">
+                    <label for="cfg-smb-user">Tài khoản SMB (để trống nếu Guest)</label>
+                    <input id="cfg-smb-user" type="text" autocomplete="off" placeholder="VD: admin hoặc DOMAIN\user">
+                  </div>
+                  <div class="form-group">
+                    <label for="cfg-smb-pass">Mật khẩu SMB</label>
+                    <input id="cfg-smb-pass" type="password" autocomplete="new-password" placeholder="Để trống nếu giữ nguyên / Guest">
+                  </div>
+                </div>
+                <div id="smb-pass-saved-row" class="smb-pass-saved hidden mt-8">
+                  <span class="badge badge-standalone">Đã lưu mật khẩu</span>
+                  <label class="checkbox-row">
+                    <input id="cfg-smb-clear-pass" type="checkbox">
+                    <span>Xóa mật khẩu SMB đã lưu</span>
+                  </label>
+                </div>
+                <div id="smb-setup-box" class="setup-cmd-box hidden mt-8">
+                  <div class="setup-cmd-head">
+                    <span class="help-text">Chưa share thư mục <code>images/</code>? Chạy lệnh sau để chia sẻ nhanh (chỉ đọc):</span>
+                    <button type="button" id="btn-smb-copy-cmd" class="btn btn-ghost btn-sm">Sao chép lệnh</button>
+                  </div>
+                  <code id="smb-setup-cmd" class="setup-cmd-code mono"></code>
+                </div>
+              </div>
+
+              <div class="subpanel">
+                <div class="subpanel-head">
+                  <label class="checkbox-row">
+                    <input id="cfg-mc-enabled" type="checkbox">
+                    <span>Phát đồng loạt Multicast (udpcast)</span>
+                  </label>
+                  <span id="mc-status-badge" class="badge badge-proxy">Kiểm tra...</span>
+                </div>
+                <p id="mc-notes" class="help-text">
+                  Phát 1 luồng mạng cho nhiều máy cùng lúc: Partclone (<code>.img.zst</code>) stream thẳng ra ổ cứng; <code>.tbi/.wim/.esd</code> nhận cùng đợt rồi tự bung.
+                </p>
+                <div id="mc-fields" class="pi-fields mt-8">
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="cfg-mc-min">Số máy tối thiểu tự phát (1–100)</label>
+                      <input id="cfg-mc-min" type="number" min="1" max="100" value="2">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-mc-wait">Chờ máy vào đợt tối đa (giây)</label>
+                      <input id="cfg-mc-wait" type="number" min="5" max="600" value="30">
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="cfg-mc-port">Cổng UDP cơ sở (số chẵn)</label>
+                      <input id="cfg-mc-port" type="number" min="1024" max="65500" step="2" value="9000">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-mc-bitrate">Giới hạn tốc độ (tùy chọn)</label>
+                      <input id="cfg-mc-bitrate" type="text" placeholder="VD: 80m hoặc 800m">
+                    </div>
                   </div>
                 </div>
               </div>

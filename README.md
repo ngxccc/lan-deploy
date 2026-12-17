@@ -15,7 +15,10 @@
 - **Một file `.tbi` duy nhất bung cho cả Legacy/MBR & UEFI/GPT (Universal Image Deploy):**
   - Chỉ cần duy trì **1 file ảnh duy nhất** của phân vùng ổ `C:` 100 GB chuẩn MBR (ví dụ `NVT.TBI`).
   - Không cần chuyển đổi MBR ↔ GPT thủ công hay lưu 2 bộ ảnh riêng biệt. Khi bung sang máy UEFI/GPT, Agent tự khởi tạo bảng phân vùng GPT (ESP FAT32 + MSR + phân vùng `C:` NTFS), bung dữ liệu `.tbi` bằng **TeraByte Image for Linux (`imagel`)**, tự động cài bootloader EFI và vá (patch) hive Windows BCD chuẩn Microsoft từ `bcd_uefi.template`. Tương tự với máy Legacy/MBR bằng `bcd_legacy.template`.
-  - Hỗ trợ thêm định dạng `.wim` (`wimlib`) và `.img.zst` (`partclone` + `zstd`).
+  - Hỗ trợ thêm định dạng `.wim` / `.esd` (`wimlib`) và `.img.zst` / `.img` (`partclone` + `zstd`, hỗ trợ stream trực tiếp qua HTTP không cần tải tệp đệm).
+- **Tăng tốc bung hàng loạt (SMB Auto-Detect + Multicast `udpcast`):**
+  - Tự dò SMB share đang chia sẻ thư mục `images/` trên Windows/Linux, cho phép **Tự động điền** URL SMB và hỗ trợ đăng nhập `Username`/`Password` (ẩn mật khẩu trên API/SSE).
+  - Tích hợp **Multicast (`udp-sender` / `udp-receiver`)**: gộp nhiều máy trạm cùng bung 1 đợt sóng duy nhất, giảm nghẽn băng thông switch (stream trực tiếp không đệm cho Partclone, nhận 1 đợt rồi bung cục bộ cho `.tbi`/`.wim`/`.esd`).
 - **Smart Concurrency Queue (Hàng đợi thông minh):**
   - Giới hạn số máy bung song song để tối ưu băng thông Gigabit Switch và tránh nghẽn I/O ổ cứng máy chủ; các máy vượt ngưỡng tự động xếp hàng và vào bung ngay khi có slot trống.
 - **Approve-to-Deploy Safety Gate (Cổng duyệt an toàn):**
@@ -49,7 +52,7 @@ lan-deploy/
 │       └── imagel                  # [Bạn tự chép vào] TeraByte Image for Linux 64-bit
 ├── images/
 │   ├── README.md                   # Hướng dẫn chuẩn bị file ảnh OS
-│   └── NVT.TBI                     # [Bạn tự chép vào] File .tbi / .wim / .img.zst
+│   └── NVT.TBI                     # [Bạn tự chép vào] File .tbi / .wim / .esd / .img.zst
 ├── postinstall/                    # (Tùy chọn) Driver, SDIO và script tự chạy khi vào Windows
 │   ├── README.md                   # Hướng dẫn tổng quan Windows Post-Install
 │   ├── drivers/                    # Gói driver (.zip hoặc thư mục chứa .inf/.sys)
@@ -107,7 +110,7 @@ Kết quả nằm trong thư mục `dist/`:
    plugins/terabyte/imagel
    ```
    *(Xem chi tiết tại `plugins/terabyte/README.md`.)*
-2. Chép file ảnh hệ điều hành (`.tbi`, `.wim`, hoặc `.img.zst`) vào thư mục `images/`, ví dụ:
+2. Chép file ảnh hệ điều hành (`.tbi`, `.wim`, `.esd`, hoặc `.img.zst`) vào thư mục `images/`, ví dụ:
    ```text
    images/NVT.TBI
    ```
@@ -155,7 +158,7 @@ Chạy trên Linux/WSL2 (tự ưu tiên dùng Docker không cần root; nếu kh
 ./scripts/build-initramfs.sh --modules-dir /lib/modules/$(uname -r)
 ```
 
-Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine Linux gồm đầy đủ `sfdisk`, `sgdisk`, `dosfstools`, `ntfs-3g`, `efibootmgr`, `cifs-utils`, `hivex`, `hivex-perl` (`hivexregedit`), `curl`, `partclone`, `wimlib`, `zstd`, `/usr/local/bin/lan-deploy-agent` và `/init` tự động cấu hình mạng DHCP, đọc tham số `server=http://<ip>:<port>` từ `/proc/cmdline` và khởi chạy Agent.
+Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine Linux gồm đầy đủ `sfdisk`, `sgdisk`, `dosfstools`, `ntfs-3g`, `efibootmgr`, `cifs-utils`, `hivex`, `hivex-perl` (`hivexregedit`), `curl`, `partclone`, `wimlib`, `zstd`, `udpcast` (`udp-receiver`), `/usr/local/bin/lan-deploy-agent` và `/init` tự động cấu hình mạng DHCP, đọc tham số `server=http://<ip>:<port>` từ `/proc/cmdline` và khởi chạy Agent.
 
 ---
 
@@ -302,7 +305,7 @@ Luôn kiểm thử trước trên máy ảo theo đúng trình tự 3 bước đ
   - Nếu chưa kịp thay pin ngay lúc bung máy: nhấn **`F1`** để bỏ qua màn hình cảnh báo `162/163`, sau đó nhấn `F12` vào PXE. Sau khi Agent kết nối tới Server, `lan-deploy` sẽ **tự động đồng bộ ngày giờ chuẩn từ Server xuống đồng hồ RTC** giúp Windows sau khi bung không bị lỗi chứng chỉ SSL/HTTPS do sai năm!
 
 ### 4. Máy RAM thấp (2–4 GB trên HP Compaq 6000 Pro) khi bung ảnh `.tbi` lớn
-- Khi chạy trong môi trường Linux initramfs (RAM disk `tmpfs`), nếu cấu hình **SMB Share (`//server-ip/images`)** trong Web UI, Agent tự mount trực tiếp qua `cifs` ở chế độ đọc (**0 MB RAM đệm ảnh**).
+- Khi chạy trong môi trường Linux initramfs (RAM disk `tmpfs`), nếu cấu hình **SMB Share (`//server-ip/images`)** trong Web UI (có nút **Tự động điền**, gợi ý lệnh tạo share Windows/Linux và tùy chọn `Username`/`Password`), Agent tự mount trực tiếp qua `cifs` ở chế độ đọc (**0 MB RAM đệm ảnh** và bỏ bước tải tệp tạm).
 - Nếu dùng HTTP thuần và RAM trống không đủ chứa file `.tbi`, Agent tự động tạm đệm file ảnh lên phân vùng `D:` (chế độ `Split C:+D:`) rồi xóa sạch ngay sau khi bung xong `C:`.
 
 ### 5. Scale phân vùng khi bung ảnh 100 GB lên SSD 120 GB

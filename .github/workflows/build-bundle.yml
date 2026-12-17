@@ -1,4 +1,4 @@
-name: Build Bundle & E2E Test
+name: CI
 
 on:
   workflow_dispatch:
@@ -15,10 +15,10 @@ on:
 
 jobs:
   build-linux:
-    name: Build Binaries, Bootassets & Initramfs (Ubuntu)
+    name: Linux
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Go
@@ -27,16 +27,16 @@ jobs:
           go-version: "1.19"
           cache: false
 
-      - name: Run unit tests, Web UI tests, and go vet
+      - name: Run tests
         run: |
           make test
           make test-webui
           make vet
 
-      - name: Build server and agent binaries
+      - name: Build binaries
         run: make build
 
-      - name: Restore cached bootassets & initramfs
+      - name: Restore cache
         id: bootassets-cache
         uses: actions/cache@v4
         with:
@@ -48,13 +48,13 @@ jobs:
             bootassets/initramfs.cpio.gz
           key: bootassets-initramfs-v1-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/fetch-bootassets.sh', 'scripts/initramfs/**', 'cmd/agent/**', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go') }}
 
-      - name: Install generic Ubuntu kernel (for bare-metal & QEMU NIC/storage drivers)
+      - name: Install kernel
         if: steps.bootassets-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq linux-image-generic
 
-      - name: Fetch PXE bootassets
+      - name: Fetch bootassets
         if: steps.bootassets-cache.outputs.cache-hit != 'true'
         run: |
           make bootassets
@@ -62,7 +62,7 @@ jobs:
           sudo cp -f "${GENERIC_VMLINUZ}" bootassets/vmlinuz
           sudo chmod 644 bootassets/vmlinuz
 
-      - name: Build Alpine initramfs (with trimmed NIC/storage kernel modules)
+      - name: Build initramfs
         if: steps.bootassets-cache.outputs.cache-hit != 'true'
         run: |
           GENERIC_KVER="$(basename "$(ls -1d /lib/modules/*-generic | sort -V | tail -n 1)")"
@@ -169,7 +169,7 @@ jobs:
           done
           ./scripts/build-initramfs.sh --modules-dir "${TRIM_MOD}"
 
-      - name: Verify Linux build outputs
+      - name: Verify outputs
         run: |
           test -s dist/lan-deploy-server.exe
           test -s dist/lan-deploy-server-linux-amd64
@@ -180,7 +180,7 @@ jobs:
           test -s bootassets/vmlinuz
           test -s bootassets/initramfs.cpio.gz
 
-      - name: Upload Linux bundle artifact
+      - name: Upload Linux bundle
         uses: actions/upload-artifact@v4
         with:
           name: linux-bundle
@@ -190,10 +190,10 @@ jobs:
           if-no-files-found: error
 
   build-bcd-templates:
-    name: Generate BCD Templates & Windows Post-Install E2E (Windows)
+    name: Windows
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Go
@@ -202,26 +202,26 @@ jobs:
           go-version: "1.19"
           cache: false
 
-      - name: Restore cached BCD templates
+      - name: Restore cache
         id: bcd-cache
         uses: actions/cache@v4
         with:
           path: bootassets/bcd/
           key: bcd-templates-v1-${{ hashFiles('scripts/generate-bcd-templates.ps1') }}
 
-      - name: Generate BCD templates
+      - name: Generate BCD
         if: steps.bcd-cache.outputs.cache-hit != 'true'
         shell: powershell
         run: .\scripts\generate-bcd-templates.ps1
 
-      - name: Verify BCD templates
+      - name: Verify BCD
         shell: powershell
         run: |
           if (-not (Test-Path "bootassets\bcd\bcd_uefi.template")) { throw "Missing bcd_uefi.template" }
           if (-not (Test-Path "bootassets\bcd\bcd_legacy.template")) { throw "Missing bcd_legacy.template" }
           Get-Item bootassets\bcd\bcd_*.template | Format-Table Name, Length
 
-      - name: Run Windows PowerShell 5.1 & SetupComplete Post-Install E2E
+      - name: Windows E2E
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
@@ -232,7 +232,7 @@ jobs:
               throw "Expected TestWindowsPostInstall to execute and pass on Windows"
           }
 
-      - name: Upload BCD templates artifact
+      - name: Upload BCD
         uses: actions/upload-artifact@v4
         with:
           name: bcd-templates
@@ -240,11 +240,11 @@ jobs:
           if-no-files-found: error
 
   e2e-test:
-    name: E2E Test (Hivex, Dry-Run Queue, Full PXE Legacy & UEFI)
+    name: E2E
     runs-on: ubuntu-latest
     needs: [build-linux, build-bcd-templates]
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Go
@@ -259,27 +259,27 @@ jobs:
           name: linux-bundle
           path: .
 
-      - name: Download BCD templates
+      - name: Download BCD
         uses: actions/download-artifact@v4
         with:
           name: bcd-templates
           path: bootassets/bcd
 
-      - name: Ensure executables have +x
+      - name: Set permissions
         run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh scripts/vm-testbed/run-ci-e2e.sh
 
-      - name: Install QEMU, OVMF, and hivex tools for E2E
+      - name: Install E2E tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf libwin-hivex-perl libhivex-bin samba cifs-utils udpcast
 
-      - name: Verify real hivexregedit offline hive merge
+      - name: Hivex E2E
         run: |
           set -o pipefail
           LAN_DEPLOY_HIVEX_TEMPLATE="$PWD/bootassets/bcd/bcd_uefi.template" go test -v -count=1 ./internal/deploy -run '^TestHivexRealMerge' | tee /tmp/hivex-test.log
           grep -q -- '--- PASS: TestHivexRealMerge' /tmp/hivex-test.log
 
-      - name: Verify real Samba SMB mount (LiveAdapter.MountSMB)
+      - name: Samba E2E
         run: |
           set -euo pipefail
           SMB_DIR="/tmp/ci-smb-images"
@@ -325,7 +325,7 @@ jobs:
           sudo -E env             "PATH=${PATH}"             "LAN_DEPLOY_SMB_TEST_URL=//127.0.0.1/images"             "LAN_DEPLOY_SMB_TEST_USER=${SMB_USER}"             "LAN_DEPLOY_SMB_TEST_PASS=${SMB_PASS}"             "LAN_DEPLOY_SMB_TEST_FILE=${SMB_FILE}"             "LAN_DEPLOY_SMB_TEST_CONTENT=${SMB_CONTENT}"             "$(which go)" test -v -count=1 ./internal/agent -run '^TestLiveMountSMBRealSamba$' | tee /tmp/smb-e2e.log
           grep -q -- '--- PASS: TestLiveMountSMBRealSamba' /tmp/smb-e2e.log
 
-      - name: Verify real udpcast Multicast loopback transfer
+      - name: Multicast E2E
         run: |
           set -euo pipefail
           SRC="/tmp/ci-mcast-src.bin"
@@ -342,7 +342,7 @@ jobs:
           test "${SRC_HASH}" = "${DST_HASH}"
           echo "Verified udpcast loopback transfer SHA-256: ${SRC_HASH}"
 
-      - name: Setup isolated Linux bridge for Full PXE
+      - name: Setup PXE bridge
         run: |
           sudo ip link add name br-landeploy type bridge
           sudo ip addr add 192.168.55.1/24 dev br-landeploy
@@ -353,10 +353,10 @@ jobs:
           sudo ip route replace 255.255.255.255/32 dev br-landeploy
           sudo iptables -I FORWARD -i br-landeploy -o br-landeploy -j ACCEPT || true
 
-      - name: Run Dry-Run Multi-Client E2E & Full PXE Legacy + UEFI E2E
+      - name: PXE E2E
         run: ENABLE_QEMU_UEFI=1 ./scripts/vm-testbed/run-ci-e2e.sh
 
-      - name: Dump logs on failure
+      - name: Dump logs
         if: failure()
         run: |
           echo "=== SERVER LOG ===" && tail -n 100 /tmp/server.log || true
@@ -366,7 +366,7 @@ jobs:
           echo "=== QEMU UEFI LOG ===" && tail -n 100 /tmp/qemu-uefi.log || true
 
   package-bundle:
-    name: Package Final Bundle (E2E Verified)
+    name: Release
     runs-on: ubuntu-latest
     needs: [build-linux, build-bcd-templates, e2e-test]
     permissions:
@@ -378,20 +378,20 @@ jobs:
           name: linux-bundle
           path: bundle
 
-      - name: Download BCD templates
+      - name: Download BCD
         uses: actions/download-artifact@v4
         with:
           name: bcd-templates
           path: bundle/bootassets/bcd
 
-      - name: Upload final downloadable bundle
+      - name: Upload bundle
         uses: actions/upload-artifact@v4
         with:
           name: lan-deploy-bundle
           path: bundle/
           if-no-files-found: error
 
-      - name: Package split assets, diff SHA-256, and publish GitHub Release (latest)
+      - name: Publish release
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

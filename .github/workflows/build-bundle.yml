@@ -36,8 +36,12 @@ jobs:
       - name: Build binaries
         run: make build
 
-      - name: Restore cache
-        id: bootassets-cache
+      - name: Cache metadata
+        id: cache-meta
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore kernel cache
+        id: kernel-cache
         uses: actions/cache@v4
         with:
           path: |
@@ -45,28 +49,47 @@ jobs:
             bootassets/shimx64.efi
             bootassets/grubx64.efi
             bootassets/vmlinuz
-            bootassets/initramfs.cpio.gz
-          key: bootassets-initramfs-v1-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/fetch-bootassets.sh', 'scripts/initramfs/**', 'cmd/agent/**', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go') }}
+            /tmp/trimmed-mods
+          key: kernel-bootassets-v1-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/trim-kernel-modules.sh', 'scripts/fetch-bootassets.sh') }}
 
       - name: Install kernel
-        if: steps.bootassets-cache.outputs.cache-hit != 'true'
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq linux-image-generic
+          sudo apt-get install --no-install-recommends -y -qq linux-image-generic
 
       - name: Fetch bootassets
-        if: steps.bootassets-cache.outputs.cache-hit != 'true'
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           make bootassets
           GENERIC_VMLINUZ="$(ls -1t /boot/vmlinuz-*-generic | head -n 1)"
           sudo cp -f "${GENERIC_VMLINUZ}" bootassets/vmlinuz
-          sudo chmod 644 bootassets/vmlinuz
+          sudo chown "$(id -u):$(id -g)" bootassets/vmlinuz
+          chmod 644 bootassets/vmlinuz
+
+      - name: Trim kernel modules
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: ./scripts/trim-kernel-modules.sh --out /tmp/trimmed-mods
+
+      - name: Resolve kernel version
+        id: kernel-ver
+        run: |
+          TRIM_MOD="$(ls -1d /tmp/trimmed-mods/lib/modules/* | sort -V | tail -n 1)"
+          test -d "${TRIM_MOD}"
+          test -f "${TRIM_MOD}/modules.dep"
+          echo "kver=$(basename "${TRIM_MOD}")" >> "$GITHUB_OUTPUT"
+          echo "modules_dir=${TRIM_MOD}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore initramfs cache
+        id: initramfs-cache
+        uses: actions/cache@v4
+        with:
+          path: bootassets/initramfs.cpio.gz
+          key: initramfs-v1-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/agent/**', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go') }}
 
       - name: Build initramfs
-        if: steps.bootassets-cache.outputs.cache-hit != 'true'
-        run: |
-          TRIM_MOD="$(./scripts/trim-kernel-modules.sh --out /tmp/trimmed-mods --print-path)"
-          ./scripts/build-initramfs.sh --modules-dir "${TRIM_MOD}"
+        if: steps.initramfs-cache.outputs.cache-hit != 'true'
+        run: ./scripts/build-initramfs.sh --modules-dir "${{ steps.kernel-ver.outputs.modules_dir }}"
 
       - name: Verify outputs
         run: |

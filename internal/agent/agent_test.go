@@ -1183,3 +1183,41 @@ func TestExecuteDeployment_DoesNotWipeDiskWhenSMBMountFails(t *testing.T) {
 		t.Fatal("RunPartitionPlan must NOT wipe the target disk when SMB mount fails")
 	}
 }
+
+func TestLiveMountSMBRealSamba(t *testing.T) {
+	shareURL := strings.TrimSpace(os.Getenv("LAN_DEPLOY_SMB_TEST_URL"))
+	if shareURL == "" {
+		t.Skip("set LAN_DEPLOY_SMB_TEST_URL to run real smbd MountSMB integration test")
+	}
+	user := os.Getenv("LAN_DEPLOY_SMB_TEST_USER")
+	pass := os.Getenv("LAN_DEPLOY_SMB_TEST_PASS")
+	expectedFile := strings.TrimSpace(os.Getenv("LAN_DEPLOY_SMB_TEST_FILE"))
+	expectedContent := os.Getenv("LAN_DEPLOY_SMB_TEST_CONTENT")
+
+	adapter := &LiveAdapter{Logf: t.Logf}
+	mntDir := filepath.Join(t.TempDir(), "mnt-smb")
+	unmount, err := adapter.MountSMB(context.Background(), shareURL, user, pass, mntDir)
+	if err != nil {
+		t.Fatalf("LiveAdapter.MountSMB(%q) failed: %v", shareURL, err)
+	}
+	defer unmount()
+
+	if expectedFile != "" {
+		got, err := os.ReadFile(filepath.Join(mntDir, expectedFile))
+		if err != nil {
+			t.Fatalf("read %s from mounted SMB share: %v", expectedFile, err)
+		}
+		if expectedContent != "" && string(got) != expectedContent {
+			t.Fatalf("SMB file content = %q, want %q", string(got), expectedContent)
+		}
+	}
+
+	// Verify wrong password fails cleanly with a non-nil error.
+	badMnt := filepath.Join(t.TempDir(), "mnt-smb-bad")
+	if badUnmount, err := adapter.MountSMB(context.Background(), shareURL, user, pass+"-wrong", badMnt); err == nil {
+		if badUnmount != nil {
+			badUnmount()
+		}
+		t.Fatal("expected MountSMB with wrong password to fail")
+	}
+}

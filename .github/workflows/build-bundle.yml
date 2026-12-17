@@ -242,13 +242,76 @@ jobs:
       - name: Install QEMU, OVMF, and hivex tools for E2E
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf libwin-hivex-perl libhivex-bin
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf libwin-hivex-perl libhivex-bin samba cifs-utils udpcast
 
       - name: Verify real hivexregedit offline hive merge
         run: |
           set -o pipefail
           LAN_DEPLOY_HIVEX_TEMPLATE="$PWD/bootassets/bcd/bcd_uefi.template" go test -v -count=1 ./internal/deploy -run '^TestHivexRealMerge' | tee /tmp/hivex-test.log
           grep -q -- '--- PASS: TestHivexRealMerge' /tmp/hivex-test.log
+
+      - name: Verify real Samba SMB mount (LiveAdapter.MountSMB)
+        run: |
+          set -euo pipefail
+          SMB_DIR="/tmp/ci-smb-images"
+          SMB_CONF="/tmp/ci-smb.conf"
+          SMB_USER="landeploy"
+          SMB_PASS="CiSmbTest@123"
+          SMB_FILE="ci-probe.txt"
+          SMB_CONTENT="lan-deploy-smb-ok"
+          sudo rm -rf "${SMB_DIR}" "${SMB_CONF}" /tmp/ci-smb-run /tmp/ci-smb-log
+          mkdir -p "${SMB_DIR}" /tmp/ci-smb-run /tmp/ci-smb-log
+          printf '%s' "${SMB_CONTENT}" > "${SMB_DIR}/${SMB_FILE}"
+          if ! id "${SMB_USER}" >/dev/null 2>&1; then
+            sudo useradd -M -s /sbin/nologin "${SMB_USER}"
+          fi
+          printf '%s\n%s\n' "${SMB_PASS}" "${SMB_PASS}" | sudo smbpasswd -a -s "${SMB_USER}"
+          sudo smbpasswd -e "${SMB_USER}"
+          sudo chown -R "${SMB_USER}:${SMB_USER}" "${SMB_DIR}"
+          cat > "${SMB_CONF}" << EOF
+          [global]
+            workgroup = WORKGROUP
+            server role = standalone server
+            security = user
+            map to guest = never
+            interfaces = 127.0.0.1
+            bind interfaces only = yes
+            pid directory = /tmp/ci-smb-run
+            lock directory = /tmp/ci-smb-run
+            state directory = /tmp/ci-smb-run
+            cache directory = /tmp/ci-smb-run
+            log file = /tmp/ci-smb-log/%m.log
+            max log size = 50
+            load printers = no
+            printing = bsd
+          [images]
+            path = ${SMB_DIR}
+            read only = yes
+            guest ok = no
+            valid users = ${SMB_USER}
+          EOF
+          sudo smbd -s "${SMB_CONF}" -D
+          trap 'sudo pkill -f "smbd -s ${SMB_CONF}" 2>/dev/null || true' EXIT
+          sleep 1
+          sudo -E env             "PATH=${PATH}"             "LAN_DEPLOY_SMB_TEST_URL=//127.0.0.1/images"             "LAN_DEPLOY_SMB_TEST_USER=${SMB_USER}"             "LAN_DEPLOY_SMB_TEST_PASS=${SMB_PASS}"             "LAN_DEPLOY_SMB_TEST_FILE=${SMB_FILE}"             "LAN_DEPLOY_SMB_TEST_CONTENT=${SMB_CONTENT}"             "$(which go)" test -v -count=1 ./internal/agent -run '^TestLiveMountSMBRealSamba$' | tee /tmp/smb-e2e.log
+          grep -q -- '--- PASS: TestLiveMountSMBRealSamba' /tmp/smb-e2e.log
+
+      - name: Verify real udpcast Multicast loopback transfer
+        run: |
+          set -euo pipefail
+          SRC="/tmp/ci-mcast-src.bin"
+          DST="/tmp/ci-mcast-dst.bin"
+          rm -f "${SRC}" "${DST}"
+          dd if=/dev/urandom of="${SRC}" bs=1M count=2 status=none
+          udp-sender --nopointopoint --nokbd --interface lo --portbase 9000 --min-receivers 1 --min-wait 1 --max-wait 10 --file "${SRC}" >/tmp/mcast-sender.log 2>&1 &
+          SENDER_PID=$!
+          sleep 1
+          udp-receiver --nokbd --interface lo --portbase 9000 --start-timeout 20 --receive-timeout 20 --file "${DST}" >/tmp/mcast-receiver.log 2>&1
+          wait "${SENDER_PID}"
+          SRC_HASH="$(sha256sum "${SRC}" | awk '{print $1}')"
+          DST_HASH="$(sha256sum "${DST}" | awk '{print $1}')"
+          test "${SRC_HASH}" = "${DST_HASH}"
+          echo "Verified udpcast loopback transfer SHA-256: ${SRC_HASH}"
 
       - name: Setup isolated Linux bridge for Full PXE
         run: |

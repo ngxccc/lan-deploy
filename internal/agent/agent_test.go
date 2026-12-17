@@ -1132,3 +1132,54 @@ func TestHasKernelFilesystem(t *testing.T) {
 		t.Fatal("did not expect cifs when absent")
 	}
 }
+
+type smbFailPartitionGuardAdapter struct {
+	*DryRunAdapter
+	partitioned bool
+	smbErr      error
+}
+
+func (a *smbFailPartitionGuardAdapter) RunPartitionPlan(ctx context.Context, plan *deploy.PartitionPlan) error {
+	a.partitioned = true
+	return a.DryRunAdapter.RunPartitionPlan(ctx, plan)
+}
+
+func (a *smbFailPartitionGuardAdapter) MountSMB(context.Context, string, string, string, string) (func(), error) {
+	return nil, a.smbErr
+}
+
+func TestExecuteDeployment_DoesNotWipeDiskWhenSMBMountFails(t *testing.T) {
+	task := &protocol.DeployTask{
+		TaskID:         "task-smb-fail-guard",
+		ImageName:      "NVT.TBI",
+		ImageURL:       "/images/NVT.TBI",
+		ImageSizeBytes: 13 * 1024 * 1024 * 1024,
+		Engine:         protocol.EngineTeraByte,
+		Firmware:       protocol.FirmwareUEFI,
+		LayoutMode:     protocol.LayoutSplitCD,
+		CSizeGB:        100,
+		AllowScaleDown: true,
+		PostAction:     protocol.PostActionIdle,
+		SMBShareURL:    "//172.168.2.203/images",
+	}
+	ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
+	guard := &smbFailPartitionGuardAdapter{
+		DryRunAdapter: &DryRunAdapter{HTTPClient: ctrl.srv.Client()},
+		smbErr:        fmt.Errorf("cifs kernel module unavailable"),
+	}
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:    ctrl.srv.URL,
+		WorkDir:      t.TempDir(),
+		MockFirmware: "uefi",
+		HTTPClient:   ctrl.srv.Client(),
+	}, guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(context.Background()); err == nil {
+		t.Fatal("expected deployment to fail when SMB mount fails")
+	}
+	if guard.partitioned {
+		t.Fatal("RunPartitionPlan must NOT wipe the target disk when SMB mount fails")
+	}
+}

@@ -4,7 +4,7 @@ set -euo pipefail
 # Build minimal Alpine Linux initramfs (bootassets/initramfs.cpio.gz, ~80-120 MB)
 # containing lan-deploy-agent and all required disk/boot/imaging tools:
 #   - util-linux (sfdisk, blkid, lsblk, wipefs, hwclock)
-#   - gptfdisk (sgdisk)
+#   - gptfdisk + sgdisk (sgdisk), parted (partprobe)
 #   - dosfstools (mkfs.fat)
 #   - ntfs-3g (mkfs.ntfs, ntfsresize, ntfsfix, mount.ntfs-3g)
 #   - efibootmgr, cifs-utils, hivex, hivex-perl (hivexregedit), curl, ca-certificates
@@ -109,6 +109,8 @@ ALPINE_PKGS=(
     busybox
     util-linux
     gptfdisk
+    sgdisk
+    parted
     dosfstools
     ntfs-3g
     ntfs-3g-progs
@@ -131,13 +133,82 @@ ALPINE_PKGS=(
     kmod
 )
 
+# Mandatory binaries audited against cmd/agent, internal/agent, internal/deploy, and scripts/initramfs/init.
+REQUIRED_ROOTFS_BINS=(
+    sgdisk
+    sfdisk
+    wipefs
+    partprobe
+    mkfs.fat
+    mkfs.vfat
+    mkfs.ntfs
+    ntfs-3g
+    blkid
+    lsblk
+    wimlib-imagex
+    partclone.ntfs
+    zstd
+    efibootmgr
+    hivexregedit
+    hivexget
+    mount
+    umount
+    mount.cifs
+    ip
+    udhcpc
+    modprobe
+    hwclock
+    date
+    sync
+    reboot
+    poweroff
+    dmidecode
+)
+
+# Shell snippet executed natively inside the Alpine rootfs (container or chroot) so PATH + musl ldd are verified.
+VERIFY_ROOTFS_BINARIES_SH='
+export PATH=/usr/sbin:/sbin:/usr/bin:/bin
+missing=""
+for bin in '"${REQUIRED_ROOTFS_BINS[*]}"'; do
+    bin_path="$(command -v "${bin}" 2>/dev/null || true)"
+    if [ -z "${bin_path}" ] || [ ! -x "${bin_path}" ]; then
+        echo "ERROR: required runtime binary missing in initramfs PATH: ${bin}" >&2
+        missing="${missing} ${bin}"
+        continue
+    fi
+    # For ELF binaries, verify all shared libraries resolve cleanly via musl ldd.
+    if [ "$(dd if="${bin_path}" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d " 
+")" = "7f454c46" ]; then
+        if ldd "${bin_path}" 2>&1 | grep -Eq "Error loading shared library|not found"; then
+            echo "ERROR: unresolved shared library for ${bin_path}:" >&2
+            ldd "${bin_path}" >&2 || true
+            missing="${missing} ${bin}(ldd)"
+        fi
+    fi
+done
+if [ -n "${missing}" ]; then
+    echo "FATAL: initramfs binary audit failed:${missing}" >&2
+    exit 1
+fi
+echo "==> Verified all required runtime binaries & shared libs in Alpine rootfs ('"${#REQUIRED_ROOTFS_BINS[@]}"' tools OK)"
+'
+
 inject_common_files() {
     local rootfs="$1"
 
-    if [[ ! -x "${rootfs}/usr/bin/hivexregedit" ]]; then
-        echo "ERROR: ${rootfs}/usr/bin/hivexregedit is missing (ensure hivex-perl is installed on Alpine 3.24+)." >&2
-        exit 1
-    fi
+    for bin in "${REQUIRED_ROOTFS_BINS[@]}"; do
+        local found=0
+        for dir in usr/sbin sbin usr/bin bin; do
+            if [[ -x "${rootfs}/${dir}/${bin}" || -L "${rootfs}/${dir}/${bin}" ]]; then
+                found=1
+                break
+            fi
+        done
+        if [[ "${found}" -ne 1 ]]; then
+            echo "ERROR: required binary '${bin}' not found in assembled rootfs (/usr/sbin:/sbin:/usr/bin:/bin)." >&2
+            exit 1
+        fi
+    done
 
     mkdir -p "${rootfs}/usr/local/bin" "${rootfs}/usr/share/udhcpc"
     cp -f "${DIST_AGENT}" "${rootfs}/usr/local/bin/lan-deploy-agent"
@@ -193,6 +264,7 @@ build_via_docker() {
         apk add --no-cache ${ALPINE_PKGS[*]}
         perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
         perl -c /usr/bin/hivexregedit
+        ${VERIFY_ROOTFS_BINARIES_SH}
         # Attempt ms-sys from edge/testing; fall back cleanly if unavailable
         if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
             echo 'NOTE: ms-sys package not found in Alpine edge/testing; falling back to built-in MBR/TeraByte bootcode handling.'
@@ -245,6 +317,7 @@ build_via_chroot() {
         apk add --no-cache ${ALPINE_PKGS[*]}
         perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
         perl -c /usr/bin/hivexregedit
+        ${VERIFY_ROOTFS_BINARIES_SH}
         if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
             echo 'NOTE: ms-sys package not found in Alpine edge/testing; falling back to built-in MBR/TeraByte bootcode handling.'
         fi

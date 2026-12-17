@@ -151,7 +151,9 @@ func (r *AgentRunner) ProbeHardware() (protocol.ClientRegistration, error) {
 	return reg, nil
 }
 
-// Run executes the full agent lifecycle: probe -> register -> poll -> deploy -> post-action.
+var errClientNotRegistered = errors.New("client not registered on server")
+
+// Run executes a single agent deployment lifecycle: probe -> register -> poll -> deploy -> post-action.
 func (r *AgentRunner) Run(ctx context.Context) error {
 	reg, err := r.ProbeHardware()
 	if err != nil {
@@ -188,6 +190,62 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 
 	r.log("[AGENT] Deployment completed successfully.")
 	return r.sys.ExecutePostAction(task.PostAction)
+}
+
+// RunLoop executes the persistent agent lifecycle used by the initramfs client binary.
+// On deployment failure it reports StateFailed and remains in the polling loop waiting for the
+// administrator to click Approve (retry) without re-registering or exiting (which would reset
+// the client row back to pending). It only re-registers if the server returns 404 Not Found.
+func (r *AgentRunner) RunLoop(ctx context.Context) error {
+	reg, err := r.ProbeHardware()
+	if err != nil {
+		return err
+	}
+	r.log("[AGENT] Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
+		r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
+
+	clientID, err := r.RegisterWithRetry(ctx, reg)
+	if err != nil {
+		return err
+	}
+	r.log("[AGENT] Registered with server as client ID: %s", clientID)
+
+	for {
+		task, serverUnixTime, pollReceivedAt, err := r.pollForTask(ctx, clientID, true)
+		if err != nil {
+			if errors.Is(err, errClientNotRegistered) {
+				r.log("[AGENT] Client %s not found on server (404), re-registering...", clientID)
+				clientID, err = r.RegisterWithRetry(ctx, reg)
+				if err != nil {
+					return err
+				}
+				r.log("[AGENT] Re-registered with server as client ID: %s", clientID)
+				continue
+			}
+			return err
+		}
+		r.log("[AGENT] Received task %s: image=%s engine=%s disk=%s firmware=%s layout=%s",
+			task.TaskID, task.ImageName, task.Engine, task.TargetDisk, task.Firmware, task.LayoutMode)
+
+		if err := r.ExecuteDeployment(ctx, clientID, reg, task, serverUnixTime, pollReceivedAt); err != nil {
+			r.log("[AGENT] Deployment failed: %v (waiting in poll loop for operator retry)", err)
+			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+				ClientID:        clientID,
+				State:           protocol.StateFailed,
+				ProgressPercent: -1,
+				SpeedMBps:       -1,
+				CurrentStep:     "Failed",
+				ErrorMessage:    err.Error(),
+			})
+			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+				return err
+			}
+			continue
+		}
+
+		r.log("[AGENT] Deployment completed successfully.")
+		return r.sys.ExecutePostAction(task.PostAction)
+	}
 }
 
 // RegisterWithRetry posts hardware registration until accepted or ctx is cancelled.
@@ -243,6 +301,10 @@ func (r *AgentRunner) RegisterWithRetry(ctx context.Context, reg protocol.Client
 // It returns the monotonic timestamp at which ServerUnixTime was received so RTC sync can
 // compensate for elapsed deployment duration.
 func (r *AgentRunner) PollForTask(ctx context.Context, clientID string) (*protocol.DeployTask, int64, time.Time, error) {
+	return r.pollForTask(ctx, clientID, false)
+}
+
+func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFailed bool) (*protocol.DeployTask, int64, time.Time, error) {
 	endpoint := fmt.Sprintf("%s%s/%s/poll", r.serverURL, protocol.RouteClientsPrefix, url.PathEscape(clientID))
 	var lastState protocol.ClientState
 	var lastQueuePos int
@@ -263,6 +325,9 @@ func (r *AgentRunner) PollForTask(ctx context.Context, clientID string) (*protoc
 		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 
+		if resp.StatusCode == http.StatusNotFound && waitOnFailed {
+			return nil, 0, time.Time{}, errClientNotRegistered
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 || readErr != nil {
 			r.log("[AGENT] Poll HTTP %d: %s, retrying...", resp.StatusCode, strings.TrimSpace(string(body)))
 			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
@@ -292,7 +357,10 @@ func (r *AgentRunner) PollForTask(ctx context.Context, clientID string) (*protoc
 		if poll.State == protocol.StatePostInstall {
 			return nil, 0, time.Time{}, errors.New("client is awaiting Windows post-install; boot from local disk to continue")
 		}
-		if poll.State == protocol.StateCompleted || poll.State == protocol.StateFailed {
+		if poll.State == protocol.StateCompleted {
+			return nil, 0, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
+		}
+		if poll.State == protocol.StateFailed && !waitOnFailed {
 			return nil, 0, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
 		}
 		if poll.Task != nil {

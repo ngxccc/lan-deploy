@@ -160,20 +160,26 @@ function New-PhysicalGptDescriptorBytes {
     return $buf
 }
 
-function Initialize-BcdSettingsObjects {
+function Initialize-StoreFromMicrosoftTemplate {
     param([string]$StorePath)
-    # Match standard bcdboot store topology so BcdOpenSystemStore / spbcd.dll
-    # finds {globalsettings}, {bootloadersettings}, and {resumeloadersettings}.
-    Invoke-BcdEdit @("/store", $StorePath, "/create", "{dbgsettings}") | Out-Null
-    Invoke-BcdEdit @("/store", $StorePath, "/create", "{emssettings}") | Out-Null
-    Invoke-BcdEdit @("/store", $StorePath, "/create", "{badmemory}") | Out-Null
-    Invoke-BcdEdit @("/store", $StorePath, "/create", "{globalsettings}") | Out-Null
-    Invoke-BcdEdit @("/store", $StorePath, "/set", "{globalsettings}", "inherit", "{dbgsettings}", "{emssettings}", "{badmemory}") | Out-Null
-    Invoke-BcdEdit @("/store", $StorePath, "/create", "{hypervisorsettings}") | Out-Null
-    Invoke-BcdEdit @("/store", $StorePath, "/create", "{bootloadersettings}") | Out-Null
-    Invoke-BcdEdit @("/store", $StorePath, "/set", "{bootloadersettings}", "inherit", "{globalsettings}", "{hypervisorsettings}") | Out-Null
-    Invoke-BcdEdit @("/store", $StorePath, "/create", "{resumeloadersettings}") | Out-Null
-    Invoke-BcdEdit @("/store", $StorePath, "/set", "{resumeloadersettings}", "inherit", "{globalsettings}") | Out-Null
+    $msTemplate = Join-Path $env:WINDIR "System32\Config\BCD-Template"
+    if (-not (Test-Path $msTemplate)) {
+        throw "Microsoft BCD-Template not found at $msTemplate"
+    }
+    Copy-Item -Force -Path $msTemplate -Destination $StorePath
+    Set-ItemProperty -Path $StorePath -Name IsReadOnly -Value $false
+    # Remove any {memdiag} device reference so no unpatched host descriptor remains
+    & bcdedit.exe /store $StorePath /delete "{memdiag}" /f 2>&1 | Out-Null
+    $global:LASTEXITCODE = 0
+}
+
+function Ensure-BootMgrObject {
+    param([string]$StorePath)
+    & bcdedit.exe /store $StorePath /enum "{bootmgr}" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        $global:LASTEXITCODE = 0
+        Invoke-BcdEdit @("/store", $StorePath, "/create", "{bootmgr}", "/d", "Windows Boot Manager") | Out-Null
+    }
 }
 
 function New-PhysicalMbrDescriptorBytes {
@@ -225,9 +231,8 @@ try {
     Remove-Item -Force -ErrorAction SilentlyContinue $UefiOut
     Remove-BcdTempArtifacts -BasePath $UefiOut
 
-    Invoke-BcdEdit @("/createstore", $UefiOut) | Out-Null
-    Initialize-BcdSettingsObjects -StorePath $UefiOut
-    Invoke-BcdEdit @("/store", $UefiOut, "/create", "{bootmgr}", "/d", "Windows Boot Manager") | Out-Null
+    Initialize-StoreFromMicrosoftTemplate -StorePath $UefiOut
+    Ensure-BootMgrObject -StorePath $UefiOut
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "device", "partition=C:") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "path", "\EFI\Microsoft\Boot\bootmgfw.efi") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "locale", "en-US") | Out-Null
@@ -294,9 +299,8 @@ try {
     Remove-Item -Force -ErrorAction SilentlyContinue $LegacyOut
     Remove-BcdTempArtifacts -BasePath $LegacyOut
 
-    Invoke-BcdEdit @("/createstore", $LegacyOut) | Out-Null
-    Initialize-BcdSettingsObjects -StorePath $LegacyOut
-    Invoke-BcdEdit @("/store", $LegacyOut, "/create", "{bootmgr}", "/d", "Windows Boot Manager") | Out-Null
+    Initialize-StoreFromMicrosoftTemplate -StorePath $LegacyOut
+    Ensure-BootMgrObject -StorePath $LegacyOut
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "device", "partition=C:") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "locale", "en-US") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "inherit", "{globalsettings}") | Out-Null

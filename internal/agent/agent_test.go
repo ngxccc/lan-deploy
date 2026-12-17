@@ -1119,16 +1119,16 @@ func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
 
 func TestHasKernelFilesystem(t *testing.T) {
 	sample := "nodev\tsysfs\nnodev\ttmpfs\n\text4\nnodev\tcifs\n"
-	if !hasKernelFilesystem(sample, "cifs") {
+	if !deploy.HasKernelFilesystem(sample, "cifs") {
 		t.Fatal("expected cifs to be detected")
 	}
-	if !hasKernelFilesystem(sample, "ext4") {
+	if !deploy.HasKernelFilesystem(sample, "ext4") {
 		t.Fatal("expected ext4 to be detected")
 	}
-	if hasKernelFilesystem(sample, "smb3") {
+	if deploy.HasKernelFilesystem(sample, "smb3") {
 		t.Fatal("did not expect smb3 to be detected")
 	}
-	if hasKernelFilesystem("nodev\tsysfs\nnodev\ttmpfs\n", "cifs") {
+	if deploy.HasKernelFilesystem("nodev\tsysfs\nnodev\ttmpfs\n", "cifs") {
 		t.Fatal("did not expect cifs when absent")
 	}
 }

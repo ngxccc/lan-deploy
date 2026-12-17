@@ -149,8 +149,9 @@ type ClientRegistration struct {
 	Serial     string       `json:"serial"` // from DMI product_serial
 	RAMBytes   uint64       `json:"ram_bytes"`
 	Firmware   FirmwareMode `json:"firmware"`
-	SecureBoot bool         `json:"secure_boot"`
-	Arch       string       `json:"arch"` // amd64, 386
+	SecureBoot    bool         `json:"secure_boot"`
+	CIFSSupported bool         `json:"cifs_supported,omitempty"` // true when Linux kernel /proc/filesystems supports cifs
+	Arch          string       `json:"arch"` // amd64, 386
 	Disks      []DiskInfo   `json:"disks"`
 }
 

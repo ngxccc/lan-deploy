@@ -120,9 +120,12 @@ import json, os, time, urllib.request
 url = os.environ["SERVER_URL"] + "/api/snapshot"
 for _ in range(210):
     snap = json.loads(urllib.request.urlopen(url).read())
-    macs = {c["registration"]["mac"].lower(): c["registration"]["firmware"] for c in snap.get("clients", [])}
-    if macs.get("52:54:00:12:34:56") == "legacy":
-        print("Full PXE Legacy agent registered:", macs)
+    by_mac = {c["registration"]["mac"].lower(): c["registration"] for c in snap.get("clients", [])}
+    reg = by_mac.get("52:54:00:12:34:56")
+    if reg and reg.get("firmware") == "legacy":
+        if not reg.get("cifs_supported"):
+            raise SystemExit(f"Full PXE Legacy agent missing cifs kernel support: {reg}")
+        print("Full PXE Legacy agent registered (cifs_supported=True):", reg.get("firmware"))
         break
     time.sleep(1)
 else:
@@ -131,11 +134,6 @@ EOF
 kill "${QEMU_LEG_PID}" 2>/dev/null || true
 wait "${QEMU_LEG_PID}" 2>/dev/null || true
 QEMU_LEG_PID=""
-grep -q 'CIFS/SMB  : ready' /tmp/qemu-legacy.log || {
-    echo "ERROR: cifs kernel module did not load cleanly inside QEMU initramfs" >&2
-    exit 1
-}
-echo "Verified CIFS/SMB kernel module ready in QEMU initramfs"
 
 if [[ "${ENABLE_QEMU_UEFI}" -eq 1 ]]; then
     timeout 360s ./scripts/vm-testbed/test-qemu-pxe.sh uefi --bridge "${BRIDGE}" --nographic --ram 2048 --disk-size 10G --reset-disk >/tmp/qemu-uefi.log 2>&1 &
@@ -146,9 +144,12 @@ import json, os, time, urllib.request
 url = os.environ["SERVER_URL"] + "/api/snapshot"
 for _ in range(300):
     snap = json.loads(urllib.request.urlopen(url).read())
-    macs = {c["registration"]["mac"].lower(): c["registration"]["firmware"] for c in snap.get("clients", [])}
-    if macs.get("52:54:00:12:34:57") == "uefi":
-        print("Full PXE UEFI agent registered:", macs)
+    by_mac = {c["registration"]["mac"].lower(): c["registration"] for c in snap.get("clients", [])}
+    reg = by_mac.get("52:54:00:12:34:57")
+    if reg and reg.get("firmware") == "uefi":
+        if not reg.get("cifs_supported"):
+            raise SystemExit(f"Full PXE UEFI agent missing cifs kernel support: {reg}")
+        print("Full PXE UEFI agent registered (cifs_supported=True):", reg.get("firmware"))
         break
     time.sleep(1)
 else:

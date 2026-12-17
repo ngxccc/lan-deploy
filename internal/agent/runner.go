@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lan-deploy/internal/deploy"
@@ -410,6 +411,29 @@ func selectTargetDisk(reg protocol.ClientRegistration, requestedPath string) (pr
 	return internal[0], nil
 }
 
+type countingReader struct {
+	r       io.Reader
+	bytes   int64
+	started time.Time
+	now     func() time.Time
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		atomic.AddInt64(&c.bytes, int64(n))
+	}
+	return n, err
+}
+
+func (c *countingReader) MBps() float64 {
+	elapsed := c.now().Sub(c.started).Seconds()
+	if elapsed <= 0 {
+		return 0
+	}
+	return (float64(atomic.LoadInt64(&c.bytes)) / (1024 * 1024)) / elapsed
+}
+
 // ExecuteDeployment runs the unified deployment pipeline through SystemAdapter.
 func (r *AgentRunner) ExecuteDeployment(
 	ctx context.Context,
@@ -467,14 +491,8 @@ func (r *AgentRunner) ExecuteDeployment(
 		}
 	}
 
-	localImagePath, releaseImage, err := r.acquireImage(ctx, clientID, task, plan)
-	if err != nil {
-		return err
-	}
-	defer releaseImage()
-
 	restoreReq := deploy.RestoreRequest{
-		ImagePath:       localImagePath,
+		ImagePath:       task.ImageName,
 		TargetDisk:      plan.DiskPath,
 		TargetPartPath:  plan.WindowsPartPath,
 		TargetPartIndex: plan.WindowsPartIndex,
@@ -483,25 +501,10 @@ func (r *AgentRunner) ExecuteDeployment(
 		Firmware:        plan.Firmware,
 		ProbedDisks:     reg.Disks,
 	}
-	cmdSpec, err := engine.BuildCommand(binaryPath, restoreReq)
-	if err != nil {
-		return fmt.Errorf("build restore command: %w", err)
+
+	if err := r.runRestoreStage(ctx, clientID, task, plan, engine, binaryPath, restoreReq); err != nil {
+		return err
 	}
-
-	r.log("[DEPLOY] Running restore: %s", cmdSpec.String())
-	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
-		ClientID:        clientID,
-		State:           protocol.StateDeploying,
-		ProgressPercent: 30,
-		CurrentStep:     fmt.Sprintf("Restoring image (%s)", engine.Name()),
-	})
-
-	if err := r.runEngineWithProgress(ctx, clientID, engine, cmdSpec); err != nil {
-		return fmt.Errorf("image restore failed: %w", err)
-	}
-
-	// Release staged image or SMB mount before post-deploy mounting and final sync.
-	releaseImage()
 
 	postInstallPending, err := r.runPostDeploy(ctx, clientID, task, plan, serverUnixTime, pollReceivedAt)
 	if err != nil {
@@ -527,6 +530,143 @@ func (r *AgentRunner) ExecuteDeployment(
 	return nil
 }
 
+func (r *AgentRunner) runRestoreStage(
+	ctx context.Context,
+	clientID string,
+	task *protocol.DeployTask,
+	plan *deploy.PartitionPlan,
+	engine deploy.DeployEngine,
+	binaryPath string,
+	restoreReq deploy.RestoreRequest,
+) error {
+	// Path 1: Zero-staging Multicast streaming directly into partclone.
+	if task.Multicast != nil && task.Multicast.StreamToEngine && task.Engine == protocol.EnginePartclone {
+		partclone, ok := engine.(*deploy.PartcloneAdapter)
+		if !ok {
+			return errors.New("partclone engine adapter unavailable for multicast streaming")
+		}
+		cmdSpec, err := partclone.BuildMulticastStreamCommand(binaryPath, restoreReq, task.Multicast.PortBase, task.Multicast.ServerIP)
+		if err != nil {
+			return fmt.Errorf("build multicast stream command: %w", err)
+		}
+		r.log("[DEPLOY] Streaming Multicast wave %s directly into partclone: %s", task.Multicast.SessionID, cmdSpec.String())
+		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			ClientID:        clientID,
+			State:           protocol.StateDeploying,
+			ProgressPercent: 8,
+			CurrentStep:     fmt.Sprintf("Multicast streaming %s", filepath.Base(task.ImageName)),
+		})
+		if err := r.runEngineWithProgress(ctx, clientID, engine, cmdSpec, 8, 90, "Multicast streaming", nil); err != nil {
+			return fmt.Errorf("multicast image restore failed: %w", err)
+		}
+		return nil
+	}
+
+	// Path 2: Zero-staging direct HTTP streaming into partclone (when SMB is not configured).
+	if task.Multicast == nil && strings.TrimSpace(task.SMBShareURL) == "" && task.Engine == protocol.EnginePartclone {
+		partclone, ok := engine.(*deploy.PartcloneAdapter)
+		if !ok {
+			return errors.New("partclone engine adapter unavailable for HTTP streaming")
+		}
+		streamBody, _, err := r.sys.OpenImageStream(ctx, r.resolveURL(task.ImageURL))
+		if err != nil {
+			return fmt.Errorf("open HTTP image stream: %w", err)
+		}
+		defer streamBody.Close()
+
+		counter := &countingReader{r: streamBody, started: r.now(), now: r.now}
+		cmdSpec, err := partclone.BuildStreamCommand(binaryPath, restoreReq, counter)
+		if err != nil {
+			return fmt.Errorf("build HTTP stream command: %w", err)
+		}
+		r.log("[DEPLOY] Direct HTTP streaming into partclone (zero staging): %s", cmdSpec.String())
+		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			ClientID:        clientID,
+			State:           protocol.StateDeploying,
+			ProgressPercent: 8,
+			CurrentStep:     fmt.Sprintf("Streaming %s (zero staging)", filepath.Base(task.ImageName)),
+		})
+		if err := r.runEngineWithProgress(ctx, clientID, engine, cmdSpec, 8, 90, "Streaming & restoring", counter.MBps); err != nil {
+			return fmt.Errorf("streaming image restore failed: %w", err)
+		}
+		return nil
+	}
+
+	// Path 3: File-backed restore (SMB zero-copy mount, Multicast file wave, or HTTP download + restore).
+	localImagePath, releaseImage, err := r.acquireImage(ctx, clientID, task, plan)
+	if err != nil {
+		return err
+	}
+	defer releaseImage()
+
+	restoreReq.ImagePath = localImagePath
+	cmdSpec, err := engine.BuildCommand(binaryPath, restoreReq)
+	if err != nil {
+		return fmt.Errorf("build restore command: %w", err)
+	}
+
+	r.log("[DEPLOY] Running restore: %s", cmdSpec.String())
+	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		ClientID:        clientID,
+		State:           protocol.StateDeploying,
+		ProgressPercent: 30,
+		CurrentStep:     fmt.Sprintf("Restoring image (%s)", engine.Name()),
+	})
+
+	if err := r.runEngineWithProgress(ctx, clientID, engine, cmdSpec, 30, 90, "Restoring image", nil); err != nil {
+		return fmt.Errorf("image restore failed: %w", err)
+	}
+
+	// Release staged image or SMB mount before post-deploy mounting and final sync.
+	releaseImage()
+	return nil
+}
+
+func (r *AgentRunner) prepareStagingPath(
+	ctx context.Context,
+	imgName string,
+	imageSizeBytes int64,
+	plan *deploy.PartitionPlan,
+) (string, func(), error) {
+	imgDir := filepath.Join(r.workDir, "images")
+	var cleanupStack []func()
+	var releaseOnce sync.Once
+	runCleanup := func() {
+		releaseOnce.Do(func() {
+			for i := len(cleanupStack) - 1; i >= 0; i-- {
+				cleanupStack[i]()
+			}
+		})
+	}
+
+	// Low-RAM protection (e.g. 2-4GB RAM PCs booted in tmpfs): stage on D: when tmpfs is too small.
+	freeSpace := r.sys.FreeBytesAt(imgDir)
+	if imageSizeBytes > 0 && freeSpace < uint64(imageSizeBytes)+256*1024*1024 {
+		if plan.DataPartPath != "" {
+			dataMount := filepath.Join(r.workDir, "mnt-stage-d")
+			unmountData, err := r.sys.MountNTFS(ctx, plan.DataPartPath, dataMount)
+			if err != nil {
+				return "", func() {}, fmt.Errorf("low RAM (%d MB free) and failed to mount D: %s for staging: %w",
+					freeSpace/(1024*1024), plan.DataPartPath, err)
+			}
+			if unmountData != nil {
+				cleanupStack = append(cleanupStack, unmountData)
+			}
+			imgDir = filepath.Join(dataMount, ".lan-deploy-tmp")
+			stageDir := imgDir
+			cleanupStack = append(cleanupStack, func() { _ = r.sys.RemovePath(stageDir) })
+			r.log("[AGENT] Low RAM detected; staging %s temporarily on D: (%s)", imgName, plan.DataPartPath)
+		} else {
+			return "", func() {}, fmt.Errorf("insufficient RAM/tmpfs space (%d MB free) for %s (%d MB): configure SMBShareURL or use Split C:+D: layout",
+				freeSpace/(1024*1024), imgName, imageSizeBytes/(1024*1024))
+		}
+	}
+
+	localImagePath := filepath.Join(imgDir, imgName)
+	cleanupStack = append(cleanupStack, func() { _ = r.sys.RemovePath(localImagePath) })
+	return localImagePath, runCleanup, nil
+}
+
 func (r *AgentRunner) acquireImage(
 	ctx context.Context,
 	clientID string,
@@ -545,7 +685,48 @@ func (r *AgentRunner) acquireImage(
 		}
 	}
 
-	if task.SMBShareURL != "" {
+	// Multicast file wave for seekable formats (.tbi, .wim, .esd).
+	if task.Multicast != nil {
+		localImagePath, runCleanup, err := r.prepareStagingPath(ctx, imgName, task.ImageSizeBytes, plan)
+		if err != nil {
+			return "", func() {}, err
+		}
+		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			ClientID:        clientID,
+			State:           protocol.StateDeploying,
+			ProgressPercent: 8,
+			CurrentStep:     fmt.Sprintf("Waiting for Multicast wave (%s)", imgName),
+		})
+		lastReport := r.now()
+		err = r.sys.ReceiveMulticastFile(ctx, task.Multicast.PortBase, task.Multicast.ServerIP, localImagePath, task.ImageSizeBytes, func(written, total int64, mbps float64) {
+			if r.now().Sub(lastReport) < time.Second {
+				return
+			}
+			lastReport = r.now()
+			var pct float64 = 10
+			if total > 0 {
+				ratio := float64(written) / float64(total)
+				if ratio > 1 {
+					ratio = 1
+				}
+				pct = 8 + ratio*22.0
+			}
+			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+				ClientID:        clientID,
+				State:           protocol.StateDeploying,
+				ProgressPercent: pct,
+				SpeedMBps:       mbps,
+				CurrentStep:     fmt.Sprintf("Receiving Multicast %s", imgName),
+			})
+		})
+		if err != nil {
+			runCleanup()
+			return "", func() {}, fmt.Errorf("receive multicast image: %w", err)
+		}
+		return localImagePath, runCleanup, nil
+	}
+
+	if strings.TrimSpace(task.SMBShareURL) != "" {
 		smbMount := filepath.Join(r.workDir, "mnt-smb")
 		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 			ClientID:        clientID,
@@ -553,7 +734,7 @@ func (r *AgentRunner) acquireImage(
 			ProgressPercent: 10,
 			CurrentStep:     fmt.Sprintf("Mounting SMB share %s", task.SMBShareURL),
 		})
-		unmount, err := r.sys.MountSMB(ctx, task.SMBShareURL, smbMount)
+		unmount, err := r.sys.MountSMB(ctx, task.SMBShareURL, task.SMBUsername, task.SMBPassword, smbMount)
 		if err != nil {
 			return "", func() {}, err
 		}
@@ -564,38 +745,11 @@ func (r *AgentRunner) acquireImage(
 		}), nil
 	}
 
-	imgDir := filepath.Join(r.workDir, "images")
-	var cleanupStack []func()
-	runCleanup := wrapOnce(func() {
-		for i := len(cleanupStack) - 1; i >= 0; i-- {
-			cleanupStack[i]()
-		}
-	})
-
-	// Low-RAM protection (e.g. 2-4GB RAM PCs booted in tmpfs): stage on D: when tmpfs is too small.
-	freeSpace := r.sys.FreeBytesAt(imgDir)
-	if task.ImageSizeBytes > 0 && freeSpace < uint64(task.ImageSizeBytes)+256*1024*1024 {
-		if plan.DataPartPath != "" {
-			dataMount := filepath.Join(r.workDir, "mnt-stage-d")
-			unmountData, err := r.sys.MountNTFS(ctx, plan.DataPartPath, dataMount)
-			if err != nil {
-				return "", func() {}, fmt.Errorf("low RAM (%d MB free) and failed to mount D: %s for staging: %w",
-					freeSpace/(1024*1024), plan.DataPartPath, err)
-			}
-			if unmountData != nil {
-				cleanupStack = append(cleanupStack, unmountData)
-			}
-			imgDir = filepath.Join(dataMount, ".lan-deploy-tmp")
-			stageDir := imgDir
-			cleanupStack = append(cleanupStack, func() { _ = r.sys.RemovePath(stageDir) })
-			r.log("[AGENT] Low RAM detected; staging %s temporarily on D: (%s)", imgName, plan.DataPartPath)
-		} else {
-			return "", func() {}, fmt.Errorf("insufficient RAM/tmpfs space (%d MB free) for %s (%d MB): configure SMBShareURL or use Split C:+D: layout",
-				freeSpace/(1024*1024), imgName, task.ImageSizeBytes/(1024*1024))
-		}
+	localImagePath, runCleanup, err := r.prepareStagingPath(ctx, imgName, task.ImageSizeBytes, plan)
+	if err != nil {
+		return "", func() {}, err
 	}
 
-	localImagePath := filepath.Join(imgDir, imgName)
 	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 		ClientID:        clientID,
 		State:           protocol.StateDeploying,
@@ -625,7 +779,6 @@ func (r *AgentRunner) acquireImage(
 		return "", func() {}, fmt.Errorf("download image: %w", err)
 	}
 
-	cleanupStack = append(cleanupStack, func() { _ = r.sys.RemovePath(localImagePath) })
 	return localImagePath, runCleanup, nil
 }
 
@@ -754,15 +907,26 @@ func (r *AgentRunner) runEngineWithProgress(
 	clientID string,
 	engine deploy.DeployEngine,
 	spec deploy.CommandSpec,
+	startPct float64,
+	endPct float64,
+	stepLabel string,
+	fallbackSpeed func() float64,
 ) error {
 	var mu sync.Mutex
 	lastReport := r.now()
 	lastPct := -1.0
+	span := endPct - startPct
+	if span <= 0 {
+		span = 60.0
+	}
 
 	return r.sys.RunRestore(ctx, spec, func(line string) {
 		pct, speed, ok := engine.ParseProgress(line)
 		if !ok {
 			return
+		}
+		if speed <= 0 && fallbackSpeed != nil {
+			speed = fallbackSpeed()
 		}
 		mu.Lock()
 		shouldSend := pct >= 100 || pct-lastPct >= 2.0 || r.now().Sub(lastReport) >= time.Second
@@ -772,13 +936,13 @@ func (r *AgentRunner) runEngineWithProgress(
 		}
 		mu.Unlock()
 		if shouldSend {
-			overall := 30.0 + (pct * 0.60)
+			overall := startPct + (pct/100.0)*span
 			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 				ClientID:        clientID,
 				State:           protocol.StateDeploying,
 				ProgressPercent: overall,
 				SpeedMBps:       speed,
-				CurrentStep:     fmt.Sprintf("Restoring image (%.1f%%)", pct),
+				CurrentStep:     fmt.Sprintf("%s (%.1f%%)", stepLabel, pct),
 			})
 		}
 	})

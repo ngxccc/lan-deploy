@@ -39,11 +39,13 @@ type SystemAdapter interface {
 	ProbeHardware(serverHost string) protocol.ClientRegistration
 	RunPartitionPlan(ctx context.Context, plan *deploy.PartitionPlan) error
 	DownloadPlugin(ctx context.Context, rawURL, destPath string) error
-	MountSMB(ctx context.Context, shareURL, mountPoint string) (unmount func(), err error)
+	MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (unmount func(), err error)
 	FreeBytesAt(path string) uint64
 	MountNTFS(ctx context.Context, device, mountPoint string) (unmount func(), err error)
 	MountFAT(ctx context.Context, device, mountPoint string) (unmount func(), err error)
 	DownloadImage(ctx context.Context, rawURL, destPath string, onProgress func(written, total int64, mbps float64)) error
+	OpenImageStream(ctx context.Context, rawURL string) (body io.ReadCloser, contentLength int64, err error)
+	ReceiveMulticastFile(ctx context.Context, portBase int, serverIP, destPath string, totalBytes int64, onProgress func(written, total int64, mbps float64)) error
 	RemovePath(path string) error
 	RunRestore(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error
 	FetchBCDTemplate(ctx context.Context, rawURL string) (data []byte, skipped bool, err error)
@@ -53,6 +55,55 @@ type SystemAdapter interface {
 	ApplyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (pendingWindows bool, err error)
 	SyncFilesystems(ctx context.Context) error
 	ExecutePostAction(action protocol.PostAction) error
+}
+
+// NormalizeSMBShareURL converts Windows UNC (\\host\share) or smb://host/share URLs
+// into mount.cifs-compatible //host/share syntax.
+func NormalizeSMBShareURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) >= 4 && strings.EqualFold(s[:4], "smb:") {
+		s = s[4:]
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	s = strings.TrimLeft(s, "/")
+	s = strings.TrimRight(s, "/")
+	if s == "" {
+		return ""
+	}
+	return "//" + s
+}
+
+// BuildSMBCredentialsContent formats a mount.cifs credentials file payload for username/password,
+// splitting optional DOMAIN\user syntax into separate domain and username lines.
+func BuildSMBCredentialsContent(username, password string) (string, error) {
+	u := strings.TrimSpace(username)
+	if u == "" {
+		return "", errors.New("SMB username is required when building credentials file")
+	}
+	if strings.ContainsAny(u, "\r\n\x00") {
+		return "", errors.New("SMB username contains invalid control characters")
+	}
+	if strings.ContainsAny(password, "\r\n\x00") {
+		return "", errors.New("SMB password contains invalid control characters")
+	}
+
+	var b strings.Builder
+	if idx := strings.IndexByte(u, '\\'); idx > 0 && idx < len(u)-1 {
+		b.WriteString("domain=")
+		b.WriteString(u[:idx])
+		b.WriteByte('\n')
+		u = u[idx+1:]
+	}
+	b.WriteString("username=")
+	b.WriteString(u)
+	b.WriteByte('\n')
+	b.WriteString("password=")
+	b.WriteString(password)
+	b.WriteByte('\n')
+	return b.String(), nil
 }
 
 func fetchHTTPBytes(ctx context.Context, client *http.Client, rawURL string) ([]byte, error) {
@@ -83,12 +134,7 @@ func fetchHTTPBytes(ctx context.Context, client *http.Client, rawURL string) ([]
 	return body, nil
 }
 
-func downloadHTTPFile(
-	ctx context.Context,
-	baseClient *http.Client,
-	rawURL, destPath string,
-	onProgress func(written, total int64, mbps float64),
-) error {
+func openHTTPStream(ctx context.Context, baseClient *http.Client, rawURL string) (io.ReadCloser, int64, error) {
 	dlClient := &http.Client{Timeout: 0} // large images may take many minutes
 	if baseClient != nil {
 		cloned := *baseClient
@@ -97,18 +143,31 @@ func downloadHTTPFile(
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	resp, err := dlClient.Do(req)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	defer resp.Body.Close()
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return &HTTPStatusError{URL: rawURL, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(body))}
+		_ = resp.Body.Close()
+		return nil, 0, &HTTPStatusError{URL: rawURL, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 	}
+	return resp.Body, resp.ContentLength, nil
+}
+
+func downloadHTTPFile(
+	ctx context.Context,
+	baseClient *http.Client,
+	rawURL, destPath string,
+	onProgress func(written, total int64, mbps float64),
+) error {
+	body, contentLength, err := openHTTPStream(ctx, baseClient, rawURL)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
 
 	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
 		return err
@@ -128,7 +187,7 @@ func downloadHTTPFile(
 	var written int64
 	start := time.Now()
 	for {
-		n, readErr := resp.Body.Read(buf)
+		n, readErr := body.Read(buf)
 		if n > 0 {
 			if _, wErr := out.Write(buf[:n]); wErr != nil {
 				return wErr
@@ -140,7 +199,7 @@ func downloadHTTPFile(
 				if elapsed > 0 {
 					mbps = (float64(written) / (1024 * 1024)) / elapsed
 				}
-				onProgress(written, resp.ContentLength, mbps)
+				onProgress(written, contentLength, mbps)
 			}
 		}
 		if readErr == io.EOF {
@@ -184,18 +243,55 @@ func (l *LiveAdapter) DownloadPlugin(ctx context.Context, rawURL, destPath strin
 	return os.Chmod(destPath, 0755)
 }
 
-func (l *LiveAdapter) MountSMB(ctx context.Context, shareURL, mountPoint string) (func(), error) {
+func (l *LiveAdapter) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
+	share := NormalizeSMBShareURL(shareURL)
+	if share == "" {
+		return nil, errors.New("mount SMB: empty share URL")
+	}
 	if err := os.MkdirAll(mountPoint, 0755); err != nil {
 		return nil, fmt.Errorf("create smb mount dir: %w", err)
 	}
-	share := strings.TrimPrefix(shareURL, "smb:")
-	if out, err := exec.CommandContext(ctx, "mount", "-t", "cifs", share, mountPoint, "-o", "guest,ro,vers=2.0").CombinedOutput(); err != nil {
-		if out3, err3 := exec.CommandContext(ctx, "mount", "-t", "cifs", share, mountPoint, "-o", "guest,ro").CombinedOutput(); err3 != nil {
-			return nil, fmt.Errorf("mount SMB %s failed: %v (%s) / %v (%s)",
-				share, err, strings.TrimSpace(string(out)), err3, strings.TrimSpace(string(out3)))
+
+	baseOpt := "guest,ro"
+	if strings.TrimSpace(username) != "" {
+		credContent, err := BuildSMBCredentialsContent(username, password)
+		if err != nil {
+			return nil, fmt.Errorf("prepare SMB credentials: %w", err)
 		}
+		credFile, err := os.CreateTemp("", "lan-deploy-smb-*")
+		if err != nil {
+			return nil, fmt.Errorf("create SMB credentials temp file: %w", err)
+		}
+		credPath := credFile.Name()
+		defer func() { _ = os.Remove(credPath) }()
+		if err := credFile.Chmod(0o600); err != nil {
+			_ = credFile.Close()
+			return nil, fmt.Errorf("chmod SMB credentials file: %w", err)
+		}
+		if _, err := credFile.WriteString(credContent); err != nil {
+			_ = credFile.Close()
+			return nil, fmt.Errorf("write SMB credentials file: %w", err)
+		}
+		if err := credFile.Close(); err != nil {
+			return nil, fmt.Errorf("close SMB credentials file: %w", err)
+		}
+		baseOpt = "credentials=" + credPath + ",ro"
 	}
-	return func() { _ = exec.Command("umount", mountPoint).Run() }, nil
+
+	optionAttempts := []string{
+		baseOpt + ",vers=3.0",
+		baseOpt + ",vers=2.0",
+		baseOpt,
+	}
+	var errs []string
+	for _, opt := range optionAttempts {
+		out, err := exec.CommandContext(ctx, "mount", "-t", "cifs", share, mountPoint, "-o", opt).CombinedOutput()
+		if err == nil {
+			return func() { _ = exec.Command("umount", mountPoint).Run() }, nil
+		}
+		errs = append(errs, fmt.Sprintf("%v (%s)", err, strings.TrimSpace(string(out))))
+	}
+	return nil, fmt.Errorf("mount SMB %s failed: %s", share, strings.Join(errs, " / "))
 }
 
 func (l *LiveAdapter) FreeBytesAt(path string) uint64 {
@@ -224,6 +320,41 @@ func (l *LiveAdapter) MountFAT(ctx context.Context, device, mountPoint string) (
 
 func (l *LiveAdapter) DownloadImage(ctx context.Context, rawURL, destPath string, onProgress func(written, total int64, mbps float64)) error {
 	return downloadHTTPFile(ctx, l.HTTPClient, rawURL, destPath, onProgress)
+}
+
+func (l *LiveAdapter) OpenImageStream(ctx context.Context, rawURL string) (io.ReadCloser, int64, error) {
+	return openHTTPStream(ctx, l.HTTPClient, rawURL)
+}
+
+func (l *LiveAdapter) ReceiveMulticastFile(ctx context.Context, portBase int, serverIP, destPath string, totalBytes int64, onProgress func(written, total int64, mbps float64)) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
+		return err
+	}
+	spec, err := deploy.BuildMulticastReceiveFileCommand(portBase, serverIP, destPath)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	err = deploy.RunCommandStream(ctx, spec, func(line string) {
+		if onProgress == nil {
+			return
+		}
+		written, ok := deploy.ParseUDPCastProgress(line)
+		if !ok {
+			return
+		}
+		elapsed := time.Since(start).Seconds()
+		var mbps float64
+		if elapsed > 0 {
+			mbps = (float64(written) / (1024 * 1024)) / elapsed
+		}
+		onProgress(written, totalBytes, mbps)
+	})
+	if err != nil {
+		_ = os.Remove(destPath)
+		return err
+	}
+	return nil
 }
 
 func (l *LiveAdapter) RemovePath(path string) error {
@@ -363,8 +494,12 @@ func (d *DryRunAdapter) DownloadPlugin(_ context.Context, rawURL, destPath strin
 	return nil
 }
 
-func (d *DryRunAdapter) MountSMB(_ context.Context, shareURL, mountPoint string) (func(), error) {
-	d.log("[DRY-RUN] mount SMB %s -> %s", shareURL, mountPoint)
+func (d *DryRunAdapter) MountSMB(_ context.Context, shareURL, username, _ string, mountPoint string) (func(), error) {
+	authMode := "guest"
+	if strings.TrimSpace(username) != "" {
+		authMode = "user=" + strings.TrimSpace(username)
+	}
+	d.log("[DRY-RUN] mount SMB %s (%s) -> %s", NormalizeSMBShareURL(shareURL), authMode, mountPoint)
 	return func() { d.log("[DRY-RUN] umount %s", mountPoint) }, nil
 }
 
@@ -389,6 +524,27 @@ func (d *DryRunAdapter) DownloadImage(_ context.Context, rawURL, destPath string
 	d.log("[DRY-RUN] download image %s -> %s", rawURL, destPath)
 	if onProgress != nil {
 		onProgress(100, 100, 110.0)
+	}
+	return nil
+}
+
+func (d *DryRunAdapter) OpenImageStream(_ context.Context, rawURL string) (io.ReadCloser, int64, error) {
+	d.log("[DRY-RUN] open HTTP image stream %s", rawURL)
+	payload := "DRYRUN-IMAGE-STREAM"
+	return io.NopCloser(strings.NewReader(payload)), int64(len(payload)), nil
+}
+
+func (d *DryRunAdapter) ReceiveMulticastFile(_ context.Context, portBase int, serverIP, destPath string, totalBytes int64, onProgress func(written, total int64, mbps float64)) error {
+	if _, err := deploy.BuildMulticastReceiveFileCommand(portBase, serverIP, destPath); err != nil {
+		return err
+	}
+	d.log("[DRY-RUN] multicast receive port=%d server=%s -> %s", portBase, serverIP, destPath)
+	if onProgress != nil {
+		total := totalBytes
+		if total <= 0 {
+			total = 100
+		}
+		onProgress(total, total, 110.0)
 	}
 	return nil
 }

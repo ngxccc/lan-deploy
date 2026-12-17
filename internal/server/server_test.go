@@ -123,7 +123,7 @@ func TestQueueManagerUSBDiskFilteringAndWarnings(t *testing.T) {
 	cfg.CSizeGB = 100
 	cfg.AllowScaleDown = true
 
-	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
 	// Case 1: USB disk appears first, internal 120GB SSD appears second.
 	st := qm.RegisterClient(protocol.ClientRegistration{
@@ -172,7 +172,7 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 	proxyCfg := protocol.DefaultDeployConfig()
 	proxyCfg.ImageName = "NVT.TBI"
 	proxyCfg.AutoApprove = true
-	qmProxy := NewQueueManager(protocol.DHCPModeProxy, proxyCfg, scanner)
+	qmProxy := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, proxyCfg, nil), Scanner: scanner})
 	if qmProxy.Config().AutoApprove {
 		t.Fatalf("ProxyDHCP must force AutoApprove=false at initialization")
 	}
@@ -196,7 +196,7 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 	standaloneCfg.ImageName = "NVT.TBI"
 	standaloneCfg.AutoApprove = true
 	standaloneCfg.MaxConcurrency = 2
-	qmStandalone := NewQueueManager(protocol.DHCPModeStandalone, standaloneCfg, scanner)
+	qmStandalone := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, standaloneCfg, nil), Scanner: scanner})
 
 	cAuto := qmStandalone.RegisterClient(protocol.ClientRegistration{
 		MAC:      "11:22:33:44:55:02",
@@ -214,7 +214,7 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 
 	// Standalone AutoApprove MUST NOT auto-approve when image plugin is missing!
 	dirNoPlugin := setupTestDataDir(t, false)
-	qmNotReady := NewQueueManager(protocol.DHCPModeStandalone, standaloneCfg, NewScanner(dirNoPlugin))
+	qmNotReady := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, standaloneCfg, nil), Scanner: NewScanner(dirNoPlugin)})
 	cWait := qmNotReady.RegisterClient(protocol.ClientRegistration{
 		MAC:      "11:22:33:44:55:03",
 		Firmware: protocol.FirmwareLegacy,
@@ -238,7 +238,7 @@ func TestSmartConcurrencyQueueAndSequentialHostnames(t *testing.T) {
 	cfg.HostnamePrefix = "PC-"
 	cfg.HostnameStartNum = 1
 
-	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
 	macs := []string{"00:11:22:33:44:01", "00:11:22:33:44:02", "00:11:22:33:44:03", "00:11:22:33:44:04"}
 	ids := make([]string, 0, len(macs))
@@ -318,7 +318,7 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	cfg.ImageName = "NVT.TBI"
 	cfg.MaxConcurrency = 2
 
-	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{
 		ServerIP:      "192.168.10.5",
 		InterfaceName: "eth0",
@@ -504,7 +504,7 @@ func TestSafeFileSymlinkAndDirectoryProtection(t *testing.T) {
 	_ = os.Symlink(filepath.Join(imagesDir, "NVT.TBI"), filepath.Join(imagesDir, "alias.tbi"))
 
 	scanner := NewScanner(dir)
-	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer handler.Close()
 	ts := httptest.NewServer(handler)
@@ -556,7 +556,7 @@ func TestQueueManagerSubscribeRaceAndDeadlockFree(t *testing.T) {
 	scanner := NewScanner(dir)
 	cfg := protocol.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
-	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
 	var hits uint64
 	// Re-entrant observer calls Snapshot() inside callback to verify locks are released before notification.
@@ -684,7 +684,7 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 		t.Fatalf("expected maxDepth walk limit error")
 	}
 
-	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer handler.Close()
 	ts := httptest.NewServer(handler)
@@ -782,7 +782,7 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 		Scripts:    []string{"01-apps.ps1"},
 	}
 
-	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer handler.Close()
 	ts := httptest.NewServer(handler)
@@ -808,7 +808,7 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 	}
 
 	// Poll returns PostInstall config on DeployTask.
-	pollResp, err := qm.PollClient(c1.ID, ts.URL, protocol.ImageFile{Name: "NVT.TBI", Engine: protocol.EngineTeraByte})
+	pollResp, err := qm.PollClient(c1.ID, ts.URL)
 	if err != nil || pollResp.Task == nil || !pollResp.Task.PostInstall.Enabled || pollResp.Task.PostInstall.DriverPack != "all-drivers.zip" {
 		t.Fatalf("expected PostInstall on DeployTask, got %+v err=%v", pollResp.Task, err)
 	}
@@ -892,7 +892,7 @@ func TestRegisterClientPreservesPostInstallUnderStandaloneAutoApprove(t *testing
 	cfg := protocol.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
 	cfg.AutoApprove = true
-	qm := NewQueueManager(protocol.DHCPModeStandalone, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, cfg, nil), Scanner: scanner})
 
 	reg := protocol.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:99",
@@ -919,7 +919,7 @@ func TestRegisterClientPreservesPostInstallUnderStandaloneAutoApprove(t *testing
 }
 
 func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
-	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: nil})
 	c := qm.RegisterClient(protocol.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:44",
 		Firmware: protocol.FirmwareUEFI,
@@ -950,7 +950,7 @@ func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
 				if len(got.PostInstall.DriverModelRules) > 0 {
 					got.PostInstall.DriverModelRules[0].ModelPattern = "mutated-pattern"
 				}
-				if poll, err := qm.PollClient(c.ID, "http://127.0.0.1:8080", protocol.ImageFile{Name: "win.wim", Engine: protocol.EngineWimlib}); err == nil && poll.Task != nil && len(poll.Task.PostInstall.Scripts) > 0 {
+				if poll, err := qm.PollClient(c.ID, "http://127.0.0.1:8080"); err == nil && poll.Task != nil && len(poll.Task.PostInstall.Scripts) > 0 {
 					poll.Task.PostInstall.Scripts[0] = "mutated-poll.ps1"
 				}
 				_ = qm.Snapshot("127.0.0.1", "lo", 8080, false)
@@ -960,18 +960,22 @@ func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
 	wg.Wait()
 }
 
-
 func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
 
 	// Missing config.json returns defaults cleanly with restored=false.
-	defCfg, restored, warns, err := LoadConfig(cfgPath, protocol.DHCPModeProxy)
-	if err != nil || restored || len(warns) != 0 || defCfg.MaxConcurrency != 4 {
-		t.Fatalf("missing config load: cfg=%+v restored=%v warns=%v err=%v", defCfg, restored, warns, err)
+	missingStore, warns, err := OpenConfigStore(cfgPath, protocol.DHCPModeProxy)
+	persisted, restored := missingStore.Status()
+	if err != nil || !persisted || restored || len(warns) != 0 || missingStore.Get().MaxConcurrency != 4 {
+		t.Fatalf("missing config load: cfg=%+v persisted=%v restored=%v warns=%v err=%v", missingStore.Get(), persisted, restored, warns, err)
 	}
 
 	// Save in standalone mode with AutoApprove=true and PostInstall DriverModelRules.
+	saStore, _, err := OpenConfigStore(cfgPath, protocol.DHCPModeStandalone)
+	if err != nil {
+		t.Fatalf("OpenConfigStore standalone: %v", err)
+	}
 	saved := protocol.DefaultDeployConfig()
 	saved.ImageName = "win11.wim"
 	saved.MaxConcurrency = 6
@@ -986,45 +990,52 @@ func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
 		},
 		Scripts: []string{"01-init.ps1"},
 	}
-	if err := SaveConfigAtomic(cfgPath, protocol.DHCPModeStandalone, saved); err != nil {
-		t.Fatalf("SaveConfigAtomic standalone: %v", err)
+	if _, _, err := saStore.Update(saved, nil); err != nil {
+		t.Fatalf("ConfigStore.Update standalone: %v", err)
 	}
 
 	// Load back in standalone -> AutoApprove stays true and rules persist.
-	loadedSA, restored, warns, err := LoadConfig(cfgPath, protocol.DHCPModeStandalone)
+	reopenedSA, warns, err := OpenConfigStore(cfgPath, protocol.DHCPModeStandalone)
+	_, restored = reopenedSA.Status()
 	if err != nil || !restored || len(warns) != 0 {
-		t.Fatalf("LoadConfig standalone: restored=%v warns=%v err=%v", restored, warns, err)
+		t.Fatalf("OpenConfigStore standalone reload: restored=%v warns=%v err=%v", restored, warns, err)
 	}
+	loadedSA := reopenedSA.Get()
 	if !loadedSA.AutoApprove || loadedSA.MaxConcurrency != 6 || len(loadedSA.PostInstall.DriverModelRules) != 1 || loadedSA.PostInstall.DriverModelRules[0].DriverPack != "dell-7010.zip" {
 		t.Fatalf("loaded standalone config mismatch: %+v", loadedSA)
 	}
 
 	// Load same config.json in ProxyDHCP -> AutoApprove MUST be coerced to false with a warning.
-	loadedProxy, restored, warns, err := LoadConfig(cfgPath, protocol.DHCPModeProxy)
+	reopenedProxy, warns, err := OpenConfigStore(cfgPath, protocol.DHCPModeProxy)
+	_, restored = reopenedProxy.Status()
 	if err != nil || !restored || len(warns) == 0 {
-		t.Fatalf("LoadConfig proxy: restored=%v warns=%v err=%v", restored, warns, err)
+		t.Fatalf("OpenConfigStore proxy reload: restored=%v warns=%v err=%v", restored, warns, err)
 	}
-	if loadedProxy.AutoApprove {
+	if reopenedProxy.Get().AutoApprove {
 		t.Fatalf("ProxyDHCP must coerce persisted auto_approve=true to false")
 	}
 
-	// Corrupt config.json returns error without deleting/overwriting file.
+	// Corrupt config.json returns error without deleting/overwriting file, while returning usable defaults.
 	corruptPath := filepath.Join(dir, "corrupt.json")
 	if err := os.WriteFile(corruptPath, []byte("{bad json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := LoadConfig(corruptPath, protocol.DHCPModeProxy); err == nil {
+	corruptStore, _, err := OpenConfigStore(corruptPath, protocol.DHCPModeProxy)
+	if err == nil {
 		t.Fatalf("expected error on corrupt config.json")
+	}
+	if corruptStore == nil || corruptStore.Get().MaxConcurrency != 4 {
+		t.Fatalf("corrupt config.json should still yield default ConfigStore")
 	}
 	if raw, err := os.ReadFile(corruptPath); err != nil || string(raw) != "{bad json" {
 		t.Fatalf("corrupt config.json should not be altered on load failure")
 	}
 
 	// Save-before-commit rollback: disk failure returns ErrConfigPersist (HTTP 500) and leaves in-memory config unchanged.
-	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
-	qm.SetConfigSaver(func(protocol.DeployConfig) error {
+	failingStore := NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), func(protocol.DeployConfig) error {
 		return errors.New("disk full")
 	})
+	qm := NewQueueManager(QueueOptions{ConfigStore: failingStore})
 	h := NewHTTPHandler(qm, nil, HTTPOptions{HTTPPort: 8080})
 	defer h.Close()
 	ts := httptest.NewServer(h)
@@ -1051,7 +1062,7 @@ func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 	scanner := NewScanner(dir)
 	cfg := protocol.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
-	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
 	h := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer h.Close()
 	ts := httptest.NewServer(h)
@@ -1184,7 +1195,7 @@ func TestDriverModelRulesPollClientResolution(t *testing.T) {
 			{ModelPattern: "OptiPlex", DriverPack: "dell-common.zip"},
 		},
 	}
-	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
 	cMatched := qm.RegisterClient(protocol.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:01",
@@ -1200,8 +1211,7 @@ func TestDriverModelRulesPollClientResolution(t *testing.T) {
 	})
 	qm.ApproveAll()
 
-	img := protocol.ImageFile{Name: "NVT.TBI", Engine: protocol.EngineTeraByte}
-	p1, err := qm.PollClient(cMatched.ID, "http://127.0.0.1:8080", img)
+	p1, err := qm.PollClient(cMatched.ID, "http://127.0.0.1:8080")
 	if err != nil || p1.Task == nil {
 		t.Fatalf("PollClient matched failed: %v", err)
 	}
@@ -1209,7 +1219,7 @@ func TestDriverModelRulesPollClientResolution(t *testing.T) {
 		t.Fatalf("expected resolved dell-7010.zip with rules cleared on task, got %+v", p1.Task.PostInstall)
 	}
 
-	p2, err := qm.PollClient(cUnmatched.ID, "http://127.0.0.1:8080", img)
+	p2, err := qm.PollClient(cUnmatched.ID, "http://127.0.0.1:8080")
 	if err != nil || p2.Task == nil {
 		t.Fatalf("PollClient unmatched failed: %v", err)
 	}
@@ -1223,7 +1233,7 @@ func TestWebUIEmbedExcludesTests(t *testing.T) {
 		_ = f.Close()
 		t.Fatalf("webui.FS must never embed app.test.js")
 	}
-	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: nil})
 	h := NewHTTPHandler(qm, nil, HTTPOptions{HTTPPort: 8080})
 	defer h.Close()
 	ts := httptest.NewServer(h)
@@ -1253,7 +1263,7 @@ func TestBootAssetsDoubleSlashNoRedirect(t *testing.T) {
 	}
 
 	scanner := NewScanner(rootDir)
-	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer handler.Close()
 	ts := httptest.NewServer(handler)
@@ -1312,7 +1322,7 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 	cfg.ImageName = "NVT.TBI"
 	cfg.MaxConcurrency = 2
 
-	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
 	reg := protocol.ClientRegistration{
 		MAC:      "AA:BB:CC:DD:EE:77",
 		IP:       "192.168.1.77",
@@ -1328,8 +1338,7 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 		t.Fatalf("ApproveClient: %v", err)
 	}
 
-	img, _ := scanner.FindImage("NVT.TBI")
-	poll1, err := qm.PollClient(c.ID, "http://192.168.1.1:8080", img)
+	poll1, err := qm.PollClient(c.ID, "http://192.168.1.1:8080")
 	if err != nil || poll1.Task == nil {
 		t.Fatalf("PollClient #1: err=%v task=%v", err, poll1.Task)
 	}
@@ -1357,7 +1366,7 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 	}
 
 	// Subsequent polls and even re-registration must preserve StateFailed + ErrorMessage + ProgressPercent.
-	pollFailed, err := qm.PollClient(c.ID, "http://192.168.1.1:8080", img)
+	pollFailed, err := qm.PollClient(c.ID, "http://192.168.1.1:8080")
 	if err != nil {
 		t.Fatalf("PollClient while failed: %v", err)
 	}
@@ -1391,7 +1400,7 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 		t.Fatalf("retried client retained stale error/progress: err=%q pct=%.1f", retried.ErrorMessage, retried.ProgressPercent)
 	}
 
-	poll2, err := qm.PollClient(c.ID, "http://192.168.1.1:8080", img)
+	poll2, err := qm.PollClient(c.ID, "http://192.168.1.1:8080")
 	if err != nil || poll2.Task == nil {
 		t.Fatalf("PollClient retry: err=%v task=%v", err, poll2.Task)
 	}
@@ -1403,7 +1412,7 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: scanner})
 	h := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer h.Close()
 
@@ -1486,7 +1495,7 @@ func TestPruneStaleClientsAndRequeue(t *testing.T) {
 	cfg.ImageName = "NVT.TBI"
 	cfg.MaxConcurrency = 1
 
-	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
 	var observerCalls int32
 	unsub := qm.Subscribe(func() {

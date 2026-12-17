@@ -941,12 +941,11 @@ func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
 	}
 }
 
-
 func TestSMBHelpersNormalizeAndCredentials(t *testing.T) {
-	if got := NormalizeSMBShareURL(`\\172.168.2.207\images\`); got != "//172.168.2.207/images" {
+	if got := protocol.NormalizeSMBShareURL(`\\172.168.2.207\images\`); got != "//172.168.2.207/images" {
 		t.Fatalf("NormalizeSMBShareURL UNC = %q", got)
 	}
-	if got := NormalizeSMBShareURL("SMB://172.168.2.207/images/"); got != "//172.168.2.207/images" {
+	if got := protocol.NormalizeSMBShareURL("SMB://172.168.2.207/images/"); got != "//172.168.2.207/images" {
 		t.Fatalf("NormalizeSMBShareURL smb:// = %q", got)
 	}
 

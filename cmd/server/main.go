@@ -58,52 +58,25 @@ func main() {
 		configPath = scanner.ConfigPath()
 	}
 
-	cfg, configRestored, cfgWarnings, err := server.LoadConfig(configPath, dhcpMode)
+	cfgStore, cfgWarnings, err := server.OpenConfigStore(configPath, dhcpMode)
 	if err != nil {
 		log.Printf("[Cảnh báo] Không thể khôi phục cấu hình từ %s (%v) — dùng cấu hình mặc định (giữ nguyên file cũ).", configPath, err)
-		cfg = protocol.DefaultDeployConfig()
-		configRestored = false
-	} else if configRestored {
+	} else if _, restored := cfgStore.Status(); restored {
 		log.Printf("[Config] Đã khôi phục cấu hình triển khai từ %s.", configPath)
 	}
 	for _, w := range cfgWarnings {
 		log.Printf("[Cảnh báo] %s", w)
 	}
+	cfgStore.InitImageFromScanner(scanner)
 
-	// Auto-select an image only when none is configured or the persisted image no longer exists.
-	needAutoImage := cfg.ImageName == ""
-	if !needAutoImage {
-		if img, ok := scanner.FindImage(cfg.ImageName); ok {
-			cfg.Engine = img.Engine
-		} else {
-			needAutoImage = true
-		}
-	}
-	if needAutoImage {
-		images := scanner.ScanImages()
-		cfg.ImageName = ""
-		for _, img := range images {
-			if img.EngineReady {
-				cfg.ImageName = img.Name
-				cfg.Engine = img.Engine
-				break
-			}
-		}
-		if cfg.ImageName == "" && len(images) > 0 {
-			cfg.ImageName = images[0].Name
-			cfg.Engine = images[0].Engine
-		}
-	}
-
-	queueMgr := server.NewQueueManager(dhcpMode, cfg, scanner)
-	queueMgr.SetNetworkIdentity(serverIP.String(), ifaceName)
-	multicastMgr := server.NewMulticastManager(scanner, log.Printf)
-	queueMgr.SetMulticastManager(multicastMgr)
-	defer multicastMgr.Cancel()
-	queueMgr.SetConfigSaver(func(nextCfg protocol.DeployConfig) error {
-		return server.SaveConfigAtomic(configPath, dhcpMode, nextCfg)
+	queueMgr := server.NewQueueManager(server.QueueOptions{
+		ConfigStore:   cfgStore,
+		Scanner:       scanner,
+		Multicast:     server.NewMulticastProcessAdapter(scanner, nil, log.Printf),
+		ServerIP:      serverIP.String(),
+		InterfaceName: ifaceName,
 	})
-	queueMgr.SetConfigStatus(true, configRestored)
+	defer queueMgr.CancelMulticast()
 
 	// Setup firewall rules unless disabled.
 	firewallApplied := false

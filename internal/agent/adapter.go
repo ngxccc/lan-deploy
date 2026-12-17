@@ -57,25 +57,6 @@ type SystemAdapter interface {
 	ExecutePostAction(action protocol.PostAction) error
 }
 
-// NormalizeSMBShareURL converts Windows UNC (\\host\share) or smb://host/share URLs
-// into mount.cifs-compatible //host/share syntax.
-func NormalizeSMBShareURL(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if len(s) >= 4 && strings.EqualFold(s[:4], "smb:") {
-		s = s[4:]
-	}
-	s = strings.ReplaceAll(s, "\\", "/")
-	s = strings.TrimLeft(s, "/")
-	s = strings.TrimRight(s, "/")
-	if s == "" {
-		return ""
-	}
-	return "//" + s
-}
-
 // BuildSMBCredentialsContent formats a mount.cifs credentials file payload for username/password,
 // splitting optional DOMAIN\user syntax into separate domain and username lines.
 func BuildSMBCredentialsContent(username, password string) (string, error) {
@@ -262,7 +243,7 @@ func (l *LiveAdapter) ensureCIFSModule(ctx context.Context) error {
 }
 
 func (l *LiveAdapter) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
-	share := NormalizeSMBShareURL(shareURL)
+	share := protocol.NormalizeSMBShareURL(shareURL)
 	if share == "" {
 		return nil, errors.New("mount SMB: empty share URL")
 	}
@@ -520,7 +501,7 @@ func (d *DryRunAdapter) MountSMB(_ context.Context, shareURL, username, _ string
 	if strings.TrimSpace(username) != "" {
 		authMode = "user=" + strings.TrimSpace(username)
 	}
-	d.log("[DRY-RUN] mount SMB %s (%s) -> %s", NormalizeSMBShareURL(shareURL), authMode, mountPoint)
+	d.log("[DRY-RUN] mount SMB %s (%s) -> %s", protocol.NormalizeSMBShareURL(shareURL), authMode, mountPoint)
 	return func() { d.log("[DRY-RUN] umount %s", mountPoint) }, nil
 }
 

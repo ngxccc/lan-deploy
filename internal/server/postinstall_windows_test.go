@@ -119,7 +119,10 @@ func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
 	}
 
 	scanner := NewScanner(rootDir)
-	q := NewQueueManager(protocol.DHCPModeStandalone, protocol.DefaultDeployConfig(), scanner)
+	q := NewQueueManager(QueueOptions{
+		ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, protocol.DefaultDeployConfig(), nil),
+		Scanner:     scanner,
+	})
 	h := NewHTTPHandler(q, scanner, HTTPOptions{ServerIP: "127.0.0.1", HTTPPort: 8080})
 	defer h.Close()
 	ts := httptest.NewServer(h)

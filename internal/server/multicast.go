@@ -7,10 +7,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 
 	"lan-deploy/internal/deploy"
-	"lan-deploy/internal/protocol"
 )
 
 // MulticastRequest holds validated parameters for a single udp-sender multicast wave.
@@ -73,63 +71,47 @@ func BuildUDPSenderSpec(req MulticastRequest) (deploy.CommandSpec, error) {
 // MulticastRunner executes a udp-sender command until completion or cancellation.
 type MulticastRunner func(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error
 
-// MulticastManager supervises a single active udp-sender process on the server.
-type MulticastManager struct {
-	mu      sync.Mutex
+// MulticastProcessAdapter is a stateless subprocess adapter that validates and runs udp-sender
+// waves on behalf of QueueManager without mirroring wave state or holding a second lock.
+type MulticastProcessAdapter struct {
 	scanner *Scanner
 	runner  MulticastRunner
 	logf    func(string, ...interface{})
-	onExit  func(sessionID string, err error)
-
-	active    bool
-	sessionID string
-	imageName string
-	portBase  int
-	lastError string
-	cancelFn  context.CancelFunc
-	doneCh    chan struct{}
 }
 
-// NewMulticastManager creates a MulticastManager backed by deploy.RunCommandStream.
-func NewMulticastManager(scanner *Scanner, logf func(string, ...interface{})) *MulticastManager {
-	return &MulticastManager{
+// NewMulticastProcessAdapter creates a MulticastProcessAdapter backed by runner
+// (defaulting to deploy.RunCommandStream when runner is nil).
+func NewMulticastProcessAdapter(scanner *Scanner, runner MulticastRunner, logf func(string, ...interface{})) *MulticastProcessAdapter {
+	if runner == nil {
+		runner = deploy.RunCommandStream
+	}
+	return &MulticastProcessAdapter{
 		scanner: scanner,
-		runner:  deploy.RunCommandStream,
+		runner:  runner,
 		logf:    logf,
 	}
 }
 
-// SetOnExit registers a callback invoked asynchronously whenever a udp-sender wave exits.
-func (m *MulticastManager) SetOnExit(fn func(sessionID string, err error)) {
-	m.mu.Lock()
-	m.onExit = fn
-	m.mu.Unlock()
-}
-
-// SetRunner overrides the underlying process runner (for unit tests).
-func (m *MulticastManager) SetRunner(fn MulticastRunner) {
-	m.mu.Lock()
-	if fn != nil {
-		m.runner = fn
-	}
-	m.mu.Unlock()
-}
-
 // BinaryStatus reports whether udp-sender is available on the host.
-func (m *MulticastManager) BinaryStatus() (path string, available bool, notes string) {
-	if m == nil || m.scanner == nil {
+func (a *MulticastProcessAdapter) BinaryStatus() (path string, available bool, notes string) {
+	if a == nil || a.scanner == nil {
 		return "", false, "Chưa cấu hình thư mục dữ liệu để tìm udp-sender."
 	}
-	return m.scanner.FindUDPSender()
+	return a.scanner.FindUDPSender()
 }
 
-// StartSession starts a background udp-sender process for req.
-func (m *MulticastManager) StartSession(req MulticastRequest) error {
-	if m == nil {
-		return errors.New("multicast manager chưa được khởi tạo")
+// Launch validates req synchronously and spawns udp-sender in a background goroutine bound to ctx.
+// When the subprocess exits, onExit is invoked asynchronously with its terminal error.
+// Callers cancel an in-flight wave by cancelling ctx; no shadow state is kept on the adapter.
+func (a *MulticastProcessAdapter) Launch(ctx context.Context, req MulticastRequest, onExit func(err error)) error {
+	if a == nil {
+		return errors.New("dịch vụ Multicast (udp-sender) chưa được khởi tạo trên máy chủ")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if strings.TrimSpace(req.BinaryPath) == "" {
-		binPath, ok, notes := m.BinaryStatus()
+		binPath, ok, notes := a.BinaryStatus()
 		if !ok {
 			return errors.New(notes)
 		}
@@ -141,49 +123,18 @@ func (m *MulticastManager) StartSession(req MulticastRequest) error {
 		return err
 	}
 
-	m.mu.Lock()
-	if m.active {
-		m.mu.Unlock()
-		return fmt.Errorf("đang có đợt phát Multicast hoạt động (%s)", m.sessionID)
+	if a.logf != nil {
+		a.logf("[Multicast] Khởi chạy đợt %s: %s", req.SessionID, spec.String())
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	doneCh := make(chan struct{})
-	m.active = true
-	m.sessionID = req.SessionID
-	m.imageName = req.ImageName
-	m.portBase = req.PortBase
-	m.lastError = ""
-	m.cancelFn = cancel
-	m.doneCh = doneCh
-	runner := m.runner
-	logf := m.logf
-	m.mu.Unlock()
-
-	if logf != nil {
-		logf("[Multicast] Khởi chạy đợt %s: %s", req.SessionID, spec.String())
-	}
-
+	runner := a.runner
+	logf := a.logf
 	go func() {
-		defer close(doneCh)
 		runErr := runner(ctx, spec, func(line string) {
 			if logf != nil && strings.TrimSpace(line) != "" {
 				logf("[udp-sender] %s", strings.TrimSpace(line))
 			}
 		})
-
-		m.mu.Lock()
-		// Ignore stale exit if a newer session somehow replaced this one.
-		if m.sessionID == req.SessionID {
-			m.active = false
-			m.cancelFn = nil
-			if runErr != nil && !errors.Is(runErr, context.Canceled) {
-				m.lastError = runErr.Error()
-			}
-		}
-		onExit := m.onExit
-		m.mu.Unlock()
-
 		if logf != nil {
 			if runErr != nil && !errors.Is(runErr, context.Canceled) {
 				logf("[Multicast] Đợt %s kết thúc với lỗi: %v", req.SessionID, runErr)
@@ -192,50 +143,9 @@ func (m *MulticastManager) StartSession(req MulticastRequest) error {
 			}
 		}
 		if onExit != nil {
-			onExit(req.SessionID, runErr)
+			onExit(runErr)
 		}
 	}()
 
 	return nil
-}
-
-// Cancel terminates the currently active udp-sender session (if any).
-func (m *MulticastManager) Cancel() bool {
-	if m == nil {
-		return false
-	}
-	m.mu.Lock()
-	cancel := m.cancelFn
-	wasActive := m.active
-	m.active = false
-	m.cancelFn = nil
-	m.lastError = ""
-	m.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	return wasActive
-}
-
-// Status returns a point-in-time MulticastStatus snapshot.
-func (m *MulticastManager) Status() protocol.MulticastStatus {
-	binPath, available, notes := m.BinaryStatus()
-	st := protocol.MulticastStatus{
-		Available:  available,
-		BinaryPath: binPath,
-		Notes:      notes,
-	}
-	if m == nil {
-		return st
-	}
-	m.mu.Lock()
-	st.Active = m.active
-	if m.active {
-		st.SessionID = m.sessionID
-		st.ImageName = m.imageName
-		st.PortBase = m.portBase
-	}
-	st.LastError = m.lastError
-	m.mu.Unlock()
-	return st
 }

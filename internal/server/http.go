@@ -384,14 +384,7 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 			writeMethodNotAllowed(w, http.MethodGet)
 			return
 		}
-		cfg := h.queue.Config()
-		var img protocol.ImageFile
-		if h.scanner != nil && cfg.ImageName != "" {
-			if found, ok := h.scanner.FindImage(cfg.ImageName); ok {
-				img = found
-			}
-		}
-		resp, err := h.queue.PollClient(clientID, h.resolveBaseURL(r), img)
+		resp, err := h.queue.PollClient(clientID, h.resolveBaseURL(r))
 		if err != nil {
 			writeJSONError(w, http.StatusNotFound, err.Error())
 			return

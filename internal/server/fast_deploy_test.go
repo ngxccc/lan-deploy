@@ -109,7 +109,6 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(imgDir, "win11.wim"), []byte("WIM"), 0o644)
 
 	scanner := NewScanner(root)
-	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
 	det := &SMBDetector{
 		ttl:   time.Minute,
 		nowFn: time.Now,
@@ -118,7 +117,11 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 			return []LocalSMBShare{{Name: "images", Path: imgDir}}
 		},
 	}
-	qm.SetSMBDetector(det)
+	qm := NewQueueManager(QueueOptions{
+		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		Scanner:     scanner,
+		SMBDetector: det,
+	})
 
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{
 		ServerIP: "172.168.2.207",
@@ -186,8 +189,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	if err := qm.ApproveClient(st.ID, "/dev/sda", ""); err != nil {
 		t.Fatal(err)
 	}
-	img, _ := scanner.FindImage("win11.wim")
-	poll, err := qm.PollClient(st.ID, "http://172.168.2.207:8080", img)
+	poll, err := qm.PollClient(st.ID, "http://172.168.2.207:8080")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,16 +231,12 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(mcDir, "udp-sender"), []byte("fake-bin"), 0o755)
 
 	scanner := NewScanner(root)
-	qm := NewQueueManager(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), scanner)
-	qm.SetNetworkIdentity("172.168.2.207", "eth0")
-
 	var mu sync.Mutex
 	var launchedSpecs []deploy.CommandSpec
 	releaseWave := make(chan struct{})
 	waveStarted := make(chan struct{}, 4)
 
-	mcMgr := NewMulticastManager(scanner, nil)
-	mcMgr.SetRunner(func(ctx context.Context, spec deploy.CommandSpec, _ func(string)) error {
+	mcAdapter := NewMulticastProcessAdapter(scanner, func(ctx context.Context, spec deploy.CommandSpec, _ func(string)) error {
 		mu.Lock()
 		launchedSpecs = append(launchedSpecs, spec)
 		mu.Unlock()
@@ -249,8 +247,14 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 		case <-releaseWave:
 			return nil
 		}
+	}, nil)
+	qm := NewQueueManager(QueueOptions{
+		ConfigStore:   NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		Scanner:       scanner,
+		Multicast:     mcAdapter,
+		ServerIP:      "172.168.2.207",
+		InterfaceName: "eth0",
 	})
-	qm.SetMulticastManager(mcMgr)
 
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{
 		ServerIP:      "172.168.2.207",
@@ -317,8 +321,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 		t.Fatalf("timed out waiting for wave-1 udp-sender to start")
 	}
 
-	img, _ := scanner.FindImage("lab.img.zst")
-	poll1, err := qm.PollClient(c1, "http://172.168.2.207:8080", img)
+	poll1, err := qm.PollClient(c1, "http://172.168.2.207:8080")
 	if err != nil || poll1.Task == nil || poll1.Task.Multicast == nil {
 		t.Fatalf("expected client 1 to receive Multicast task, got poll=%+v err=%v", poll1, err)
 	}
@@ -380,5 +383,56 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	}
 	if !strings.Contains(launchedSpecs[0].String(), "--max-bitrate 800m") || !strings.Contains(launchedSpecs[0].String(), "--min-receivers 2") {
 		t.Fatalf("unexpected wave-1 command: %s", launchedSpecs[0].String())
+	}
+}
+
+func TestMulticastLaunchFailureRollsBackClientsToQueued(t *testing.T) {
+	root := t.TempDir()
+	imgDir := filepath.Join(root, "images")
+	_ = os.MkdirAll(imgDir, 0o755)
+	_ = os.WriteFile(filepath.Join(imgDir, "lab.img.zst"), []byte("ZST-DATA"), 0o644)
+
+	// Deliberately provide no udp-sender binary and isolate PATH so BinaryStatus fails.
+	t.Setenv("PATH", t.TempDir())
+	scanner := NewScanner(root)
+	mcAdapter := NewMulticastProcessAdapter(scanner, nil, nil)
+
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "lab.img.zst"
+	cfg.MulticastEnabled = true
+	cfg.MulticastMinClients = 3
+
+	qm := NewQueueManager(QueueOptions{
+		ConfigStore:   NewConfigStore(protocol.DHCPModeProxy, cfg, nil),
+		Scanner:       scanner,
+		Multicast:     mcAdapter,
+		ServerIP:      "172.168.2.207",
+		InterfaceName: "eth0",
+	})
+
+	st := qm.RegisterClient(protocol.ClientRegistration{
+		MAC:      "aa:bb:cc:11:22:33",
+		IP:       "172.168.2.50",
+		Firmware: protocol.FirmwareUEFI,
+		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata"}},
+	})
+	if err := qm.ApproveClient(st.ID, "/dev/sda", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := qm.ForceStartMulticast(); err == nil {
+		t.Fatalf("expected ForceStartMulticast to fail when udp-sender is unavailable")
+	}
+
+	after, ok := qm.GetClient(st.ID)
+	if !ok {
+		t.Fatalf("client disappeared after launch rollback")
+	}
+	if after.State != protocol.StateQueued || after.QueuePosition != 1 {
+		t.Fatalf("expected client rolled back to queued pos 1, got state=%s pos=%d", after.State, after.QueuePosition)
+	}
+	snap := qm.Snapshot("172.168.2.207", "eth0", 8080, true)
+	if snap.Multicast.Active || snap.Multicast.LastError == "" {
+		t.Fatalf("expected inactive multicast with LastError recorded, got %+v", snap.Multicast)
 	}
 }

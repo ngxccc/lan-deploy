@@ -4,9 +4,10 @@
     Generates Microsoft-valid Windows BCD template hives for lan-deploy.
 
 .DESCRIPTION
-    Uses official Windows bcdedit.exe to create clean UEFI and Legacy BCD stores, then writes
-    exact 88-byte physical BcdDevicePartitionData elements (GPT or MBR, without any VHD wrapper)
-    matching the placeholders in internal/deploy/bcd.go.
+    Uses official Windows bcdedit.exe against the build host's physical C: partition to emit
+    clean 72-byte physical BcdDevicePartitionData descriptors (with zero VHD wrapper), then
+    patches those descriptors in-place to the deterministic GPT/MBR placeholders matched by
+    internal/deploy/bcd.go and updates the REGF header checksum.
 
     Generated files:
       - bootassets\bcd\bcd_uefi.template
@@ -86,90 +87,120 @@ function Find-BytePattern {
     return $count
 }
 
-function New-PhysicalGptDeviceBytes {
+function Replace-FixedBytePattern {
+    param(
+        [byte[]]$Buffer,
+        [byte[]]$OldPattern,
+        [byte[]]$NewPattern
+    )
+    if ($OldPattern.Length -ne $NewPattern.Length) {
+        throw "Pattern length mismatch ($($OldPattern.Length) vs $($NewPattern.Length))"
+    }
+    $count = 0
+    $limit = $Buffer.Length - $OldPattern.Length
+    for ($i = 0; $i -le $limit; $i++) {
+        $match = $true
+        for ($j = 0; $j -lt $OldPattern.Length; $j++) {
+            if ($Buffer[$i + $j] -ne $OldPattern[$j]) {
+                $match = $false
+                break
+            }
+        }
+        if ($match) {
+            [Array]::Copy($NewPattern, 0, $Buffer, $i, $NewPattern.Length)
+            $count++
+            $i += $OldPattern.Length - 1
+        }
+    }
+    return $count
+}
+
+function Update-RegfChecksum {
+    param([byte[]]$HiveBytes)
+    if ($HiveBytes.Length -lt 512) {
+        throw "Invalid REGF hive length: $($HiveBytes.Length)"
+    }
+    $magic = [System.Text.Encoding]::ASCII.GetString($HiveBytes, 0, 4)
+    if ($magic -ne "regf") {
+        throw "Invalid REGF magic header: $magic"
+    }
+    [uint32]$sum = 0
+    for ($off = 0; $off -lt 508; $off += 4) {
+        $word = [BitConverter]::ToUInt32($HiveBytes, $off)
+        $sum = $sum -bxor $word
+    }
+    if ($sum -eq [Convert]::ToUInt32("FFFFFFFF", 16)) {
+        $sum = [Convert]::ToUInt32("FFFFFFFE", 16)
+    } elseif ($sum -eq 0) {
+        $sum = [uint32]1
+    }
+    [BitConverter]::GetBytes($sum).CopyTo($HiveBytes, 508)
+}
+
+function New-PhysicalGptDescriptorBytes {
     param(
         [string]$DiskGuidStr,
         [string]$PartGuidStr
     )
-    # 88-byte BcdDevicePartitionData (16B null parent + 72B partition descriptor):
-    #   [0x00..0x0F] 16 zero bytes
-    #   [0x10..0x13] DeviceType = 6 (Partition)
-    #   [0x14..0x17] Flags = 0
-    #   [0x18..0x1B] DataSize = 0x48 (72)
-    #   [0x1C..0x1F] Reserved = 0
-    #   [0x20..0x2F] PartitionGUID (16B mixed-endian)
-    #   [0x30..0x37] PartitionType = 0 (GPT)
-    #   [0x38..0x47] DiskGUID (16B mixed-endian)
-    #   [0x48..0x57] 16 zero bytes
-    $buf = New-Object byte[] 88
-    [BitConverter]::GetBytes([uint32]6).CopyTo($buf, 0x10)
-    [BitConverter]::GetBytes([uint32]0x48).CopyTo($buf, 0x18)
-    [Guid]::Parse($PartGuidStr).ToByteArray().CopyTo($buf, 0x20)
-    [Guid]::Parse($DiskGuidStr).ToByteArray().CopyTo($buf, 0x38)
+    # 72-byte (0x48) physical GPT BcdDevicePartitionData payload:
+    #   [0x00..0x03] DeviceType = 6 (Partition)
+    #   [0x04..0x07] Flags = 0
+    #   [0x08..0x0B] Size = 0x48 (72)
+    #   [0x0C..0x0F] Reserved = 0
+    #   [0x10..0x1F] PartitionGUID (16B mixed-endian)
+    #   [0x20..0x27] PartitionType = 0 (GPT)
+    #   [0x28..0x37] DiskGUID (16B mixed-endian)
+    #   [0x38..0x47] 16 zero bytes
+    $buf = New-Object byte[] 72
+    [BitConverter]::GetBytes([uint32]6).CopyTo($buf, 0x00)
+    [BitConverter]::GetBytes([uint32]0x48).CopyTo($buf, 0x08)
+    [Guid]::Parse($PartGuidStr).ToByteArray().CopyTo($buf, 0x10)
+    [Guid]::Parse($DiskGuidStr).ToByteArray().CopyTo($buf, 0x28)
     return $buf
 }
 
-function New-PhysicalMbrDeviceBytes {
+function New-PhysicalMbrDescriptorBytes {
     param(
         [uint32]$DiskSigU32,
         [uint64]$PartOffsetBytes
     )
-    # 88-byte BcdDevicePartitionData for MBR:
-    #   [0x00..0x0F] 16 zero bytes
-    #   [0x10..0x13] DeviceType = 6 (Partition)
-    #   [0x14..0x17] Flags = 0
-    #   [0x18..0x1B] DataSize = 0x48 (72)
-    #   [0x1C..0x1F] Reserved = 0
-    #   [0x20..0x27] Partition start byte offset (8B LE)
-    #   [0x30..0x37] PartitionType = 1 (MBR)
-    #   [0x38..0x3B] MBR Disk Signature (4B LE)
-    $buf = New-Object byte[] 88
-    [BitConverter]::GetBytes([uint32]6).CopyTo($buf, 0x10)
-    [BitConverter]::GetBytes([uint32]0x48).CopyTo($buf, 0x18)
-    [BitConverter]::GetBytes($PartOffsetBytes).CopyTo($buf, 0x20)
-    [BitConverter]::GetBytes([uint32]1).CopyTo($buf, 0x30)
-    [BitConverter]::GetBytes($DiskSigU32).CopyTo($buf, 0x38)
+    # 72-byte (0x48) physical MBR BcdDevicePartitionData payload:
+    #   [0x00..0x03] DeviceType = 6 (Partition)
+    #   [0x04..0x07] Flags = 0
+    #   [0x08..0x0B] Size = 0x48 (72)
+    #   [0x0C..0x0F] Reserved = 0
+    #   [0x10..0x17] Partition start byte offset (8B LE)
+    #   [0x20..0x23] PartitionType = 1 (MBR)
+    #   [0x28..0x2B] MBR Disk Signature (4B LE)
+    #   [0x2C..0x47] zero padding
+    $buf = New-Object byte[] 72
+    [BitConverter]::GetBytes([uint32]6).CopyTo($buf, 0x00)
+    [BitConverter]::GetBytes([uint32]0x48).CopyTo($buf, 0x08)
+    [BitConverter]::GetBytes($PartOffsetBytes).CopyTo($buf, 0x10)
+    [BitConverter]::GetBytes([uint32]1).CopyTo($buf, 0x20)
+    [BitConverter]::GetBytes($DiskSigU32).CopyTo($buf, 0x28)
     return $buf
 }
 
-function Set-BcdPartitionElements {
-    param(
-        [string]$StorePath,
-        [string]$OsGuid,
-        [byte[]]$DeviceBytes
-    )
-    $mountName = "LANDEPLOY_BCD_" + [Guid]::NewGuid().ToString("N").Substring(0, 8)
-    $loadOut = & reg.exe load "HKLM\$mountName" $StorePath 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) {
-        throw "reg load HKLM\$mountName failed: $loadOut"
-    }
-    try {
-        $reg = [Microsoft.Win32.Registry]::LocalMachine
-        foreach ($elemId in @("11000001", "21000001")) {
-            $subPath = "$mountName\Objects\$OsGuid\Elements\$elemId"
-            $key = $reg.CreateSubKey($subPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree)
-            if ($null -eq $key) {
-                throw "Failed to open/create BCD registry key HKLM\$subPath"
-            }
-            try {
-                $key.SetValue("Element", $DeviceBytes, [Microsoft.Win32.RegistryValueKind]::Binary)
-            }
-            finally {
-                $key.Close()
-            }
-        }
-    }
-    finally {
-        [GC]::Collect()
-        [GC]::WaitForPendingFinalizers()
-        $unloadOut = & reg.exe unload "HKLM\$mountName" 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) {
-            throw "reg unload HKLM\$mountName failed: $unloadOut"
-        }
-    }
-}
-
 try {
+    $cPart = Get-Partition -DriveLetter C
+    $cDisk = Get-Disk -Number $cPart.DiskNumber
+    if ($cDisk.PartitionStyle -eq "GPT") {
+        $hostDiskGuid = $cDisk.Guid.Trim('{}')
+        $hostPartGuid = $cPart.Guid.Trim('{}')
+        $hostDescBytes = New-PhysicalGptDescriptorBytes -DiskGuidStr $hostDiskGuid -PartGuidStr $hostPartGuid
+        Write-Host "==> Build host C: is physical GPT (Disk=$hostDiskGuid, Part=$hostPartGuid)" -ForegroundColor DarkGray
+    } elseif ($cDisk.PartitionStyle -eq "MBR") {
+        $hostSig    = [uint32]$cDisk.Signature
+        $hostOffset = [uint64]$cPart.Offset
+        $hostDescBytes = New-PhysicalMbrDescriptorBytes -DiskSigU32 $hostSig -PartOffsetBytes $hostOffset
+        Write-Host ("==> Build host C: is physical MBR (Sig=0x{0:X8}, Offset=0x{1:X16})" -f $hostSig, $hostOffset) -ForegroundColor DarkGray
+    } else {
+        throw "Unsupported build host C: partition style: $($cDisk.PartitionStyle)"
+    }
+
+    $vhdMarker = [System.Text.Encoding]::Unicode.GetBytes(".vhd")
+
     # =========================================================================
     # 1. Generate UEFI / GPT BCD Template (bootassets\bcd\bcd_uefi.template)
     # =========================================================================
@@ -190,20 +221,29 @@ try {
     }
     $uefiOsGuid = $Matches[1]
 
+    Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "device", "partition=C:") | Out-Null
+    Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "osdevice", "partition=C:") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "path", "\Windows\system32\winload.efi") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "systemroot", "\Windows") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "locale", "en-US") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "nx", "OptIn") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "default", $uefiOsGuid) | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/displayorder", $uefiOsGuid, "/addfirst") | Out-Null
-
-    $gptDevBytes = New-PhysicalGptDeviceBytes -DiskGuidStr $UEFI_DISK_GUID_STR -PartGuidStr $UEFI_PART_GUID_STR
-    Set-BcdPartitionElements -StorePath $UefiOut -OsGuid $uefiOsGuid -DeviceBytes $gptDevBytes
     Remove-BcdTempArtifacts -BasePath $UefiOut
 
-    # Binary verification of UEFI BCD template
     $uefiBcdBytes = [System.IO.File]::ReadAllBytes($UefiOut)
-    $vhdMarker    = [System.Text.Encoding]::Unicode.GetBytes(".vhd")
+    $gptPlaceholder = New-PhysicalGptDescriptorBytes -DiskGuidStr $UEFI_DISK_GUID_STR -PartGuidStr $UEFI_PART_GUID_STR
+    $uefiReplaced = Replace-FixedBytePattern -Buffer $uefiBcdBytes -OldPattern $hostDescBytes -NewPattern $gptPlaceholder
+    if ($uefiReplaced -lt 2) {
+        throw "UEFI BCD replacement failed: matched $uefiReplaced host 72-byte device blocks (expected >=2)."
+    }
+    Update-RegfChecksum -HiveBytes $uefiBcdBytes
+    [System.IO.File]::WriteAllBytes($UefiOut, $uefiBcdBytes)
+
+    # Verify Microsoft bcdedit.exe parses the patched hive cleanly and zero .vhd markers exist
+    Invoke-BcdEdit @("/store", $UefiOut, "/enum", "all") | Out-Null
+    Remove-BcdTempArtifacts -BasePath $UefiOut
+    $uefiBcdBytes = [System.IO.File]::ReadAllBytes($UefiOut)
     if ((Find-BytePattern -Haystack $uefiBcdBytes -Needle $vhdMarker) -ne 0) {
         throw "UEFI BCD template unexpectedly contains a .vhd device reference."
     }
@@ -212,7 +252,7 @@ try {
     if ($diskGuidHits -lt 2 -or $partGuidHits -lt 2) {
         throw "UEFI BCD binary verification failed (DiskGUID hits=$diskGuidHits, PartGUID hits=$partGuidHits; expected >=2 each)."
     }
-    Write-Host "    -> Verified physical GPT UEFI BCD: DiskGUID hits=$diskGuidHits, PartGUID hits=$partGuidHits" -ForegroundColor Green
+    Write-Host "    -> Verified physical GPT UEFI BCD: replaced=$uefiReplaced, DiskGUID hits=$diskGuidHits, PartGUID hits=$partGuidHits" -ForegroundColor Green
 
     # =========================================================================
     # 2. Generate Legacy / MBR BCD Template (bootassets\bcd\bcd_legacy.template)
@@ -234,18 +274,28 @@ try {
     }
     $legOsGuid = $Matches[1]
 
+    Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "device", "partition=C:") | Out-Null
+    Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "osdevice", "partition=C:") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "path", "\Windows\system32\winload.exe") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "systemroot", "\Windows") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "locale", "en-US") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "nx", "OptIn") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "default", $legOsGuid) | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/displayorder", $legOsGuid, "/addfirst") | Out-Null
-
-    $mbrDevBytes = New-PhysicalMbrDeviceBytes -DiskSigU32 $LEGACY_MBR_SIG_U32 -PartOffsetBytes $LEGACY_PART_OFFSET
-    Set-BcdPartitionElements -StorePath $LegacyOut -OsGuid $legOsGuid -DeviceBytes $mbrDevBytes
     Remove-BcdTempArtifacts -BasePath $LegacyOut
 
-    # Binary verification of Legacy BCD template
+    $legBcdBytes = [System.IO.File]::ReadAllBytes($LegacyOut)
+    $mbrPlaceholder = New-PhysicalMbrDescriptorBytes -DiskSigU32 $LEGACY_MBR_SIG_U32 -PartOffsetBytes $LEGACY_PART_OFFSET
+    $legReplaced = Replace-FixedBytePattern -Buffer $legBcdBytes -OldPattern $hostDescBytes -NewPattern $mbrPlaceholder
+    if ($legReplaced -lt 2) {
+        throw "Legacy BCD replacement failed: matched $legReplaced host 72-byte device blocks (expected >=2)."
+    }
+    Update-RegfChecksum -HiveBytes $legBcdBytes
+    [System.IO.File]::WriteAllBytes($LegacyOut, $legBcdBytes)
+
+    # Verify Microsoft bcdedit.exe parses the patched hive cleanly and zero .vhd markers exist
+    Invoke-BcdEdit @("/store", $LegacyOut, "/enum", "all") | Out-Null
+    Remove-BcdTempArtifacts -BasePath $LegacyOut
     $legBcdBytes = [System.IO.File]::ReadAllBytes($LegacyOut)
     if ((Find-BytePattern -Haystack $legBcdBytes -Needle $vhdMarker) -ne 0) {
         throw "Legacy BCD template unexpectedly contains a .vhd device reference."
@@ -255,7 +305,7 @@ try {
     if ($sigHits -lt 2 -or $offsetHits -lt 2) {
         throw "Legacy BCD binary verification failed (MBR Sig hits=$sigHits, Offset hits=$offsetHits; expected >=2 each)."
     }
-    Write-Host "    -> Verified physical MBR Legacy BCD: MBR Signature hits=$sigHits, Start Offset hits=$offsetHits" -ForegroundColor Green
+    Write-Host "    -> Verified physical MBR Legacy BCD: replaced=$legReplaced, MBR Signature hits=$sigHits, Start Offset hits=$offsetHits" -ForegroundColor Green
 
     Write-Host ""
     Write-Host "==> SUCCESS! Both BCD templates are ready in ${OutputDir}:" -ForegroundColor Green

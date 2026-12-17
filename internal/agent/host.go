@@ -191,10 +191,12 @@ func (l *LiveHost) PowerAction(ctx context.Context, action protocol.PostAction) 
 	switch strings.ToLower(strings.TrimSpace(string(action))) {
 	case string(protocol.PostActionReboot):
 		l.log("[AGENT] Executing post-action: reboot")
+		_, _ = l.Run(ctx, deploy.CommandSpec{Name: "sync"})
 		_, err := l.Run(ctx, deploy.CommandSpec{Name: "reboot", Args: []string{"-f"}})
 		return err
 	case string(protocol.PostActionShutdown), "poweroff":
 		l.log("[AGENT] Executing post-action: poweroff")
+		_, _ = l.Run(ctx, deploy.CommandSpec{Name: "sync"})
 		_, err := l.Run(ctx, deploy.CommandSpec{Name: "poweroff", Args: []string{"-f"}})
 		return err
 	default:

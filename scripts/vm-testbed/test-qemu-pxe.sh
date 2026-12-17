@@ -45,6 +45,7 @@ CPUS="2"
 RESET_DISK=0
 NOGRAPHIC=0
 BOOT_DISK=0
+DISK_BUS="virtio"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -61,6 +62,7 @@ while [[ $# -gt 0 ]]; do
         --reset-disk)  RESET_DISK=1; shift ;;
         --nographic)   NOGRAPHIC=1; shift ;;
         --boot-disk)   BOOT_DISK=1; shift ;;
+        --disk-bus)    DISK_BUS="$2"; shift 2 ;;
         *)
             echo "Unknown option: $1" >&2
             exit 1
@@ -98,7 +100,17 @@ QEMU_ARGS=(
     -m "${RAM_MB}"
     -smp "${CPUS}"
 )
+DISK_BOOT=""
 if [[ "${BOOT_DISK}" -eq 1 ]]; then
+    DISK_BOOT=",bootindex=1"
+fi
+if [[ "${DISK_BUS}" == "sata" ]]; then
+    QEMU_ARGS+=(
+        -drive "file=${DISK_FILE},format=qcow2,if=none,id=disk0,cache=writeback"
+        -device "ich9-ahci,id=ahci"
+        -device "ide-hd,drive=disk0,bus=ahci.0${DISK_BOOT}"
+    )
+elif [[ "${BOOT_DISK}" -eq 1 ]]; then
     QEMU_ARGS+=(
         -drive "file=${DISK_FILE},format=qcow2,if=none,id=disk0,cache=writeback"
         -device "virtio-blk-pci,drive=disk0,bootindex=1"

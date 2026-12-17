@@ -922,7 +922,7 @@ func (r *AgentRunner) runPostDeploy(
 			if !skipped {
 				var patchedBCD []byte
 				if plan.Firmware == protocol.FirmwareUEFI {
-					patchedBCD, err = deploy.PatchUEFIBCD(templateBytes, plan.DiskGUID, plan.WindowsPartGUID)
+					patchedBCD, err = deploy.PatchUEFIBCDWithESP(templateBytes, plan.DiskGUID, plan.WindowsPartGUID, plan.ESPPartGUID)
 				} else {
 					patchedBCD, err = deploy.PatchLegacyBCD(templateBytes, plan.DiskSignature, plan.WindowsPartStartBytes)
 				}

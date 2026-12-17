@@ -44,6 +44,7 @@ type PartitionPlan struct {
 	DiskPath              string
 	DiskSignature         uint32 // 4-byte MBR signature (Legacy)
 	DiskGUID              string // RFC 4122 UUID (UEFI GPT)
+	ESPPartGUID           string // RFC 4122 UUID for EFI System Partition (UEFI GPT)
 	WindowsPartGUID       string // RFC 4122 UUID for Windows C: partition (UEFI GPT)
 	ESPPartPath           string
 	WindowsPartPath       string
@@ -598,11 +599,16 @@ func PlanPartitionsForImage(
 		if err != nil {
 			return nil, fmt.Errorf("generate GPT disk GUID: %w", err)
 		}
+		espPartGUID, err := randomUUIDv4()
+		if err != nil {
+			return nil, fmt.Errorf("generate GPT ESP partition GUID: %w", err)
+		}
 		winPartGUID, err := randomUUIDv4()
 		if err != nil {
 			return nil, fmt.Errorf("generate GPT Windows partition GUID: %w", err)
 		}
 		plan.DiskGUID = diskGUID
+		plan.ESPPartGUID = espPartGUID
 		plan.WindowsPartGUID = winPartGUID
 		plan.ESPPartPath = FormatPartitionDevice(disk.Path, 1)
 		plan.WindowsPartIndex = 3
@@ -619,6 +625,7 @@ func PlanPartitionsForImage(
 			"-n", fmt.Sprintf("1:%d:+%dM", gptESPStartSector, gptESPSizeMiB),
 			"-t", "1:EF00",
 			"-c", "1:EFI System Partition",
+			fmt.Sprintf("--partition-guid=1:%s", espPartGUID),
 			"-n", fmt.Sprintf("2:%d:+%dM", gptMSRStartSector, gptMSRSizeMiB),
 			"-t", "2:0C01",
 			"-c", "2:Microsoft Reserved",

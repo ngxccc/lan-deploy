@@ -380,11 +380,17 @@ func buildSyntheticREGFHive(body []byte) []byte {
 func TestPatchUEFIBCDAndChecksum(t *testing.T) {
 	phDisk, _ := EncodeWindowsGUID(PlaceholderUEFIDiskGUID)
 	phPart, _ := EncodeWindowsGUID(PlaceholderUEFIPartGUID)
+	phESP, _ := EncodeWindowsGUID(PlaceholderUEFIESPGUID)
 
-	// Simulate two BCD device entries (e.g. device & osdevice) inside hive body
+	// Simulate {bootmgr} (ESP + disk) and two {default} entries (Windows part + disk) inside hive body
 	var body bytes.Buffer
 	body.WriteString("hbin")
 	body.Write(make([]byte, 32))
+	// Entry 0 ({bootmgr}): ESP GUID + disk GUID
+	body.Write(phESP[:])
+	body.Write(make([]byte, 16))
+	body.Write(phDisk[:])
+	body.Write(make([]byte, 64))
 	// Entry 1: partition GUID + disk GUID
 	body.Write(phPart[:])
 	body.Write(make([]byte, 16))
@@ -403,15 +409,16 @@ func TestPatchUEFIBCDAndChecksum(t *testing.T) {
 
 	newDiskGUID := "a1b2c3d4-e5f6-4789-9abc-def012345678"
 	newPartGUID := "99887766-5544-4322-8100-fedcba987654"
+	newESPGUID := "4b6176a2-94d4-49e0-83a0-2f0f968961c6"
 
-	patched, err := PatchUEFIBCD(tpl, newDiskGUID, newPartGUID)
+	patched, err := PatchUEFIBCDWithESP(tpl, newDiskGUID, newPartGUID, newESPGUID)
 	if err != nil {
-		t.Fatalf("PatchUEFIBCD failed: %v", err)
+		t.Fatalf("PatchUEFIBCDWithESP failed: %v", err)
 	}
 
 	// Ensure original template slice was not mutated
 	if !bytes.Equal(tpl, tplCopy) {
-		t.Errorf("PatchUEFIBCD mutated original template slice")
+		t.Errorf("PatchUEFIBCDWithESP mutated original template slice")
 	}
 
 	// Verify checksum after patch
@@ -422,15 +429,19 @@ func TestPatchUEFIBCDAndChecksum(t *testing.T) {
 	// Verify all placeholders were replaced with exact mixed-endian target GUIDs
 	wantDisk, _ := EncodeWindowsGUID(newDiskGUID)
 	wantPart, _ := EncodeWindowsGUID(newPartGUID)
+	wantESP, _ := EncodeWindowsGUID(newESPGUID)
 
-	if bytes.Contains(patched, phDisk[:]) || bytes.Contains(patched, phPart[:]) {
+	if bytes.Contains(patched, phDisk[:]) || bytes.Contains(patched, phPart[:]) || bytes.Contains(patched, phESP[:]) {
 		t.Errorf("patched UEFI BCD still contains placeholder GUID bytes")
 	}
-	if c := bytes.Count(patched, wantDisk[:]); c != 2 {
-		t.Errorf("expected 2 occurrences of new disk GUID, got %d", c)
+	if c := bytes.Count(patched, wantDisk[:]); c != 3 {
+		t.Errorf("expected 3 occurrences of new disk GUID, got %d", c)
 	}
 	if c := bytes.Count(patched, wantPart[:]); c != 2 {
 		t.Errorf("expected 2 occurrences of new partition GUID, got %d", c)
+	}
+	if c := bytes.Count(patched, wantESP[:]); c != 1 {
+		t.Errorf("expected 1 occurrence of new ESP GUID, got %d", c)
 	}
 
 	// Missing placeholder should return clear error
@@ -1226,20 +1237,24 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		if bytes.Contains(raw, vhdMarker) {
 			t.Fatalf("UEFI BCD template %s unexpectedly contains a .vhd device reference", uefiTpl)
 		}
-		patched, err := PatchUEFIBCD(raw, "a91ce4d2-a1dc-4c62-bd3c-2da56143bfe0", "9dbde752-16c4-41d9-b63f-7ef3928f4a59")
+		patched, err := PatchUEFIBCDWithESP(raw, "a91ce4d2-a1dc-4c62-bd3c-2da56143bfe0", "9dbde752-16c4-41d9-b63f-7ef3928f4a59", "4b6176a2-94d4-49e0-83a0-2f0f968961c6")
 		if err != nil {
-			t.Fatalf("PatchUEFIBCD failed: %v", err)
+			t.Fatalf("PatchUEFIBCDWithESP failed: %v", err)
 		}
 		if err := VerifyREGFChecksum(patched); err != nil {
 			t.Fatalf("VerifyREGFChecksum(patched UEFI) failed: %v", err)
 		}
 		oldDisk, _ := EncodeWindowsGUID(PlaceholderUEFIDiskGUID)
 		oldPart, _ := EncodeWindowsGUID(PlaceholderUEFIPartGUID)
+		oldESP, _ := EncodeWindowsGUID(PlaceholderUEFIESPGUID)
 		if bytes.Contains(patched, oldDisk[:]) {
 			t.Fatalf("patched UEFI BCD still contains placeholder disk GUID %s", PlaceholderUEFIDiskGUID)
 		}
 		if bytes.Contains(patched, oldPart[:]) {
 			t.Fatalf("patched UEFI BCD still contains placeholder partition GUID %s", PlaceholderUEFIPartGUID)
+		}
+		if bytes.Contains(patched, oldESP[:]) {
+			t.Fatalf("patched UEFI BCD still contains placeholder ESP GUID %s", PlaceholderUEFIESPGUID)
 		}
 		if outPath := strings.TrimSpace(os.Getenv("LAN_DEPLOY_PATCHED_UEFI_BCD_OUT")); outPath != "" {
 			if err := os.WriteFile(outPath, patched, 0o644); err != nil {

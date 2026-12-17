@@ -32,6 +32,7 @@ $ErrorActionPreference = "Stop"
 # Exact placeholders matching internal/deploy/bcd.go verbatim
 $UEFI_DISK_GUID_STR = "11111111-2222-3333-4444-555555555555"
 $UEFI_PART_GUID_STR = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+$UEFI_ESP_GUID_STR  = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
 $LEGACY_MBR_SIG_U32 = [Convert]::ToUInt32("DEADBEEF", 16)
 $LEGACY_PART_OFFSET = [uint64]0x0000000000100000  # 1 MiB = 1048576 bytes
 
@@ -159,6 +160,22 @@ function New-PhysicalGptDescriptorBytes {
     return $buf
 }
 
+function Initialize-BcdSettingsObjects {
+    param([string]$StorePath)
+    # Match standard bcdboot store topology so BcdOpenSystemStore / spbcd.dll
+    # finds {globalsettings}, {bootloadersettings}, and {resumeloadersettings}.
+    Invoke-BcdEdit @("/store", $StorePath, "/create", "{dbgsettings}") | Out-Null
+    Invoke-BcdEdit @("/store", $StorePath, "/create", "{emssettings}") | Out-Null
+    Invoke-BcdEdit @("/store", $StorePath, "/create", "{badmemory}") | Out-Null
+    Invoke-BcdEdit @("/store", $StorePath, "/create", "{globalsettings}") | Out-Null
+    Invoke-BcdEdit @("/store", $StorePath, "/set", "{globalsettings}", "inherit", "{dbgsettings}", "{emssettings}", "{badmemory}") | Out-Null
+    Invoke-BcdEdit @("/store", $StorePath, "/create", "{hypervisorsettings}") | Out-Null
+    Invoke-BcdEdit @("/store", $StorePath, "/create", "{bootloadersettings}") | Out-Null
+    Invoke-BcdEdit @("/store", $StorePath, "/set", "{bootloadersettings}", "inherit", "{globalsettings}", "{hypervisorsettings}") | Out-Null
+    Invoke-BcdEdit @("/store", $StorePath, "/create", "{resumeloadersettings}") | Out-Null
+    Invoke-BcdEdit @("/store", $StorePath, "/set", "{resumeloadersettings}", "inherit", "{globalsettings}") | Out-Null
+}
+
 function New-PhysicalMbrDescriptorBytes {
     param(
         [uint32]$DiskSigU32,
@@ -209,11 +226,24 @@ try {
     Remove-BcdTempArtifacts -BasePath $UefiOut
 
     Invoke-BcdEdit @("/createstore", $UefiOut) | Out-Null
+    Initialize-BcdSettingsObjects -StorePath $UefiOut
     Invoke-BcdEdit @("/store", $UefiOut, "/create", "{bootmgr}", "/d", "Windows Boot Manager") | Out-Null
-    Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "device", "boot") | Out-Null
+    Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "device", "partition=C:") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "path", "\EFI\Microsoft\Boot\bootmgfw.efi") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "locale", "en-US") | Out-Null
+    Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "inherit", "{globalsettings}") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "timeout", "3") | Out-Null
+    Remove-BcdTempArtifacts -BasePath $UefiOut
+
+    # Patch {bootmgr} device first so it receives the distinct ESP placeholder GUID
+    $uefiBcdBytes = [System.IO.File]::ReadAllBytes($UefiOut)
+    $espPlaceholder = New-PhysicalGptDescriptorBytes -DiskGuidStr $UEFI_DISK_GUID_STR -PartGuidStr $UEFI_ESP_GUID_STR
+    $espReplaced = Replace-FixedBytePattern -Buffer $uefiBcdBytes -OldPattern $hostDescBytes -NewPattern $espPlaceholder
+    if ($espReplaced -ne 1) {
+        throw "UEFI BCD {bootmgr} replacement failed: matched $espReplaced host 72-byte device blocks (expected 1)."
+    }
+    Update-RegfChecksum -HiveBytes $uefiBcdBytes
+    [System.IO.File]::WriteAllBytes($UefiOut, $uefiBcdBytes)
 
     $createOut = Invoke-BcdEdit @("/store", $UefiOut, "/create", "/d", "Windows", "/application", "osloader")
     if ($createOut -notmatch '(\{[0-9a-fA-F-]+\})') {
@@ -226,6 +256,7 @@ try {
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "path", "\Windows\system32\winload.efi") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "systemroot", "\Windows") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "locale", "en-US") | Out-Null
+    Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "inherit", "{bootloadersettings}") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "nx", "OptIn") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "default", $uefiOsGuid) | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/displayorder", $uefiOsGuid, "/addfirst") | Out-Null
@@ -249,10 +280,11 @@ try {
     }
     $diskGuidHits = Find-BytePattern -Haystack $uefiBcdBytes -Needle ([Guid]::Parse($UEFI_DISK_GUID_STR).ToByteArray())
     $partGuidHits = Find-BytePattern -Haystack $uefiBcdBytes -Needle ([Guid]::Parse($UEFI_PART_GUID_STR).ToByteArray())
-    if ($diskGuidHits -lt 2 -or $partGuidHits -lt 2) {
-        throw "UEFI BCD binary verification failed (DiskGUID hits=$diskGuidHits, PartGUID hits=$partGuidHits; expected >=2 each)."
+    $espGuidHits  = Find-BytePattern -Haystack $uefiBcdBytes -Needle ([Guid]::Parse($UEFI_ESP_GUID_STR).ToByteArray())
+    if ($diskGuidHits -lt 3 -or $partGuidHits -lt 2 -or $espGuidHits -lt 1) {
+        throw "UEFI BCD binary verification failed (DiskGUID hits=$diskGuidHits, PartGUID hits=$partGuidHits, ESPGUID hits=$espGuidHits)."
     }
-    Write-Host "    -> Verified physical GPT UEFI BCD: replaced=$uefiReplaced, DiskGUID hits=$diskGuidHits, PartGUID hits=$partGuidHits" -ForegroundColor Green
+    Write-Host "    -> Verified physical GPT UEFI BCD: bootmgr=$espReplaced, osloader=$uefiReplaced, DiskGUID=$diskGuidHits, PartGUID=$partGuidHits, ESPGUID=$espGuidHits" -ForegroundColor Green
 
     # =========================================================================
     # 2. Generate Legacy / MBR BCD Template (bootassets\bcd\bcd_legacy.template)
@@ -263,9 +295,11 @@ try {
     Remove-BcdTempArtifacts -BasePath $LegacyOut
 
     Invoke-BcdEdit @("/createstore", $LegacyOut) | Out-Null
+    Initialize-BcdSettingsObjects -StorePath $LegacyOut
     Invoke-BcdEdit @("/store", $LegacyOut, "/create", "{bootmgr}", "/d", "Windows Boot Manager") | Out-Null
-    Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "device", "boot") | Out-Null
+    Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "device", "partition=C:") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "locale", "en-US") | Out-Null
+    Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "inherit", "{globalsettings}") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "timeout", "3") | Out-Null
 
     $createLegOut = Invoke-BcdEdit @("/store", $LegacyOut, "/create", "/d", "Windows", "/application", "osloader")
@@ -279,6 +313,7 @@ try {
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "path", "\Windows\system32\winload.exe") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "systemroot", "\Windows") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "locale", "en-US") | Out-Null
+    Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "inherit", "{bootloadersettings}") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "nx", "OptIn") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "default", $legOsGuid) | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/displayorder", $legOsGuid, "/addfirst") | Out-Null
@@ -287,8 +322,8 @@ try {
     $legBcdBytes = [System.IO.File]::ReadAllBytes($LegacyOut)
     $mbrPlaceholder = New-PhysicalMbrDescriptorBytes -DiskSigU32 $LEGACY_MBR_SIG_U32 -PartOffsetBytes $LEGACY_PART_OFFSET
     $legReplaced = Replace-FixedBytePattern -Buffer $legBcdBytes -OldPattern $hostDescBytes -NewPattern $mbrPlaceholder
-    if ($legReplaced -lt 2) {
-        throw "Legacy BCD replacement failed: matched $legReplaced host 72-byte device blocks (expected >=2)."
+    if ($legReplaced -lt 3) {
+        throw "Legacy BCD replacement failed: matched $legReplaced host 72-byte device blocks (expected >=3)."
     }
     Update-RegfChecksum -HiveBytes $legBcdBytes
     [System.IO.File]::WriteAllBytes($LegacyOut, $legBcdBytes)
@@ -302,8 +337,8 @@ try {
     }
     $sigHits    = Find-BytePattern -Haystack $legBcdBytes -Needle ([BitConverter]::GetBytes($LEGACY_MBR_SIG_U32))
     $offsetHits = Find-BytePattern -Haystack $legBcdBytes -Needle ([BitConverter]::GetBytes($LEGACY_PART_OFFSET))
-    if ($sigHits -lt 2 -or $offsetHits -lt 2) {
-        throw "Legacy BCD binary verification failed (MBR Sig hits=$sigHits, Offset hits=$offsetHits; expected >=2 each)."
+    if ($sigHits -lt 3 -or $offsetHits -lt 3) {
+        throw "Legacy BCD binary verification failed (MBR Sig hits=$sigHits, Offset hits=$offsetHits; expected >=3 each)."
     }
     Write-Host "    -> Verified physical MBR Legacy BCD: replaced=$legReplaced, MBR Signature hits=$sigHits, Start Offset hits=$offsetHits" -ForegroundColor Green
 

@@ -20,6 +20,7 @@ import (
 const (
 	PlaceholderUEFIDiskGUID        = "11111111-2222-3333-4444-555555555555"
 	PlaceholderUEFIPartGUID        = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+	PlaceholderUEFIESPGUID         = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
 	PlaceholderMBRSignature uint32 = 0xDEADBEEF
 	PlaceholderMBROffset    uint64 = 0x0000000000100000 // 1 MiB
 )
@@ -132,6 +133,14 @@ func replaceAllFixed(buf, oldPat, newPat []byte) int {
 // PlaceholderUEFIDiskGUID and PlaceholderUEFIPartGUID with the target GPT GUIDs,
 // and updates the REGF header checksum.
 func PatchUEFIBCD(template []byte, diskGUID string, partGUID string) ([]byte, error) {
+	return PatchUEFIBCDWithESP(template, diskGUID, partGUID, "")
+}
+
+// PatchUEFIBCDWithESP clones a UEFI BCD REGF template, replaces PlaceholderUEFIDiskGUID,
+// PlaceholderUEFIPartGUID, and (when present in the template) PlaceholderUEFIESPGUID
+// with the target GPT GUIDs, and updates the REGF header checksum.
+// If espPartGUID is empty while PlaceholderUEFIESPGUID is present, partGUID is used.
+func PatchUEFIBCDWithESP(template []byte, diskGUID string, partGUID string, espPartGUID string) ([]byte, error) {
 	if _, err := ComputeREGFChecksum(template); err != nil {
 		return nil, fmt.Errorf("patch UEFI BCD: %w", err)
 	}
@@ -144,6 +153,10 @@ func PatchUEFIBCD(template []byte, diskGUID string, partGUID string) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
+	oldESP, err := EncodeWindowsGUID(PlaceholderUEFIESPGUID)
+	if err != nil {
+		return nil, err
+	}
 	newDisk, err := EncodeWindowsGUID(diskGUID)
 	if err != nil {
 		return nil, fmt.Errorf("patch UEFI BCD: invalid disk GUID: %w", err)
@@ -151,6 +164,14 @@ func PatchUEFIBCD(template []byte, diskGUID string, partGUID string) ([]byte, er
 	newPart, err := EncodeWindowsGUID(partGUID)
 	if err != nil {
 		return nil, fmt.Errorf("patch UEFI BCD: invalid partition GUID: %w", err)
+	}
+	targetESP := strings.TrimSpace(espPartGUID)
+	if targetESP == "" {
+		targetESP = partGUID
+	}
+	newESP, err := EncodeWindowsGUID(targetESP)
+	if err != nil {
+		return nil, fmt.Errorf("patch UEFI BCD: invalid ESP partition GUID: %w", err)
 	}
 
 	out := make([]byte, len(template))
@@ -164,6 +185,7 @@ func PatchUEFIBCD(template []byte, diskGUID string, partGUID string) ([]byte, er
 	if partCount == 0 {
 		return nil, fmt.Errorf("patch UEFI BCD: placeholder partition GUID %s not found in template", PlaceholderUEFIPartGUID)
 	}
+	_ = replaceAllFixed(out, oldESP[:], newESP[:])
 
 	if err := UpdateREGFChecksum(out); err != nil {
 		return nil, fmt.Errorf("patch UEFI BCD: %w", err)

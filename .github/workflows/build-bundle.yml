@@ -165,7 +165,7 @@ jobs:
           path: bootassets/bcd
 
       - name: Set permissions
-        run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh scripts/vm-testbed/run-ci-e2e.sh scripts/vm-testbed/verify-fast-deploy.sh
+        run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh scripts/vm-testbed/run-ci-e2e.sh scripts/vm-testbed/verify-transports.sh
 
       - name: Install E2E tools
         run: |
@@ -179,10 +179,10 @@ jobs:
           grep -q -- '--- PASS: TestHivexRealMerge' /tmp/hivex-test.log
 
       - name: Samba E2E
-        run: ./scripts/vm-testbed/verify-fast-deploy.sh smb
+        run: ./scripts/vm-testbed/verify-transports.sh smb
 
       - name: Multicast E2E
-        run: ./scripts/vm-testbed/verify-fast-deploy.sh multicast
+        run: ./scripts/vm-testbed/verify-transports.sh multicast
 
       - name: Setup PXE bridge
         run: |

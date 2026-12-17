@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verify real Fast-Deploy transports on Linux (used by CI and local dev):
+# Verify real SMB and Multicast transports on Linux (used by CI and local dev):
 #   - smb:       ephemeral authenticated Samba (smbd) + LiveHost.MountSMB E2E
 #   - multicast: real udp-sender -> udp-receiver loopback transfer + SHA-256 check
 #
 # Usage:
-#   ./scripts/vm-testbed/verify-fast-deploy.sh [all|smb|multicast]
+#   ./scripts/vm-testbed/verify-transports.sh [all|smb|multicast]
 #
 # Prerequisites:
 #   - smb:       sudo, smbd, smbpasswd, mount.cifs (cifs-utils), go

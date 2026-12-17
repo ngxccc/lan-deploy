@@ -199,7 +199,7 @@ jobs:
       - name: Verify real hivexregedit offline hive merge
         run: |
           set -o pipefail
-          LAN_DEPLOY_HIVEX_TEMPLATE=bootassets/bcd/bcd_uefi.template go test -v -count=1 ./internal/deploy -run '^TestHivexRealMerge' | tee /tmp/hivex-test.log
+          LAN_DEPLOY_HIVEX_TEMPLATE="$PWD/bootassets/bcd/bcd_uefi.template" go test -v -count=1 ./internal/deploy -run '^TestHivexRealMerge' | tee /tmp/hivex-test.log
           grep -q -- '--- PASS: TestHivexRealMerge' /tmp/hivex-test.log
 
       - name: Setup isolated Linux bridge for Full PXE

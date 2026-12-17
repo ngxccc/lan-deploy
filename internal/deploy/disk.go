@@ -64,8 +64,9 @@ func ProbeHardware(serverIP string) protocol.ClientRegistration {
 		Serial:     readTrimmedFile("/sys/class/dmi/id/product_serial"),
 		RAMBytes:   readMemTotalBytes("/proc/meminfo"),
 		Firmware:   detectFirmware("/sys/firmware/efi"),
-		SecureBoot: detectSecureBoot("/sys/firmware/efi/efivars"),
-		Arch:       runtime.GOARCH,
+		SecureBoot:    detectSecureBoot("/sys/firmware/efi/efivars"),
+		CIFSSupported: detectKernelFilesystem("/proc/filesystems", "cifs"),
+		Arch:          runtime.GOARCH,
 		Disks:      scanBlockDevices("/sys/block", "/dev"),
 	}
 	reg.IP, reg.MAC = detectNetworkIdentity(serverIP)
@@ -78,6 +79,32 @@ func readTrimmedFile(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// HasKernelFilesystem reports whether fsName (for example, "cifs") appears in /proc/filesystems content.
+func HasKernelFilesystem(procFilesystems, fsName string) bool {
+	target := strings.TrimSpace(fsName)
+	if target == "" {
+		return false
+	}
+	for _, line := range strings.Split(procFilesystems, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if fields[len(fields)-1] == target {
+			return true
+		}
+	}
+	return false
+}
+
+func detectKernelFilesystem(procPath, fsName string) bool {
+	raw, err := os.ReadFile(procPath)
+	if err != nil {
+		return false
+	}
+	return HasKernelFilesystem(string(raw), fsName)
 }
 
 func detectFirmware(efiPath string) protocol.FirmwareMode {

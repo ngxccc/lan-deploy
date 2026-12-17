@@ -243,30 +243,12 @@ func (l *LiveAdapter) DownloadPlugin(ctx context.Context, rawURL, destPath strin
 	return os.Chmod(destPath, 0755)
 }
 
-// hasKernelFilesystem checks whether fsName (e.g. "cifs") is listed in /proc/filesystems content.
-func hasKernelFilesystem(procFilesystems, fsName string) bool {
-	target := strings.TrimSpace(fsName)
-	if target == "" {
-		return false
-	}
-	for _, line := range strings.Split(procFilesystems, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		if fields[len(fields)-1] == target {
-			return true
-		}
-	}
-	return false
-}
-
 func (l *LiveAdapter) ensureCIFSModule(ctx context.Context) error {
-	if raw, err := os.ReadFile("/proc/filesystems"); err == nil && hasKernelFilesystem(string(raw), "cifs") {
+	if raw, err := os.ReadFile("/proc/filesystems"); err == nil && deploy.HasKernelFilesystem(string(raw), "cifs") {
 		return nil
 	}
 	out, modErr := exec.CommandContext(ctx, "modprobe", "cifs").CombinedOutput()
-	if raw, err := os.ReadFile("/proc/filesystems"); err == nil && hasKernelFilesystem(string(raw), "cifs") {
+	if raw, err := os.ReadFile("/proc/filesystems"); err == nil && deploy.HasKernelFilesystem(string(raw), "cifs") {
 		return nil
 	}
 	detail := strings.TrimSpace(string(out))

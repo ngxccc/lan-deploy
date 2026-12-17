@@ -304,8 +304,10 @@ func InstallBootloader(
 		}
 		efiSrc := filepath.Join(winMount, "Windows", "Boot", "EFI")
 		fontsSrc := filepath.Join(winMount, "Windows", "Boot", "Fonts")
+		resourcesSrc := filepath.Join(winMount, "Windows", "Boot", "Resources")
 		msBootDst := filepath.Join(espMount, "EFI", "Microsoft", "Boot")
 		msFontsDst := filepath.Join(msBootDst, "Fonts")
+		msResourcesDst := filepath.Join(msBootDst, "Resources")
 		fallbackDir := filepath.Join(espMount, "EFI", "Boot")
 		fallbackEFI := filepath.Join(fallbackDir, "bootx64.efi")
 		bcdDst := filepath.Join(msBootDst, "BCD")
@@ -325,6 +327,11 @@ func InstallBootloader(
 		if _, err := os.Stat(fontsSrc); err == nil {
 			if err := copyDirContents(fontsSrc, msFontsDst); err != nil {
 				return fmt.Errorf("copy Windows/Boot/Fonts: %w", err)
+			}
+		}
+		if _, err := os.Stat(resourcesSrc); err == nil {
+			if err := copyDirContents(resourcesSrc, msResourcesDst); err != nil {
+				return fmt.Errorf("copy Windows/Boot/Resources: %w", err)
 			}
 		}
 		if err := os.WriteFile(bcdDst, patchedBCD, 0644); err != nil {

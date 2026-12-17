@@ -47,13 +47,37 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $UefiOut   = Join-Path $OutputDir "bcd_uefi.template"
 $LegacyOut = Join-Path $OutputDir "bcd_legacy.template"
 
+function Invoke-NativeCapture {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+    # Windows PowerShell 5.1 turns native stderr redirected via 2>&1 into a terminating
+    # NativeCommandError when $ErrorActionPreference is "Stop". Temporarily switch to
+    # "Continue" and inspect $LASTEXITCODE explicitly.
+    $prevErrPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = & $FilePath @Arguments 2>&1 | Out-String
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $prevErrPref
+    }
+    $global:LASTEXITCODE = 0
+    return [PSCustomObject]@{
+        ExitCode = $rc
+        Output   = $out
+    }
+}
+
 function Invoke-BcdEdit {
     param([string[]]$Arguments)
-    $out = & bcdedit.exe @Arguments 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) {
-        throw "bcdedit $($Arguments -join ' ') failed (exit $LASTEXITCODE):`n$out"
+    $res = Invoke-NativeCapture -FilePath "bcdedit.exe" -Arguments $Arguments
+    if ($res.ExitCode -ne 0) {
+        throw "bcdedit $($Arguments -join ' ') failed (exit $($res.ExitCode)):`n$($res.Output)"
     }
-    return $out
+    return $res.Output
 }
 
 function Remove-BcdTempArtifacts {
@@ -169,15 +193,13 @@ function Initialize-StoreFromMicrosoftTemplate {
     Copy-Item -Force -Path $msTemplate -Destination $StorePath
     Set-ItemProperty -Path $StorePath -Name IsReadOnly -Value $false
     # Remove any {memdiag} device reference so no unpatched host descriptor remains
-    & bcdedit.exe /store $StorePath /delete "{memdiag}" /f 2>&1 | Out-Null
-    $global:LASTEXITCODE = 0
+    Invoke-NativeCapture -FilePath "bcdedit.exe" -Arguments @("/store", $StorePath, "/delete", "{memdiag}", "/f") | Out-Null
 }
 
 function Ensure-BootMgrObject {
     param([string]$StorePath)
-    & bcdedit.exe /store $StorePath /enum "{bootmgr}" 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        $global:LASTEXITCODE = 0
+    $probe = Invoke-NativeCapture -FilePath "bcdedit.exe" -Arguments @("/store", $StorePath, "/enum", "{bootmgr}")
+    if ($probe.ExitCode -ne 0) {
         Invoke-BcdEdit @("/store", $StorePath, "/create", "{bootmgr}", "/d", "Windows Boot Manager") | Out-Null
     }
 }
@@ -185,29 +207,51 @@ function Ensure-BootMgrObject {
 function Set-BcdSystemStoreFlags {
     param([string]$StorePath)
     # BcdOpenSystemStore (and Sysprep_Specialize_Bcd / spbcd.dll) rejects any BCD hive
-    # whose Description key lacks System=1 (REG_DWORD) with 0xC0000098 (STATUS_FILE_INVALID).
+    # whose Description key lacks System=1 / TreatAsSystem=1 with 0xC0000098 (STATUS_FILE_INVALID).
+    # Also normalize KeyName to BCD00000000 and clear stale FirmwareModified=1 left by /store edits.
     $mountKey = "HKLM\LANDEPLOY_BCD_TMP"
-    & reg.exe unload $mountKey 2>&1 | Out-Null
-    $global:LASTEXITCODE = 0
+    if (Test-Path "Registry::$mountKey") {
+        Invoke-NativeCapture -FilePath "reg.exe" -Arguments @("unload", $mountKey) | Out-Null
+    }
 
-    $out = & reg.exe load $mountKey $StorePath 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) {
-        throw "reg load $StorePath failed (exit $LASTEXITCODE): $out"
+    $loadRes = Invoke-NativeCapture -FilePath "reg.exe" -Arguments @("load", $mountKey, $StorePath)
+    if ($loadRes.ExitCode -ne 0) {
+        throw "reg load $StorePath failed (exit $($loadRes.ExitCode)): $($loadRes.Output)"
     }
     try {
         $descKey = "$mountKey\Description"
-        $out = & reg.exe add $descKey /v System /t REG_DWORD /d 1 /f 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "reg add System=1 failed: $out" }
-        $out = & reg.exe add $descKey /v TreatAsSystem /t REG_DWORD /d 1 /f 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "reg add TreatAsSystem=1 failed: $out" }
+        $r = Invoke-NativeCapture -FilePath "reg.exe" -Arguments @("add", $descKey, "/v", "KeyName", "/t", "REG_SZ", "/d", "BCD00000000", "/f")
+        if ($r.ExitCode -ne 0) { throw "reg add KeyName=BCD00000000 failed: $($r.Output)" }
+        $r = Invoke-NativeCapture -FilePath "reg.exe" -Arguments @("add", $descKey, "/v", "System", "/t", "REG_DWORD", "/d", "1", "/f")
+        if ($r.ExitCode -ne 0) { throw "reg add System=1 failed: $($r.Output)" }
+        $r = Invoke-NativeCapture -FilePath "reg.exe" -Arguments @("add", $descKey, "/v", "TreatAsSystem", "/t", "REG_DWORD", "/d", "1", "/f")
+        if ($r.ExitCode -ne 0) { throw "reg add TreatAsSystem=1 failed: $($r.Output)" }
+        Invoke-NativeCapture -FilePath "reg.exe" -Arguments @("delete", $descKey, "/v", "FirmwareModified", "/f") | Out-Null
     }
     finally {
         [GC]::Collect()
         [GC]::WaitForPendingFinalizers()
-        $unloadOut = & reg.exe unload $mountKey 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) {
-            throw "reg unload $mountKey failed (exit $LASTEXITCODE): $unloadOut"
+        $unloadRes = Invoke-NativeCapture -FilePath "reg.exe" -Arguments @("unload", $mountKey)
+        if ($unloadRes.ExitCode -ne 0) {
+            throw "reg unload $mountKey failed (exit $($unloadRes.ExitCode)): $($unloadRes.Output)"
         }
+    }
+}
+
+function Assert-BcdStoreParsesCleanly {
+    param([string]$StorePath)
+    # Always verify on a temporary copy so bcdedit /store cannot overwrite Description\KeyName
+    # (e.g. back to BCD00000001) or re-set FirmwareModified=1 in the final template file.
+    $verifyCopy = "$StorePath.verify"
+    Remove-Item -Force -ErrorAction SilentlyContinue $verifyCopy
+    Remove-BcdTempArtifacts -BasePath $verifyCopy
+    Copy-Item -Force -Path $StorePath -Destination $verifyCopy
+    try {
+        Invoke-BcdEdit @("/store", $verifyCopy, "/enum", "all") | Out-Null
+    }
+    finally {
+        Remove-Item -Force -ErrorAction SilentlyContinue $verifyCopy
+        Remove-BcdTempArtifacts -BasePath $verifyCopy
     }
 }
 
@@ -294,6 +338,7 @@ try {
     Invoke-BcdEdit @("/store", $UefiOut, "/set", $uefiOsGuid, "nx", "OptIn") | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/set", "{bootmgr}", "default", $uefiOsGuid) | Out-Null
     Invoke-BcdEdit @("/store", $UefiOut, "/displayorder", $uefiOsGuid, "/addfirst") | Out-Null
+    Remove-BcdTempArtifacts -BasePath $UefiOut
     Set-BcdSystemStoreFlags -StorePath $UefiOut
     Remove-BcdTempArtifacts -BasePath $UefiOut
 
@@ -306,9 +351,8 @@ try {
     Update-RegfChecksum -HiveBytes $uefiBcdBytes
     [System.IO.File]::WriteAllBytes($UefiOut, $uefiBcdBytes)
 
-    # Verify Microsoft bcdedit.exe parses the patched hive cleanly and zero .vhd markers exist
-    Invoke-BcdEdit @("/store", $UefiOut, "/enum", "all") | Out-Null
-    Remove-BcdTempArtifacts -BasePath $UefiOut
+    # Verify Microsoft bcdedit.exe parses a copy cleanly without mutating Description flags
+    Assert-BcdStoreParsesCleanly -StorePath $UefiOut
     $uefiBcdBytes = [System.IO.File]::ReadAllBytes($UefiOut)
     if ((Find-BytePattern -Haystack $uefiBcdBytes -Needle $vhdMarker) -ne 0) {
         throw "UEFI BCD template unexpectedly contains a .vhd device reference."
@@ -331,6 +375,8 @@ try {
 
     Initialize-StoreFromMicrosoftTemplate -StorePath $LegacyOut
     Ensure-BootMgrObject -StorePath $LegacyOut
+    # BCD-Template carries {bootmgr}\path=\EFI\Microsoft\Boot\bootmgfw.efi on UEFI hosts; clear it for Legacy BIOS.
+    Invoke-NativeCapture -FilePath "bcdedit.exe" -Arguments @("/store", $LegacyOut, "/deletevalue", "{bootmgr}", "path") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "device", "partition=C:") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "locale", "en-US") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "inherit", "{globalsettings}") | Out-Null
@@ -351,6 +397,7 @@ try {
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", $legOsGuid, "nx", "OptIn") | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/set", "{bootmgr}", "default", $legOsGuid) | Out-Null
     Invoke-BcdEdit @("/store", $LegacyOut, "/displayorder", $legOsGuid, "/addfirst") | Out-Null
+    Remove-BcdTempArtifacts -BasePath $LegacyOut
     Set-BcdSystemStoreFlags -StorePath $LegacyOut
     Remove-BcdTempArtifacts -BasePath $LegacyOut
 
@@ -363,9 +410,8 @@ try {
     Update-RegfChecksum -HiveBytes $legBcdBytes
     [System.IO.File]::WriteAllBytes($LegacyOut, $legBcdBytes)
 
-    # Verify Microsoft bcdedit.exe parses the patched hive cleanly and zero .vhd markers exist
-    Invoke-BcdEdit @("/store", $LegacyOut, "/enum", "all") | Out-Null
-    Remove-BcdTempArtifacts -BasePath $LegacyOut
+    # Verify Microsoft bcdedit.exe parses a copy cleanly without mutating Description flags
+    Assert-BcdStoreParsesCleanly -StorePath $LegacyOut
     $legBcdBytes = [System.IO.File]::ReadAllBytes($LegacyOut)
     if ((Find-BytePattern -Haystack $legBcdBytes -Needle $vhdMarker) -ne 0) {
         throw "Legacy BCD template unexpectedly contains a .vhd device reference."

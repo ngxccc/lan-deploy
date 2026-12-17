@@ -1237,12 +1237,20 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		if bytes.Contains(raw, vhdMarker) {
 			t.Fatalf("UEFI BCD template %s unexpectedly contains a .vhd device reference", uefiTpl)
 		}
+		if err := VerifyBCDSystemStoreDescription(raw); err != nil {
+			t.Fatalf("UEFI BCD template %s failed system store Description check: %v", uefiTpl, err)
+		}
+		if bmPath, ok, err := ReadBCDBootMgrPath(raw); err != nil {
+			t.Fatalf("ReadBCDBootMgrPath(UEFI) failed: %v", err)
+		} else if !ok || !strings.EqualFold(bmPath, `\EFI\Microsoft\Boot\bootmgfw.efi`) {
+			t.Fatalf("UEFI BCD {bootmgr} path = %q (present=%v), want %q", bmPath, ok, `\EFI\Microsoft\Boot\bootmgfw.efi`)
+		}
 		patched, err := PatchUEFIBCDWithESP(raw, "a91ce4d2-a1dc-4c62-bd3c-2da56143bfe0", "9dbde752-16c4-41d9-b63f-7ef3928f4a59", "4b6176a2-94d4-49e0-83a0-2f0f968961c6")
 		if err != nil {
 			t.Fatalf("PatchUEFIBCDWithESP failed: %v", err)
 		}
-		if err := VerifyREGFChecksum(patched); err != nil {
-			t.Fatalf("VerifyREGFChecksum(patched UEFI) failed: %v", err)
+		if err := VerifyBCDSystemStoreDescription(patched); err != nil {
+			t.Fatalf("VerifyBCDSystemStoreDescription(patched UEFI) failed: %v", err)
 		}
 		oldDisk, _ := EncodeWindowsGUID(PlaceholderUEFIDiskGUID)
 		oldPart, _ := EncodeWindowsGUID(PlaceholderUEFIPartGUID)
@@ -1271,12 +1279,20 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		if bytes.Contains(raw, vhdMarker) {
 			t.Fatalf("Legacy BCD template %s unexpectedly contains a .vhd device reference", legacyTpl)
 		}
+		if err := VerifyBCDSystemStoreDescription(raw); err != nil {
+			t.Fatalf("Legacy BCD template %s failed system store Description check: %v", legacyTpl, err)
+		}
+		if bmPath, ok, err := ReadBCDBootMgrPath(raw); err != nil {
+			t.Fatalf("ReadBCDBootMgrPath(Legacy) failed: %v", err)
+		} else if ok && strings.Contains(strings.ToLower(bmPath), ".efi") {
+			t.Fatalf("Legacy BCD {bootmgr} unexpectedly kept UEFI path %q", bmPath)
+		}
 		patched, err := PatchLegacyBCD(raw, 0x12345678, 1048576)
 		if err != nil {
 			t.Fatalf("PatchLegacyBCD failed: %v", err)
 		}
-		if err := VerifyREGFChecksum(patched); err != nil {
-			t.Fatalf("VerifyREGFChecksum(patched Legacy) failed: %v", err)
+		if err := VerifyBCDSystemStoreDescription(patched); err != nil {
+			t.Fatalf("VerifyBCDSystemStoreDescription(patched Legacy) failed: %v", err)
 		}
 		var oldSig [4]byte
 		binary.LittleEndian.PutUint32(oldSig[:], PlaceholderMBRSignature)
@@ -1288,5 +1304,193 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 				t.Fatalf("write patched Legacy BCD %s: %v", outPath, err)
 			}
 		}
+	}
+}
+
+type syntheticRegVal struct {
+	name    string
+	vtype   uint32
+	data    []byte
+	inline  bool
+	inlineV uint32
+}
+
+// buildSyntheticBCDDescriptionHive constructs a minimal valid REGF hive with a root key
+// ("System") and a single "Description" subkey holding the requested registry values.
+func buildSyntheticBCDDescriptionHive(t *testing.T, descVals []syntheticRegVal) []byte {
+	t.Helper()
+	hive := make([]byte, 0x2000)
+	copy(hive[0:4], []byte("regf"))
+	binary.LittleEndian.PutUint32(hive[4:8], 1)
+	binary.LittleEndian.PutUint32(hive[8:12], 1)
+	binary.LittleEndian.PutUint32(hive[0x24:0x28], 0x20)   // root cell offset
+	binary.LittleEndian.PutUint32(hive[0x28:0x2C], 0x1000) // hbins size
+	copy(hive[0x1000:0x1004], []byte("hbin"))
+	binary.LittleEndian.PutUint32(hive[0x1008:0x100C], 0x1000)
+
+	cursor := uint32(0x20)
+	allocCell := func(payload []byte) uint32 {
+		rel := cursor
+		total := uint32(((4 + len(payload) + 7) / 8) * 8)
+		pos := 0x1000 + rel
+		if int(pos+total) > len(hive) {
+			t.Fatalf("synthetic REGF hive overflow at 0x%X", pos+total)
+		}
+		binary.LittleEndian.PutUint32(hive[pos:pos+4], uint32(-int32(total)))
+		copy(hive[pos+4:pos+4+uint32(len(payload))], payload)
+		cursor += total
+		return rel
+	}
+
+	makeNK := func(name string, numSub uint32, subList uint32, numVals uint32, valList uint32) []byte {
+		buf := make([]byte, 76+len(name))
+		copy(buf[0:2], []byte("nk"))
+		binary.LittleEndian.PutUint16(buf[2:4], 0x0020) // compressed ASCII name
+		binary.LittleEndian.PutUint32(buf[20:24], numSub)
+		binary.LittleEndian.PutUint32(buf[28:32], subList)
+		binary.LittleEndian.PutUint32(buf[36:40], numVals)
+		binary.LittleEndian.PutUint32(buf[40:44], valList)
+		binary.LittleEndian.PutUint16(buf[72:74], uint16(len(name)))
+		copy(buf[76:], []byte(name))
+		return buf
+	}
+
+	// Reserve root nk at 0x20 first (88 bytes -> aligned to 88)
+	rootPayload := makeNK("System", 1, regfInvalidOffset, 0, regfInvalidOffset)
+	rootOff := allocCell(rootPayload)
+	if rootOff != 0x20 {
+		t.Fatalf("unexpected root offset 0x%X", rootOff)
+	}
+
+	vkOffsets := make([]uint32, 0, len(descVals))
+	for _, v := range descVals {
+		var dataOff uint32 = regfInvalidOffset
+		var dataLen uint32
+		if v.inline {
+			dataLen = 0x80000000 | 4
+			dataOff = v.inlineV
+		} else if len(v.data) > 0 {
+			dataOff = allocCell(v.data)
+			dataLen = uint32(len(v.data))
+		}
+		vk := make([]byte, 20+len(v.name))
+		copy(vk[0:2], []byte("vk"))
+		binary.LittleEndian.PutUint16(vk[2:4], uint16(len(v.name)))
+		binary.LittleEndian.PutUint32(vk[4:8], dataLen)
+		binary.LittleEndian.PutUint32(vk[8:12], dataOff)
+		binary.LittleEndian.PutUint32(vk[12:16], v.vtype)
+		binary.LittleEndian.PutUint16(vk[16:18], 0x0001) // compressed ASCII name
+		copy(vk[20:], []byte(v.name))
+		vkOffsets = append(vkOffsets, allocCell(vk))
+	}
+
+	var valListOff uint32 = regfInvalidOffset
+	if len(vkOffsets) > 0 {
+		vl := make([]byte, len(vkOffsets)*4)
+		for i, off := range vkOffsets {
+			binary.LittleEndian.PutUint32(vl[i*4:i*4+4], off)
+		}
+		valListOff = allocCell(vl)
+	}
+
+	descOff := allocCell(makeNK("Description", 0, regfInvalidOffset, uint32(len(vkOffsets)), valListOff))
+
+	lf := make([]byte, 4+8)
+	copy(lf[0:2], []byte("lf"))
+	binary.LittleEndian.PutUint16(lf[2:4], 1)
+	binary.LittleEndian.PutUint32(lf[4:8], descOff)
+	copy(lf[8:12], []byte("Desc"))
+	subListOff := allocCell(lf)
+
+	// Patch root nk's subkey list offset in place
+	binary.LittleEndian.PutUint32(hive[0x1000+rootOff+4+28:0x1000+rootOff+4+32], subListOff)
+
+	if err := UpdateREGFChecksum(hive); err != nil {
+		t.Fatalf("UpdateREGFChecksum: %v", err)
+	}
+	return hive
+}
+
+func TestVerifyBCDSystemStoreDescription(t *testing.T) {
+	keyNameBytes := append(EncodeUTF16LE("BCD00000000"), 0x00, 0x00)
+	badKeyNameBytes := append(EncodeUTF16LE("BCD00000001"), 0x00, 0x00)
+	dword1 := []byte{1, 0, 0, 0}
+
+	valid := buildSyntheticBCDDescriptionHive(t, []syntheticRegVal{
+		{name: "KeyName", vtype: regTypeSZ, data: keyNameBytes},
+		{name: "System", vtype: regTypeDWORD, inline: true, inlineV: 1},
+		{name: "TreatAsSystem", vtype: regTypeDWORD, data: dword1},
+	})
+	if err := VerifyBCDSystemStoreDescription(valid); err != nil {
+		t.Fatalf("VerifyBCDSystemStoreDescription(valid) failed: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		vals    []syntheticRegVal
+		wantErr string
+	}{
+		{
+			name: "missing System",
+			vals: []syntheticRegVal{
+				{name: "KeyName", vtype: regTypeSZ, data: keyNameBytes},
+				{name: "TreatAsSystem", vtype: regTypeDWORD, inline: true, inlineV: 1},
+			},
+			wantErr: `missing Description\System`,
+		},
+		{
+			name: "System is zero",
+			vals: []syntheticRegVal{
+				{name: "KeyName", vtype: regTypeSZ, data: keyNameBytes},
+				{name: "System", vtype: regTypeDWORD, inline: true, inlineV: 0},
+				{name: "TreatAsSystem", vtype: regTypeDWORD, inline: true, inlineV: 1},
+			},
+			wantErr: `Description\System=0`,
+		},
+		{
+			name: "missing TreatAsSystem",
+			vals: []syntheticRegVal{
+				{name: "KeyName", vtype: regTypeSZ, data: keyNameBytes},
+				{name: "System", vtype: regTypeDWORD, inline: true, inlineV: 1},
+			},
+			wantErr: `missing Description\TreatAsSystem`,
+		},
+		{
+			name: "wrong KeyName BCD00000001",
+			vals: []syntheticRegVal{
+				{name: "KeyName", vtype: regTypeSZ, data: badKeyNameBytes},
+				{name: "System", vtype: regTypeDWORD, inline: true, inlineV: 1},
+				{name: "TreatAsSystem", vtype: regTypeDWORD, inline: true, inlineV: 1},
+			},
+			wantErr: `Description\KeyName="BCD00000001"`,
+		},
+		{
+			name: "stale FirmwareModified=1",
+			vals: []syntheticRegVal{
+				{name: "KeyName", vtype: regTypeSZ, data: keyNameBytes},
+				{name: "System", vtype: regTypeDWORD, inline: true, inlineV: 1},
+				{name: "TreatAsSystem", vtype: regTypeDWORD, inline: true, inlineV: 1},
+				{name: "FirmwareModified", vtype: regTypeDWORD, inline: true, inlineV: 1},
+			},
+			wantErr: `Description\FirmwareModified=1`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hive := buildSyntheticBCDDescriptionHive(t, tc.vals)
+			err := VerifyBCDSystemStoreDescription(hive)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("got err=%v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	// Truncated hive should fail safely without panicking
+	truncated := make([]byte, 512)
+	copy(truncated[0:4], []byte("regf"))
+	_ = UpdateREGFChecksum(truncated)
+	if err := VerifyBCDSystemStoreDescription(truncated); err == nil {
+		t.Fatal("expected error for truncated REGF hive")
 	}
 }

@@ -1044,7 +1044,7 @@ func TestPlanStagingTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanStagingTarget sufficient RAM: %v", err)
 	}
-	if st.UseDataPartition || st.ImagePath != "/tmp/work/images/win10.wim" {
+	if st.UseDataPartition || st.ImagePath != filepath.Join("/tmp/work", "images", "win10.wim") {
 		t.Fatalf("unexpected staging plan: %+v", st)
 	}
 

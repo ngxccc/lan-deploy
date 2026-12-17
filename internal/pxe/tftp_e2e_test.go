@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -169,6 +170,9 @@ func TestTFTPE2EProbesTraversalAndPermissions(t *testing.T) {
 	}
 
 	t.Run("unreadable file chmod 0000 returns error and logs rejected", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows does not enforce POSIX 0000 read permissions via os.Chmod")
+		}
 		if os.Geteuid() == 0 {
 			t.Skip("DAC read permission is bypassed as root")
 		}

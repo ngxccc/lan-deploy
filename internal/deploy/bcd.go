@@ -2,8 +2,10 @@ package deploy
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -245,8 +247,11 @@ func PatchLegacyBCD(template []byte, diskSig uint32, partStartBytes uint64) ([]b
 	return out, nil
 }
 
-// InstallBootloader installs Windows EFI or Legacy BIOS boot files and the patched BCD hive.
+// InstallBootloader installs Windows EFI or Legacy BIOS boot files and the patched BCD hive,
+// executing host bootloader tools (efibootmgr, ms-sys) through runner (or OSCommandRunner if nil).
 func InstallBootloader(
+	ctx context.Context,
+	runner CommandRunner,
 	plan *PartitionPlan,
 	winMount string,
 	espMount string,
@@ -263,6 +268,7 @@ func InstallBootloader(
 		return fmt.Errorf("install bootloader: Windows mount path is required")
 	}
 
+	r := commandRunnerOrDefault(runner)
 	log := func(format string, args ...interface{}) {
 		if logf != nil {
 			logf(format, args...)
@@ -303,21 +309,24 @@ func InstallBootloader(
 			return fmt.Errorf("write UEFI BCD: %w", err)
 		}
 
-		if efibootmgrPath, err := exec.LookPath("efibootmgr"); err == nil {
-			cmd := exec.Command(efibootmgrPath,
+		efiSpec := CommandSpec{
+			Name: "efibootmgr",
+			Args: []string{
 				"-c",
 				"-d", plan.DiskPath,
 				"-p", "1",
 				"-L", "Windows Boot Manager",
 				"-l", `\EFI\Microsoft\Boot\bootmgfw.efi`,
-			)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				log("[WARN] efibootmgr registration failed (fallback bootx64.efi is installed): %v (%s)", err, strings.TrimSpace(string(out)))
+			},
+		}
+		if _, err := r.Run(ctx, efiSpec); err != nil {
+			if errors.Is(err, exec.ErrNotFound) {
+				log("[WARN] efibootmgr not found in PATH; relying on EFI/Boot/bootx64.efi fallback")
 			} else {
-				log("[BOOT] Registered UEFI entry: Windows Boot Manager")
+				log("[WARN] efibootmgr registration failed (fallback bootx64.efi is installed): %v", err)
 			}
 		} else {
-			log("[WARN] efibootmgr not found in PATH; relying on EFI/Boot/bootx64.efi fallback")
+			log("[BOOT] Registered UEFI entry: Windows Boot Manager")
 		}
 		return nil
 
@@ -329,11 +338,11 @@ func InstallBootloader(
 		fontsDst := filepath.Join(bootDir, "Fonts")
 		bcdDst := filepath.Join(bootDir, "BCD")
 
-		if out, err := exec.Command("ms-sys", "-7", plan.DiskPath).CombinedOutput(); err != nil {
-			return fmt.Errorf("ms-sys -7 %s failed: %w (%s)", plan.DiskPath, err, strings.TrimSpace(string(out)))
+		if _, err := r.Run(ctx, CommandSpec{Name: "ms-sys", Args: []string{"-7", plan.DiskPath}}); err != nil {
+			return fmt.Errorf("ms-sys -7 %s failed: %w", plan.DiskPath, err)
 		}
-		if out, err := exec.Command("ms-sys", "-n", plan.WindowsPartPath).CombinedOutput(); err != nil {
-			return fmt.Errorf("ms-sys -n %s failed: %w (%s)", plan.WindowsPartPath, err, strings.TrimSpace(string(out)))
+		if _, err := r.Run(ctx, CommandSpec{Name: "ms-sys", Args: []string{"-n", plan.WindowsPartPath}}); err != nil {
+			return fmt.Errorf("ms-sys -n %s failed: %w", plan.WindowsPartPath, err)
 		}
 		if err := os.MkdirAll(fontsDst, 0755); err != nil {
 			return fmt.Errorf("create Legacy Boot/Fonts dir: %w", err)

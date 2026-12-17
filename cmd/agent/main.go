@@ -29,23 +29,31 @@ func main() {
 		log.Fatal("server URL is required: pass -server http://<ip>:<port> or kernel cmdline server=<url>")
 	}
 
-	if err := os.MkdirAll(*workDirFlag, 0755); err != nil {
+	if err := os.MkdirAll(*workDirFlag, 0o755); err != nil {
 		log.Fatalf("create work dir %s: %v", *workDirFlag, err)
 	}
 
 	httpClient := &http.Client{Timeout: 30 * time.Second}
-	var sys agent.SystemAdapter
+	var (
+		host      agent.HostAdapter
+		transport agent.ArtifactTransport
+	)
 	if *dryRunFlag {
-		sys = &agent.DryRunAdapter{
+		host = &agent.DryRunHost{
+			MockMAC:   *mockMACFlag,
+			StepDelay: 300 * time.Millisecond,
+			Logf:      log.Printf,
+		}
+		transport = &agent.DryRunTransport{
 			HTTPClient: httpClient,
-			MockMAC:    *mockMACFlag,
-			StepDelay:  300 * time.Millisecond,
 			Logf:       log.Printf,
 		}
 	} else {
-		sys = &agent.LiveAdapter{
+		host = &agent.LiveHost{
+			Logf: log.Printf,
+		}
+		transport = &agent.HTTPArtifactTransport{
 			HTTPClient: httpClient,
-			Logf:       log.Printf,
 		}
 	}
 
@@ -53,9 +61,10 @@ func main() {
 		ServerURL:    serverURL,
 		WorkDir:      *workDirFlag,
 		MockFirmware: *mockFWFlag,
+		DryRun:       *dryRunFlag,
 		HTTPClient:   httpClient,
 		Logf:         log.Printf,
-	}, sys)
+	}, host, transport)
 	if err != nil {
 		log.Fatalf("[AGENT] Init failed: %v", err)
 	}

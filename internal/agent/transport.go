@@ -1,0 +1,213 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// HTTPStatusError captures a non-2xx HTTP status response so callers can distinguish
+// missing optional assets (HTTP 404) from server or network errors.
+type HTTPStatusError struct {
+	URL        string
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPStatusError) Error() string {
+	if e.Body != "" {
+		return fmt.Sprintf("GET %s returned HTTP %d: %s", e.URL, e.StatusCode, e.Body)
+	}
+	return fmt.Sprintf("GET %s returned HTTP %d", e.URL, e.StatusCode)
+}
+
+// ArtifactTransport isolates network artifact retrieval (file downloads, image streaming,
+// and small metadata fetches such as BCD templates) from AgentRunner.
+type ArtifactTransport interface {
+	DownloadFile(ctx context.Context, rawURL, destPath string, mode os.FileMode, onProgress func(written, total int64, mbps float64)) error
+	OpenStream(ctx context.Context, rawURL string) (body io.ReadCloser, contentLength int64, err error)
+	FetchBytes(ctx context.Context, rawURL string) ([]byte, error)
+}
+
+// HTTPArtifactTransport performs real HTTP downloads, streams, and byte fetches against the server.
+type HTTPArtifactTransport struct {
+	HTTPClient *http.Client
+}
+
+func (t *HTTPArtifactTransport) DownloadFile(
+	ctx context.Context,
+	rawURL, destPath string,
+	mode os.FileMode,
+	onProgress func(written, total int64, mbps float64),
+) error {
+	if err := downloadHTTPFile(ctx, t.HTTPClient, rawURL, destPath, onProgress); err != nil {
+		_ = os.Remove(destPath)
+		return err
+	}
+	if mode != 0 {
+		if err := os.Chmod(destPath, mode); err != nil {
+			_ = os.Remove(destPath)
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *HTTPArtifactTransport) OpenStream(ctx context.Context, rawURL string) (io.ReadCloser, int64, error) {
+	return openHTTPStream(ctx, t.HTTPClient, rawURL)
+}
+
+func (t *HTTPArtifactTransport) FetchBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	return fetchHTTPBytes(ctx, t.HTTPClient, rawURL)
+}
+
+// DryRunTransport simulates bulk image/plugin downloads and streams while still performing
+// real HTTP metadata fetches (such as BCD templates) to verify server responses.
+type DryRunTransport struct {
+	HTTPClient *http.Client
+	Logf       func(string, ...interface{})
+}
+
+func (d *DryRunTransport) log(format string, args ...interface{}) {
+	if d.Logf != nil {
+		d.Logf(format, args...)
+	}
+}
+
+func (d *DryRunTransport) DownloadFile(
+	_ context.Context,
+	rawURL, destPath string,
+	_ os.FileMode,
+	onProgress func(written, total int64, mbps float64),
+) error {
+	d.log("[DRY-RUN] download %s -> %s", rawURL, destPath)
+	if onProgress != nil {
+		onProgress(100, 100, 110.0)
+	}
+	return nil
+}
+
+func (d *DryRunTransport) OpenStream(_ context.Context, rawURL string) (io.ReadCloser, int64, error) {
+	d.log("[DRY-RUN] open HTTP image stream %s", rawURL)
+	payload := "DRYRUN-IMAGE-STREAM"
+	return io.NopCloser(strings.NewReader(payload)), int64(len(payload)), nil
+}
+
+func (d *DryRunTransport) FetchBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	return fetchHTTPBytes(ctx, d.HTTPClient, rawURL)
+}
+
+func fetchHTTPBytes(ctx context.Context, client *http.Client, rawURL string) ([]byte, error) {
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, readErr := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet := strings.TrimSpace(string(body))
+		if len(snippet) > 256 {
+			snippet = snippet[:256]
+		}
+		return nil, &HTTPStatusError{URL: rawURL, StatusCode: resp.StatusCode, Body: snippet}
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	return body, nil
+}
+
+func openHTTPStream(ctx context.Context, baseClient *http.Client, rawURL string) (io.ReadCloser, int64, error) {
+	dlClient := &http.Client{Timeout: 0} // large images may take many minutes
+	if baseClient != nil {
+		cloned := *baseClient
+		cloned.Timeout = 0
+		dlClient = &cloned
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := dlClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		_ = resp.Body.Close()
+		return nil, 0, &HTTPStatusError{URL: rawURL, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(body))}
+	}
+	return resp.Body, resp.ContentLength, nil
+}
+
+func downloadHTTPFile(
+	ctx context.Context,
+	baseClient *http.Client,
+	rawURL, destPath string,
+	onProgress func(written, total int64, mbps float64),
+) error {
+	body, contentLength, err := openHTTPStream(ctx, baseClient, rawURL)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return err
+	}
+	out, err := os.Create(destPath)
+	if err != nil {
+		return err
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = out.Close()
+		}
+	}()
+
+	buf := make([]byte, 256*1024)
+	var written int64
+	start := time.Now()
+	for {
+		n, readErr := body.Read(buf)
+		if n > 0 {
+			if _, wErr := out.Write(buf[:n]); wErr != nil {
+				return wErr
+			}
+			written += int64(n)
+			if onProgress != nil {
+				elapsed := time.Since(start).Seconds()
+				var mbps float64
+				if elapsed > 0 {
+					mbps = (float64(written) / (1024 * 1024)) / elapsed
+				}
+				onProgress(written, contentLength, mbps)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	if err := out.Sync(); err != nil {
+		return err
+	}
+	closed = true
+	return out.Close()
+}

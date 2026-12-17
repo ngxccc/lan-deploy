@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -57,7 +58,6 @@ type PostInstallStageRequest struct {
 	ServerURL        string
 	Config           protocol.PostInstallConfig
 	NICDriverZipPath string
-	PatchRunOnceFn   func(softwareHivePath, valueName, command string) error
 }
 
 // ValidateSafeAssetName ensures a single-segment filename/folder name is safe across Linux, Windows, HTTP, and batch/PowerShell.
@@ -864,14 +864,14 @@ func GenerateRunOnceRegFile(valueName, command string) string {
 }
 
 // PatchOfflineRunOnce merges a RunOnce REG_SZ entry into an offline Windows SOFTWARE hive using hivexregedit.
-func PatchOfflineRunOnce(softwareHivePath, valueName, command string) error {
+func PatchOfflineRunOnce(ctx context.Context, runner CommandRunner, softwareHivePath, valueName, command string) error {
 	if strings.TrimSpace(valueName) == "" || strings.HasPrefix(valueName, "!") || strings.ContainsAny(valueName, "\"\\\r\n") {
 		return fmt.Errorf("patch offline runonce: invalid value name %q", valueName)
 	}
 	if strings.TrimSpace(command) == "" || strings.ContainsAny(command, "\r\n") {
 		return fmt.Errorf("patch offline runonce: invalid command")
 	}
-	return mergeOfflineRegHive("patch offline runonce", "SOFTWARE", softwareHivePath, "lan-deploy-runonce-*.reg", GenerateRunOnceRegFile(valueName, command))
+	return mergeOfflineRegHive(ctx, runner, "patch offline runonce", "SOFTWARE", softwareHivePath, "lan-deploy-runonce-*.reg", GenerateRunOnceRegFile(valueName, command))
 }
 
 // InstallSetupCompleteHook installs an idempotent Windows\Setup\Scripts\SetupComplete.cmd hook,
@@ -947,7 +947,7 @@ func InstallSetupCompleteHookWithTarget(winMount, cmdPath string) error {
 
 // StagePostInstallOnWindows writes manifest.json, postinstall.ps1, postinstall.cmd, optional offline NIC drivers,
 // and installs the configured first-boot Windows hook (RunOnce or SetupComplete.cmd) onto the mounted Windows partition.
-func StagePostInstallOnWindows(winMount string, req PostInstallStageRequest) error {
+func StagePostInstallOnWindows(ctx context.Context, runner CommandRunner, winMount string, req PostInstallStageRequest) error {
 	if !req.Config.Enabled || !req.Config.HasItems() {
 		return nil
 	}
@@ -1000,11 +1000,7 @@ func StagePostInstallOnWindows(winMount string, req PostInstallStageRequest) err
 		if !found {
 			return fmt.Errorf("stage post-install: SOFTWARE hive not found at %s", softwarePath)
 		}
-		patchFn := req.PatchRunOnceFn
-		if patchFn == nil {
-			patchFn = PatchOfflineRunOnce
-		}
-		return patchFn(softwarePath, PostInstallRunOnceValueName, PostInstallWindowsCmdPath)
+		return PatchOfflineRunOnce(ctx, runner, softwarePath, PostInstallRunOnceValueName, PostInstallWindowsCmdPath)
 	default:
 		return fmt.Errorf("stage post-install: unsupported hook %q", hook)
 	}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -670,7 +671,6 @@ func TestServiceLifecycle(t *testing.T) {
 	}
 }
 
-
 func TestLeasePoolExpiryAndReclaimWithFakeClock(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
@@ -1001,5 +1001,87 @@ func TestStandaloneDHCPUEFIPXEAndHTTPClient(t *testing.T) {
 	}
 	if !bytes.Equal(proxyOffer.Options[optVendorSpecific], buildPXEVendorOptions()) {
 		t.Fatalf("proxyOffer Option 43 = %x, want %x", proxyOffer.Options[optVendorSpecific], buildPXEVendorOptions())
+	}
+}
+
+func TestTFTPSuppressesOptionalBootProbeLogs(t *testing.T) {
+	assetsDir := t.TempDir()
+
+	var logMu sync.Mutex
+	var logs []string
+	captureLog := func(msg string) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		logs = append(logs, msg)
+	}
+
+	svc := NewService(Config{
+		Mode:          protocol.DHCPModeProxy,
+		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
+		HTTPPort:      8080,
+		BootAssetsDir: assetsDir,
+	}, captureLog)
+
+	tftpConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket tftp: %v", err)
+	}
+	serverAddr := tftpConn.LocalAddr().(*net.UDPAddr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.wg.Add(1)
+	go svc.serveTFTPConn(ctx, tftpConn)
+	defer func() {
+		cancel()
+		_ = tftpConn.Close()
+		svc.wg.Wait()
+	}()
+
+	// All 5 standard UEFI shim/GRUB optional probes (including slash/backslash/case variants)
+	// must still receive RFC 1350 Error 1 (File Not Found) while suppressing noisy console logs.
+	probes := []string{
+		"revocations.efi",
+		"/revocations.efi",
+		"/grub/x86_64-efi/command.lst",
+		"/grub/x86_64-efi/fs.lst",
+		"/grub/x86_64-efi/crypto.lst",
+		"/grub/x86_64-efi/terminal.lst",
+		`\GRUB\x86_64-efi\command.lst`,
+	}
+	for _, name := range probes {
+		_, _, code := tftpClientFetch(t, serverAddr, name, nil)
+		if code != tftpErrFileNotFound {
+			t.Fatalf("probe %q returned error code %d, want FileNotFound (%d)", name, code, tftpErrFileNotFound)
+		}
+	}
+
+	logMu.Lock()
+	if len(logs) != 0 {
+		got := append([]string(nil), logs...)
+		logMu.Unlock()
+		t.Fatalf("expected zero console logs for optional boot probes, got %v", got)
+	}
+	logMu.Unlock()
+
+	// Real missing boot files MUST still log rejected.
+	_, _, codeMissing := tftpClientFetch(t, serverAddr, "grubx64.efi", nil)
+	if codeMissing != tftpErrFileNotFound {
+		t.Fatalf("grubx64.efi returned error code %d, want FileNotFound (%d)", codeMissing, tftpErrFileNotFound)
+	}
+
+	// Traversal attempts targeting a probe filename MUST return AccessViolation AND still log rejected.
+	_, _, codeTraversal := tftpClientFetch(t, serverAddr, "../revocations.efi", nil)
+	if codeTraversal != tftpErrAccessViolation {
+		t.Fatalf("../revocations.efi returned error code %d, want AccessViolation (%d)", codeTraversal, tftpErrAccessViolation)
+	}
+
+	logMu.Lock()
+	defer logMu.Unlock()
+	joined := strings.Join(logs, "\n")
+	if !strings.Contains(joined, `"grubx64.efi"`) || !strings.Contains(joined, "rejected (1: file not found)") {
+		t.Fatalf("expected missing grubx64.efi rejection to be logged, got: %v", logs)
+	}
+	if !strings.Contains(joined, `"../revocations.efi"`) || !strings.Contains(joined, "rejected (2:") {
+		t.Fatalf("expected traversal rejection to be logged, got: %v", logs)
 	}
 }

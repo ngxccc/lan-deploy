@@ -19,6 +19,30 @@ const (
 	maxStreamLineBytes      = 256 * 1024
 )
 
+// CommandRunner executes structured shell-free CommandSpec invocations and pipelines.
+type CommandRunner interface {
+	Run(ctx context.Context, spec CommandSpec) ([]byte, error)
+	RunStream(ctx context.Context, spec CommandSpec, onLine func(string)) error
+}
+
+// OSCommandRunner is the default CommandRunner backed by RunCommand and RunCommandStream.
+type OSCommandRunner struct{}
+
+func (OSCommandRunner) Run(ctx context.Context, spec CommandSpec) ([]byte, error) {
+	return RunCommand(ctx, spec)
+}
+
+func (OSCommandRunner) RunStream(ctx context.Context, spec CommandSpec, onLine func(string)) error {
+	return RunCommandStream(ctx, spec, onLine)
+}
+
+func commandRunnerOrDefault(r CommandRunner) CommandRunner {
+	if r != nil {
+		return r
+	}
+	return OSCommandRunner{}
+}
+
 // CommandSpec describes a structured process invocation or os/exec pipeline without invoking a shell.
 type CommandSpec struct {
 	Name        string
@@ -195,6 +219,9 @@ func runPipeline(
 	stages []*CommandSpec,
 	attachFinal func(finalCmd *exec.Cmd) (waitIO func(), err error),
 ) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	pipeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

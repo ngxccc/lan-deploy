@@ -6,12 +6,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"os/exec"
 	"io"
 	"math"
 	"os"
-	"runtime"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -87,7 +87,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		{"Initializing TeraByte Image for Linux...", 0, 0, false},
 	}
 	for _, tc := range tbCases {
-		pct, spd, ok := tb.ParseProgress(tc.line)
+		pct, spd, ok := ParseProgress(tc.line)
 		if ok != tc.wantOK || math.Abs(pct-tc.wantPct) > 0.01 || math.Abs(spd-tc.wantSpeed) > 0.01 {
 			t.Errorf("TeraByte ParseProgress(%q) = (%.2f, %.2f, %v); want (%.2f, %.2f, %v)",
 				tc.line, pct, spd, ok, tc.wantPct, tc.wantSpeed, tc.wantOK)
@@ -125,7 +125,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	if pcRawSpec.PipeFrom != nil || strings.Join(pcRawSpec.Args, " ") != "-r -s /tmp/win10.partclone -o /dev/sda1" {
 		t.Errorf("unexpected raw partclone spec: %+v", pcRawSpec)
 	}
-	pct, spd, ok := pc.ParseProgress("Elapsed: 00:01:12, Remaining: 00:01:28, Completed:  45.20%, Rate:   3.60GB/min,")
+	pct, spd, ok := ParseProgress("Elapsed: 00:01:12, Remaining: 00:01:28, Completed:  45.20%, Rate:   3.60GB/min,")
 	if !ok || math.Abs(pct-45.20) > 0.01 || math.Abs(spd-(3.60*1024.0/60.0)) > 0.1 {
 		t.Errorf("Partclone ParseProgress = (%.2f, %.2f, %v)", pct, spd, ok)
 	}
@@ -146,7 +146,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	if wlSpec.Name != "wimlib-imagex" || wlSpec.PipeFrom != nil || strings.Join(wlSpec.Args, " ") != "apply /tmp/install.wim 1 /dev/nvme0n1p3" {
 		t.Errorf("unexpected Wimlib spec: %+v", wlSpec)
 	}
-	pct, _, ok = wl.ParseProgress("Extracting file data: 2048 MiB of 4096 MiB (50%) done")
+	pct, _, ok = ParseProgress("Extracting file data: 2048 MiB of 4096 MiB (50%) done")
 	if !ok || pct != 50 {
 		t.Errorf("Wimlib ParseProgress = (%.2f, %v); want (50, true)", pct, ok)
 	}
@@ -328,7 +328,7 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 			t.Errorf("UEFI plan command %+v invalid: %v", cmd, err)
 		}
 	}
-	if err := ExecutePlan(context.Background(), nil, nil); err == nil {
+	if err := ExecutePlan(context.Background(), nil, nil, nil); err == nil {
 		t.Errorf("ExecutePlan(nil) expected error")
 	}
 }
@@ -556,7 +556,7 @@ func TestInstallBootloaderUEFIOnTempDir(t *testing.T) {
 		WindowsPartPath: "/dev/nvme0n1p3",
 	}
 
-	if err := InstallBootloader(plan, winMount, espMount, patchedBCD, nil); err != nil {
+	if err := InstallBootloader(context.Background(), nil, plan, winMount, espMount, patchedBCD, nil); err != nil {
 		t.Fatalf("InstallBootloader UEFI failed: %v", err)
 	}
 
@@ -622,15 +622,15 @@ func TestHostnameValidationAndRegFile(t *testing.T) {
 	}
 
 	// PatchOfflineHostname rejects invalid hostnames and missing hive paths
-	if err := PatchOfflineHostname("", "INVALID_NAME!"); err == nil {
+	if err := PatchOfflineHostname(context.Background(), nil, "", "INVALID_NAME!"); err == nil {
 		t.Errorf("PatchOfflineHostname invalid hostname should fail")
 	}
-	if err := PatchOfflineHostname("", "PC-01"); err == nil {
+	if err := PatchOfflineHostname(context.Background(), nil, "", "PC-01"); err == nil {
 		t.Errorf("PatchOfflineHostname empty hive path should fail")
 	}
 
 	// SyncRTC rejects invalid timestamps
-	if err := SyncRTC(0); err == nil {
+	if err := SyncRTC(context.Background(), nil, 0); err == nil {
 		t.Errorf("SyncRTC invalid timestamp should fail")
 	}
 }
@@ -657,7 +657,6 @@ func TestAssessDiskCapacityMatchesPlanPartitions(t *testing.T) {
 		t.Fatalf("expected warning for <32 GiB disk")
 	}
 }
-
 
 func TestResolveTeraByteDiskID(t *testing.T) {
 	// 1. Single-disk fallback without probed list
@@ -878,16 +877,16 @@ func TestPartcloneStreamingAndMulticastCommands(t *testing.T) {
 
 	// 4. Live execution of StdinReader pipeline via OS pipe (cat -> tr) on Unix
 	if runtime.GOOS != "windows" {
-	if _, err := RunCommand(context.Background(), CommandSpec{
-		Name: "tr",
-		Args: []string{"a-z", "A-Z"},
-		PipeFrom: &CommandSpec{
-			Name:        "cat",
-			StdinReader: strings.NewReader("stream-ok"),
-		},
-	}); err != nil {
-		t.Fatalf("RunCommand StdinReader pipeline failed: %v", err)
-	}
+		if _, err := RunCommand(context.Background(), CommandSpec{
+			Name: "tr",
+			Args: []string{"a-z", "A-Z"},
+			PipeFrom: &CommandSpec{
+				Name:        "cat",
+				StdinReader: strings.NewReader("stream-ok"),
+			},
+		}); err != nil {
+			t.Fatalf("RunCommand StdinReader pipeline failed: %v", err)
+		}
 	}
 
 	// 5. Multicast 3-stage stream: udp-receiver | zstd -dc | partclone.ntfs
@@ -936,5 +935,224 @@ func TestPartcloneStreamingAndMulticastCommands(t *testing.T) {
 	}
 	if b, ok := ParseUDPCastProgress("bytes= 512M re-xmits=0"); !ok || b != 512*1024*1024 {
 		t.Errorf("ParseUDPCastProgress M suffix = (%d, %v), want (%d, true)", b, ok, 512*1024*1024)
+	}
+}
+
+type stubCommandRunner struct {
+	runs    []CommandSpec
+	runFunc func(ctx context.Context, spec CommandSpec) ([]byte, error)
+}
+
+func (s *stubCommandRunner) Run(ctx context.Context, spec CommandSpec) ([]byte, error) {
+	s.runs = append(s.runs, spec)
+	if s.runFunc != nil {
+		return s.runFunc(ctx, spec)
+	}
+	return nil, nil
+}
+
+func (s *stubCommandRunner) RunStream(context.Context, CommandSpec, func(string)) error {
+	return nil
+}
+
+func TestPlanRestoreTransportsAndPartitionOrder(t *testing.T) {
+	plan := &PartitionPlan{
+		DiskPath:         "/dev/sda",
+		Firmware:         protocol.FirmwareUEFI,
+		WindowsPartPath:  "/dev/sda3",
+		WindowsPartIndex: 3,
+		DataPartPath:     "/dev/sda4",
+	}
+
+	cases := []struct {
+		name           string
+		task           *protocol.DeployTask
+		wantTransport  RestoreTransport
+		wantPartBefore bool
+	}{
+		{
+			name: "partclone multicast stream",
+			task: &protocol.DeployTask{
+				Engine:    protocol.EnginePartclone,
+				ImageName: "win11.img.zst",
+				Multicast: &protocol.MulticastTask{SessionID: "w1", PortBase: 9000, ServerIP: "192.168.1.10", StreamToEngine: true},
+			},
+			wantTransport:  RestoreTransportMulticastStream,
+			wantPartBefore: false,
+		},
+		{
+			name: "partclone direct HTTP stream",
+			task: &protocol.DeployTask{
+				Engine:    protocol.EnginePartclone,
+				ImageName: "win11.img.zst",
+				ImageURL:  "/images/win11.img.zst",
+			},
+			wantTransport:  RestoreTransportHTTPStream,
+			wantPartBefore: false,
+		},
+		{
+			name: "SMB zero-copy partitions after mount",
+			task: &protocol.DeployTask{
+				Engine:      protocol.EnginePartclone,
+				ImageName:   "win11.img.zst",
+				SMBShareURL: "//192.168.1.10/images",
+			},
+			wantTransport:  RestoreTransportSMB,
+			wantPartBefore: false,
+		},
+		{
+			name: "terabyte multicast file wave falls back even if StreamToEngine is true",
+			task: &protocol.DeployTask{
+				Engine:    protocol.EngineTeraByte,
+				ImageName: "NVT.TBI",
+				Multicast: &protocol.MulticastTask{SessionID: "w2", PortBase: 9002, ServerIP: "192.168.1.10", StreamToEngine: true},
+			},
+			wantTransport:  RestoreTransportMulticastFile,
+			wantPartBefore: true,
+		},
+		{
+			name: "wimlib HTTP file download",
+			task: &protocol.DeployTask{
+				Engine:    protocol.EngineWimlib,
+				ImageName: "install.wim",
+				ImageURL:  "/images/install.wim",
+			},
+			wantTransport:  RestoreTransportHTTPFile,
+			wantPartBefore: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rp, err := PlanRestore(tc.task, plan, nil, "")
+			if err != nil {
+				t.Fatalf("PlanRestore failed: %v", err)
+			}
+			if rp.Transport != tc.wantTransport {
+				t.Fatalf("Transport = %s, want %s", rp.Transport, tc.wantTransport)
+			}
+			if rp.PartitionBeforeAcquire != tc.wantPartBefore {
+				t.Fatalf("PartitionBeforeAcquire = %v, want %v", rp.PartitionBeforeAcquire, tc.wantPartBefore)
+			}
+		})
+	}
+}
+
+func TestPlanStagingTarget(t *testing.T) {
+	// 1. Sufficient tmpfs space stays under workDir/images
+	st, err := PlanStagingTarget("/tmp/work", 16*1024*1024*1024, 4*1024*1024*1024, "win10.wim", "/dev/sda4")
+	if err != nil {
+		t.Fatalf("PlanStagingTarget sufficient RAM: %v", err)
+	}
+	if st.UseDataPartition || st.ImagePath != "/tmp/work/images/win10.wim" {
+		t.Fatalf("unexpected staging plan: %+v", st)
+	}
+
+	// 2. Low RAM + Split C:+D: redirects to D: mount
+	stD, err := PlanStagingTarget("/tmp/work", 512*1024*1024, 8*1024*1024*1024, "big.tbi", "/dev/sda4")
+	if err != nil {
+		t.Fatalf("PlanStagingTarget D: fallback: %v", err)
+	}
+	if !stD.UseDataPartition || !strings.Contains(stD.ImagePath, "mnt-stage-d") {
+		t.Fatalf("expected D: staging plan, got %+v", stD)
+	}
+
+	// 3. Low RAM + Full C: fails clearly
+	if _, err := PlanStagingTarget("/tmp/work", 512*1024*1024, 8*1024*1024*1024, "big.tbi", ""); err == nil || !strings.Contains(err.Error(), "insufficient RAM/tmpfs") {
+		t.Fatalf("expected insufficient RAM/tmpfs error, got %v", err)
+	}
+}
+
+func TestDeployCommandsUseCommandRunnerSeam(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. SyncRTC invokes date and hwclock via CommandRunner
+	rtcRunner := &stubCommandRunner{}
+	if err := SyncRTC(ctx, rtcRunner, 1734300095); err != nil {
+		t.Fatalf("SyncRTC: %v", err)
+	}
+	if len(rtcRunner.runs) != 2 || rtcRunner.runs[0].String() != "date -s @1734300095" || rtcRunner.runs[1].String() != "hwclock --systohc --utc" {
+		t.Fatalf("unexpected SyncRTC commands: %+v", rtcRunner.runs)
+	}
+
+	// 2. PatchOfflineHostname routes hivexregedit --merge via CommandRunner with valid temp .reg file
+	hivePath := filepath.Join(t.TempDir(), "SYSTEM")
+	if err := os.WriteFile(hivePath, []byte("regf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var mergedReg string
+	hostRunner := &stubCommandRunner{
+		runFunc: func(_ context.Context, spec CommandSpec) ([]byte, error) {
+			if spec.Name == "hivexregedit" && len(spec.Args) == 3 {
+				raw, err := os.ReadFile(spec.Args[2])
+				if err != nil {
+					return nil, err
+				}
+				mergedReg = string(raw)
+			}
+			return nil, nil
+		},
+	}
+	if err := PatchOfflineHostname(ctx, hostRunner, hivePath, "LAB-PC07"); err != nil {
+		t.Fatalf("PatchOfflineHostname: %v", err)
+	}
+	if len(hostRunner.runs) != 1 || hostRunner.runs[0].Name != "hivexregedit" || hostRunner.runs[0].Args[1] != hivePath {
+		t.Fatalf("unexpected PatchOfflineHostname command: %+v", hostRunner.runs)
+	}
+	if !strings.Contains(mergedReg, "Windows Registry Editor Version 5.00") || !strings.Contains(mergedReg, `"ComputerName"=hex(1):`) {
+		t.Fatalf("unexpected merged reg content: %q", mergedReg)
+	}
+
+	// 3. InstallBootloader Legacy runs ms-sys -7 and ms-sys -n through CommandRunner
+	winMount := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(winMount, "Windows", "Boot", "PCAT"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(winMount, "Windows", "Boot", "PCAT", "bootmgr"), []byte("BOOTMGR"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacyPlan := &PartitionPlan{
+		DiskPath:        "/dev/sda",
+		Firmware:        protocol.FirmwareLegacy,
+		WindowsPartPath: "/dev/sda1",
+	}
+	validHive := make([]byte, 4096)
+	copy(validHive[0:4], "regf")
+	if err := UpdateREGFChecksum(validHive); err != nil {
+		t.Fatal(err)
+	}
+	bootRunner := &stubCommandRunner{}
+	if err := InstallBootloader(ctx, bootRunner, legacyPlan, winMount, "", validHive, nil); err != nil {
+		t.Fatalf("InstallBootloader Legacy: %v", err)
+	}
+	if len(bootRunner.runs) != 2 || bootRunner.runs[0].String() != "ms-sys -7 /dev/sda" || bootRunner.runs[1].String() != "ms-sys -n /dev/sda1" {
+		t.Fatalf("unexpected Legacy bootloader commands: %+v", bootRunner.runs)
+	}
+
+	// 4. InstallBootloader UEFI runs efibootmgr via CommandRunner and tolerates missing binary cleanly
+	uefiWin := t.TempDir()
+	uefiESP := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(uefiWin, "Windows", "Boot", "EFI"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uefiWin, "Windows", "Boot", "EFI", "bootmgfw.efi"), []byte("EFI"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uefiPlan := &PartitionPlan{
+		DiskPath:        "/dev/nvme0n1",
+		Firmware:        protocol.FirmwareUEFI,
+		WindowsPartPath: "/dev/nvme0n1p3",
+		ESPPartPath:     "/dev/nvme0n1p1",
+	}
+	efiRunner := &stubCommandRunner{
+		runFunc: func(_ context.Context, _ CommandSpec) ([]byte, error) {
+			return nil, fmt.Errorf("missing: %w", exec.ErrNotFound)
+		},
+	}
+	if err := InstallBootloader(ctx, efiRunner, uefiPlan, uefiWin, uefiESP, validHive, nil); err != nil {
+		t.Fatalf("InstallBootloader UEFI should tolerate missing efibootmgr: %v", err)
+	}
+	if len(efiRunner.runs) != 1 || efiRunner.runs[0].Name != "efibootmgr" {
+		t.Fatalf("expected efibootmgr invocation, got %+v", efiRunner.runs)
 	}
 }

@@ -282,8 +282,8 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 	warnings := buildClientWarnings(reg, internalDisks, selectedDisk, q.config)
 
 	existing, exists := q.clients[id]
-	if exists && (existing.State == protocol.StateQueued || existing.State == protocol.StateDeploying || existing.State == protocol.StatePostDeploy || existing.State == protocol.StatePostInstall) {
-		// Preserve active/queued lifecycle; refresh hardware/heartbeat metadata.
+	if exists && (existing.State == protocol.StateQueued || existing.State == protocol.StateDeploying || existing.State == protocol.StatePostDeploy || existing.State == protocol.StatePostInstall || existing.State == protocol.StateFailed) {
+		// Preserve active/queued/failed lifecycle so errors stay visible until operator retries; refresh hardware/heartbeat metadata.
 		existing.Registration = cloneRegistration(reg)
 		existing.LastSeen = now
 		existing.Warnings = warnings
@@ -778,6 +778,7 @@ func (q *QueueManager) enqueueApprovedLocked(c *protocol.ClientStatus, targetDis
 	c.HasPostInstallLog = false
 	c.PostInstallLogUpdatedAt = nil
 	delete(q.clientLogs, c.ID)
+	delete(q.clientTasks, c.ID)
 	c.CurrentStep = "Đang chờ lượt trong hàng đợi"
 
 	custom := strings.TrimSpace(customHostname)

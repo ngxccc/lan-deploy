@@ -1304,3 +1304,98 @@ func TestBootAssetsDoubleSlashNoRedirect(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := protocol.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	cfg.MaxConcurrency = 2
+
+	qm := NewQueueManager(protocol.DHCPModeProxy, cfg, scanner)
+	reg := protocol.ClientRegistration{
+		MAC:      "AA:BB:CC:DD:EE:77",
+		IP:       "192.168.1.77",
+		Model:    "Dell OptiPlex 7010",
+		Firmware: protocol.FirmwareUEFI,
+		Disks: []protocol.DiskInfo{
+			{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata", Removable: false},
+		},
+	}
+
+	c := qm.RegisterClient(reg)
+	if err := qm.ApproveClient(c.ID, "", ""); err != nil {
+		t.Fatalf("ApproveClient: %v", err)
+	}
+
+	img, _ := scanner.FindImage("NVT.TBI")
+	poll1, err := qm.PollClient(c.ID, "http://192.168.1.1:8080", img)
+	if err != nil || poll1.Task == nil {
+		t.Fatalf("PollClient #1: err=%v task=%v", err, poll1.Task)
+	}
+	firstTaskID := poll1.Task.TaskID
+
+	// Simulate failure at 2% (e.g. partition command error).
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+		ClientID:        c.ID,
+		State:           protocol.StateDeploying,
+		ProgressPercent: 2,
+		CurrentStep:     "Planning disk partitions",
+	}); err != nil {
+		t.Fatalf("UpdateProgress 2%%: %v", err)
+	}
+	const errMsg = `execute partition plan: command "sgdisk --zap-all /dev/sda" failed`
+	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+		ClientID:        c.ID,
+		State:           protocol.StateFailed,
+		ProgressPercent: -1,
+		SpeedMBps:       -1,
+		CurrentStep:     "Failed",
+		ErrorMessage:    errMsg,
+	}); err != nil {
+		t.Fatalf("UpdateProgress failed: %v", err)
+	}
+
+	// Subsequent polls and even re-registration must preserve StateFailed + ErrorMessage + ProgressPercent.
+	pollFailed, err := qm.PollClient(c.ID, "http://192.168.1.1:8080", img)
+	if err != nil {
+		t.Fatalf("PollClient while failed: %v", err)
+	}
+	if pollFailed.State != protocol.StateFailed || pollFailed.Task != nil {
+		t.Fatalf("pollFailed = state:%s task:%v, want failed with nil task", pollFailed.State, pollFailed.Task)
+	}
+
+	rereg := qm.RegisterClient(reg)
+	if rereg.State != protocol.StateFailed {
+		t.Fatalf("RegisterClient on failed client flipped state to %s, want failed", rereg.State)
+	}
+	if rereg.ErrorMessage != errMsg {
+		t.Fatalf("RegisterClient wiped ErrorMessage: got %q, want %q", rereg.ErrorMessage, errMsg)
+	}
+	if rereg.ProgressPercent != 2 {
+		t.Fatalf("RegisterClient changed ProgressPercent: got %.1f, want 2.0", rereg.ProgressPercent)
+	}
+
+	// Clicking Approve on a failed client must cleanly clear error/progress and allocate a new TaskID.
+	if err := qm.ApproveClient(c.ID, "", ""); err != nil {
+		t.Fatalf("ApproveClient retry: %v", err)
+	}
+	retried, ok := qm.GetClient(c.ID)
+	if !ok {
+		t.Fatalf("GetClient after retry not found")
+	}
+	if retried.State != protocol.StateDeploying && retried.State != protocol.StateQueued {
+		t.Fatalf("retried state = %s, want deploying or queued", retried.State)
+	}
+	if retried.ErrorMessage != "" || retried.ProgressPercent != 0 {
+		t.Fatalf("retried client retained stale error/progress: err=%q pct=%.1f", retried.ErrorMessage, retried.ProgressPercent)
+	}
+
+	poll2, err := qm.PollClient(c.ID, "http://192.168.1.1:8080", img)
+	if err != nil || poll2.Task == nil {
+		t.Fatalf("PollClient retry: err=%v task=%v", err, poll2.Task)
+	}
+	if poll2.Task.TaskID == firstTaskID {
+		t.Fatalf("retry reused stale task ID %q", firstTaskID)
+	}
+}

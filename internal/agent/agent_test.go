@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -780,5 +781,133 @@ func TestLiveAdapterApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T
 	tmpZip := filepath.Join(winMount, "ProgramData", deploy.PostInstallDirName, ".nic-pack.zip")
 	if _, statErr := os.Stat(tmpZip); !os.IsNotExist(statErr) {
 		t.Fatalf("expected partial .nic-pack.zip to be removed on download failure")
+	}
+}
+
+type failOncePartitionAdapter struct {
+	*DryRunAdapter
+	mu    sync.Mutex
+	calls int
+}
+
+func (a *failOncePartitionAdapter) RunPartitionPlan(ctx context.Context, plan *deploy.PartitionPlan) error {
+	a.mu.Lock()
+	a.calls++
+	c := a.calls
+	a.mu.Unlock()
+	if c == 1 {
+		return fmt.Errorf("execute partition plan: command \"sgdisk --zap-all /dev/sda\" failed: exec: \"sgdisk\": executable file not found in $PATH")
+	}
+	return a.DryRunAdapter.RunPartitionPlan(ctx, plan)
+}
+
+func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
+	var mu sync.Mutex
+	registerCalls := 0
+	pollCalls := 0
+	state := protocol.StateDeploying
+	lastErr := ""
+	attempt := 0
+	return404Once := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == protocol.RouteClientsRegister:
+			registerCalls++
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "aa-bb-cc-dd-ee-99"})
+		case strings.HasSuffix(r.URL.Path, "/poll"):
+			pollCalls++
+			if return404Once {
+				return404Once = false
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			resp := protocol.PollResponse{State: state, ServerUnixTime: 1700000000}
+			if state == protocol.StateDeploying {
+				attempt++
+				imgPath := "/images/fail.wim"
+				if attempt >= 2 {
+					imgPath = "/images/ok.wim"
+				}
+				resp.Task = &protocol.DeployTask{
+					TaskID:         fmt.Sprintf("task-%d", attempt),
+					ImageURL:       imgPath,
+					ImageName:      filepath.Base(imgPath),
+					Engine:         protocol.EngineWimlib,
+					TargetDisk:     "/dev/sda",
+					Firmware:       protocol.FirmwareUEFI,
+					LayoutMode:     protocol.LayoutSplitCD,
+					CSizeGB:        100,
+					AllowScaleDown: true,
+					PostAction:     protocol.PostActionIdle,
+				}
+			} else if state == protocol.StateFailed && pollCalls >= 3 {
+				// Simulate operator clicking Approve after observing failed state across polls.
+				state = protocol.StateDeploying
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		case strings.HasSuffix(r.URL.Path, "/progress"):
+			var upd protocol.ProgressUpdate
+			_ = json.NewDecoder(r.Body).Decode(&upd)
+			if upd.State != "" {
+				state = upd.State
+			}
+			if upd.ErrorMessage != "" {
+				lastErr = upd.ErrorMessage
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/images/fail.wim":
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.URL.Path == "/images/ok.wim":
+			_, _ = w.Write([]byte("WIM-OK"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	dry := &DryRunAdapter{
+		HTTPClient: srv.Client(),
+		MockMAC:    "aa:bb:cc:dd:ee:99",
+		MockDisks: []protocol.DiskInfo{
+			{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata", Removable: false},
+		},
+		StepDelay: time.Millisecond,
+	}
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:     srv.URL,
+		WorkDir:       workDir,
+		MockFirmware:  "uefi",
+		PollInterval:  10 * time.Millisecond,
+		RetryInterval: 10 * time.Millisecond,
+		HTTPClient:    srv.Client(),
+	}, &failOncePartitionAdapter{DryRunAdapter: dry})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := runner.RunLoop(ctx); err != nil {
+		t.Fatalf("RunLoop failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if registerCalls != 1 {
+		t.Fatalf("expected exactly 1 Register call (no re-register after deploy failure), got %d", registerCalls)
+	}
+	if attempt != 2 {
+		t.Fatalf("expected 2 deploy attempts (1 fail + 1 retry), got %d", attempt)
+	}
+	if lastErr == "" {
+		t.Fatalf("expected initial failure error to be reported")
+	}
+	if state != protocol.StateCompleted {
+		t.Fatalf("final state = %s, want completed", state)
 	}
 }

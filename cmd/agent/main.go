@@ -60,7 +60,7 @@ func main() {
 		log.Fatalf("[AGENT] Init failed: %v", err)
 	}
 
-	if err := runner.Run(context.Background()); err != nil {
+	if err := runner.RunLoop(context.Background()); err != nil {
 		log.Fatalf("[AGENT] Terminated with error: %v", err)
 	}
 }

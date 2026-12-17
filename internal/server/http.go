@@ -83,6 +83,8 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(protocol.RoutePostInstallFiles, h.handlePostInstallFiles)
 	h.mux.HandleFunc(protocol.RouteClientsRegister, h.handleClientRegister)
 	h.mux.HandleFunc("/api/clients/approve-all", h.handleApproveAll)
+	h.mux.HandleFunc(protocol.RouteMulticastStart, h.handleMulticastStart)
+	h.mux.HandleFunc(protocol.RouteMulticastCancel, h.handleMulticastCancel)
 	h.mux.HandleFunc(protocol.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
@@ -270,7 +272,7 @@ func (h *HTTPHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, h.queue.Config())
+	writeJSON(w, http.StatusOK, h.queue.MaskedConfig())
 }
 
 func (h *HTTPHandler) handlePostInstallFiles(w http.ResponseWriter, r *http.Request) {
@@ -335,6 +337,33 @@ func (h *HTTPHandler) handleApproveAll(w http.ResponseWriter, r *http.Request) {
 	count := h.queue.ApproveAll()
 	writeJSON(w, http.StatusOK, map[string]int{
 		"approved": count,
+	})
+}
+
+func (h *HTTPHandler) handleMulticastStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	sessionID, count, err := h.queue.ForceStartMulticast()
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"session_id": sessionID,
+		"clients":    count,
+	})
+}
+
+func (h *HTTPHandler) handleMulticastCancel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	cancelled := h.queue.CancelMulticast()
+	writeJSON(w, http.StatusOK, map[string]bool{
+		"cancelled": cancelled,
 	})
 }
 

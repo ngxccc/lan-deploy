@@ -96,6 +96,10 @@ func main() {
 	}
 
 	queueMgr := server.NewQueueManager(dhcpMode, cfg, scanner)
+	queueMgr.SetNetworkIdentity(serverIP.String(), ifaceName)
+	multicastMgr := server.NewMulticastManager(scanner, log.Printf)
+	queueMgr.SetMulticastManager(multicastMgr)
+	defer multicastMgr.Cancel()
 	queueMgr.SetConfigSaver(func(nextCfg protocol.DeployConfig) error {
 		return server.SaveConfigAtomic(configPath, dhcpMode, nextCfg)
 	})

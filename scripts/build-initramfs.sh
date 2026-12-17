@@ -210,12 +210,12 @@ ${VERIFY_ROOTFS_BINARIES_SH}
 # Attempt ms-sys from edge/testing; compile from source if unavailable
 if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
     echo 'NOTE: ms-sys package not found in Alpine edge/testing; building ms-sys from source...'
-    apk add --no-cache --virtual .ms-sys-build build-base gettext-dev linux-headers curl tar
+    apk add --no-cache --virtual .ms-sys-build build-base linux-headers curl tar
     mkdir -p /tmp/ms-sys-src
     if curl -fsSL https://github.com/pbatard/ms-sys/archive/refs/heads/master.tar.gz -o /tmp/ms-sys.tar.gz; then
         tar -xzf /tmp/ms-sys.tar.gz -C /tmp/ms-sys-src --strip-components=1
-        make -C /tmp/ms-sys-src PREFIX=/usr
-        make -C /tmp/ms-sys-src PREFIX=/usr install
+        make -C /tmp/ms-sys-src bin/ms-sys
+        install -m 755 /tmp/ms-sys-src/bin/ms-sys /usr/bin/ms-sys
         strip /usr/bin/ms-sys 2>/dev/null || true
     else
         echo 'WARN: failed to download ms-sys source; Legacy MBR/NTFS bootcode step will be skipped if ms-sys is absent.'

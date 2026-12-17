@@ -391,25 +391,70 @@ jobs:
           path: bundle/
           if-no-files-found: error
 
-      - name: Zip bundle and publish to GitHub Release (latest)
+      - name: Package split assets, diff SHA-256, and publish GitHub Release (latest)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           mkdir -p bundle/images bundle/plugins/terabyte bundle/plugins/multicast bundle/bootassets/winpe \
             bundle/postinstall/drivers bundle/postinstall/tools bundle/postinstall/scripts
           (cd bundle && zip -qr ../lan-deploy-bundle.zip .)
-          SHORT_SHA="${GITHUB_SHA::7}"
-          NOTES="Automated build & full E2E verified bundle (${GITHUB_SHA})."
+          cp -f bundle/dist/lan-deploy-server.exe ./lan-deploy-server.exe
+          cp -f bundle/bootassets/initramfs.cpio.gz ./initramfs.cpio.gz
+          cp -f bundle/bootassets/vmlinuz ./vmlinuz
+
+          sha256sum lan-deploy-server.exe initramfs.cpio.gz vmlinuz lan-deploy-bundle.zip > SHA256SUMS.txt
+
+          PREV_SUMS="/tmp/prev-SHA256SUMS.txt"
+          rm -f "${PREV_SUMS}"
           if gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload latest lan-deploy-bundle.zip --repo "${{ github.repository }}" --clobber
+            gh release download latest --repo "${{ github.repository }}" -p SHA256SUMS.txt -O "${PREV_SUMS}" 2>/dev/null || true
+          fi
+
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES_FILE="/tmp/release-notes.md"
+          {
+            echo "Build & full E2E verified for commit \`${SHORT_SHA}\`."
+            echo ""
+            echo "| File | Dung lượng | Trạng thái | SHA-256 |"
+            echo "| :--- | :---: | :---: | :--- |"
+            for f in lan-deploy-server.exe initramfs.cpio.gz vmlinuz lan-deploy-bundle.zip; do
+              size="$(du -h "$f" | awk '{print $1}')"
+              cur_hash="$(sha256sum "$f" | awk '{print $1}')"
+              prev_hash=""
+              if [[ -f "${PREV_SUMS}" ]]; then
+                prev_hash="$(awk -v fn="$f" '$2 == fn {print $1; exit}' "${PREV_SUMS}")"
+              fi
+              if [[ -n "${prev_hash}" && "${cur_hash}" == "${prev_hash}" ]]; then
+                status="Không đổi"
+              else
+                status="**MỚI**"
+              fi
+              echo "| \`$f\` | ${size} | ${status} | \`${cur_hash:0:12}\` |"
+            done
+          } > "${NOTES_FILE}"
+
+          if gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload latest \
+              lan-deploy-server.exe \
+              initramfs.cpio.gz \
+              vmlinuz \
+              lan-deploy-bundle.zip \
+              SHA256SUMS.txt \
+              --repo "${{ github.repository }}" --clobber
             gh release edit latest \
               --repo "${{ github.repository }}" \
               --title "LAN Deploy Latest Bundle (${SHORT_SHA} - E2E Verified)" \
-              --notes "${NOTES}"
+              --notes-file "${NOTES_FILE}"
           else
-            gh release create latest lan-deploy-bundle.zip \
+            gh release create latest \
+              lan-deploy-server.exe \
+              initramfs.cpio.gz \
+              vmlinuz \
+              lan-deploy-bundle.zip \
+              SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --title "LAN Deploy Latest Bundle (${SHORT_SHA} - E2E Verified)" \
-              --notes "${NOTES}"
+              --notes-file "${NOTES_FILE}"
           fi

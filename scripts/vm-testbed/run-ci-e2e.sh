@@ -131,6 +131,11 @@ EOF
 kill "${QEMU_LEG_PID}" 2>/dev/null || true
 wait "${QEMU_LEG_PID}" 2>/dev/null || true
 QEMU_LEG_PID=""
+grep -q 'CIFS/SMB  : ready' /tmp/qemu-legacy.log || {
+    echo "ERROR: cifs kernel module did not load cleanly inside QEMU initramfs" >&2
+    exit 1
+}
+echo "Verified CIFS/SMB kernel module ready in QEMU initramfs"
 
 if [[ "${ENABLE_QEMU_UEFI}" -eq 1 ]]; then
     timeout 360s ./scripts/vm-testbed/test-qemu-pxe.sh uefi --bridge "${BRIDGE}" --nographic --ram 2048 --disk-size 10G --reset-disk >/tmp/qemu-uefi.log 2>&1 &

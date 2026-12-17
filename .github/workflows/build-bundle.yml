@@ -65,8 +65,13 @@ jobs:
             kernel/fs/nls \
             kernel/fs/smb \
             kernel/fs/cifs \
+            kernel/fs/netfs \
+            kernel/fs/fscache \
+            kernel/net/dns_resolver \
             kernel/net/ipv4 \
             kernel/net/packet \
+            kernel/crypto \
+            kernel/arch/x86/crypto \
             kernel/lib; do
             if [ -d "${SRC_MOD}/${sub}" ]; then
               mkdir -p "${TRIM_MOD}/$(dirname "${sub}")"
@@ -88,16 +93,59 @@ jobs:
           for f in "${SRC_MOD}"/modules.order "${SRC_MOD}"/modules.builtin*; do
             [ -e "$f" ] && cp -a "$f" "${TRIM_MOD}/" || true
           done
+          SRC_MOD="${SRC_MOD}" TRIM_MOD="${TRIM_MOD}" python3 - << 'PYDEP'
+          import os
+          import shutil
+
+          src_mod = os.environ["SRC_MOD"]
+          trim_mod = os.environ["TRIM_MOD"]
+          dep_map = {}
+          with open(os.path.join(src_mod, "modules.dep"), "r", encoding="utf-8") as f:
+              for line in f:
+                  line = line.strip()
+                  if not line or ":" not in line:
+                      continue
+                  mod, deps = line.split(":", 1)
+                  dep_map[mod.strip()] = [d for d in deps.strip().split() if d]
+
+          present = set()
+          for root, _, files in os.walk(trim_mod):
+              for fn in files:
+                  if ".ko" in fn:
+                      rel = os.path.relpath(os.path.join(root, fn), trim_mod)
+                      present.add(rel)
+
+          queue = list(present)
+          copied = 0
+          while queue:
+              cur = queue.pop()
+              for dep in dep_map.get(cur, []):
+                  if dep in present:
+                      continue
+                  src_file = os.path.join(src_mod, dep)
+                  dst_file = os.path.join(trim_mod, dep)
+                  if not os.path.exists(src_file):
+                      raise SystemExit(f"Missing kernel module dependency {dep} required by {cur}")
+                  os.makedirs(os.path.dirname(dst_file), exist_ok=True)
+                  shutil.copy2(src_file, dst_file)
+                  present.add(dep)
+                  queue.append(dep)
+                  copied += 1
+
+          print(f"Resolved transitive kernel module dependencies: +{copied} modules ({len(present)} total)")
+          PYDEP
           depmod -a -b "${TRIM_ROOT}" "${GENERIC_KVER}"
-          if grep -Eq '(^|/)virtio_net\.ko(\.[^:]+)?:' "${SRC_MOD}/modules.dep"; then
-            SRC_VIRTIO_LINE="$(grep -E '(^|/)virtio_net\.ko(\.[^:]+)?:' "${SRC_MOD}/modules.dep" | head -n 1)"
-            for mod in ${SRC_VIRTIO_LINE//:/ }; do
-              test -f "${TRIM_MOD}/${mod}" || { echo "Missing virtio_net dep from source modules.dep: ${mod}" >&2; exit 1; }
-            done
-            grep -Eq '(^|/)virtio_net\.ko(\.[^:]+)?:' "${TRIM_MOD}/modules.dep" || { echo "virtio_net missing from trimmed modules.dep" >&2; exit 1; }
-          else
-            grep -Eq '(^|/)virtio_net\.ko' "${SRC_MOD}/modules.builtin" || { echo "virtio_net not found in source modules.dep or modules.builtin" >&2; exit 1; }
-          fi
+          for req_mod in virtio_net cifs; do
+            if grep -Eq "(^|/)${req_mod}\.ko(\.[^:]+)?:" "${SRC_MOD}/modules.dep"; then
+              SRC_MOD_LINE="$(grep -E "(^|/)${req_mod}\.ko(\.[^:]+)?:" "${SRC_MOD}/modules.dep" | head -n 1)"
+              for mod in ${SRC_MOD_LINE//:/ }; do
+                test -f "${TRIM_MOD}/${mod}" || { echo "Missing ${req_mod} dep from source modules.dep: ${mod}" >&2; exit 1; }
+              done
+              grep -Eq "(^|/)${req_mod}\.ko(\.[^:]+)?:" "${TRIM_MOD}/modules.dep" || { echo "${req_mod} missing from trimmed modules.dep" >&2; exit 1; }
+            else
+              grep -Eq "(^|/)${req_mod}\.ko" "${SRC_MOD}/modules.builtin" || { echo "${req_mod} not found in source modules.dep or modules.builtin" >&2; exit 1; }
+            fi
+          done
           ./scripts/build-initramfs.sh --modules-dir "${TRIM_MOD}"
 
       - name: Verify Linux build outputs

@@ -4,8 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [main, master]
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
   pull_request:
     branches: [main, master]
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
 
 jobs:
   build-linux:
@@ -30,12 +36,26 @@ jobs:
       - name: Build server and agent binaries
         run: make build
 
+      - name: Restore cached bootassets & initramfs
+        id: bootassets-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            bootassets/undionly.kpxe
+            bootassets/shimx64.efi
+            bootassets/grubx64.efi
+            bootassets/vmlinuz
+            bootassets/initramfs.cpio.gz
+          key: bootassets-initramfs-v1-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/fetch-bootassets.sh', 'scripts/initramfs/**', 'cmd/agent/**', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go') }}
+
       - name: Install generic Ubuntu kernel (for bare-metal & QEMU NIC/storage drivers)
+        if: steps.bootassets-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq linux-image-generic
 
       - name: Fetch PXE bootassets
+        if: steps.bootassets-cache.outputs.cache-hit != 'true'
         run: |
           make bootassets
           GENERIC_VMLINUZ="$(ls -1t /boot/vmlinuz-*-generic | head -n 1)"
@@ -43,6 +63,7 @@ jobs:
           sudo chmod 644 bootassets/vmlinuz
 
       - name: Build Alpine initramfs (with trimmed NIC/storage kernel modules)
+        if: steps.bootassets-cache.outputs.cache-hit != 'true'
         run: |
           GENERIC_KVER="$(basename "$(ls -1d /lib/modules/*-generic | sort -V | tail -n 1)")"
           SRC_MOD="/lib/modules/${GENERIC_KVER}"
@@ -181,7 +202,15 @@ jobs:
           go-version: "1.19"
           cache: false
 
+      - name: Restore cached BCD templates
+        id: bcd-cache
+        uses: actions/cache@v4
+        with:
+          path: bootassets/bcd/
+          key: bcd-templates-v1-${{ hashFiles('scripts/generate-bcd-templates.ps1') }}
+
       - name: Generate BCD templates
+        if: steps.bcd-cache.outputs.cache-hit != 'true'
         shell: powershell
         run: .\scripts\generate-bcd-templates.ps1
 

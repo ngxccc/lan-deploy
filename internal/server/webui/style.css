@@ -146,21 +146,17 @@ h1, h2, h3, p {
   width: 60px;
 }
 
-.studio-shell.sidebar-collapsed .brand-text,
 .studio-shell.sidebar-collapsed .nav-label,
 .studio-shell.sidebar-collapsed .nav-group-label,
 .studio-shell.sidebar-collapsed .nav-badge,
-.studio-shell.sidebar-collapsed .sidebar-status-box {
+.studio-shell.sidebar-collapsed .sidebar-status-box,
+.studio-shell.sidebar-collapsed .sidebar-brand {
   display: none;
 }
 
 .studio-shell.sidebar-collapsed .sidebar-top {
   justify-content: center;
   padding: 0 8px;
-}
-
-.studio-shell.sidebar-collapsed .sidebar-brand {
-  display: none;
 }
 
 .studio-shell.sidebar-collapsed .nav-item,
@@ -294,9 +290,9 @@ h1, h2, h3, p {
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 9999px;
-  background: var(--muted);
-  border: 1px solid var(--border);
-  color: var(--foreground);
+  background: color-mix(in srgb, var(--status-warning) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--status-warning) 35%, transparent);
+  color: var(--status-warning);
 }
 
 .nav-dirty-dot {
@@ -402,31 +398,11 @@ h1, h2, h3, p {
   text-overflow: ellipsis;
 }
 
-.header-desc {
-  font-size: 12px;
-  color: var(--muted-foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .header-actions {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
-}
-
-.metric-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  background: var(--secondary);
-  font-size: 12px;
 }
 
 /* Workspace Body */
@@ -515,7 +491,7 @@ h1, h2, h3, p {
   line-height: 1.2;
 }
 
-/* Badges */
+/* Badges & Semantic Tones */
 .badge {
   display: inline-flex;
   align-items: center;
@@ -528,50 +504,52 @@ h1, h2, h3, p {
   white-space: nowrap;
 }
 
-.badge-proxy {
-  background: color-mix(in srgb, var(--status-warning) 12%, transparent);
+.alert {
+  padding: 8px 10px;
+  border-radius: calc(var(--radius) - 2px);
+  font-size: 12px;
+  border: 1px solid var(--border);
+}
+
+.badge-proxy,
+.badge-legacy,
+.badge-warn,
+.state-pending_approval,
+.state-post_install,
+.alert-warn {
+  background: color-mix(in srgb, var(--status-warning) 13%, transparent);
   color: var(--status-warning);
   border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
 }
 
-.badge-standalone {
-  background: color-mix(in srgb, var(--status-positive) 12%, transparent);
+.badge-standalone,
+.badge-sb,
+.state-completed {
+  background: color-mix(in srgb, var(--status-positive) 13%, transparent);
   color: var(--status-positive);
   border-color: color-mix(in srgb, var(--status-positive) 35%, transparent);
 }
 
-.badge-legacy {
-  background: color-mix(in srgb, var(--status-warning) 12%, transparent);
-  color: var(--status-warning);
-  border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
+.state-failed,
+.alert-danger {
+  background: color-mix(in srgb, var(--status-danger) 13%, transparent);
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
 }
 
-.badge-uefi {
+.badge-uefi,
+.state-post_deploy {
   background: var(--secondary);
   color: var(--foreground);
   border-color: var(--border);
 }
 
 .badge-sb {
-  background: color-mix(in srgb, var(--status-positive) 12%, transparent);
-  color: var(--status-positive);
-  border-color: color-mix(in srgb, var(--status-positive) 35%, transparent);
   margin-top: 4px;
 }
 
-.badge-warn {
-  background: color-mix(in srgb, var(--status-warning) 14%, transparent);
-  color: var(--status-warning);
-  border-color: color-mix(in srgb, var(--status-warning) 40%, transparent);
-}
-
-.state-pending_approval {
-  background: color-mix(in srgb, var(--status-warning) 14%, transparent);
-  color: var(--status-warning);
-  border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
-}
-
-.state-queued {
+.state-queued,
+.state-rejected {
   background: var(--secondary);
   color: var(--muted-foreground);
 }
@@ -580,34 +558,6 @@ h1, h2, h3, p {
   background: var(--primary);
   color: var(--primary-foreground);
   border-color: var(--primary);
-}
-
-.state-post_deploy {
-  background: var(--secondary);
-  color: var(--foreground);
-}
-
-.state-post_install {
-  background: color-mix(in srgb, var(--status-warning) 14%, transparent);
-  color: var(--status-warning);
-  border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
-}
-
-.state-completed {
-  background: color-mix(in srgb, var(--status-positive) 14%, transparent);
-  color: var(--status-positive);
-  border-color: color-mix(in srgb, var(--status-positive) 35%, transparent);
-}
-
-.state-failed {
-  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
-  color: var(--status-danger);
-  border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
-}
-
-.state-rejected {
-  background: var(--muted);
-  color: var(--muted-foreground);
 }
 
 /* Buttons */
@@ -643,22 +593,19 @@ h1, h2, h3, p {
   background: var(--primary);
   color: var(--primary-foreground);
 }
-.btn-primary:hover:not(:disabled) {
-  opacity: 0.9;
-}
 
 .btn-success {
   background: var(--status-positive);
   color: #ffffff;
-}
-.btn-success:hover:not(:disabled) {
-  opacity: 0.9;
 }
 
 .btn-danger {
   background: var(--destructive);
   color: var(--destructive-foreground);
 }
+
+.btn-primary:hover:not(:disabled),
+.btn-success:hover:not(:disabled),
 .btn-danger:hover:not(:disabled) {
   opacity: 0.9;
 }
@@ -823,25 +770,6 @@ input:disabled, select:disabled {
   color: var(--status-danger);
 }
 
-.alert {
-  padding: 8px 10px;
-  border-radius: calc(var(--radius) - 2px);
-  font-size: 12px;
-  border: 1px solid var(--border);
-}
-
-.alert-danger {
-  background: color-mix(in srgb, var(--status-danger) 12%, transparent);
-  color: var(--status-danger);
-  border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
-}
-
-.alert-warn {
-  background: color-mix(in srgb, var(--status-warning) 12%, transparent);
-  color: var(--status-warning);
-  border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
-}
-
 .pi-fields {
   display: flex;
   flex-direction: column;
@@ -850,6 +778,36 @@ input:disabled, select:disabled {
 
 .pi-fields.is-disabled {
   opacity: 0.55;
+}
+
+.pi-rules-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pi-model-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--input);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--background);
+}
+
+.pi-rule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.pi-rule-row input[type="text"],
+.pi-rule-row select {
+  height: 32px;
+  font-size: 12px;
 }
 
 .pi-script-list {
@@ -897,15 +855,17 @@ input:disabled, select:disabled {
   border-bottom: 0;
 }
 
-.plugin-ok {
+.plugin-ok,
+.plugin-miss {
   font-size: 12px;
   font-weight: 600;
+}
+
+.plugin-ok {
   color: var(--status-positive);
 }
 
 .plugin-miss {
-  font-size: 12px;
-  font-weight: 600;
   color: var(--status-warning);
 }
 
@@ -1064,6 +1024,7 @@ input:disabled, select:disabled {
 
 .action-btns {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -1096,6 +1057,70 @@ input:disabled, select:disabled {
 .log-ok { color: var(--status-positive); }
 .log-warn { color: var(--status-warning); }
 .log-err { color: var(--status-danger); }
+
+/* Post-Install Log Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.modal-card {
+  width: min(860px, 100%);
+  max-height: 82vh;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal-title-wrap {
+  min-width: 0;
+}
+
+.modal-title-wrap h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.log-modal-pre {
+  margin: 0;
+  flex: 1;
+  min-height: 220px;
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 /* Responsive (< 1024px) */
 .mobile-only {
@@ -1140,6 +1165,10 @@ input:disabled, select:disabled {
 
   .kpi-cell {
     border-bottom: 1px solid var(--border);
+  }
+
+  .pi-rule-row {
+    grid-template-columns: 1fr;
   }
 
   .studio-header,

@@ -53,7 +53,7 @@
               <path d="M6 20h12"/>
             </svg>
             <span class="nav-label">Máy trạm PXE</span>
-            <span id="nav-clients-count" class="nav-badge tabular-nums">0</span>
+            <span id="nav-clients-count" class="nav-badge tabular-nums hidden" title="Máy đang chờ duyệt">0</span>
           </button>
           <button type="button" class="nav-item" data-nav="config">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -138,15 +138,10 @@
               <h1 id="header-view-title">Tổng quan triển khai</h1>
               <span id="dhcp-badge" class="badge badge-proxy">ProxyDHCP</span>
             </div>
-            <p id="header-view-desc" class="header-desc">Bung ảnh hàng loạt phòng thực hành • Offline LAN</p>
           </div>
         </div>
 
         <div class="header-actions">
-          <div class="metric-pill" title="Smart Concurrency Queue">
-            <span class="muted">Đang bung</span>
-            <strong id="slots-counter" class="mono tabular-nums">0 / 4</strong>
-          </div>
           <button id="btn-approve-all" class="btn btn-primary" type="button">
             Duyệt tất cả
           </button>
@@ -160,17 +155,17 @@
           <div class="section-head">
             <div>
               <h2>Danh sách máy trạm PXE</h2>
-              <p class="section-sub">Máy trạm sau khi PXE boot luôn ở trạng thái chờ duyệt trước khi ghi đĩa.</p>
+              <p class="section-sub">Theo dõi máy trạm PXE, chọn ổ cứng đích, tên máy và tiến độ bung ảnh.</p>
             </div>
           </div>
 
           <div id="client-stats" class="kpi-strip">
-            <div class="kpi-cell"><span class="kpi-label">Tổng</span><strong class="kpi-value tabular-nums">0</strong></div>
-            <div class="kpi-cell"><span class="kpi-label">Chờ duyệt</span><strong class="kpi-value tabular-nums">0</strong></div>
-            <div class="kpi-cell"><span class="kpi-label">Hàng đợi</span><strong class="kpi-value tabular-nums">0</strong></div>
-            <div class="kpi-cell"><span class="kpi-label">Đang bung</span><strong class="kpi-value tabular-nums">0</strong></div>
-            <div class="kpi-cell"><span class="kpi-label">Cài driver</span><strong class="kpi-value tabular-nums">0</strong></div>
-            <div class="kpi-cell"><span class="kpi-label">Hoàn tất</span><strong class="kpi-value tabular-nums">0</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">Tổng</span><strong class="kpi-value tabular-nums" data-kpi="total">0</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">Chờ duyệt</span><strong class="kpi-value tabular-nums" data-kpi="pending">0</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">Hàng đợi</span><strong class="kpi-value tabular-nums" data-kpi="queued">0</strong></div>
+            <div class="kpi-cell" title="Smart Concurrency Queue"><span class="kpi-label">Đang bung</span><strong class="kpi-value tabular-nums" data-kpi="active">0 / 4</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">Cài driver</span><strong class="kpi-value tabular-nums" data-kpi="post_install">0</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">Hoàn tất</span><strong class="kpi-value tabular-nums" data-kpi="completed">0</strong></div>
           </div>
 
           <div class="table-wrap">
@@ -305,7 +300,7 @@
 
                   <div class="form-row">
                     <div class="form-group">
-                      <label for="cfg-pi-driver-pack">Gói driver đầy đủ (postinstall/drivers/)</label>
+                      <label for="cfg-pi-driver-pack">Gói driver mặc định (postinstall/drivers/)</label>
                       <select id="cfg-pi-driver-pack" name="pi_driver_pack">
                         <option value="">-- Không chọn --</option>
                       </select>
@@ -316,6 +311,20 @@
                         <option value="">-- Không chọn (ví dụ: SDIO) --</option>
                       </select>
                     </div>
+                  </div>
+
+                  <div class="form-group">
+                    <div class="pi-rules-head">
+                      <label>Ánh xạ model máy (DMI) &rarr; gói driver (tùy chọn)</label>
+                      <button type="button" id="btn-add-model-rule" class="btn btn-outline btn-sm">+ Thêm quy tắc</button>
+                    </div>
+                    <datalist id="dmi-models-datalist"></datalist>
+                    <div id="cfg-pi-model-rules" class="pi-model-rules">
+                      <span class="muted">Chưa có quy tắc theo model; tất cả máy sẽ dùng gói driver mặc định ở trên.</span>
+                    </div>
+                    <p class="help-text">
+                      Ưu tiên khớp chính xác model (DMI), sau đó khớp chuỗi con dài nhất; không khớp sẽ dùng gói driver mặc định.
+                    </p>
                   </div>
 
                   <div class="form-group">
@@ -371,13 +380,8 @@
             <div class="status-block mt-16">
               <h3>WinPE Rescue ISO (bootassets/winpe/)</h3>
               <div id="winpe-list" class="chip-list">
-                <span class="muted">Chưa có file .iso</span>
+                <span class="muted">Chưa có file .iso cứu hộ</span>
               </div>
-            </div>
-
-            <div class="status-block mt-16">
-              <h3>Windows Post-Install Assets (postinstall/)</h3>
-              <ul id="postinstall-summary" class="plugin-list"></ul>
             </div>
           </section>
         </div>
@@ -394,6 +398,24 @@
           <div id="event-log" class="event-log"></div>
         </section>
       </main>
+    </div>
+  </div>
+
+  <!-- Post-Install Log Viewer Modal -->
+  <div id="log-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="log-modal-title">Log Post-Install</h2>
+          <div id="log-modal-meta" class="muted mono"></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-log-refresh" class="btn btn-outline btn-sm" type="button">Làm mới</button>
+          <button id="btn-log-close" class="btn btn-ghost btn-sm" type="button">Đóng</button>
+        </div>
+      </div>
+      <div id="log-modal-notice" class="alert alert-warn hidden"></div>
+      <pre id="log-modal-body" class="log-modal-pre mono"></pre>
     </div>
   </div>
 

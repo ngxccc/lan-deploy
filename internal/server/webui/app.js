@@ -1,84 +1,6 @@
 (() => {
   'use strict';
 
-  const state = {
-    snapshot: null,
-    configDirty: false,
-    draftDisks: Object.create(null),
-    draftHosts: Object.create(null),
-    prevClientStates: Object.create(null),
-    lastPostInstallKey: '',
-    lastPostInstallCatalogKey: '',
-    eventSource: null,
-  };
-
-  const els = {
-    serverAddr: document.getElementById('server-addr'),
-    dhcpBadge: document.getElementById('dhcp-badge'),
-    pxeDot: document.getElementById('pxe-dot'),
-    pxeStatus: document.getElementById('pxe-status'),
-    slotsCounter: document.getElementById('slots-counter'),
-    sseDot: document.getElementById('sse-dot'),
-    sseStatus: document.getElementById('sse-status'),
-
-    configForm: document.getElementById('config-form'),
-    configDirtyBadge: document.getElementById('config-dirty-badge'),
-    cfgImage: document.getElementById('cfg-image'),
-    imageWarning: document.getElementById('image-warning'),
-    cfgLayout: document.getElementById('cfg-layout'),
-    cfgCSize: document.getElementById('cfg-csize'),
-    cfgConcurrency: document.getElementById('cfg-concurrency'),
-    cfgPostAction: document.getElementById('cfg-post-action'),
-    cfgScaleDown: document.getElementById('cfg-scaledown'),
-    cfgSyncRTC: document.getElementById('cfg-sync-rtc'),
-    cfgAssignHost: document.getElementById('cfg-assign-host'),
-    cfgHostPrefix: document.getElementById('cfg-host-prefix'),
-    cfgHostStart: document.getElementById('cfg-host-start'),
-    cfgPiEnabled: document.getElementById('cfg-pi-enabled'),
-    piFields: document.getElementById('pi-fields'),
-    piPostActionWarn: document.getElementById('pi-postaction-warn'),
-    cfgPiHook: document.getElementById('cfg-pi-hook'),
-    cfgPiNIC: document.getElementById('cfg-pi-nic'),
-    cfgPiDriverPack: document.getElementById('cfg-pi-driver-pack'),
-    cfgPiTool: document.getElementById('cfg-pi-tool'),
-    cfgPiScripts: document.getElementById('cfg-pi-scripts'),
-    cfgPiReboot: document.getElementById('cfg-pi-reboot'),
-    cfgPiKeep: document.getElementById('cfg-pi-keep'),
-    cfgAutoApprove: document.getElementById('cfg-auto-approve'),
-    autoApproveHint: document.getElementById('auto-approve-hint'),
-    safetyBox: document.querySelector('.safety-box'),
-    configFeedback: document.getElementById('config-feedback'),
-
-    pluginList: document.getElementById('plugin-list'),
-    winpeList: document.getElementById('winpe-list'),
-    postInstallSummary: document.getElementById('postinstall-summary'),
-
-    clientStats: document.getElementById('client-stats'),
-    clientsTbody: document.getElementById('clients-tbody'),
-    btnApproveAll: document.getElementById('btn-approve-all'),
-    eventLog: document.getElementById('event-log'),
-    btnClearLog: document.getElementById('btn-clear-log'),
-
-    studioShell: document.getElementById('studio-shell'),
-    mobileBackdrop: document.getElementById('mobile-backdrop'),
-    btnMobileNav: document.getElementById('btn-mobile-nav'),
-    btnSidebarCollapse: document.getElementById('btn-sidebar-collapse'),
-    btnThemeToggle: document.getElementById('btn-theme-toggle'),
-    themeIconSun: document.getElementById('theme-icon-sun'),
-    themeIconMoon: document.getElementById('theme-icon-moon'),
-    themeLabel: document.getElementById('theme-label'),
-    navClientsCount: document.getElementById('nav-clients-count'),
-    navConfigDot: document.getElementById('nav-config-dot'),
-    headerViewTitle: document.getElementById('header-view-title'),
-    headerViewDesc: document.getElementById('header-view-desc'),
-    navItems: Array.from(document.querySelectorAll('.nav-item[data-nav]')),
-    secClients: document.getElementById('section-clients'),
-    secConfig: document.getElementById('section-config'),
-    secPlugins: document.getElementById('section-plugins'),
-    secLogs: document.getElementById('section-logs'),
-    workspaceGrid: document.querySelector('.workspace-grid'),
-  };
-
   const STATE_LABELS = {
     pending_approval: 'Chờ duyệt',
     queued: 'Trong hàng đợi',
@@ -90,18 +12,24 @@
     rejected: 'Đã từ chối',
   };
 
-  function logEvent(message, level = 'info') {
-    const now = new Date();
-    const ts = now.toTimeString().slice(0, 8);
-    const row = document.createElement('div');
-    row.className = 'log-entry';
-    row.innerHTML = `<span class="log-time">[${ts}]</span><span class="log-${level}">${escapeHTML(message)}</span>`;
-    els.eventLog.appendChild(row);
-    while (els.eventLog.children.length > 120) {
-      els.eventLog.removeChild(els.eventLog.firstChild);
-    }
-    els.eventLog.scrollTop = els.eventLog.scrollHeight;
-  }
+  const NAV_TITLES = {
+    all: 'Tổng quan triển khai',
+    clients: 'Máy trạm PXE',
+    config: 'Cấu hình bung ảnh',
+    plugins: 'Engine & WinPE',
+    logs: 'Nhật ký hoạt động',
+  };
+
+  const EMPTY_MESSAGES = {
+    clientsHTML: 'Chưa có máy trạm nào kết nối PXE. Khởi động máy phòng thực hành và bấm <strong>F12 / Network Boot</strong>.',
+    imagesOption: '-- Chưa tìm thấy file ảnh trong images/ --',
+    scriptsText: 'Chưa có file .ps1, .cmd hoặc .bat trong postinstall/scripts/',
+    modelRulesText: 'Chưa có quy tắc theo model; tất cả máy sẽ dùng gói driver mặc định ở trên.',
+    winpeText: 'Chưa có file .iso cứu hộ',
+  };
+
+  const MAX_DRIVER_MODEL_RULES = 64;
+  const MAX_MODEL_PATTERN_BYTES = 128;
 
   function escapeHTML(str) {
     return String(str ?? '')
@@ -129,29 +57,419 @@
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB RAM`;
   }
 
+  function buildImageWarning(images, selectedName) {
+    const list = Array.isArray(images) ? images : [];
+    const img = list.find((i) => i.name === selectedName);
+    if (!img) {
+      if (list.length === 0) {
+        return 'Thư mục images/ chưa có file ảnh (.tbi, .wim, .img.zst). Hãy chép file ảnh vào images/.';
+      }
+      return '';
+    }
+    if (img.engine_ready) {
+      return '';
+    }
+    switch (img.engine) {
+      case 'terabyte':
+        return `Cảnh báo: Engine "terabyte" chưa sẵn sàng! Hãy chép binary plugins/terabyte/imagel để bung file ${img.name}.`;
+      case 'partclone':
+        return `Cảnh báo: Engine "partclone" chưa sẵn sàng cho file ${img.name}. Hãy kiểm tra gói partclone trong initramfs.`;
+      case 'wimlib':
+        return `Cảnh báo: Engine "wimlib" chưa sẵn sàng cho file ${img.name}. Hãy kiểm tra gói wimlib-imagex trong initramfs.`;
+      default:
+        return `Cảnh báo: Engine "${img.engine}" chưa sẵn sàng để bung file ${img.name}.`;
+    }
+  }
+
+  function computeClientStats(clients, maxSlots) {
+    const list = Array.isArray(clients) ? clients : [];
+    let pending = 0;
+    let queued = 0;
+    let active = 0;
+    let postInstall = 0;
+    let completed = 0;
+
+    for (const c of list) {
+      if (c.state === 'pending_approval') pending++;
+      else if (c.state === 'queued') queued++;
+      else if (c.state === 'deploying' || c.state === 'post_deploy') active++;
+      else if (c.state === 'post_install') postInstall++;
+      else if (c.state === 'completed') completed++;
+    }
+
+    const slots = Number.isFinite(Number(maxSlots)) && Number(maxSlots) > 0 ? Number(maxSlots) : 0;
+    return {
+      total: list.length,
+      pending,
+      queued,
+      active,
+      postInstall,
+      completed,
+      activeDisplay: `${active} / ${slots}`,
+    };
+  }
+
+  function shouldShowConfigNavDot(dirty, activeTab) {
+    return Boolean(dirty && activeTab !== 'all' && activeTab !== 'config');
+  }
+
+  function getThemeState(theme) {
+    const isDark = theme !== 'light';
+    return {
+      isDark,
+      hideSun: isDark,
+      hideMoon: !isDark,
+      label: isDark ? 'Giao diện: Tối' : 'Giao diện: Sáng',
+    };
+  }
+
+  function byteLengthUTF8(str) {
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(str).length;
+    }
+    return Buffer.byteLength(str, 'utf8');
+  }
+
+  function normalizeModelDriverRules(rawRules) {
+    const input = Array.isArray(rawRules) ? rawRules : [];
+    const rules = [];
+    const seen = new Set();
+
+    for (let i = 0; i < input.length; i++) {
+      const row = input[i] || {};
+      const pattern = String(row.model_pattern ?? '').trim();
+      const pack = String(row.driver_pack ?? '').trim();
+      if (!pattern && !pack) {
+        continue;
+      }
+      if (!pattern || !pack) {
+        return {
+          rules: [],
+          error: `Quy tắc model #${i + 1} cần điền đủ cả tên model và gói driver.`,
+        };
+      }
+      if (/[\x00-\x1f\x7f]/.test(pattern)) {
+        return {
+          rules: [],
+          error: `Mẫu model "${pattern}" chứa ký tự điều khiển không hợp lệ.`,
+        };
+      }
+      if (byteLengthUTF8(pattern) > MAX_MODEL_PATTERN_BYTES) {
+        return {
+          rules: [],
+          error: `Mẫu model "${pattern}" vượt quá ${MAX_MODEL_PATTERN_BYTES} byte.`,
+        };
+      }
+      const key = pattern.toLowerCase();
+      if (seen.has(key)) {
+        return {
+          rules: [],
+          error: `Trùng mẫu model "${pattern}" (không phân biệt chữ hoa/thường).`,
+        };
+      }
+      seen.add(key);
+      rules.push({ model_pattern: pattern, driver_pack: pack });
+      if (rules.length > MAX_DRIVER_MODEL_RULES) {
+        return {
+          rules: [],
+          error: `Chỉ hỗ trợ tối đa ${MAX_DRIVER_MODEL_RULES} quy tắc ánh xạ model.`,
+        };
+      }
+    }
+
+    return { rules, error: '' };
+  }
+
+  function buildConfigPayload(formState, snapshot) {
+    const snap = snapshot || {};
+    const snapCfg = snap.config || {};
+    const images = Array.isArray(snap.images) ? snap.images : [];
+    const selectedImage = images.find((i) => i.name === formState.image_name);
+    const isProxy = snap.dhcp_mode !== 'standalone';
+    const normalizedRules = normalizeModelDriverRules(formState.pi_model_rules);
+    if (normalizedRules.error) {
+      return { payload: null, error: normalizedRules.error };
+    }
+
+    const scripts = Array.isArray(formState.pi_scripts)
+      ? formState.pi_scripts.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
+
+    const payload = {
+      image_name: formState.image_name || '',
+      engine: selectedImage ? selectedImage.engine : (snapCfg.engine || 'terabyte'),
+      layout_mode: formState.layout_mode || 'split_cd',
+      c_size_gb: parseInt(formState.c_size_gb, 10) || 100,
+      allow_scale_down: Boolean(formState.allow_scale_down),
+      max_concurrency: parseInt(formState.max_concurrency, 10) || 4,
+      auto_approve: isProxy ? false : Boolean(formState.auto_approve),
+      sync_rtc: Boolean(formState.sync_rtc),
+      assign_hostname: Boolean(formState.assign_hostname),
+      hostname_prefix: String(formState.hostname_prefix ?? '').trim() || 'PC-',
+      hostname_start_num: parseInt(formState.hostname_start_num, 10) || 1,
+      post_action: formState.post_action || 'reboot',
+      tbi_image_part_id: snapCfg.tbi_image_part_id || '0x1',
+      smb_share_url: snapCfg.smb_share_url || '',
+      post_install: {
+        enabled: Boolean(formState.pi_enabled),
+        hook: formState.pi_hook || 'runonce',
+        nic_driver_pack: formState.pi_nic_driver_pack || '',
+        driver_pack: formState.pi_driver_pack || '',
+        driver_model_rules: normalizedRules.rules,
+        driver_tool: formState.pi_driver_tool || '',
+        scripts,
+        reboot_after: Boolean(formState.pi_reboot_after),
+        keep_staged_files: Boolean(formState.pi_keep_staged_files),
+      },
+    };
+    return { payload, error: '' };
+  }
+
+  function formatLogModalContent(resp) {
+    const data = resp || {};
+    const sizeText = formatBytes(data.size_bytes || 0);
+    let updatedText = '';
+    if (data.updated_at) {
+      const d = new Date(data.updated_at);
+      if (!Number.isNaN(d.getTime())) {
+        updatedText = ` • Cập nhật ${d.toTimeString().slice(0, 8)}`;
+      }
+    }
+    const metaText = `${sizeText}${updatedText}`;
+    const noticeText = data.truncated
+      ? 'Log vượt quá 64 KB — đang hiển thị phần cuối mới nhất từ máy trạm.'
+      : '';
+    const bodyText = data.log ? String(data.log) : '(File log trống)';
+    return { metaText, noticeText, bodyText };
+  }
+
+  function createLogModalController({ fetchLog, onRender }) {
+    let seq = 0;
+    let openClientId = '';
+    let openTitle = '';
+
+    async function load(clientId, displayTitle) {
+      const reqSeq = ++seq;
+      openClientId = clientId;
+      openTitle = displayTitle || clientId;
+      onRender({
+        open: true,
+        title: `Log Post-Install — ${openTitle}`,
+        metaText: 'Đang tải...',
+        noticeText: '',
+        bodyText: 'Đang tải log từ máy chủ...',
+        loading: true,
+      });
+
+      try {
+        const resp = await fetchLog(clientId);
+        if (reqSeq !== seq || openClientId !== clientId) {
+          return false;
+        }
+        const formatted = formatLogModalContent(resp);
+        onRender({
+          open: true,
+          title: `Log Post-Install — ${openTitle}`,
+          metaText: formatted.metaText,
+          noticeText: formatted.noticeText,
+          bodyText: formatted.bodyText,
+          loading: false,
+        });
+        return true;
+      } catch (err) {
+        if (reqSeq !== seq || openClientId !== clientId) {
+          return false;
+        }
+        onRender({
+          open: true,
+          title: `Log Post-Install — ${openTitle}`,
+          metaText: 'Không tải được log',
+          noticeText: err && err.message ? err.message : 'Lỗi tải log.',
+          bodyText: '',
+          loading: false,
+        });
+        return false;
+      }
+    }
+
+    function close() {
+      seq++;
+      openClientId = '';
+      openTitle = '';
+      onRender({
+        open: false,
+        title: 'Log Post-Install',
+        metaText: '',
+        noticeText: '',
+        bodyText: '',
+        loading: false,
+      });
+    }
+
+    async function refresh() {
+      if (!openClientId) return false;
+      return load(openClientId, openTitle);
+    }
+
+    return {
+      open: load,
+      close,
+      refresh,
+      getActiveClientId: () => openClientId,
+    };
+  }
+
+  const exportedHelpers = {
+    STATE_LABELS,
+    NAV_TITLES,
+    EMPTY_MESSAGES,
+    escapeHTML,
+    formatBytes,
+    formatRAM,
+    buildImageWarning,
+    computeClientStats,
+    shouldShowConfigNavDot,
+    getThemeState,
+    normalizeModelDriverRules,
+    buildConfigPayload,
+    formatLogModalContent,
+    createLogModalController,
+  };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = exportedHelpers;
+  }
+
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return;
+  }
+
+  const state = {
+    snapshot: null,
+    activeTab: 'all',
+    configDirty: false,
+    draftDisks: Object.create(null),
+    draftHosts: Object.create(null),
+    prevClientStates: Object.create(null),
+    lastImagesKey: '',
+    lastPostInstallKey: '',
+    lastPostInstallCatalogKey: '',
+    lastDMIModelsKey: '',
+    eventSource: null,
+  };
+
+  const els = {
+    serverAddr: document.getElementById('server-addr'),
+    dhcpBadge: document.getElementById('dhcp-badge'),
+    pxeDot: document.getElementById('pxe-dot'),
+    pxeStatus: document.getElementById('pxe-status'),
+    sseDot: document.getElementById('sse-dot'),
+    sseStatus: document.getElementById('sse-status'),
+
+    configForm: document.getElementById('config-form'),
+    configDirtyBadge: document.getElementById('config-dirty-badge'),
+    cfgImage: document.getElementById('cfg-image'),
+    imageWarning: document.getElementById('image-warning'),
+    cfgLayout: document.getElementById('cfg-layout'),
+    cfgCSize: document.getElementById('cfg-csize'),
+    cfgConcurrency: document.getElementById('cfg-concurrency'),
+    cfgPostAction: document.getElementById('cfg-post-action'),
+    cfgScaleDown: document.getElementById('cfg-scaledown'),
+    cfgSyncRTC: document.getElementById('cfg-sync-rtc'),
+    cfgAssignHost: document.getElementById('cfg-assign-host'),
+    cfgHostPrefix: document.getElementById('cfg-host-prefix'),
+    cfgHostStart: document.getElementById('cfg-host-start'),
+    cfgPiEnabled: document.getElementById('cfg-pi-enabled'),
+    piFields: document.getElementById('pi-fields'),
+    piPostActionWarn: document.getElementById('pi-postaction-warn'),
+    cfgPiHook: document.getElementById('cfg-pi-hook'),
+    cfgPiNIC: document.getElementById('cfg-pi-nic'),
+    cfgPiDriverPack: document.getElementById('cfg-pi-driver-pack'),
+    cfgPiTool: document.getElementById('cfg-pi-tool'),
+    btnAddModelRule: document.getElementById('btn-add-model-rule'),
+    dmiModelsDatalist: document.getElementById('dmi-models-datalist'),
+    cfgPiModelRules: document.getElementById('cfg-pi-model-rules'),
+    cfgPiScripts: document.getElementById('cfg-pi-scripts'),
+    cfgPiReboot: document.getElementById('cfg-pi-reboot'),
+    cfgPiKeep: document.getElementById('cfg-pi-keep'),
+    cfgAutoApprove: document.getElementById('cfg-auto-approve'),
+    autoApproveHint: document.getElementById('auto-approve-hint'),
+    safetyBox: document.querySelector('.safety-box'),
+    configFeedback: document.getElementById('config-feedback'),
+
+    pluginList: document.getElementById('plugin-list'),
+    winpeList: document.getElementById('winpe-list'),
+
+    kpiValues: {
+      total: document.querySelector('[data-kpi="total"]'),
+      pending: document.querySelector('[data-kpi="pending"]'),
+      queued: document.querySelector('[data-kpi="queued"]'),
+      active: document.querySelector('[data-kpi="active"]'),
+      post_install: document.querySelector('[data-kpi="post_install"]'),
+      completed: document.querySelector('[data-kpi="completed"]'),
+    },
+    clientsTbody: document.getElementById('clients-tbody'),
+    btnApproveAll: document.getElementById('btn-approve-all'),
+    eventLog: document.getElementById('event-log'),
+    btnClearLog: document.getElementById('btn-clear-log'),
+
+    studioShell: document.getElementById('studio-shell'),
+    mobileBackdrop: document.getElementById('mobile-backdrop'),
+    btnMobileNav: document.getElementById('btn-mobile-nav'),
+    btnSidebarCollapse: document.getElementById('btn-sidebar-collapse'),
+    btnThemeToggle: document.getElementById('btn-theme-toggle'),
+    themeIconSun: document.getElementById('theme-icon-sun'),
+    themeIconMoon: document.getElementById('theme-icon-moon'),
+    themeLabel: document.getElementById('theme-label'),
+    navClientsCount: document.getElementById('nav-clients-count'),
+    navConfigDot: document.getElementById('nav-config-dot'),
+    headerViewTitle: document.getElementById('header-view-title'),
+    navItems: Array.from(document.querySelectorAll('.nav-item[data-nav]')),
+    secClients: document.getElementById('section-clients'),
+    secConfig: document.getElementById('section-config'),
+    secPlugins: document.getElementById('section-plugins'),
+    secLogs: document.getElementById('section-logs'),
+    workspaceGrid: document.querySelector('.workspace-grid'),
+
+    logModal: document.getElementById('log-modal'),
+    logModalTitle: document.getElementById('log-modal-title'),
+    logModalMeta: document.getElementById('log-modal-meta'),
+    logModalNotice: document.getElementById('log-modal-notice'),
+    logModalBody: document.getElementById('log-modal-body'),
+    btnLogRefresh: document.getElementById('btn-log-refresh'),
+    btnLogClose: document.getElementById('btn-log-close'),
+  };
+
+  function logEvent(message, level = 'info') {
+    const now = new Date();
+    const ts = now.toTimeString().slice(0, 8);
+    const row = document.createElement('div');
+    row.className = 'log-entry';
+    row.innerHTML = `<span class="log-time">[${ts}]</span><span class="log-${level}">${escapeHTML(message)}</span>`;
+    els.eventLog.appendChild(row);
+    while (els.eventLog.children.length > 120) {
+      els.eventLog.removeChild(els.eventLog.firstChild);
+    }
+    els.eventLog.scrollTop = els.eventLog.scrollHeight;
+  }
+
+  function syncConfigDirtyIndicators() {
+    els.configDirtyBadge.classList.toggle('hidden', !state.configDirty);
+    if (els.navConfigDot) {
+      els.navConfigDot.classList.toggle('hidden', !shouldShowConfigNavDot(state.configDirty, state.activeTab));
+    }
+  }
+
   function setConfigDirty(dirty) {
     state.configDirty = dirty;
-    els.configDirtyBadge.classList.toggle('hidden', !dirty);
-    if (els.navConfigDot) {
-      els.navConfigDot.classList.toggle('hidden', !dirty);
-    }
+    syncConfigDirtyIndicators();
   }
 
   function updateImageWarning() {
     if (!state.snapshot) return;
-    const selectedName = els.cfgImage.value;
-    const img = (state.snapshot.images || []).find((i) => i.name === selectedName);
-    if (!img) {
-      if ((state.snapshot.images || []).length === 0) {
-        els.imageWarning.textContent = 'Thư mục images/ chưa có file ảnh (.tbi, .wim, .img.zst). Hãy chép file ảnh vào images/.';
-        els.imageWarning.classList.remove('hidden');
-      } else {
-        els.imageWarning.classList.add('hidden');
-      }
-      return;
-    }
-    if (!img.engine_ready) {
-      els.imageWarning.textContent = `Cảnh báo: Engine "${img.engine}" chưa sẵn sàng! Hãy chép binary plugins/terabyte/imagel để bung file ${img.name}.`;
+    const msg = buildImageWarning(state.snapshot.images, els.cfgImage.value);
+    if (msg) {
+      els.imageWarning.textContent = msg;
       els.imageWarning.classList.remove('hidden');
     } else {
       els.imageWarning.classList.add('hidden');
@@ -159,8 +477,7 @@
   }
 
   function syncLayoutInputs() {
-    const isFullC = els.cfgLayout.value === 'full_c';
-    els.cfgCSize.disabled = isFullC;
+    els.cfgCSize.disabled = els.cfgLayout.value === 'full_c';
   }
 
   function syncHostnameInputs() {
@@ -175,11 +492,33 @@
       .filter(Boolean);
   }
 
+  function getEditedModelDriverRules() {
+    return Array.from(els.cfgPiModelRules.querySelectorAll('.pi-rule-row')).map((row) => {
+      const patternInput = row.querySelector('.pi-rule-pattern');
+      const packSelect = row.querySelector('.pi-rule-pack');
+      return {
+        model_pattern: patternInput ? patternInput.value : '',
+        driver_pack: packSelect ? packSelect.value : '',
+      };
+    });
+  }
+
   function syncPostInstallInputs() {
     const enabled = els.cfgPiEnabled.checked;
-    const controls = [els.cfgPiHook, els.cfgPiNIC, els.cfgPiDriverPack, els.cfgPiTool, els.cfgPiReboot, els.cfgPiKeep];
+    const controls = [
+      els.cfgPiHook,
+      els.cfgPiNIC,
+      els.cfgPiDriverPack,
+      els.cfgPiTool,
+      els.btnAddModelRule,
+      els.cfgPiReboot,
+      els.cfgPiKeep,
+    ];
     for (const ctrl of controls) {
-      ctrl.disabled = !enabled;
+      if (ctrl) ctrl.disabled = !enabled;
+    }
+    for (const el of els.cfgPiModelRules.querySelectorAll('input, select, button')) {
+      el.disabled = !enabled;
     }
     for (const cb of els.cfgPiScripts.querySelectorAll('input[type="checkbox"]')) {
       cb.disabled = !enabled;
@@ -215,6 +554,73 @@
     selectEl.value = selectedValue || '';
   }
 
+  function renderModelRuleRow(rule, drivers) {
+    const row = document.createElement('div');
+    row.className = 'pi-rule-row';
+
+    const patternInput = document.createElement('input');
+    patternInput.type = 'text';
+    patternInput.className = 'pi-rule-pattern';
+    patternInput.setAttribute('list', 'dmi-models-datalist');
+    patternInput.placeholder = 'VD: HP Compaq 6000 Pro';
+    patternInput.maxLength = MAX_MODEL_PATTERN_BYTES;
+    patternInput.value = (rule && rule.model_pattern) || '';
+
+    const packSelect = document.createElement('select');
+    packSelect.className = 'pi-rule-pack';
+    populateSelectOptions(packSelect, drivers, '-- Chọn gói driver --', (rule && rule.driver_pack) || '');
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'btn btn-ghost btn-sm pi-rule-remove';
+    removeBtn.textContent = 'Xóa';
+    removeBtn.title = 'Xóa quy tắc';
+
+    row.appendChild(patternInput);
+    row.appendChild(packSelect);
+    row.appendChild(removeBtn);
+    return row;
+  }
+
+  function renderModelDriverRules(rules, drivers) {
+    els.cfgPiModelRules.innerHTML = '';
+    const list = Array.isArray(rules) ? rules : [];
+    if (list.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = EMPTY_MESSAGES.modelRulesText;
+      els.cfgPiModelRules.appendChild(empty);
+      return;
+    }
+    for (const rule of list) {
+      els.cfgPiModelRules.appendChild(renderModelRuleRow(rule, drivers));
+    }
+  }
+
+  function syncDMIModelsDatalist(clients) {
+    const models = [];
+    const seen = new Set();
+    for (const c of clients || []) {
+      const m = String(c?.registration?.model || '').trim();
+      if (!m) continue;
+      const key = m.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      models.push(m);
+    }
+    models.sort((a, b) => a.localeCompare(b));
+    const key = JSON.stringify(models);
+    if (key === state.lastDMIModelsKey) return;
+    state.lastDMIModelsKey = key;
+
+    els.dmiModelsDatalist.innerHTML = '';
+    for (const m of models) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      els.dmiModelsDatalist.appendChild(opt);
+    }
+  }
+
   function renderPostInstallConfig(snap) {
     const catalog = snap.post_install || { drivers: [], tools: [], scripts: [] };
     const drivers = catalog.drivers || [];
@@ -227,9 +633,10 @@
     const selDriver = state.configDirty ? els.cfgPiDriverPack.value : (piCfg.driver_pack || '');
     const selTool = state.configDirty ? els.cfgPiTool.value : (piCfg.driver_tool || '');
     const selScripts = state.configDirty ? getSelectedPostInstallScripts() : (piCfg.scripts || []);
+    const selModelRules = state.configDirty ? getEditedModelDriverRules() : (piCfg.driver_model_rules || []);
 
     const catalogKey = JSON.stringify({ drivers, tools, scripts });
-    const renderKey = JSON.stringify({ catalogKey, selNIC, selDriver, selTool, selScripts });
+    const renderKey = JSON.stringify({ catalogKey, selNIC, selDriver, selTool, selScripts, selModelRules });
     const shouldRebuild = state.configDirty
       ? catalogKey !== state.lastPostInstallCatalogKey
       : renderKey !== state.lastPostInstallKey;
@@ -238,13 +645,14 @@
       populateSelectOptions(els.cfgPiNIC, nicZips, '-- Không dùng (Windows có sẵn LAN) --', selNIC);
       populateSelectOptions(els.cfgPiDriverPack, drivers, '-- Không chọn --', selDriver);
       populateSelectOptions(els.cfgPiTool, tools, '-- Không chọn (ví dụ: SDIO) --', selTool);
+      renderModelDriverRules(selModelRules, drivers);
 
       const selectedSet = new Set(selScripts);
       const knownScriptNames = new Set(scripts.map((s) => s.name));
       const missingScripts = selScripts.filter((name) => name && !knownScriptNames.has(name));
 
       if (scripts.length === 0 && missingScripts.length === 0) {
-        els.cfgPiScripts.innerHTML = '<span class="muted">Chưa có file .ps1, .cmd hoặc .bat trong postinstall/scripts/</span>';
+        els.cfgPiScripts.innerHTML = `<span class="muted">${escapeHTML(EMPTY_MESSAGES.scriptsText)}</span>`;
       } else {
         const itemsHTML = scripts.map((s) => {
           const checked = selectedSet.has(s.name) ? 'checked' : '';
@@ -278,18 +686,6 @@
       els.cfgPiReboot.checked = Boolean(piCfg.reboot_after);
       els.cfgPiKeep.checked = Boolean(piCfg.keep_staged_files);
     }
-
-    const rows = [
-      { label: 'Gói driver (postinstall/drivers/)', count: drivers.length },
-      { label: 'Công cụ driver / SDIO (postinstall/tools/)', count: tools.length },
-      { label: 'Script cài đặt (postinstall/scripts/)', count: scripts.length },
-    ];
-    els.postInstallSummary.innerHTML = rows.map((r) => `
-      <li class="plugin-item">
-        <span>${escapeHTML(r.label)}</span>
-        <span class="${r.count > 0 ? 'plugin-ok' : 'muted'}">${r.count > 0 ? `${r.count} mục` : 'Trống'}</span>
-      </li>
-    `).join('');
   }
 
   function renderTopBar(snap) {
@@ -302,32 +698,37 @@
     els.dhcpBadge.className = `badge ${isProxy ? 'badge-proxy' : 'badge-standalone'}`;
 
     els.pxeDot.className = `status-dot ${snap.pxe_active ? 'dot-on' : 'dot-off'}`;
-    els.pxeStatus.textContent = snap.pxe_active ? 'PXE: Đang chạy' : 'PXE: Tắt (-no-pxe)';
-
-    els.slotsCounter.textContent = `${snap.active_slots || 0} / ${snap.max_slots || 0}`;
+    els.pxeStatus.textContent = snap.pxe_active ? 'Đang chạy' : 'Tắt (-no-pxe)';
   }
 
   function renderConfig(snap) {
     const images = snap.images || [];
     const currentSelected = state.configDirty ? els.cfgImage.value : (snap.config.image_name || '');
+    const imagesKey = JSON.stringify(images.map((i) => [i.name, i.size_bytes, i.engine, i.engine_ready]));
 
-    els.cfgImage.innerHTML = '';
-    if (images.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = '-- Chưa tìm thấy file ảnh trong images/ --';
-      els.cfgImage.appendChild(opt);
-    } else {
-      for (const img of images) {
+    if (imagesKey !== state.lastImagesKey) {
+      els.cfgImage.innerHTML = '';
+      if (images.length === 0) {
         const opt = document.createElement('option');
-        opt.value = img.name;
-        const warnTag = img.engine_ready ? '' : ' [THIẾU PLUGIN]';
-        opt.textContent = `${img.name} (${formatBytes(img.size_bytes)} • ${img.engine})${warnTag}`;
+        opt.value = '';
+        opt.textContent = EMPTY_MESSAGES.imagesOption;
         els.cfgImage.appendChild(opt);
+      } else {
+        for (const img of images) {
+          const opt = document.createElement('option');
+          opt.value = img.name;
+          const warnTag = img.engine_ready ? '' : ' [THIẾU PLUGIN]';
+          opt.textContent = `${img.name} (${formatBytes(img.size_bytes)} • ${img.engine})${warnTag}`;
+          els.cfgImage.appendChild(opt);
+        }
       }
+      state.lastImagesKey = imagesKey;
+    }
+
+    if (images.length > 0) {
       if (currentSelected && images.some((i) => i.name === currentSelected)) {
         els.cfgImage.value = currentSelected;
-      } else {
+      } else if (!state.configDirty) {
         els.cfgImage.value = images[0].name;
       }
     }
@@ -366,7 +767,6 @@
     syncPostInstallInputs();
     updateImageWarning();
 
-    // Render plugins
     els.pluginList.innerHTML = '';
     for (const p of snap.plugins || []) {
       const li = document.createElement('li');
@@ -379,10 +779,9 @@
       els.pluginList.appendChild(li);
     }
 
-    // Render WinPE ISOs
     const isos = snap.winpe_isos || [];
     if (isos.length === 0) {
-      els.winpeList.innerHTML = '<span class="muted">Chưa có file .iso cứu hộ</span>';
+      els.winpeList.innerHTML = `<span class="muted">${escapeHTML(EMPTY_MESSAGES.winpeText)}</span>`;
     } else {
       els.winpeList.innerHTML = isos
         .map((iso) => `<span class="chip">${escapeHTML(iso)}</span>`)
@@ -392,8 +791,8 @@
 
   function renderClients(snap) {
     const clients = snap.clients || [];
+    syncDMIModelsDatalist(clients);
 
-    // Emit local event logs for state transitions
     for (const c of clients) {
       const prev = state.prevClientStates[c.id];
       if (!prev) {
@@ -406,36 +805,22 @@
       state.prevClientStates[c.id] = c.state;
     }
 
-    let pending = 0, queued = 0, active = 0, postInstall = 0, completed = 0;
-    for (const c of clients) {
-      if (c.state === 'pending_approval') pending++;
-      else if (c.state === 'queued') queued++;
-      else if (c.state === 'deploying' || c.state === 'post_deploy') active++;
-      else if (c.state === 'post_install') postInstall++;
-      else if (c.state === 'completed') completed++;
-    }
+    const stats = computeClientStats(clients, snap.max_slots);
+    if (els.kpiValues.total) els.kpiValues.total.textContent = String(stats.total);
+    if (els.kpiValues.pending) els.kpiValues.pending.textContent = String(stats.pending);
+    if (els.kpiValues.queued) els.kpiValues.queued.textContent = String(stats.queued);
+    if (els.kpiValues.active) els.kpiValues.active.textContent = stats.activeDisplay;
+    if (els.kpiValues.post_install) els.kpiValues.post_install.textContent = String(stats.postInstall);
+    if (els.kpiValues.completed) els.kpiValues.completed.textContent = String(stats.completed);
 
-    els.clientStats.innerHTML = `
-      <div class="kpi-cell"><span class="kpi-label">Tổng</span><strong class="kpi-value tabular-nums">${clients.length}</strong></div>
-      <div class="kpi-cell"><span class="kpi-label">Chờ duyệt</span><strong class="kpi-value tabular-nums">${pending}</strong></div>
-      <div class="kpi-cell"><span class="kpi-label">Hàng đợi</span><strong class="kpi-value tabular-nums">${queued}</strong></div>
-      <div class="kpi-cell"><span class="kpi-label">Đang bung</span><strong class="kpi-value tabular-nums">${active}</strong></div>
-      <div class="kpi-cell"><span class="kpi-label">Cài driver</span><strong class="kpi-value tabular-nums">${postInstall}</strong></div>
-      <div class="kpi-cell"><span class="kpi-label">Hoàn tất</span><strong class="kpi-value tabular-nums">${completed}</strong></div>
-    `;
     if (els.navClientsCount) {
-      els.navClientsCount.textContent = String(clients.length);
+      els.navClientsCount.textContent = String(stats.pending);
+      els.navClientsCount.classList.toggle('hidden', stats.pending === 0);
     }
-    els.btnApproveAll.disabled = pending === 0;
+    els.btnApproveAll.disabled = stats.pending === 0;
 
     if (clients.length === 0) {
-      els.clientsTbody.innerHTML = `
-        <tr class="empty-row">
-          <td colspan="6">
-            Chưa có máy trạm nào kết nối PXE. Hãy khởi động máy phòng thực hành và bấm <strong>F12 / Network Boot</strong>.
-          </td>
-        </tr>
-      `;
+      els.clientsTbody.innerHTML = `<tr class="empty-row"><td colspan="6">${EMPTY_MESSAGES.clientsHTML}</td></tr>`;
       return;
     }
 
@@ -499,6 +884,12 @@
       if (c.state === 'queued' || c.state === 'deploying' || c.state === 'post_deploy' || c.state === 'post_install') {
         actionButtons.push(
           `<button class="btn btn-danger btn-sm" data-action="cancel" data-client-id="${escapeHTML(c.id)}">Hủy</button>`
+        );
+      }
+      if (c.has_postinstall_log) {
+        const displayName = c.assigned_hostname || reg.mac || c.id;
+        actionButtons.push(
+          `<button class="btn btn-outline btn-sm" data-action="view-log" data-client-id="${escapeHTML(c.id)}" data-client-label="${escapeHTML(displayName)}">Xem log</button>`
         );
       }
 
@@ -575,40 +966,56 @@
     return data;
   }
 
+  const logModalCtrl = createLogModalController({
+    fetchLog: (clientId) => apiRequest(`/api/clients/${encodeURIComponent(clientId)}/logs`),
+    onRender: ({ open, title, metaText, noticeText, bodyText, loading }) => {
+      els.logModal.classList.toggle('hidden', !open);
+      els.logModalTitle.textContent = title;
+      els.logModalMeta.textContent = metaText;
+      if (noticeText) {
+        els.logModalNotice.textContent = noticeText;
+        els.logModalNotice.classList.remove('hidden');
+      } else {
+        els.logModalNotice.classList.add('hidden');
+      }
+      els.logModalBody.textContent = bodyText;
+      els.btnLogRefresh.disabled = Boolean(loading);
+    },
+  });
+
   async function saveConfig(ev) {
     ev.preventDefault();
     els.configFeedback.textContent = 'Đang lưu...';
     els.configFeedback.className = 'feedback-text';
 
-    const images = (state.snapshot && state.snapshot.images) || [];
-    const selectedImage = images.find((i) => i.name === els.cfgImage.value);
-
-    const payload = {
+    const { payload, error } = buildConfigPayload({
       image_name: els.cfgImage.value,
-      engine: selectedImage ? selectedImage.engine : (state.snapshot?.config?.engine || 'terabyte'),
       layout_mode: els.cfgLayout.value,
-      c_size_gb: parseInt(els.cfgCSize.value, 10) || 100,
+      c_size_gb: els.cfgCSize.value,
       allow_scale_down: els.cfgScaleDown.checked,
-      max_concurrency: parseInt(els.cfgConcurrency.value, 10) || 4,
+      max_concurrency: els.cfgConcurrency.value,
       auto_approve: els.cfgAutoApprove.disabled ? false : els.cfgAutoApprove.checked,
       sync_rtc: els.cfgSyncRTC.checked,
       assign_hostname: els.cfgAssignHost.checked,
-      hostname_prefix: els.cfgHostPrefix.value.trim() || 'PC-',
-      hostname_start_num: parseInt(els.cfgHostStart.value, 10) || 1,
+      hostname_prefix: els.cfgHostPrefix.value,
+      hostname_start_num: els.cfgHostStart.value,
       post_action: els.cfgPostAction.value,
-      tbi_image_part_id: state.snapshot?.config?.tbi_image_part_id || '0x1',
-      smb_share_url: state.snapshot?.config?.smb_share_url || '',
-      post_install: {
-        enabled: els.cfgPiEnabled.checked,
-        hook: els.cfgPiHook.value || 'runonce',
-        nic_driver_pack: els.cfgPiNIC.value || '',
-        driver_pack: els.cfgPiDriverPack.value || '',
-        driver_tool: els.cfgPiTool.value || '',
-        scripts: getSelectedPostInstallScripts(),
-        reboot_after: els.cfgPiReboot.checked,
-        keep_staged_files: els.cfgPiKeep.checked,
-      },
-    };
+      pi_enabled: els.cfgPiEnabled.checked,
+      pi_hook: els.cfgPiHook.value,
+      pi_nic_driver_pack: els.cfgPiNIC.value,
+      pi_driver_pack: els.cfgPiDriverPack.value,
+      pi_model_rules: getEditedModelDriverRules(),
+      pi_driver_tool: els.cfgPiTool.value,
+      pi_scripts: getSelectedPostInstallScripts(),
+      pi_reboot_after: els.cfgPiReboot.checked,
+      pi_keep_staged_files: els.cfgPiKeep.checked,
+    }, state.snapshot);
+
+    if (error) {
+      els.configFeedback.textContent = error;
+      els.configFeedback.className = 'feedback-text error';
+      return;
+    }
 
     try {
       await apiRequest('/api/config', {
@@ -616,7 +1023,9 @@
         body: JSON.stringify(payload),
       });
       setConfigDirty(false);
-      els.configFeedback.textContent = 'Đã lưu cấu hình!';
+      els.configFeedback.textContent = state.snapshot?.config_persisted
+        ? 'Đã lưu cấu hình vào config.json!'
+        : 'Đã lưu cấu hình!';
       logEvent(`Đã cập nhật cấu hình: ảnh=${payload.image_name || '(chưa chọn)'}, đồng thời=${payload.max_concurrency}, layout=${payload.layout_mode}`, 'ok');
     } catch (err) {
       els.configFeedback.textContent = err.message;
@@ -625,7 +1034,7 @@
     }
   }
 
-  async function handleClientAction(clientId, action) {
+  async function handleClientAction(clientId, action, label) {
     try {
       if (action === 'approve') {
         const body = {
@@ -645,6 +1054,8 @@
       } else if (action === 'cancel') {
         await apiRequest(`/api/clients/${encodeURIComponent(clientId)}/cancel`, { method: 'POST' });
         logEvent(`Đã hủy tác vụ bung ảnh máy ${clientId}.`, 'warn');
+      } else if (action === 'view-log') {
+        await logModalCtrl.open(clientId, label || clientId);
       }
     } catch (err) {
       logEvent(`Lỗi thao tác máy ${clientId}: ${err.message}`, 'err');
@@ -661,7 +1072,7 @@
 
     es.onopen = () => {
       els.sseDot.className = 'status-dot dot-on';
-      els.sseStatus.textContent = 'Trực tuyến (SSE)';
+      els.sseStatus.textContent = 'Trực tuyến';
     };
 
     es.onmessage = (ev) => {
@@ -679,37 +1090,14 @@
     };
   }
 
-  const NAV_META = {
-    all: {
-      title: 'Tổng quan triển khai',
-      desc: 'Bung ảnh hàng loạt phòng thực hành • Offline LAN',
-    },
-    clients: {
-      title: 'Máy trạm PXE',
-      desc: 'Danh sách máy trạm chờ duyệt, hàng đợi và tiến độ bung ảnh',
-    },
-    config: {
-      title: 'Cấu hình bung ảnh',
-      desc: 'Chọn file ảnh OS, phân vùng đĩa và quy tắc đặt tên máy',
-    },
-    plugins: {
-      title: 'Engine & WinPE',
-      desc: 'Kiểm tra công cụ bung ảnh và ISO cứu hộ',
-    },
-    logs: {
-      title: 'Nhật ký hoạt động',
-      desc: 'Theo dõi sự kiện kết nối và trạng thái triển khai',
-    },
-  };
-
   function applyTheme(theme) {
-    const isDark = theme !== 'light';
-    document.documentElement.classList.toggle('dark', isDark);
-    if (els.themeIconSun) els.themeIconSun.classList.toggle('hidden', !isDark);
-    if (els.themeIconMoon) els.themeIconMoon.classList.toggle('hidden', isDark);
-    if (els.themeLabel) els.themeLabel.textContent = isDark ? 'Giao diện: Tối' : 'Giao diện: Sáng';
+    const t = getThemeState(theme);
+    document.documentElement.classList.toggle('dark', t.isDark);
+    if (els.themeIconSun) els.themeIconSun.classList.toggle('hidden', t.hideSun);
+    if (els.themeIconMoon) els.themeIconMoon.classList.toggle('hidden', t.hideMoon);
+    if (els.themeLabel) els.themeLabel.textContent = t.label;
     try {
-      window.localStorage.setItem('lan-deploy-theme', isDark ? 'dark' : 'light');
+      window.localStorage.setItem('lan-deploy-theme', t.isDark ? 'dark' : 'light');
     } catch (_) {}
   }
 
@@ -720,23 +1108,23 @@
   }
 
   function selectNavTab(tab) {
-    const meta = NAV_META[tab] || NAV_META.all;
-    if (els.headerViewTitle) els.headerViewTitle.textContent = meta.title;
-    if (els.headerViewDesc) els.headerViewDesc.textContent = meta.desc;
+    state.activeTab = NAV_TITLES[tab] ? tab : 'all';
+    if (els.headerViewTitle) els.headerViewTitle.textContent = NAV_TITLES[state.activeTab];
 
     for (const btn of els.navItems) {
-      btn.classList.toggle('active', btn.dataset.nav === tab);
+      btn.classList.toggle('active', btn.dataset.nav === state.activeTab);
     }
 
-    const showAll = tab === 'all';
-    if (els.secClients) els.secClients.classList.toggle('hidden', !showAll && tab !== 'clients');
-    if (els.secConfig) els.secConfig.classList.toggle('hidden', !showAll && tab !== 'config');
-    if (els.secPlugins) els.secPlugins.classList.toggle('hidden', !showAll && tab !== 'plugins');
-    if (els.secLogs) els.secLogs.classList.toggle('hidden', !showAll && tab !== 'logs');
+    const showAll = state.activeTab === 'all';
+    if (els.secClients) els.secClients.classList.toggle('hidden', !showAll && state.activeTab !== 'clients');
+    if (els.secConfig) els.secConfig.classList.toggle('hidden', !showAll && state.activeTab !== 'config');
+    if (els.secPlugins) els.secPlugins.classList.toggle('hidden', !showAll && state.activeTab !== 'plugins');
+    if (els.secLogs) els.secLogs.classList.toggle('hidden', !showAll && state.activeTab !== 'logs');
     if (els.workspaceGrid) {
-      els.workspaceGrid.classList.toggle('hidden', !showAll && tab !== 'config' && tab !== 'plugins');
+      els.workspaceGrid.classList.toggle('hidden', !showAll && state.activeTab !== 'config' && state.activeTab !== 'plugins');
       els.workspaceGrid.style.gridTemplateColumns = showAll ? '' : '1fr';
     }
+    syncConfigDirtyIndicators();
     setMobileNav(false);
   }
 
@@ -796,6 +1184,35 @@
       updateImageWarning();
     });
 
+    if (els.btnAddModelRule) {
+      els.btnAddModelRule.addEventListener('click', () => {
+        const drivers = (state.snapshot && state.snapshot.post_install && state.snapshot.post_install.drivers) || [];
+        const currentRules = getEditedModelDriverRules();
+        if (currentRules.length >= MAX_DRIVER_MODEL_RULES) {
+          els.configFeedback.textContent = `Chỉ hỗ trợ tối đa ${MAX_DRIVER_MODEL_RULES} quy tắc ánh xạ model.`;
+          els.configFeedback.className = 'feedback-text error';
+          return;
+        }
+        currentRules.push({ model_pattern: '', driver_pack: '' });
+        renderModelDriverRules(currentRules, drivers);
+        setConfigDirty(true);
+        syncPostInstallInputs();
+        const inputs = els.cfgPiModelRules.querySelectorAll('.pi-rule-pattern');
+        if (inputs.length > 0) inputs[inputs.length - 1].focus();
+      });
+    }
+
+    els.cfgPiModelRules.addEventListener('click', (ev) => {
+      const removeBtn = ev.target.closest('.pi-rule-remove');
+      if (!removeBtn) return;
+      const row = removeBtn.closest('.pi-rule-row');
+      if (row) row.remove();
+      if (els.cfgPiModelRules.querySelectorAll('.pi-rule-row').length === 0) {
+        renderModelDriverRules([], []);
+      }
+      setConfigDirty(true);
+    });
+
     els.btnApproveAll.addEventListener('click', async () => {
       try {
         const res = await apiRequest('/api/clients/approve-all', { method: 'POST' });
@@ -826,17 +1243,33 @@
     els.clientsTbody.addEventListener('click', (ev) => {
       const btn = ev.target.closest('button[data-action]');
       if (!btn) return;
-      handleClientAction(btn.dataset.clientId, btn.dataset.action);
+      handleClientAction(btn.dataset.clientId, btn.dataset.action, btn.dataset.clientLabel);
     });
 
     els.btnClearLog.addEventListener('click', () => {
       els.eventLog.innerHTML = '';
     });
 
+    els.btnLogClose.addEventListener('click', () => logModalCtrl.close());
+    els.btnLogRefresh.addEventListener('click', () => logModalCtrl.refresh());
+    els.logModal.addEventListener('click', (ev) => {
+      if (ev.target === els.logModal) {
+        logModalCtrl.close();
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !els.logModal.classList.contains('hidden')) {
+        logModalCtrl.close();
+      }
+    });
+
     try {
       const snap = await apiRequest('/api/snapshot');
       applySnapshot(snap);
       logEvent('Đã kết nối máy chủ LAN Deploy.', 'ok');
+      if (snap.config_restored) {
+        logEvent('Đã khôi phục cấu hình bung ảnh từ config.json.', 'info');
+      }
     } catch (err) {
       logEvent(`Không thể tải trạng thái ban đầu: ${err.message}`, 'err');
     }

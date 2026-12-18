@@ -11,25 +11,26 @@ import (
 	"path/filepath"
 	"strings"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/protocol"
 )
 
 const (
-	PostInstallDirName               = "LanDeploy"
-	PostInstallRunOnceValueName      = "LanDeployPostInstall"
-	PostInstallSetupCompleteMarker   = "REM LAN-DEPLOY-POSTINSTALL"
-	PostInstallSetupCompleteOrigName = "SetupComplete.landeploy.orig.cmd"
-	PostInstallWindowsBaseDir        = `C:\ProgramData\LanDeploy`
+	PostInstallDirName               = contract.PostInstallDirName
+	PostInstallRunOnceValueName      = contract.PostInstallRunOnceValueName
+	PostInstallSetupCompleteMarker   = contract.PostInstallSetupCompleteMarker
+	PostInstallSetupCompleteOrigName = contract.PostInstallSetupCompleteOrigName
+	PostInstallWindowsBaseDir        = contract.PostInstallWindowsBaseDir
 	PostInstallWindowsCmdPath        = PostInstallWindowsBaseDir + `\postinstall.cmd`
-	PostInstallWindowsNICDriversDir  = PostInstallWindowsBaseDir + `\nic-drivers`
+	PostInstallWindowsNICDriversDir  = contract.PostInstallWindowsNICDriversDir
 
-	DefaultMaxZipFiles           = 2000
-	DefaultMaxZipBytes     int64 = 256 << 20
-	maxPostInstallScripts        = 32
+	DefaultMaxZipFiles           = contract.DefaultMaxZipFiles
+	DefaultMaxZipBytes     int64 = contract.DefaultMaxZipBytes
+	maxPostInstallScripts        = contract.MaxPostInstallScripts
 	maxDriverModelRules          = 64
 	maxModelPatternLen           = 128
-	maxAssetNameLen              = 128
-	MaxPostInstallLogBytes       = 64 * 1024
+	maxAssetNameLen              = contract.MaxAssetNameLen
+	MaxPostInstallLogBytes       = contract.MaxPostInstallLogBytes
 )
 
 var windowsReservedDeviceNames = map[string]struct{}{

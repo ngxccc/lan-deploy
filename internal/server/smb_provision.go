@@ -11,11 +11,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"lan-deploy/internal/hostops"
 )
 
 const (
 	defaultAutoSMBUsername  = "lan-deploy-smb"
 	defaultAutoSMBShareName = "images"
+	defaultAutoSMBComment   = "LAN Deploy Read-Only SMB"
 )
 
 var errAutoSMBUnsupportedOS = errors.New("tự động tạo user SMB chỉ hỗ trợ Windows Server (trên Linux hãy dùng lệnh Samba gợi ý)")
@@ -31,17 +34,20 @@ type AutoSMBResult struct {
 // AutoSMBProvisioner creates or updates a dedicated read-only local Windows account
 // and shares the server's images directory over SMB without requiring manual user setup.
 type AutoSMBProvisioner struct {
-	goos     string
-	runCmd   func(ctx context.Context, name string, args ...string) (string, error)
-	randPass func() (string, error)
+	goos       string
+	runCmd     func(ctx context.Context, name string, args ...string) (string, error)
+	ensureUser func(username, password, comment string) (bool, error)
+	randPass   func() (string, error)
 }
 
-// NewAutoSMBProvisioner creates an AutoSMBProvisioner using the host OS and exec.CommandContext.
+// NewAutoSMBProvisioner creates an AutoSMBProvisioner backed by native Win32 NetUserAdd/NetUserSetInfo
+// for local user provisioning (zero plaintext password on command lines) and unified hostops firewall rules.
 func NewAutoSMBProvisioner() *AutoSMBProvisioner {
 	return &AutoSMBProvisioner{
-		goos:     runtime.GOOS,
-		runCmd:   runCommandCombined,
-		randPass: generateStrongSMBPassword,
+		goos:       runtime.GOOS,
+		runCmd:     runCommandCombined,
+		ensureUser: hostops.EnsureLocalSMBUser,
+		randPass:   generateStrongSMBPassword,
 	}
 }
 
@@ -146,15 +152,15 @@ func (p *AutoSMBProvisioner) Provision(ctx context.Context, serverIP, imagesDir 
 	username := defaultAutoSMBUsername
 	shareName := defaultAutoSMBShareName
 
-	// 1. Create or reset password for the dedicated read-only local user.
-	if _, err := run(ctx, "net", "user", username); err == nil {
-		if out, err := run(ctx, "net", "user", username, password, "/Y"); err != nil {
-			return AutoSMBResult{}, fmt.Errorf("cập nhật mật khẩu user %s thất bại (hãy chạy bằng quyền Administrator): %s (%w)", username, out, err)
-		}
-	} else {
-		if out, err := run(ctx, "net", "user", username, password, "/add", "/Y", "/comment:LAN Deploy Read-Only SMB"); err != nil {
-			return AutoSMBResult{}, fmt.Errorf("tạo user Windows %s thất bại (hãy chạy bằng quyền Administrator): %s (%w)", username, out, err)
-		}
+	// 1. Create or rotate password for the dedicated read-only local user.
+	// Uses native Win32 netapi32.dll (NetUserAdd / NetUserSetInfo) so the password never
+	// appears in Windows process command lines (Event 4688 / Sysmon).
+	ensureUser := p.ensureUser
+	if ensureUser == nil {
+		ensureUser = hostops.EnsureLocalSMBUser
+	}
+	if _, err := ensureUser(username, password, defaultAutoSMBComment); err != nil {
+		return AutoSMBResult{}, fmt.Errorf("tạo/cập nhật user Windows %s thất bại (hãy chạy bằng quyền Administrator): %w", username, err)
 	}
 
 	// 2. Grant NTFS Read & Execute permission on imagesDir.
@@ -168,10 +174,9 @@ func (p *AutoSMBProvisioner) Provision(ctx context.Context, serverIP, imagesDir 
 		return AutoSMBResult{}, fmt.Errorf("chia sẻ SMB thư mục %s thất bại: %s (%w)", dir, out, err)
 	}
 
-	// 4. Open TCP 445 explicitly in Windows Firewall (works regardless of Windows display language).
-	_, _ = run(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name=LAN-Deploy SMB-In")
-	_, _ = run(ctx, "netsh", "advfirewall", "firewall", "add", "rule", "name=LAN-Deploy SMB-In", "dir=in", "action=allow", "protocol=TCP", "localport=445", "profile=any")
-	_, _ = run(ctx, "netsh", "advfirewall", "firewall", "set", "rule", "group=File and Printer Sharing", "new", "enable=Yes")
+	// 4. Open TCP 445 explicitly under unified LanDeploy-SMB-In rule (locale-independent;
+	// avoids English-only `group=File and Printer Sharing` and cleans up legacy rule names).
+	_ = hostops.ApplyWindowsFirewallRules(ctx, run, []hostops.FirewallRuleSpec{hostops.SMBFirewallRule()})
 
 	return AutoSMBResult{
 		ShareURL:  fmt.Sprintf("//%s/%s", ip, shareName),

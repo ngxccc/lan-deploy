@@ -159,3 +159,49 @@ func TestIsValidPEHeader(t *testing.T) {
 		t.Fatal("corrupted PE signature should be rejected")
 	}
 }
+
+func TestManifestSupportsMSIAndBuiltinTasks(t *testing.T) {
+	catalog := BuiltinPostInstallTasks()
+	if len(catalog) < 5 {
+		t.Fatalf("expected at least 5 builtin tasks, got %d", len(catalog))
+	}
+	// Mutating returned slice must not corrupt canonical catalog.
+	catalog[0].ID = "corrupted"
+	if BuiltinPostInstallTasks()[0].ID == "corrupted" {
+		t.Fatal("BuiltinPostInstallTasks did not return a defensive copy")
+	}
+
+	m := PostInstallManifest{
+		ClientID:     "client-msi",
+		ServerURL:    "http://192.168.1.10:8080",
+		Hook:         HookRunOnce,
+		Scripts:      []string{"01-7zip.msi", "02-custom.ps1"},
+		BuiltinTasks: []string{BuiltinTaskPowerLabNoSleep, BuiltinTaskDisableFastStartup, BuiltinTaskCleanupTemp},
+	}
+	raw, err := MarshalManifest(m)
+	if err != nil {
+		t.Fatalf("MarshalManifest with .msi and builtin tasks failed: %v", err)
+	}
+	parsed, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest failed: %v", err)
+	}
+	if len(parsed.Scripts) != 2 || parsed.Scripts[0] != "01-7zip.msi" {
+		t.Fatalf("unexpected scripts after round-trip: %+v", parsed.Scripts)
+	}
+	if len(parsed.BuiltinTasks) != 3 || parsed.BuiltinTasks[1] != BuiltinTaskDisableFastStartup {
+		t.Fatalf("unexpected builtin_tasks after round-trip: %+v", parsed.BuiltinTasks)
+	}
+
+	// Reject unknown and duplicate builtin task IDs.
+	badUnknown := m
+	badUnknown.BuiltinTasks = []string{"not_a_real_task"}
+	if err := ValidateManifest(badUnknown); err == nil {
+		t.Fatal("expected error for unknown builtin task ID")
+	}
+	badDup := m
+	badDup.BuiltinTasks = []string{BuiltinTaskEnableRDP, BuiltinTaskEnableRDP}
+	if err := ValidateManifest(badDup); err == nil {
+		t.Fatal("expected error for duplicate builtin task ID")
+	}
+}

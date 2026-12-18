@@ -3,7 +3,7 @@ package protocol
 import "strings"
 
 // HasItems reports whether at least one driver pack, NIC driver pack, BYOB tool,
-// script, or DMI model rule is configured for Windows Post-Install.
+// script/MSI installer, native built-in task, or DMI model rule is configured for Windows Post-Install.
 func (p PostInstallConfig) HasItems() bool {
 	if strings.TrimSpace(p.NICDriverPack) != "" ||
 		strings.TrimSpace(p.DriverPack) != "" ||
@@ -12,6 +12,11 @@ func (p PostInstallConfig) HasItems() bool {
 	}
 	for _, s := range p.Scripts {
 		if strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	for _, taskID := range p.BuiltinTasks {
+		if strings.TrimSpace(taskID) != "" {
 			return true
 		}
 	}
@@ -34,6 +39,10 @@ func (p PostInstallConfig) Normalize() PostInstallConfig {
 	if p.Scripts != nil {
 		out.Scripts = make([]string, len(p.Scripts))
 		copy(out.Scripts, p.Scripts)
+	}
+	if p.BuiltinTasks != nil {
+		out.BuiltinTasks = make([]string, len(p.BuiltinTasks))
+		copy(out.BuiltinTasks, p.BuiltinTasks)
 	}
 	if p.DriverModelRules != nil {
 		out.DriverModelRules = make([]ModelDriverRule, len(p.DriverModelRules))

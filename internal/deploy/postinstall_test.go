@@ -722,3 +722,50 @@ func TestStagePostInstallNoOpWhenEnabledButEmpty(t *testing.T) {
 		t.Fatalf("expected no staged directory %s to be created for empty PostInstallConfig", stageDir)
 	}
 }
+
+func TestValidateAndBuildManifestWithMSIAndBuiltinTasks(t *testing.T) {
+	cfg := protocol.PostInstallConfig{
+		Enabled:      true,
+		Hook:         protocol.PostInstallHookRunOnce,
+		Scripts:      []string{"01-chrome.msi", "02-tweak.cmd"},
+		BuiltinTasks: []string{contract.BuiltinTaskDisableFastStartup, contract.BuiltinTaskEnableRDP},
+	}
+	if !cfg.HasItems() {
+		t.Fatal("expected HasItems=true for MSI + builtin tasks")
+	}
+	onlyBuiltin := protocol.PostInstallConfig{
+		Enabled:      true,
+		BuiltinTasks: []string{contract.BuiltinTaskCleanupTemp},
+	}
+	if !onlyBuiltin.HasItems() || !onlyBuiltin.Normalize().Enabled {
+		t.Fatal("expected HasItems=true and Enabled preserved when only BuiltinTasks is set")
+	}
+	if err := ValidatePostInstallConfig(cfg); err != nil {
+		t.Fatalf("ValidatePostInstallConfig failed: %v", err)
+	}
+
+	raw, err := BuildPostInstallManifest(PostInstallStageRequest{
+		ClientID:  "pc-01",
+		ServerURL: "http://10.0.0.1:8080",
+		Config:    cfg,
+	})
+	if err != nil {
+		t.Fatalf("BuildPostInstallManifest failed: %v", err)
+	}
+	m, err := contract.ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest failed: %v", err)
+	}
+	if len(m.Scripts) != 2 || m.Scripts[0] != "01-chrome.msi" {
+		t.Fatalf("unexpected manifest scripts: %+v", m.Scripts)
+	}
+	if len(m.BuiltinTasks) != 2 || m.BuiltinTasks[0] != contract.BuiltinTaskDisableFastStartup {
+		t.Fatalf("unexpected manifest builtin_tasks: %+v", m.BuiltinTasks)
+	}
+
+	badCfg := cfg
+	badCfg.BuiltinTasks = []string{"evil_task"}
+	if err := ValidatePostInstallConfig(badCfg); err == nil {
+		t.Fatal("expected ValidatePostInstallConfig to reject unknown builtin task")
+	}
+}

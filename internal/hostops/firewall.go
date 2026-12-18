@@ -11,6 +11,8 @@ import (
 const (
 	// CanonicalSMBFirewallRuleName is the unified LanDeploy-* rule name for inbound SMB TCP 445.
 	CanonicalSMBFirewallRuleName = "LanDeploy-SMB-In"
+	// CanonicalRDPFirewallRuleName is the unified LanDeploy-* rule name for inbound RDP TCP 3389.
+	CanonicalRDPFirewallRuleName = "LanDeploy-RDP"
 )
 
 // FirewallRuleSpec defines an inbound Windows Defender Firewall rule managed by lan-deploy.
@@ -36,6 +38,16 @@ func SMBFirewallRule() FirewallRuleSpec {
 		Name:     CanonicalSMBFirewallRuleName,
 		Protocol: "TCP",
 		Port:     445,
+		Optional: true,
+	}
+}
+
+// RDPFirewallRule returns the canonical inbound Remote Desktop TCP 3389 firewall rule spec.
+func RDPFirewallRule() FirewallRuleSpec {
+	return FirewallRuleSpec{
+		Name:     CanonicalRDPFirewallRuleName,
+		Protocol: "TCP",
+		Port:     3389,
 		Optional: true,
 	}
 }

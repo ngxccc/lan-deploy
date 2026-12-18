@@ -171,7 +171,11 @@ func (h *HTTPHandler) isPXEActive() bool {
 }
 
 func (h *HTTPHandler) buildSnapshot() protocol.ServerSnapshot {
-	return h.queue.Snapshot(h.serverIP, h.ifaceName, h.httpPort, h.isPXEActive())
+	snap := h.queue.Snapshot(h.serverIP, h.ifaceName, h.httpPort, h.isPXEActive())
+	if h.winRunner != nil {
+		_, snap.WindowsRunner = h.winRunner.Resolve()
+	}
+	return snap
 }
 
 // BroadcastSnapshot pushes the latest ServerSnapshot to all connected SSE clients.

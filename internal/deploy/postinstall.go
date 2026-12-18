@@ -106,15 +106,17 @@ func ValidatePostInstallConfig(cfg protocol.PostInstallConfig) error {
 		if err := ValidateSafeAssetName(s); err != nil {
 			return fmt.Errorf("invalid post_install script: %w", err)
 		}
-		ext := strings.ToLower(filepath.Ext(s))
-		if ext != ".ps1" && ext != ".cmd" && ext != ".bat" {
-			return fmt.Errorf("post_install script %q must end with .ps1, .cmd, or .bat", s)
+		if !contract.IsSupportedPostInstallScriptExt(filepath.Ext(s)) {
+			return fmt.Errorf("post_install script %q must end with .msi, .ps1, .cmd, or .bat", s)
 		}
 		key := strings.ToLower(s)
 		if _, dup := seenScripts[key]; dup {
 			return fmt.Errorf("duplicate post_install script %q", s)
 		}
 		seenScripts[key] = struct{}{}
+	}
+	if err := contract.ValidateBuiltinTasks(cfg.BuiltinTasks); err != nil {
+		return fmt.Errorf("invalid post_install builtin_tasks: %w", err)
 	}
 	return nil
 }
@@ -265,6 +267,7 @@ func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 		DriverPack:      req.Config.DriverPack,
 		DriverTool:      req.Config.DriverTool,
 		Scripts:         append([]string(nil), req.Config.Scripts...),
+		BuiltinTasks:    append([]string(nil), req.Config.BuiltinTasks...),
 		RebootAfter:     req.Config.RebootAfter,
 		KeepStagedFiles: req.Config.KeepStagedFiles,
 	}

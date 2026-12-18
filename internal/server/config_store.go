@@ -346,6 +346,10 @@ func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 		out.PostInstall.Scripts = make([]string, len(cfg.PostInstall.Scripts))
 		copy(out.PostInstall.Scripts, cfg.PostInstall.Scripts)
 	}
+	if cfg.PostInstall.BuiltinTasks != nil {
+		out.PostInstall.BuiltinTasks = make([]string, len(cfg.PostInstall.BuiltinTasks))
+		copy(out.PostInstall.BuiltinTasks, cfg.PostInstall.BuiltinTasks)
+	}
 	if cfg.PostInstall.DriverModelRules != nil {
 		out.PostInstall.DriverModelRules = make([]protocol.ModelDriverRule, len(cfg.PostInstall.DriverModelRules))
 		copy(out.PostInstall.DriverModelRules, cfg.PostInstall.DriverModelRules)

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/protocol"
 )
@@ -244,9 +245,10 @@ func (s *Scanner) ScanWinPEISOs() []string {
 // It never walks subdirectories so Snapshot() stays O(top-level entries).
 func (s *Scanner) ScanPostInstall() protocol.PostInstallCatalog {
 	return protocol.PostInstallCatalog{
-		Drivers: scanPostInstallPackDir(s.PostInstallDriversDir(), "drivers"),
-		Tools:   scanPostInstallPackDir(s.PostInstallToolsDir(), "tools"),
-		Scripts: scanPostInstallScriptDir(s.PostInstallScriptsDir()),
+		Drivers:      scanPostInstallPackDir(s.PostInstallDriversDir(), "drivers"),
+		Tools:        scanPostInstallPackDir(s.PostInstallToolsDir(), "tools"),
+		Scripts:      scanPostInstallScriptDir(s.PostInstallScriptsDir()),
+		BuiltinTasks: contract.BuiltinPostInstallTasks(),
 	}
 }
 
@@ -329,12 +331,16 @@ func scanPostInstallScriptDir(dir string) []protocol.PostInstallItem {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(name))
-		if ext != ".ps1" && ext != ".cmd" && ext != ".bat" {
+		if !contract.IsSupportedPostInstallScriptExt(ext) {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
 			continue
+		}
+		notes := "Script chạy tuần tự trên Windows (" + ext + ")"
+		if ext == ".msi" {
+			notes = "Bộ cài phần mềm MSI (tự cài im lặng msiexec /qn /norestart)"
 		}
 		items = append(items, protocol.PostInstallItem{
 			Name:      name,
@@ -342,7 +348,7 @@ func scanPostInstallScriptDir(dir string) []protocol.PostInstallItem {
 			IsArchive: false,
 			SizeBytes: info.Size(),
 			Available: true,
-			Notes:     "Script chạy tuần tự trên Windows (" + ext + ")",
+			Notes:     notes,
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {

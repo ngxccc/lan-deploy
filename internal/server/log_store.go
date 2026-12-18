@@ -40,7 +40,7 @@ func NewPostInstallLogStore(maxBytes int) *PostInstallLogStore {
 
 // Put stores the bounded UTF-8-safe tail of raw for clientID, stripping any leading UTF-8 BOM.
 func (s *PostInstallLogStore) Put(clientID string, raw []byte, now time.Time) (sizeBytes int, truncated bool) {
-	// Strip optional UTF-8 BOM produced by Windows PowerShell 5.1 Add-Content -Encoding UTF8.
+	// Strip optional leading UTF-8 BOM from uploaded Windows log files.
 	cleaned := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	if len(cleaned) > s.maxBytes {
 		tailBudget := s.maxBytes - len(clientLogTruncatedBanner)

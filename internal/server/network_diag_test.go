@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -292,22 +293,92 @@ func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 	q.CancelMulticast()
 }
 
+func resolveLocalMulticastTestHost(portBase int) (serverIP, ifaceName string, ok bool) {
+	group := mcast.GroupAddrForPort(portBase)
+	groupUDP := &net.UDPAddr{IP: net.ParseIP(group).To4(), Port: portBase}
+
+	probe := func(ip string, iface *net.Interface) bool {
+		ln, err := net.ListenMulticastUDP("udp4", iface, groupUDP)
+		if err != nil {
+			ln, err = net.ListenMulticastUDP("udp4", nil, groupUDP)
+			if err != nil {
+				return false
+			}
+		}
+		defer ln.Close()
+		s, err := net.DialUDP("udp4", &net.UDPAddr{IP: net.ParseIP(ip).To4(), Port: 0}, groupUDP)
+		if err != nil {
+			return false
+		}
+		defer s.Close()
+		_ = ln.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, _ = s.Write([]byte("probe"))
+		buf := make([]byte, 32)
+		n, _, rerr := ln.ReadFromUDP(buf)
+		return rerr == nil && n > 0
+	}
+
+	ifaces, _ := net.Interfaces()
+	type cand struct {
+		ip    string
+		iface *net.Interface
+	}
+	var cands []cand
+	for i := range ifaces {
+		iface := ifaces[i]
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagMulticast == 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil {
+				continue
+			}
+			ic := iface
+			if iface.Flags&net.FlagLoopback == 0 {
+				cands = append([]cand{{ip: ip4.String(), iface: &ic}}, cands...)
+			} else {
+				cands = append(cands, cand{ip: ip4.String(), iface: &ic})
+			}
+		}
+	}
+	for _, c := range cands {
+		if probe(c.ip, c.iface) {
+			return c.ip, c.iface.Name, true
+		}
+	}
+	if probe("127.0.0.1", nil) {
+		return "127.0.0.1", "", true
+	}
+	return "127.0.0.1", "", false
+}
+
 func TestNetworkMulticastReadinessProbeStaticAndMiniBurst(t *testing.T) {
 	cfg := protocol.DefaultDeployConfig()
 	cfg.MulticastPortBase = 24000
+	serverIP, ifaceName, hasMulticast := resolveLocalMulticastTestHost(cfg.MulticastPortBase)
+
 	q := NewQueueManager(QueueOptions{
 		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil),
 		Multicast:   NewNativeMulticastService(nil, nil),
-		ServerIP:    "127.0.0.1",
+		ServerIP:    serverIP,
 	})
 	q.SetServerNICOverride(&protocol.ServerNetworkInfo{
-		InterfaceName: "eth0",
-		IP:            "127.0.0.1",
+		InterfaceName: ifaceName,
+		IP:            serverIP,
 		SpeedMbps:     1000,
 		Duplex:        "full",
 		LinkUp:        true,
 	})
-	h := NewHTTPHandler(q, nil, HTTPOptions{ServerIP: "127.0.0.1", HTTPPort: 8080})
+	h := NewHTTPHandler(q, nil, HTTPOptions{ServerIP: serverIP, HTTPPort: 8080})
 	defer h.Close()
 
 	// 1. With 0 pending clients, static socket readiness succeeds with status "unknown".
@@ -325,11 +396,15 @@ func TestNetworkMulticastReadinessProbeStaticAndMiniBurst(t *testing.T) {
 		t.Fatalf("expected SocketOK=true status=unknown when 0 clients, got %+v", rep)
 	}
 
+	if !hasMulticast {
+		t.Skip("host lacks IPv4 multicast routing for live mini-burst probe")
+	}
+
 	// 2. With 1 pending client running real LDMC receiver, mini-burst probe completes with "good".
 	c1 := q.RegisterClient(protocol.ClientRegistration{
 		MAC: "aa:bb:cc:03:00:01",
-		IP:  "127.0.0.1",
-		NIC: &protocol.NICInfo{Name: "eth0", SpeedMbps: 1000, Duplex: "full", LinkUp: true},
+		IP:  serverIP,
+		NIC: &protocol.NICInfo{Name: ifaceName, SpeedMbps: 1000, Duplex: "full", LinkUp: true},
 	})
 	// Consume auto HTTP probe first so multicast probe is cleanly tested.
 	_ = q.ReportClientNetProbe(c1.ID, protocol.ClientNetworkProbe{RTTMs: 0.5, ThroughputMbps: 900})
@@ -359,6 +434,7 @@ func TestNetworkMulticastReadinessProbeStaticAndMiniBurst(t *testing.T) {
 		ClientID:       c1.ID,
 		ServerIP:       mcTask.ServerIP,
 		GroupAddr:      mcTask.GroupAddr,
+		InterfaceName:  ifaceName,
 		PortBase:       mcTask.PortBase,
 		StartTimeout:   5 * time.Second,
 		ReceiveTimeout: 5 * time.Second,

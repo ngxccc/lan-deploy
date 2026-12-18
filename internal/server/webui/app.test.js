@@ -504,3 +504,40 @@ test('parseWingetPackages, normalizeOnlineInstallers, and Wave 4 Web UI integrat
   assert.match(html, /id="cfg-pi-online-installers"/);
   assert.match(html, /id="btn-add-online-installer"/);
 });
+
+test('groupBuiltinTasks categorizes system vs explorer utilities and preserves selective checkbox subset', () => {
+  const groups = app.groupBuiltinTasks([
+    { id: 'power_lab_no_sleep', title: 'No Sleep', category: 'system' },
+    { id: 'enable_rdp', title: 'RDP', category: 'network' },
+    { id: 'explorer_show_file_ext', title: 'Show ext', category: 'explorer' },
+    { id: 'explorer_disable_group_by_date', title: 'No group by date', category: 'explorer' },
+  ]);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].key, 'system');
+  assert.deepEqual(groups[0].tasks.map((t) => t.id), ['power_lab_no_sleep', 'enable_rdp']);
+  assert.equal(groups[1].key, 'explorer');
+  assert.deepEqual(groups[1].tasks.map((t) => t.id), ['explorer_show_file_ext', 'explorer_disable_group_by_date']);
+
+  const res = app.buildConfigPayload({
+    image_name: 'win11.wim',
+    layout_mode: 'split_cd',
+    c_size_gb: '100',
+    allow_scale_down: true,
+    max_concurrency: '4',
+    auto_approve: false,
+    sync_rtc: true,
+    assign_hostname: true,
+    hostname_prefix: 'PC-',
+    hostname_start_num: '1',
+    post_action: 'reboot',
+    pi_enabled: true,
+    pi_hook: 'runonce',
+    pi_builtin_tasks: ['explorer_show_file_ext', 'explorer_disable_group_by_date'],
+  }, {
+    dhcp_mode: 'proxy',
+    images: [{ name: 'win11.wim', engine: 'wimlib', engine_ready: true }],
+    config: {},
+  });
+  assert.equal(res.error, '');
+  assert.deepEqual(res.payload.post_install.builtin_tasks, ['explorer_show_file_ext', 'explorer_disable_group_by_date']);
+});

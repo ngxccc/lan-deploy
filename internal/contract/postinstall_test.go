@@ -162,8 +162,17 @@ func TestIsValidPEHeader(t *testing.T) {
 
 func TestManifestSupportsMSIAndBuiltinTasks(t *testing.T) {
 	catalog := BuiltinPostInstallTasks()
-	if len(catalog) < 5 {
-		t.Fatalf("expected at least 5 builtin tasks, got %d", len(catalog))
+	if len(catalog) < 13 {
+		t.Fatalf("expected at least 13 builtin tasks (5 system + 8 explorer utilities), got %d", len(catalog))
+	}
+	explorerCount := 0
+	for _, spec := range catalog {
+		if spec.Category == "explorer" {
+			explorerCount++
+		}
+	}
+	if explorerCount != 8 {
+		t.Fatalf("expected 8 explorer utility builtin tasks, got %d", explorerCount)
 	}
 	// Mutating returned slice must not corrupt canonical catalog.
 	catalog[0].ID = "corrupted"
@@ -176,7 +185,14 @@ func TestManifestSupportsMSIAndBuiltinTasks(t *testing.T) {
 		ServerURL:    "http://192.168.1.10:8080",
 		Hook:         HookRunOnce,
 		Scripts:      []string{"01-7zip.msi", "02-custom.ps1"},
-		BuiltinTasks: []string{BuiltinTaskPowerLabNoSleep, BuiltinTaskDisableFastStartup, BuiltinTaskCleanupTemp},
+		BuiltinTasks: []string{
+			BuiltinTaskPowerLabNoSleep,
+			BuiltinTaskDisableFastStartup,
+			BuiltinTaskCleanupTemp,
+			BuiltinTaskExplorerShowFileExt,
+			BuiltinTaskExplorerDisableGroupByDate,
+			BuiltinTaskExplorerClassicContextMenu,
+		},
 	}
 	raw, err := MarshalManifest(m)
 	if err != nil {
@@ -189,7 +205,7 @@ func TestManifestSupportsMSIAndBuiltinTasks(t *testing.T) {
 	if len(parsed.Scripts) != 2 || parsed.Scripts[0] != "01-7zip.msi" {
 		t.Fatalf("unexpected scripts after round-trip: %+v", parsed.Scripts)
 	}
-	if len(parsed.BuiltinTasks) != 3 || parsed.BuiltinTasks[1] != BuiltinTaskDisableFastStartup {
+	if len(parsed.BuiltinTasks) != 6 || parsed.BuiltinTasks[1] != BuiltinTaskDisableFastStartup || parsed.BuiltinTasks[4] != BuiltinTaskExplorerDisableGroupByDate {
 		t.Fatalf("unexpected builtin_tasks after round-trip: %+v", parsed.BuiltinTasks)
 	}
 

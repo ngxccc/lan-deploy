@@ -85,7 +85,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: bootassets/initramfs.cpio.gz
-          key: initramfs-v1-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/agent/**', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go') }}
+          key: initramfs-v2-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go') }}
 
       - name: Build initramfs
         if: steps.initramfs-cache.outputs.cache-hit != 'true'
@@ -93,9 +93,8 @@ jobs:
 
       - name: Verify outputs
         run: |
-          test -s dist/lan-deploy-server.exe
-          test -s dist/lan-deploy-server-linux-amd64
-          test -s dist/lan-deploy-agent-linux-amd64
+          test -s dist/lan-deploy.exe
+          test -s dist/lan-deploy
           test -s bootassets/undionly.kpxe
           test -s bootassets/shimx64.efi
           test -s bootassets/grubx64.efi
@@ -129,12 +128,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: bootassets/bcd/
-          key: bcd-templates-v2-${{ hashFiles('cmd/bcdgen/**', 'internal/deploy/bcd.go', 'internal/deploy/bcd_verify.go') }}
+          key: bcd-templates-v3-${{ hashFiles('cmd/lan-deploy/**', 'internal/bcdgen/**', '!internal/bcdgen/*_test.go', 'internal/deploy/bcd.go', 'internal/deploy/bcd_verify.go') }}
 
       - name: Generate BCD
         if: steps.bcd-cache.outputs.cache-hit != 'true'
         shell: cmd
-        run: go run ./cmd/bcdgen -out bootassets/bcd
+        run: go run ./cmd/lan-deploy bcdgen -out bootassets/bcd
 
       - name: Verify BCD
         shell: powershell
@@ -173,7 +172,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           go vet ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -count=1 ./internal/pxe ./internal/protocol ./internal/deploy
+          go test -count=1 ./cmd/lan-deploy ./internal/cli ./internal/contract ./internal/hostops ./internal/bcdgen ./internal/pxe ./internal/protocol ./internal/deploy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Windows E2E
@@ -221,7 +220,7 @@ jobs:
           path: bootassets/bcd
 
       - name: Set permissions
-        run: chmod +x dist/lan-deploy-server-linux-amd64 dist/lan-deploy-agent-linux-amd64 scripts/vm-testbed/test-qemu-pxe.sh scripts/vm-testbed/run-ci-e2e.sh scripts/vm-testbed/verify-transports.sh
+        run: chmod +x dist/lan-deploy scripts/vm-testbed/test-qemu-pxe.sh scripts/vm-testbed/run-ci-e2e.sh scripts/vm-testbed/verify-transports.sh
 
       - name: Install E2E tools
         run: |

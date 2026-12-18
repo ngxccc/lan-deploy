@@ -60,7 +60,7 @@ if [[ ! -f "${ROOT_DIR}/images/e2e-test.wim" ]]; then
     CREATED_DUMMY_IMAGE=1
 fi
 
-sudo ./dist/lan-deploy-server-linux-amd64 -mode standalone -ip "${SERVER_IP}" \
+sudo ./dist/lan-deploy server -mode standalone -ip "${SERVER_IP}" \
     -pool-start 192.168.55.50 -pool-end 192.168.55.150 -mask 255.255.255.0 \
     -http-port "${HTTP_PORT}" -dir . >/tmp/server.log 2>&1 &
 SERVER_PID=$!
@@ -77,9 +77,9 @@ curl -fsS -X POST "${SERVER_URL}/api/config" \
     -H 'Content-Type: application/json' \
     -d '{"image_name":"e2e-test.wim","engine":"wimlib","layout_mode":"split_cd","c_size_gb":100,"allow_scale_down":true,"max_concurrency":2,"post_action":"idle"}' >/dev/null
 
-./dist/lan-deploy-agent-linux-amd64 -server "${SERVER_URL}" -dry-run -mock-firmware legacy -mock-mac 02:00:00:00:00:01 -work-dir /tmp/e2e-1 >/tmp/agent1.log 2>&1 &
+./dist/lan-deploy agent -server "${SERVER_URL}" -dry-run -mock-firmware legacy -mock-mac 02:00:00:00:00:01 -work-dir /tmp/e2e-1 >/tmp/agent1.log 2>&1 &
 AGENT1_PID=$!
-./dist/lan-deploy-agent-linux-amd64 -server "${SERVER_URL}" -dry-run -mock-firmware uefi -mock-mac 02:00:00:00:00:02 -work-dir /tmp/e2e-2 >/tmp/agent2.log 2>&1 &
+./dist/lan-deploy agent -server "${SERVER_URL}" -dry-run -mock-firmware uefi -mock-mac 02:00:00:00:00:02 -work-dir /tmp/e2e-2 >/tmp/agent2.log 2>&1 &
 AGENT2_PID=$!
 
 SERVER_URL="${SERVER_URL}" python3 - << 'EOF'

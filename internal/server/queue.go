@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"lan-deploy/internal/deploy"
+	"lan-deploy/internal/hostops"
 	"lan-deploy/internal/protocol"
 )
 
@@ -187,7 +188,7 @@ func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
 	}
 
 	if committed.SMBShareURL != "" {
-		if fwErr := EnsureSMBFirewallRule(); fwErr != nil {
+		if fwErr := hostops.EnsureSMBFirewallRule(context.Background()); fwErr != nil {
 			log.Printf("[SMB] Không mở được Firewall TCP 445 cho SMB: %v", fwErr)
 		}
 	}

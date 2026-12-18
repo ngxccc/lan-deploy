@@ -41,22 +41,14 @@ func TestScannerRecognizesESDImages(t *testing.T) {
 }
 
 func TestSMBDetectionParsersAndPathMatching(t *testing.T) {
-	// Single-object PowerShell JSON (no array brackets)
-	singleJSON := []byte(`{"Name":"images","Path":"D:\\lan-deploy\\images"}`)
-	shares := ParseWindowsSMBSharesJSON(singleJSON)
-	if len(shares) != 1 || shares[0].Name != "images" {
-		t.Fatalf("ParseWindowsSMBSharesJSON single object = %+v", shares)
-	}
-
-	// Array PowerShell JSON with admin shares filtered out
-	arrayJSON := []byte(`[
-		{"Name":"C$","Path":"C:\\"},
-		{"Name":"LanDeploy","Path":"D:\\lan-deploy"},
-		{"Name":"IPC$","Path":""}
-	]`)
-	arrShares := ParseWindowsSMBSharesJSON(arrayJSON)
+	// Admin shares ($) and empty paths are filtered out from discovered shares.
+	arrShares := filterValidShares([]LocalSMBShare{
+		{Name: "C$", Path: `C:\`},
+		{Name: "LanDeploy", Path: `D:\lan-deploy`},
+		{Name: "IPC$", Path: ""},
+	})
 	if len(arrShares) != 1 || arrShares[0].Name != "LanDeploy" {
-		t.Fatalf("ParseWindowsSMBSharesJSON array = %+v", arrShares)
+		t.Fatalf("filterValidShares = %+v", arrShares)
 	}
 
 	// Parent share subpath match (case-insensitive Windows paths)

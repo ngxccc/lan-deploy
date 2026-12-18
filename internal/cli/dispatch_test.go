@@ -18,9 +18,9 @@ func newTestDispatcher(t *testing.T, goos string, calls *[]string) *Dispatcher {
 		}
 	}
 	specs := []CommandSpec{
-		{Name: "server", Aliases: []string{"lan-deploy-server"}, Summary: "Run Control Server", Run: record("server")},
-		{Name: "agent", Aliases: []string{"lan-deploy-agent"}, Summary: "Run PXE Agent", AllowedOS: []string{"linux"}, Run: record("agent")},
-		{Name: "bcdgen", Aliases: []string{"bcdgen"}, Summary: "Generate BCD templates", AllowedOS: []string{"windows"}, Run: record("bcdgen")},
+		{Name: "server", Summary: "Run Control Server", Run: record("server")},
+		{Name: "agent", Summary: "Run PXE Agent", AllowedOS: []string{"linux"}, Run: record("agent")},
+		{Name: "bcdgen", Summary: "Generate BCD templates", AllowedOS: []string{"windows"}, Run: record("bcdgen")},
 		{Name: "doctor", Summary: "Run diagnostics", Run: record("doctor")},
 		{Name: "version", Summary: "Show version", Run: record("version")},
 	}
@@ -32,7 +32,7 @@ func newTestDispatcher(t *testing.T, goos string, calls *[]string) *Dispatcher {
 	return d
 }
 
-func TestDispatcherRoutingAndCompat(t *testing.T) {
+func TestDispatcherRouting(t *testing.T) {
 	var calls []string
 	winDisp := newTestDispatcher(t, "windows", &calls)
 
@@ -41,9 +41,9 @@ func TestDispatcherRoutingAndCompat(t *testing.T) {
 	if err := winDisp.Execute(context.Background(), []string{`C:\Lab\lan-deploy.exe`}, &out, &errBuf); err != nil {
 		t.Fatalf("zero-arg execute: %v", err)
 	}
-	// 2. Legacy flags without subcommand -> server.
+	// 2. Direct flags -> server.
 	if err := winDisp.Execute(context.Background(), []string{`lan-deploy.exe`, `-mode`, `proxy`, `-http-port`, `8080`}, &out, &errBuf); err != nil {
-		t.Fatalf("legacy flags execute: %v", err)
+		t.Fatalf("server flags execute: %v", err)
 	}
 	// 3. Explicit Windows-only subcommand -> bcdgen.
 	if err := winDisp.Execute(context.Background(), []string{`lan-deploy.exe`, `bcdgen`, `-out`, `bootassets/bcd`}, &out, &errBuf); err != nil {
@@ -63,14 +63,14 @@ func TestDispatcherRoutingAndCompat(t *testing.T) {
 		t.Fatalf("windows calls = %v, want %v", calls, wantWin)
 	}
 
-	// 5. BusyBox argv[0] symlink dispatch on Linux.
+	// 5. Explicit agent subcommand on Linux.
 	calls = nil
 	linDisp := newTestDispatcher(t, "linux", &calls)
-	if err := linDisp.Execute(context.Background(), []string{"/usr/local/bin/lan-deploy-agent", "-server", "http://192.168.1.1:8080"}, &out, &errBuf); err != nil {
-		t.Fatalf("argv0 agent execute: %v", err)
+	if err := linDisp.Execute(context.Background(), []string{"/usr/local/bin/lan-deploy", "agent", "-server", "http://192.168.1.1:8080"}, &out, &errBuf); err != nil {
+		t.Fatalf("agent execute: %v", err)
 	}
 	if len(calls) != 1 || calls[0] != "agent:-server,http://192.168.1.1:8080" {
-		t.Fatalf("linux argv0 calls = %v", calls)
+		t.Fatalf("linux agent calls = %v", calls)
 	}
 
 	// 6. Help flag prints usage cleanly.

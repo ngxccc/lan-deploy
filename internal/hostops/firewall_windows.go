@@ -33,7 +33,7 @@ func EnsureSMBFirewallRule(ctx context.Context) error {
 	return ApplyWindowsFirewallRules(runCtx, nil, []FirewallRuleSpec{SMBFirewallRule()})
 }
 
-// RemoveAllFirewallRules removes all LanDeploy-* rules (including SMB and legacy rule names).
+// RemoveAllFirewallRules removes all LanDeploy-* rules (including SMB).
 func RemoveAllFirewallRules(ctx context.Context, httpPort int) error {
 	runCtx, cancel := withFirewallTimeout(ctx)
 	defer cancel()

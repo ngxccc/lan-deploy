@@ -34,11 +34,11 @@ func TestStandardFirewallRulesUnifiedNamespaceAndNoLocalizedGroup(t *testing.T) 
 		}
 	}
 	joined := strings.Join(cmds, "\n")
-	if !strings.Contains(joined, "delete rule name="+LegacySMBFirewallRuleName) {
-		t.Fatalf("expected legacy SMB rule cleanup before adding canonical rule, got:\n%s", joined)
-	}
 	if !strings.Contains(joined, "add rule name="+CanonicalSMBFirewallRuleName+" dir=in action=allow protocol=TCP localport=445 profile=any") {
 		t.Fatalf("expected canonical LanDeploy-SMB-In rule, got:\n%s", joined)
+	}
+	if len(cmds) != len(rules)*2 {
+		t.Fatalf("expected delete+add per rule (%d cmds), got %d", len(rules)*2, len(cmds))
 	}
 }
 
@@ -51,9 +51,8 @@ func TestRemoveWindowsFirewallRulesLocaleIndependentVietnamese(t *testing.T) {
 	var deleted []string
 	execFn := func(_ context.Context, _ string, args ...string) (string, error) {
 		cmdLine := strings.Join(args, " ")
-		if strings.Contains(cmdLine, "show rule name=LanDeploy-HTTP") ||
-			strings.Contains(cmdLine, "show rule name="+LegacySMBFirewallRuleName) {
-			return "Rule Name: existing", nil
+		if strings.Contains(cmdLine, "show rule name=LanDeploy-HTTP") {
+			return "Rule Name: LanDeploy-HTTP", nil
 		}
 		if strings.Contains(cmdLine, "show rule ") {
 			// Localized non-English output — must rely on exit status, never English substring matching.
@@ -69,8 +68,8 @@ func TestRemoveWindowsFirewallRulesLocaleIndependentVietnamese(t *testing.T) {
 	if err := RemoveWindowsFirewallRules(context.Background(), execFn, rules); err != nil {
 		t.Fatalf("RemoveWindowsFirewallRules failed on localized output: %v", err)
 	}
-	if len(deleted) != 2 {
-		t.Fatalf("expected 2 deletions (LanDeploy-HTTP + legacy LAN-Deploy SMB-In), got %d: %v", len(deleted), deleted)
+	if len(deleted) != 1 || !strings.Contains(deleted[0], "name=LanDeploy-HTTP") {
+		t.Fatalf("expected 1 deletion (LanDeploy-HTTP), got %d: %v", len(deleted), deleted)
 	}
 }
 

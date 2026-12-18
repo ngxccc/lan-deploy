@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Launch QEMU client VMs (Legacy BIOS and/or UEFI OVMF) on an isolated virtual
-# network to test PXE boot + dry-run/full image deployment against lan-deploy-server.
+# network to test PXE boot + dry-run/full image deployment against lan-deploy server.
 #
 # Usage:
 #   ./scripts/vm-testbed/test-qemu-pxe.sh <legacy|uefi> [options]

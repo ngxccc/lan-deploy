@@ -29,7 +29,6 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 
 	mustRegister(cli.CommandSpec{
 		Name:    "server",
-		Aliases: []string{"lan-deploy-server", "lan-deploy-server-linux-amd64"},
 		Summary: "Run LAN Deploy PXE/HTTP/WebUI Control Server (default)",
 		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return app.RunServer(ctx, args, stdout, stderr)
@@ -38,7 +37,6 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 
 	mustRegister(cli.CommandSpec{
 		Name:      "agent",
-		Aliases:   []string{"lan-deploy-agent", "lan-deploy-agent-linux-amd64"},
 		Summary:   "Run Linux PXE imaging & post-deploy agent",
 		AllowedOS: []string{"linux"},
 		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -48,7 +46,6 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 
 	mustRegister(cli.CommandSpec{
 		Name:      "bcdgen",
-		Aliases:   []string{"bcdgen"},
 		Summary:   "Generate verified UEFI/Legacy BCD templates (Windows Admin)",
 		AllowedOS: []string{"windows"},
 		Run: func(_ context.Context, args []string, stdout, stderr io.Writer) error {

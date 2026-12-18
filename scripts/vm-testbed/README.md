@@ -14,10 +14,10 @@ Mở Terminal #1 tại thư mục gốc `lan-deploy`:
 
 ```bash
 # Linux / macOS / WSL2
-go run ./cmd/server -no-pxe -http-port 8080 -dir .
+go run ./cmd/lan-deploy server -no-pxe -http-port 8080 -dir .
 
 # Hoặc dùng binary đã build sẵn trên Windows:
-.\dist\lan-deploy-server.exe -no-pxe -http-port 8080 -dir .
+.\dist\lan-deploy.exe -no-pxe -http-port 8080 -dir .
 ```
 
 ### 2. Chạy 2 Agent giả lập Legacy & UEFI ở chế độ `-dry-run`
@@ -25,13 +25,13 @@ go run ./cmd/server -no-pxe -http-port 8080 -dir .
 Mở Terminal #2 (giả lập máy HP Compaq 6000 Pro chạy Legacy BIOS):
 
 ```bash
-go run ./cmd/agent -server http://127.0.0.1:8080 -dry-run -mock-firmware legacy
+go run ./cmd/lan-deploy agent -server http://127.0.0.1:8080 -dry-run -mock-firmware legacy
 ```
 
 Mở Terminal #3 (giả lập máy đời mới chạy UEFI):
 
 ```bash
-go run ./cmd/agent -server http://127.0.0.1:8080 -dry-run -mock-firmware uefi
+go run ./cmd/lan-deploy agent -server http://127.0.0.1:8080 -dry-run -mock-firmware uefi
 ```
 
 ### 3. Kiểm tra trên Web UI Dashboard
@@ -72,7 +72,7 @@ Script tự tạo 2 máy ảo gắn vào mạng nội bộ `lan-deploy-lab`, b�
    - IP: **`192.168.50.1`**
    - Subnet Mask: **`255.255.255.0`**
 4. Chép đủ thư mục dự án `lan-deploy` vào Server VM gồm:
-   - `dist/lan-deploy-server.exe` (hoặc `lan-deploy-server-linux-amd64`)
+   - `dist/lan-deploy.exe` (hoặc `dist/lan-deploy` trên Linux)
    - `bootassets/` (đã có `undionly.kpxe`, `shimx64.efi`, `grubx64.efi`, `vmlinuz`, `initramfs.cpio.gz`, và `bootassets/bcd/bcd_*.template`)
    - `plugins/terabyte/imagel` (file bản quyền của công ty)
    - `images/NVT.TBI` (file ảnh ổ `C:` 100 GB của công ty)
@@ -83,13 +83,13 @@ Trên Server VM (Run as Administrator trên Windows, hoặc `sudo` trên Linux):
 
 ```powershell
 # Trên Windows Server VM:
-.\dist\lan-deploy-server.exe -mode standalone -ip 192.168.50.1 `
+.\dist\lan-deploy.exe -mode standalone -ip 192.168.50.1 `
   -pool-start 192.168.50.50 -pool-end 192.168.50.150 -mask 255.255.255.0 -http-port 8080 -dir .
 ```
 
 ```bash
 # Trên Linux Server VM:
-sudo ./dist/lan-deploy-server-linux-amd64 -mode standalone -ip 192.168.50.1 \
+sudo ./dist/lan-deploy server -mode standalone -ip 192.168.50.1 \
   -pool-start 192.168.50.50 -pool-end 192.168.50.150 -mask 255.255.255.0 -http-port 8080 -dir .
 ```
 
@@ -110,14 +110,14 @@ Nếu bạn quen dùng VMware Workstation trên Windows:
 
 1. Mở **Edit → Virtual Network Editor** (chạy quyền Admin):
    - Chọn **VMnet1 (Host-Only)** (hoặc tạo mới **VMnet2 Host-Only**).
-   - **Bỏ tick** ô **"Use local DHCP service to distribute IP address to VMs"** để tránh VMware DHCP tranh quyền với `lan-deploy-server`.
+   - **Bỏ tick** ô **"Use local DHCP service to distribute IP address to VMs"** để tránh VMware DHCP tranh quyền với `lan-deploy`.
    - Ghi nhận IP adapter Host-Only trên máy thật (ví dụ `192.168.88.1`, mask `255.255.255.0`).
 2. Tạo 2 máy ảo Client (RAM 2 GB, ổ cứng 120 GB SCSI/SATA, Network Adapter gắn vào đúng VMnet Host-Only vừa cấu hình):
    - **VM 1 (Legacy BIOS)**: Settings → Options → Advanced → Firmware type = **BIOS**.
    - **VM 2 (UEFI)**: Settings → Options → Advanced → Firmware type = **UEFI** (có thể tick thêm **Enable secure boot** để test `shimx64.efi` + `grubx64.efi`!).
-3. Chạy `lan-deploy-server.exe` ngay trên máy thật Windows (Admin), bind đúng IP của VMnet Host-Only:
+3. Chạy `lan-deploy.exe` ngay trên máy thật Windows (Admin), bind đúng IP của VMnet Host-Only:
    ```powershell
-   .\dist\lan-deploy-server.exe -mode standalone -ip 192.168.88.1 `
+   .\dist\lan-deploy.exe -mode standalone -ip 192.168.88.1 `
      -pool-start 192.168.88.50 -pool-end 192.168.88.150 -mask 255.255.255.0 -http-port 8080 -dir .
    ```
 4. Bật từng VM, nhấn `Esc` (hoặc `F12`) khi khởi động để chọn **Network Boot from Intel E1000 / EFI Network**, sau đó duyệt bung trên `http://192.168.88.1:8080`.
@@ -134,11 +134,11 @@ sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils ovmf
 
 ### Chế độ A: Direct Boot (nhanh nhất, không cần root hay cấu hình Bridge)
 
-Test trực tiếp nhân `bootassets/vmlinuz` + `bootassets/initramfs.cpio.gz` + `lan-deploy-agent` nối tới Server chạy `-no-pxe` trên máy host (`10.0.2.2` là địa chỉ máy host bên trong QEMU user-net):
+Test trực tiếp nhân `bootassets/vmlinuz` + `bootassets/initramfs.cpio.gz` + `lan-deploy agent` nối tới Server chạy `-no-pxe` trên máy host (`10.0.2.2` là địa chỉ máy host bên trong QEMU user-net):
 
 ```bash
 # Terminal 1: Chạy server trên máy host
-./dist/lan-deploy-server-linux-amd64 -no-pxe -http-port 8080 -dir .
+./dist/lan-deploy server -no-pxe -http-port 8080 -dir .
 
 # Terminal 2: Boot máy ảo Legacy BIOS (thêm --dry-run nếu muốn thử an toàn trước)
 ./scripts/vm-testbed/test-qemu-pxe.sh legacy --direct-boot --server http://10.0.2.2:8080 --dry-run
@@ -161,8 +161,8 @@ sudo ip link set br-landeploy up
 sudo mkdir -p /etc/qemu
 echo "allow br-landeploy" | sudo tee -a /etc/qemu/bridge.conf
 
-# 3. Chạy lan-deploy-server ở chế độ standalone trên br-landeploy
-sudo ./dist/lan-deploy-server-linux-amd64 -mode standalone -ip 192.168.55.1 \
+# 3. Chạy lan-deploy ở chế độ standalone trên br-landeploy
+sudo ./dist/lan-deploy server -mode standalone -ip 192.168.55.1 \
   -pool-start 192.168.55.50 -pool-end 192.168.55.150 -mask 255.255.255.0 -http-port 8080 -dir .
 
 # 4. Khởi động máy ảo QEMU PXE (Legacy BIOS hoặc UEFI + Secure Boot)

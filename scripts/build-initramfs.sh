@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build minimal Alpine Linux initramfs (bootassets/initramfs.cpio.gz, ~80-120 MB)
-# containing lan-deploy-agent and all required disk/boot/imaging tools:
+# containing lan-deploy (agent subcommand) and all required disk/boot/imaging tools:
 #   - util-linux (sfdisk, blkid, lsblk, wipefs, hwclock)
 #   - gptfdisk + sgdisk (sgdisk), parted (partprobe)
 #   - dosfstools (mkfs.fat)
@@ -10,7 +10,7 @@ set -euo pipefail
 #   - efibootmgr, cifs-utils, hivex, hivex-perl (hivexregedit), curl, ca-certificates
 #   - partclone, wimlib, zstd, iproute2, ethtool, dmidecode, pciutils, e2fsprogs
 #   - ms-sys (optional/fallback; see notes below)
-#   - /usr/local/bin/lan-deploy-agent + /init bootstrapper
+#   - /usr/local/bin/lan-deploy + /init bootstrapper
 #
 # Usage:
 #   ./scripts/build-initramfs.sh [--method auto|docker|chroot] [--alpine-ver 3.24] [--modules-dir /lib/modules/<ver>]
@@ -23,7 +23,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-DIST_AGENT="${ROOT_DIR}/dist/lan-deploy-agent-linux-amd64"
+DIST_AGENT="${ROOT_DIR}/dist/lan-deploy"
 INITRAMFS_SCRIPTS_DIR="${SCRIPT_DIR}/initramfs"
 INIT_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/init"
 UDHCPC_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/udhcpc.script"
@@ -79,8 +79,8 @@ validate_lf_script "${UDHCPC_SCRIPT}"
 mkdir -p "${OUT_DIR}"
 
 if [[ ! -f "${DIST_AGENT}" ]]; then
-    echo "==> Agent binary not found at ${DIST_AGENT}; building via build-all.sh..."
-    "${SCRIPT_DIR}/build-all.sh" agent-linux
+    echo "==> Linux binary not found at ${DIST_AGENT}; building via build-all.sh..."
+    "${SCRIPT_DIR}/build-all.sh" linux
 fi
 
 if [[ "${METHOD}" == "auto" ]]; then
@@ -138,7 +138,7 @@ ALPINE_PKGS=(
     kmod
 )
 
-# Mandatory binaries audited against cmd/agent, internal/agent, internal/deploy, and scripts/initramfs/init.
+# Mandatory binaries audited against cmd/lan-deploy, internal/agent, internal/deploy, and scripts/initramfs/init.
 REQUIRED_ROOTFS_BINS=(
     sgdisk
     sfdisk
@@ -245,8 +245,8 @@ inject_common_files() {
     done
 
     mkdir -p "${rootfs}/usr/local/bin" "${rootfs}/usr/share/udhcpc"
-    cp -f "${DIST_AGENT}" "${rootfs}/usr/local/bin/lan-deploy-agent"
-    chmod 755 "${rootfs}/usr/local/bin/lan-deploy-agent"
+    cp -f "${DIST_AGENT}" "${rootfs}/usr/local/bin/lan-deploy"
+    chmod 755 "${rootfs}/usr/local/bin/lan-deploy"
 
     cp -f "${INIT_SCRIPT}" "${rootfs}/init"
     chmod 755 "${rootfs}/init"

@@ -205,5 +205,5 @@ ls -lh "${OUT_DIR}"
 if [[ ! -f "${OUT_DIR}/bcd/bcd_uefi.template" || ! -f "${OUT_DIR}/bcd/bcd_legacy.template" ]]; then
     echo ""
     echo "NOTE: BCD templates not found in bootassets/bcd/."
-    echo "      Run 'go run ./cmd/bcdgen' as Administrator on Windows (one-time setup)."
+    echo "      Run 'go run ./cmd/lan-deploy bcdgen' as Administrator on Windows (one-time setup)."
 fi

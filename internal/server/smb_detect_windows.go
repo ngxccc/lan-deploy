@@ -35,7 +35,7 @@ func listLocalSMBSharesWithErr() ([]LocalSMBShare, error) {
 
 	// 2. Fallback: native Win32 netapi32.dll!NetShareEnum (level 2).
 	// Runs in <1ms, works on Windows 7/8/10/11 (unlike PowerShell Get-SmbShare which requires Win8+),
-	// and eliminates the last PowerShell subprocess from lan-deploy-server.exe.
+	// and eliminates PowerShell subprocesses from lan-deploy.exe.
 	apiShares, apiErr := hostops.EnumWindowsDiskShares()
 	if apiErr == nil {
 		out := make([]LocalSMBShare, 0, len(apiShares))

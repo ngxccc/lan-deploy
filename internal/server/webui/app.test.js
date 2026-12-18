@@ -1065,3 +1065,55 @@ test('Network health, multicast readiness probe, AIMD banner, auto-tune payload,
   assert.doesNotMatch(js, /netDiagAlertsList\.innerHTML/);
   assert.doesNotMatch(js, /netDiagClientsTable\.innerHTML/);
 });
+
+test('Office 365 config integrates with hasPostInstallItems, summarizeActiveConfig, and buildConfigPayload', () => {
+  assert.equal(app.hasPostInstallItems({ office365: { enabled: false } }), false);
+  assert.equal(app.hasPostInstallItems({ office365: { enabled: true, product_id: 'O365ProPlusRetail' } }), true);
+
+  const summary = app.summarizeActiveConfig({
+    config: {
+      post_install: {
+        enabled: true,
+        office365: { enabled: true, product_id: 'ProPlus2024Volume' },
+      },
+    },
+    windows_runner: { available: true },
+  });
+  assert.match(summary.postInstall.meta, /Office \(ProPlus2024Volume\)/);
+
+  const ok = app.buildConfigPayload({
+    pi_enabled: true,
+    pi_office365: {
+      enabled: true,
+      product_id: 'ProPlus2024Volume',
+      extra_products: ['VisioPro2024Volume'],
+      arch: '64',
+      channel: 'PerpetualVL2024',
+      languages: ['en-us', 'vi-vn'],
+      apps: ['Word', 'Excel', 'PowerPoint'],
+      shared_computer_licensing: true,
+      remove_msi: true,
+      pid_key: 'abcde-12345-fghij-67890-klmno',
+    },
+  }, {});
+  assert.equal(ok.error, '');
+  assert.equal(ok.payload.post_install.office365.product_id, 'ProPlus2024Volume');
+  assert.equal(ok.payload.post_install.office365.pid_key, 'ABCDE-12345-FGHIJ-67890-KLMNO');
+  assert.deepEqual(ok.payload.post_install.office365.extra_products, ['VisioPro2024Volume']);
+
+  const badKey = app.buildConfigPayload({
+    pi_enabled: true,
+    pi_office365: {
+      enabled: true,
+      product_id: 'ProPlus2024Volume',
+      languages: ['en-us'],
+      apps: ['Word'],
+      pid_key: 'BAD',
+    },
+  }, {});
+  assert.notEqual(badKey.error, '');
+  assert.equal(badKey.errorTab, 'postinstall');
+
+  assert.equal(app.defaultOfficeChannelForProduct('ProPlus2024Volume'), 'PerpetualVL2024');
+  assert.equal(app.defaultOfficeChannelForProduct('O365ProPlusRetail'), 'Current');
+});

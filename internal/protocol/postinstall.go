@@ -41,6 +41,9 @@ func (p PostInstallConfig) HasItems() bool {
 			return true
 		}
 	}
+	if p.Office365 != nil && p.Office365.Enabled {
+		return true
+	}
 	return false
 }
 
@@ -78,6 +81,9 @@ func (p PostInstallConfig) Normalize() PostInstallConfig {
 	if p.DriverModelRules != nil {
 		out.DriverModelRules = make([]ModelDriverRule, len(p.DriverModelRules))
 		copy(out.DriverModelRules, p.DriverModelRules)
+	}
+	if p.Office365 != nil {
+		out.Office365 = contract.NormalizeOffice365Config(p.Office365)
 	}
 	if out.Enabled && !out.HasItems() {
 		out.Enabled = false

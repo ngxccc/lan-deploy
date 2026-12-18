@@ -49,6 +49,7 @@ type RunnerDeps struct {
 	FindWinget        func() (string, error)
 	ResolveWingetLite func(ctx context.Context, serverURL string, reachable bool, pkgID string) (wingetpkg.ResolvedInstaller, error)
 	EnsureRDPFirewall func(ctx context.Context) error
+	GetFreeDiskSpace  func(path string) (int64, error)
 	TempDirs          func() []string
 	Sleep             func(ctx context.Context, d time.Duration) error
 	Now               func() time.Time
@@ -75,6 +76,7 @@ func DefaultDeps(stdout, stderr io.Writer) RunnerDeps {
 		SetRegistryString: hostops.SetRegistryString,
 		FindWinget:        defaultFindWinget,
 		EnsureRDPFirewall: hostops.EnsureRDPFirewallRule,
+		GetFreeDiskSpace:  defaultGetFreeDiskSpace,
 		TempDirs:          func() []string { return defaultTempDirs(sysRoot) },
 		Sleep:             sleepWithContext,
 		Now:            time.Now,
@@ -139,6 +141,7 @@ type runnerState struct {
 	deps         RunnerDeps
 	rebootNeeded bool
 	errs         []string
+	warnings     []string
 }
 
 type progressPayload struct {
@@ -214,7 +217,8 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 
 	needsServer := strings.TrimSpace(manifest.DriverPack) != "" ||
 		strings.TrimSpace(manifest.DriverTool) != "" ||
-		len(manifest.Scripts) > 0
+		len(manifest.Scripts) > 0 ||
+		(manifest.Office365 != nil && manifest.Office365.Enabled)
 
 	reachable := r.waitServerReachable(ctx, manifest.ServerURL)
 	if reachable {
@@ -272,6 +276,10 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		r.runScripts(ctx, manifest)
 	}
 
+	if manifest.Office365 != nil && manifest.Office365.Enabled {
+		r.runOffice365(ctx, manifest, reachable)
+	}
+
 	if len(manifest.BuiltinTasks) > 0 {
 		r.runBuiltinTasks(ctx, manifest, reachable)
 	}
@@ -279,13 +287,16 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 	if len(r.errs) == 0 {
 		if !manifest.KeepStagedFiles {
 			r.writeLog("Cleaning up staged post-install payloads (preserving postinstall.log and lan-deploy.exe)")
-			for _, item := range []string{"nic-drivers", "drivers", "tools", "scripts", "online-installers", "manifest.json"} {
+			for _, item := range []string{"nic-drivers", "drivers", "tools", "scripts", "online-installers", "office365", "manifest.json"} {
 				_ = os.RemoveAll(filepath.Join(r.baseDir, item))
 			}
 		}
 		doneMsg := "Windows Post-Install completed"
 		if r.rebootNeeded && !manifest.RebootAfter {
 			doneMsg = "Windows Post-Install completed (reboot recommended)"
+		}
+		if len(r.warnings) > 0 {
+			doneMsg += " (cảnh báo: " + strings.Join(r.warnings, "; ") + ")"
 		}
 		r.writeLog(doneMsg)
 		r.sendLog(ctx, manifest)
@@ -343,6 +354,9 @@ func fillDefaultDeps(d RunnerDeps) RunnerDeps {
 	}
 	if d.EnsureRDPFirewall == nil {
 		d.EnsureRDPFirewall = def.EnsureRDPFirewall
+	}
+	if d.GetFreeDiskSpace == nil {
+		d.GetFreeDiskSpace = def.GetFreeDiskSpace
 	}
 	if strings.TrimSpace(d.SystemRoot) == "" {
 		d.SystemRoot = def.SystemRoot

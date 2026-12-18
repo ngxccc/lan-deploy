@@ -588,6 +588,9 @@
       if (taskCount > 0) parts.push(`${taskCount} tiện ích`);
       const scriptCount = Array.isArray(pi.scripts) ? pi.scripts.length : 0;
       if (scriptCount > 0) parts.push(`${scriptCount} script`);
+      if (pi.office365 && pi.office365.enabled) {
+        parts.push(`Office (${pi.office365.product_id || 'O365'})`);
+      }
 
       const runnerReady = !snap.windows_runner || Boolean(snap.windows_runner.available);
       postInstallValue = runnerReady ? 'Đang bật' : 'Bật (thiếu runner)';
@@ -794,6 +797,9 @@
     if (Array.isArray(pi.driver_model_rules) && pi.driver_model_rules.some((r) => (
       r && (String(r.model_pattern || '').trim() !== '' || String(r.driver_pack || '').trim() !== '')
     ))) {
+      return true;
+    }
+    if (pi.office365 && pi.office365.enabled) {
       return true;
     }
     return false;
@@ -1103,6 +1109,71 @@
     return { badges, bottleneckText, bottleneckTone, probeText };
   }
 
+  function defaultOfficeChannelForProduct(productID) {
+    switch (String(productID || '').trim()) {
+      case 'ProPlus2024Volume':
+      case 'Standard2024Volume':
+        return 'PerpetualVL2024';
+      case 'ProPlus2021Volume':
+      case 'Standard2021Volume':
+        return 'PerpetualVL2021';
+      case 'ProPlus2019Volume':
+        return 'PerpetualVL2019';
+      default:
+        return 'Current';
+    }
+  }
+
+  function normalizeOffice365Config(raw) {
+    if (!raw || typeof raw !== 'object') {
+      return { office365: null, error: '' };
+    }
+    const enabled = Boolean(raw.enabled);
+    const product_id = String(raw.product_id || 'O365ProPlusRetail').trim() || 'O365ProPlusRetail';
+    const arch = String(raw.arch || '64').trim() === '32' ? '32' : '64';
+    const channel = String(raw.channel || '').trim() || defaultOfficeChannelForProduct(product_id);
+    const languages = Array.isArray(raw.languages)
+      ? raw.languages.map((l) => String(l || '').trim().toLowerCase()).filter(Boolean)
+      : [];
+    const apps = Array.isArray(raw.apps)
+      ? raw.apps.map((a) => String(a || '').trim()).filter(Boolean)
+      : [];
+    const extra_products = Array.isArray(raw.extra_products)
+      ? raw.extra_products.map((e) => String(e || '').trim()).filter(Boolean)
+      : [];
+    const pid_key = String(raw.pid_key || '').trim().toUpperCase();
+
+    if (enabled) {
+      if (languages.length === 0) {
+        return { office365: null, error: 'Office 365: vui lòng chọn ít nhất 1 ngôn ngữ.' };
+      }
+      if (apps.length === 0) {
+        return { office365: null, error: 'Office 365: vui lòng chọn ít nhất 1 ứng dụng (Word, Excel...).' };
+      }
+      if (pid_key && (pid_key.length < 25 || pid_key.length > 35 || !/^[A-Z0-9-]+$/.test(pid_key))) {
+        return { office365: null, error: 'Office 365: PIDKey phải gồm 25 ký tự chữ/số (XXXXX-XXXXX-XXXXX-XXXXX-XXXXX).' };
+      }
+    }
+
+    return {
+      office365: {
+        enabled,
+        product_id,
+        extra_products,
+        arch,
+        channel,
+        languages: languages.length > 0 ? languages : ['en-us'],
+        apps: apps.length > 0 ? apps : ['Word', 'Excel', 'PowerPoint'],
+        shared_computer_licensing: Boolean(raw.shared_computer_licensing),
+        remove_msi: raw.remove_msi !== undefined ? Boolean(raw.remove_msi) : true,
+        update_enabled: Boolean(raw.update_enabled),
+        pin_icons_to_taskbar: Boolean(raw.pin_icons_to_taskbar),
+        pid_key,
+      },
+      error: '',
+    };
+  }
+
   function buildConfigPayload(formState, snapshot) {
     const snap = snapshot || {};
     const snapCfg = snap.config || {};
@@ -1133,6 +1204,10 @@
     const onlineInstallersRes = normalizeOnlineInstallers(formState.pi_online_installers);
     if (onlineInstallersRes.error) {
       return { payload: null, error: onlineInstallersRes.error, errorTab: 'postinstall' };
+    }
+    const office365Res = normalizeOffice365Config(formState.pi_office365);
+    if (office365Res.error) {
+      return { payload: null, error: office365Res.error, errorTab: 'postinstall' };
     }
 
     const scripts = Array.isArray(formState.pi_scripts)
@@ -1197,6 +1272,7 @@
         winget_packages: wingetRes.packages,
         online_installers: onlineInstallersRes.installers,
         builtin_tasks: builtinTasks,
+        office365: office365Res.office365 || undefined,
         reboot_after: Boolean(formState.pi_reboot_after),
         keep_staged_files: Boolean(formState.pi_keep_staged_files),
       },
@@ -1327,6 +1403,8 @@
     formatNetworkHealthSummary,
     formatClientNetworkSummary,
     buildConfigPayload,
+    normalizeOffice365Config,
+    defaultOfficeChannelForProduct,
     formatLogModalContent,
     createLogModalController,
     appendConsoleEntry,
@@ -1502,6 +1580,26 @@
     cfgPiScripts: document.getElementById('cfg-pi-scripts'),
     cfgPiReboot: document.getElementById('cfg-pi-reboot'),
     cfgPiKeep: document.getElementById('cfg-pi-keep'),
+    cfgO365Enabled: document.getElementById('cfg-o365-enabled'),
+    o365CacheBadge: document.getElementById('o365-cache-badge'),
+    o365StatusText: document.getElementById('o365-status-text'),
+    btnO365Download: document.getElementById('btn-o365-download'),
+    btnO365SMBShare: document.getElementById('btn-o365-smb-share'),
+    linkO365CmdHTTP: document.getElementById('link-o365-cmd-http'),
+    linkO365CmdSMB: document.getElementById('link-o365-cmd-smb'),
+    linkO365XML: document.getElementById('link-o365-xml'),
+    o365Fields: document.getElementById('o365-fields'),
+    cfgO365Product: document.getElementById('cfg-o365-product'),
+    cfgO365Arch: document.getElementById('cfg-o365-arch'),
+    cfgO365Channel: document.getElementById('cfg-o365-channel'),
+    cfgO365PIDKey: document.getElementById('cfg-o365-pidkey'),
+    cfgO365Apps: document.getElementById('cfg-o365-apps'),
+    cfgO365Extras: document.getElementById('cfg-o365-extras'),
+    cfgO365Langs: document.getElementById('cfg-o365-langs'),
+    cfgO365RemoveMSI: document.getElementById('cfg-o365-remove-msi'),
+    cfgO365SCL: document.getElementById('cfg-o365-scl'),
+    cfgO365Updates: document.getElementById('cfg-o365-updates'),
+    cfgO365Pin: document.getElementById('cfg-o365-pin'),
     cfgAutoApprove: document.getElementById('cfg-auto-approve'),
     autoApproveHint: document.getElementById('auto-approve-hint'),
     safetyBox: document.querySelector('.safety-box'),
@@ -2719,7 +2817,110 @@
       els.cfgPiReboot.checked = Boolean(piCfg.reboot_after);
       els.cfgPiKeep.checked = Boolean(piCfg.keep_staged_files);
     }
+    renderOffice365Config(snap);
   }
+
+  function readCheckedValues(container) {
+    if (!container) return [];
+    return Array.from(container.querySelectorAll('input[type="checkbox"]:checked'))
+      .map((el) => String(el.value || '').trim())
+      .filter(Boolean);
+  }
+
+  function applyCheckedValues(container, values) {
+    if (!container) return;
+    const set = new Set((values || []).map((v) => String(v || '').trim().toLowerCase()));
+    container.querySelectorAll('input[type="checkbox"]').forEach((el) => {
+      el.checked = set.has(String(el.value || '').trim().toLowerCase());
+    });
+  }
+
+  function getEditedOffice365Config() {
+    if (!els.cfgO365Enabled) return null;
+    return {
+      enabled: Boolean(els.cfgO365Enabled.checked),
+      product_id: els.cfgO365Product ? els.cfgO365Product.value : 'O365ProPlusRetail',
+      extra_products: readCheckedValues(els.cfgO365Extras),
+      arch: els.cfgO365Arch ? els.cfgO365Arch.value : '64',
+      channel: els.cfgO365Channel ? els.cfgO365Channel.value : 'Current',
+      languages: readCheckedValues(els.cfgO365Langs),
+      apps: readCheckedValues(els.cfgO365Apps),
+      shared_computer_licensing: Boolean(els.cfgO365SCL && els.cfgO365SCL.checked),
+      remove_msi: Boolean(els.cfgO365RemoveMSI && els.cfgO365RemoveMSI.checked),
+      update_enabled: Boolean(els.cfgO365Updates && els.cfgO365Updates.checked),
+      pin_icons_to_taskbar: Boolean(els.cfgO365Pin && els.cfgO365Pin.checked),
+      pid_key: els.cfgO365PIDKey ? els.cfgO365PIDKey.value : '',
+    };
+  }
+
+  function renderOffice365Config(snap) {
+    if (!els.cfgO365Enabled) return;
+    const st = snap.office365 || {};
+    const piCfg = (snap.config && snap.config.post_install) || {};
+    const o365 = piCfg.office365 || {};
+
+    if (els.o365CacheBadge) {
+      if (st.downloading) {
+        els.o365CacheBadge.textContent = `Đang tải (${formatBytes(st.total_bytes || 0)})`;
+        els.o365CacheBadge.className = 'badge badge-proxy';
+      } else if (st.ready) {
+        els.o365CacheBadge.textContent = `Sẵn sàng (${formatBytes(st.total_bytes || 0)}, ${st.file_count || 0} tệp)`;
+        els.o365CacheBadge.className = 'badge badge-standalone';
+      } else {
+        els.o365CacheBadge.textContent = 'Chưa có bộ cài';
+        els.o365CacheBadge.className = 'badge badge-warn';
+      }
+    }
+
+    if (els.o365StatusText) {
+      if (st.downloading) {
+        els.o365StatusText.textContent = `${st.download_stage || 'Đang tải bộ cài Office...'} (${formatBytes(st.total_bytes || 0)}, ${st.file_count || 0} tệp)`;
+      } else if (st.download_error) {
+        els.o365StatusText.textContent = `Lỗi tải ODT gần nhất: ${st.download_error}`;
+      } else if (st.ready) {
+        const smbNote = st.postinstall_smb_url
+          ? ` • SMB sẵn sàng (${st.postinstall_smb_url} — 0 GB tạm trên C:)`
+          : ' • Chế độ HTTP LAN (có thể bấm "Bật chia sẻ SMB postinstall/" để tiết kiệm ổ C:)';
+        els.o365StatusText.textContent = `Bộ cài Office đã sẵn sàng trong postinstall/office365/ (${formatBytes(st.total_bytes || 0)}, ${st.file_count || 0} tệp)${smbNote}.`;
+      } else if (st.can_auto_download === false) {
+        els.o365StatusText.textContent = 'Máy chủ Linux: hãy chạy ODT trên 1 máy Windows rồi chép thư mục postinstall/office365/ (setup.exe + Office/Data/) vào máy chủ.';
+      } else {
+        els.o365StatusText.textContent = 'Chọn gói Office, ngôn ngữ, ứng dụng bên dưới rồi bấm "Tải bộ cài Office về máy chủ (ODT)" để tải 1 lần và cài cho cả phòng máy.';
+      }
+    }
+
+    if (els.btnO365Download) {
+      els.btnO365Download.disabled = Boolean(st.downloading || st.can_auto_download === false);
+      els.btnO365Download.textContent = st.downloading
+        ? 'Đang tải bộ cài Office...'
+        : (st.ready ? 'Tải lại / cập nhật bộ cài Office (ODT)' : 'Tải bộ cài Office về máy chủ (ODT)');
+    }
+    if (els.btnO365SMBShare) {
+      els.btnO365SMBShare.disabled = Boolean(st.can_auto_download === false);
+      els.btnO365SMBShare.textContent = st.postinstall_smb_url
+        ? 'Đã chia sẻ SMB postinstall/ (Tạo lại)'
+        : 'Bật chia sẻ SMB postinstall/';
+    }
+    if (els.linkO365CmdSMB) {
+      els.linkO365CmdSMB.classList.toggle('hidden', !st.smb_install_cmd_url);
+    }
+
+    if (!state.configDirty) {
+      els.cfgO365Enabled.checked = Boolean(o365.enabled);
+      if (els.cfgO365Product) els.cfgO365Product.value = o365.product_id || 'O365ProPlusRetail';
+      if (els.cfgO365Arch) els.cfgO365Arch.value = o365.arch || '64';
+      if (els.cfgO365Channel) els.cfgO365Channel.value = o365.channel || defaultOfficeChannelForProduct(o365.product_id);
+      if (els.cfgO365PIDKey) els.cfgO365PIDKey.value = o365.pid_key || '';
+      applyCheckedValues(els.cfgO365Apps, (Array.isArray(o365.apps) && o365.apps.length > 0) ? o365.apps : ['Word', 'Excel', 'PowerPoint']);
+      applyCheckedValues(els.cfgO365Extras, Array.isArray(o365.extra_products) ? o365.extra_products : []);
+      applyCheckedValues(els.cfgO365Langs, (Array.isArray(o365.languages) && o365.languages.length > 0) ? o365.languages : ['en-us']);
+      if (els.cfgO365RemoveMSI) els.cfgO365RemoveMSI.checked = o365.remove_msi !== undefined ? Boolean(o365.remove_msi) : true;
+      if (els.cfgO365SCL) els.cfgO365SCL.checked = Boolean(o365.shared_computer_licensing);
+      if (els.cfgO365Updates) els.cfgO365Updates.checked = Boolean(o365.update_enabled);
+      if (els.cfgO365Pin) els.cfgO365Pin.checked = Boolean(o365.pin_icons_to_taskbar);
+    }
+  }
+
 
   function renderTopBar(snap) {
     const ip = snap.server_ip || window.location.hostname;
@@ -3683,6 +3884,7 @@
       pi_winget_custom: els.cfgPiWingetCustom ? els.cfgPiWingetCustom.value : '',
       pi_online_installers: getEditedOnlineInstallers(),
       pi_builtin_tasks: getSelectedBuiltinTasks(),
+      pi_office365: getEditedOffice365Config(),
       pi_reboot_after: els.cfgPiReboot.checked,
       pi_keep_staged_files: els.cfgPiKeep.checked,
     }, state.snapshot);
@@ -3967,6 +4169,55 @@
       syncPostInstallInputs();
       updateImageWarning();
     });
+
+
+    if (els.cfgO365Product && els.cfgO365Channel) {
+      els.cfgO365Product.addEventListener('change', () => {
+        els.cfgO365Channel.value = defaultOfficeChannelForProduct(els.cfgO365Product.value);
+      });
+    }
+    if (els.btnO365Download) {
+      els.btnO365Download.addEventListener('click', async () => {
+        const edited = getEditedOffice365Config();
+        const { office365, error } = normalizeOffice365Config({ ...(edited || {}), enabled: true });
+        if (error) {
+          els.configFeedback.textContent = error;
+          els.configFeedback.className = 'feedback-text error';
+          return;
+        }
+        els.btnO365Download.disabled = true;
+        els.configFeedback.textContent = 'Đang khởi chạy tải bộ cài Office (ODT) về máy chủ...';
+        els.configFeedback.className = 'feedback-text';
+        try {
+          await apiRequest('/api/office365/download', {
+            method: 'POST',
+            body: JSON.stringify(office365),
+          });
+          els.configFeedback.textContent = 'Đã bắt đầu tải bộ cài Office về postinstall/office365/ — theo dõi tiến độ ngay trên khung này.';
+          els.configFeedback.className = 'feedback-text success';
+        } catch (err) {
+          els.configFeedback.textContent = err.message || 'Không thể tải bộ cài Office.';
+          els.configFeedback.className = 'feedback-text error';
+        }
+      });
+    }
+    if (els.btnO365SMBShare) {
+      els.btnO365SMBShare.addEventListener('click', async () => {
+        els.btnO365SMBShare.disabled = true;
+        els.configFeedback.textContent = 'Đang bật chia sẻ SMB chỉ đọc cho thư mục postinstall/...';
+        els.configFeedback.className = 'feedback-text';
+        try {
+          const res = await apiRequest('/api/smb/auto-share-postinstall', { method: 'POST' });
+          els.configFeedback.textContent = `Đã chia sẻ SMB ${res.share_url} (user ${res.username} chỉ đọc).`;
+          els.configFeedback.className = 'feedback-text success';
+        } catch (err) {
+          els.configFeedback.textContent = err.message || 'Không thể bật chia sẻ SMB postinstall/.';
+          els.configFeedback.className = 'feedback-text error';
+        } finally {
+          els.btnO365SMBShare.disabled = false;
+        }
+      });
+    }
 
     if (els.btnAddModelRule) {
       els.btnAddModelRule.addEventListener('click', () => {

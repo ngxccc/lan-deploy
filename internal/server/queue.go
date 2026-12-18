@@ -845,7 +845,7 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (protoc
 			SMBUsername:        strings.TrimSpace(cfg.SMBUsername),
 			SMBPassword:        cfg.SMBPassword,
 			Multicast:          mcTask,
-			PostInstall:        resolveClientPostInstall(c.Registration.Model, cfg.PostInstall),
+			PostInstall:        q.resolveClientPostInstallLocked(c.Registration.Model, base, cfg),
 		}
 	}
 
@@ -962,6 +962,38 @@ func resolveClientPostInstall(model string, pi protocol.PostInstallConfig) proto
 		pi.Enabled = false
 	}
 	return pi
+}
+
+func (q *QueueManager) resolveClientPostInstallLocked(model, serverBaseURL string, cfg protocol.DeployConfig) protocol.PostInstallConfig {
+	pi := resolveClientPostInstall(model, cfg.PostInstall)
+	if pi.Office365 != nil && pi.Office365.Enabled {
+		copyO365 := *pi.Office365
+		serverIP := ""
+		if parsed, err := url.Parse(strings.TrimSpace(serverBaseURL)); err == nil {
+			serverIP = strings.TrimSpace(parsed.Hostname())
+		}
+		if q.smbDetector != nil && q.scanner != nil && serverIP != "" {
+			if shareURL, _ := q.smbDetector.DetectDir(serverIP, q.scanner.PostInstallDir()); shareURL != "" {
+				unc := smbURLToUNC(shareURL)
+				if unc != "" {
+					copyO365.SMBSourcePath = unc + `\` + contract.Office365Subdir
+					copyO365.SMBUsername = strings.TrimSpace(cfg.SMBUsername)
+					copyO365.SMBPassword = cfg.SMBPassword
+				}
+			}
+		}
+		pi.Office365 = &copyO365
+	}
+	return pi
+}
+
+// PostInstallSMBShareURL returns the locally detected SMB share URL covering postinstall/, if any.
+func (q *QueueManager) PostInstallSMBShareURL(serverIP string) string {
+	if q == nil || q.smbDetector == nil || q.scanner == nil {
+		return ""
+	}
+	shareURL, _ := q.smbDetector.DetectDir(serverIP, q.scanner.PostInstallDir())
+	return shareURL
 }
 
 // UpdateClientLog stores a bounded 64 KiB UTF-8-safe tail of a client's Windows Post-Install log.

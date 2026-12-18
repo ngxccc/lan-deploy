@@ -1069,6 +1069,11 @@ func TestTFTPSuppressesOptionalBootProbeLogs(t *testing.T) {
 		t.Fatalf("../revocations.efi returned error code %d, want AccessViolation (%d)", codeTraversal, tftpErrAccessViolation)
 	}
 
+	// Wait for in-flight TFTP handler goroutines to finish logging before inspecting logs.
+	cancel()
+	_ = tftpConn.Close()
+	svc.wg.Wait()
+
 	logMu.Lock()
 	defer logMu.Unlock()
 	joined := strings.Join(logs, "\n")

@@ -22,6 +22,7 @@ const (
 	RouteClientsPrefix     = "/api/clients"
 	RoutePostInstallPrefix = "/postinstall/"
 	RoutePostInstallFiles  = "/api/postinstall/files"
+	RouteWingetResolve     = "/api/winget/resolve"
 	RouteWinRunnerMeta     = "/api/runner/windows/meta"
 	RouteWinRunnerBinary   = "/runner/windows/lan-deploy.exe"
 	HeaderRunnerSHA256     = "X-LanDeploy-SHA256"
@@ -40,7 +41,7 @@ const (
 	DefaultMaxZipBytes       int64 = 256 << 20
 	MaxPostInstallLogBytes         = 64 * 1024
 	MaxPostInstallScripts          = 32
-	MaxPostInstallBuiltinTasks     = 32
+	MaxPostInstallBuiltinTasks     = 64
 	MaxPostInstallWingetPackages   = 32
 	MaxPostInstallOnlineInstallers = 16
 	MaxAssetNameLen                = 128
@@ -55,19 +56,42 @@ const (
 	HookRunOnce       = "runonce"
 	HookSetupComplete = "setupcomplete"
 
-	BuiltinTaskPowerLabNoSleep            = "power_lab_no_sleep"
-	BuiltinTaskDisableFastStartup         = "disable_fast_startup"
-	BuiltinTaskTimezoneVNNTP              = "timezone_vn_ntp"
-	BuiltinTaskEnableRDP                  = "enable_rdp"
-	BuiltinTaskCleanupTemp                = "cleanup_temp"
-	BuiltinTaskExplorerShowFileExt        = "explorer_show_file_ext"
-	BuiltinTaskExplorerDisableGroupByDate = "explorer_disable_group_by_date"
-	BuiltinTaskExplorerShowHiddenFiles    = "explorer_show_hidden_files"
-	BuiltinTaskExplorerOpenThisPC         = "explorer_open_this_pc"
-	BuiltinTaskExplorerClassicContextMenu = "explorer_classic_context_menu"
-	BuiltinTaskExplorerShowDesktopIcons   = "explorer_show_desktop_icons"
-	BuiltinTaskExplorerCompactView        = "explorer_compact_view"
-	BuiltinTaskDisableStickyKeys          = "disable_sticky_keys"
+	// Group 1: system (Hệ thống, Hiệu năng & Phòng máy)
+	BuiltinTaskPowerLabNoSleep      = "power_lab_no_sleep"
+	BuiltinTaskPowerHighPerformance = "power_high_performance"
+	BuiltinTaskDisableFastStartup   = "disable_fast_startup"
+	BuiltinTaskTimezoneVNNTP        = "timezone_vn_ntp"
+	BuiltinTaskEnableRDP            = "enable_rdp"
+	BuiltinTaskEnableLongPaths      = "enable_long_paths"
+	BuiltinTaskEnableNumLockStartup = "enable_numlock_startup"
+	BuiltinTaskDisableAutoPlay      = "disable_autoplay"
+	BuiltinTaskCleanupTemp          = "cleanup_temp"
+
+	// Group 2: explorer (File Explorer & Desktop)
+	BuiltinTaskExplorerShowFileExt         = "explorer_show_file_ext"
+	BuiltinTaskExplorerDisableGroupByDate  = "explorer_disable_group_by_date"
+	BuiltinTaskExplorerShowHiddenFiles     = "explorer_show_hidden_files"
+	BuiltinTaskExplorerOpenThisPC          = "explorer_open_this_pc"
+	BuiltinTaskExplorerClassicContextMenu  = "explorer_classic_context_menu"
+	BuiltinTaskExplorerShowDesktopIcons    = "explorer_show_desktop_icons"
+	BuiltinTaskExplorerCompactView         = "explorer_compact_view"
+	BuiltinTaskExplorerDisableRecentFiles  = "explorer_disable_recent_files"
+
+	// Group 3: ui_input (Taskbar, Giao diện & Chuột/Phím)
+	BuiltinTaskTaskbarAlignLeft         = "taskbar_align_left"
+	BuiltinTaskTaskbarCleanClutter      = "taskbar_clean_clutter"
+	BuiltinTaskTaskbarEndTask           = "taskbar_end_task"
+	BuiltinTaskTaskbarShowSeconds       = "taskbar_show_seconds"
+	BuiltinTaskEnableDarkMode           = "enable_dark_mode"
+	BuiltinTaskEnableClipboardHistory   = "enable_clipboard_history"
+	BuiltinTaskDisableMouseAcceleration = "disable_mouse_acceleration"
+	BuiltinTaskDisableStickyKeys        = "disable_sticky_keys"
+
+	// Group 4: privacy (Quyền riêng tư, Gỡ quảng cáo & Tối ưu)
+	BuiltinTaskDisableStartWebSearch   = "disable_start_web_search"
+	BuiltinTaskDisableWindowsTelemetry = "disable_windows_telemetry"
+	BuiltinTaskDisableWindowsAdsTips   = "disable_windows_ads_tips"
+	BuiltinTaskDisableGameDVR          = "disable_game_dvr"
 )
 
 // BuiltinTaskSpec describes a native Go post-install task built into `lan-deploy.exe postinstall`
@@ -96,10 +120,17 @@ type OnlineInstaller struct {
 }
 
 var builtinTaskCatalog = []BuiltinTaskSpec{
+	// Group 1: system
 	{
 		ID:          BuiltinTaskPowerLabNoSleep,
 		Title:       "Tắt Sleep & Hibernate (Phòng máy)",
 		Description: "Tắt tự ngủ (standby/hibernate) và tắt ổ cứng qua powercfg để máy phòng thực hành chạy ổn định.",
+		Category:    "system",
+	},
+	{
+		ID:          BuiltinTaskPowerHighPerformance,
+		Title:       "Bật gói nguồn High Performance",
+		Description: "Chuyển kế hoạch nguồn Windows sang High Performance qua powercfg để máy chạy mượt tối đa.",
 		Category:    "system",
 	},
 	{
@@ -116,16 +147,36 @@ var builtinTaskCatalog = []BuiltinTaskSpec{
 	},
 	{
 		ID:          BuiltinTaskEnableRDP,
-		Title:       "Bật Remote Desktop (RDP)",
+		Title:       "Bật Remote Desktop (RDP + Firewall TCP 3389)",
 		Description: "Đặt fDenyTSConnections=0 qua Win32 Registry và mở Firewall TCP 3389 (LanDeploy-RDP) để điều khiển từ xa.",
-		Category:    "network",
+		Category:    "system",
+	},
+	{
+		ID:          BuiltinTaskEnableLongPaths,
+		Title:       "Bật đường dẫn dài >260 ký tự (Long Paths)",
+		Description: "Đặt LongPathsEnabled=1 giúp Git, Node.js, Python, Java không bị lỗi MAX_PATH khi giải nén/build dự án sâu.",
+		Category:    "system",
+	},
+	{
+		ID:          BuiltinTaskEnableNumLockStartup,
+		Title:       "Tự động bật NumLock khi khởi động",
+		Description: "Đặt InitialKeyboardIndicators=2 để cụm phím số luôn bật sẵn khi vào Windows.",
+		Category:    "system",
+	},
+	{
+		ID:          BuiltinTaskDisableAutoPlay,
+		Title:       "Tắt tự chạy USB / ổ đĩa ngoài (AutoPlay/AutoRun)",
+		Description: "Đặt NoDriveTypeAutoRun=0xFF giúp hạn chế lây nhiễm virus tự chạy từ USB trong phòng máy.",
+		Category:    "system",
 	},
 	{
 		ID:          BuiltinTaskCleanupTemp,
 		Title:       "Dọn tệp tạm Windows (%TEMP%)",
 		Description: "Xóa tệp tạm trong C:\\Windows\\Temp và %TEMP% sau khi cài xong driver/phần mềm (bỏ qua tệp đang khóa).",
-		Category:    "cleanup",
+		Category:    "system",
 	},
+
+	// Group 2: explorer
 	{
 		ID:          BuiltinTaskExplorerShowFileExt,
 		Title:       "Bật hiện đuôi file (.exe, .txt, .docx...)",
@@ -169,10 +220,86 @@ var builtinTaskCatalog = []BuiltinTaskSpec{
 		Category:    "explorer",
 	},
 	{
+		ID:          BuiltinTaskExplorerDisableRecentFiles,
+		Title:       "Tắt lưu lịch sử File/Thư mục mở gần đây (Quick Access)",
+		Description: "Đặt ShowRecent=0 và ShowFrequent=0 để giữ File Explorer gọn gàng, riêng tư cho máy dùng chung.",
+		Category:    "explorer",
+	},
+
+	// Group 3: ui_input
+	{
+		ID:          BuiltinTaskTaskbarAlignLeft,
+		Title:       "Căn lề trái thanh Taskbar (Windows 11)",
+		Description: "Đặt TaskbarAl=0 để đưa nút Start và biểu tượng Taskbar về góc trái quen thuộc như Windows 10.",
+		Category:    "ui_input",
+	},
+	{
+		ID:          BuiltinTaskTaskbarCleanClutter,
+		Title:       "Gọn thanh Taskbar (ẩn Search, Task View, Widgets & Chat)",
+		Description: "Ẩn các biểu tượng thừa trên thanh Taskbar (SearchboxTaskbarMode=0, ShowTaskViewButton=0, TaskbarDa=0, TaskbarMn=0).",
+		Category:    "ui_input",
+	},
+	{
+		ID:          BuiltinTaskTaskbarEndTask,
+		Title:       "Bật nút End Task khi chuột phải ứng dụng trên Taskbar (Win 11)",
+		Description: "Đặt TaskbarEndTask=1 để đóng nhanh ứng dụng treo ngay từ thanh Taskbar không cần mở Task Manager.",
+		Category:    "ui_input",
+	},
+	{
+		ID:          BuiltinTaskTaskbarShowSeconds,
+		Title:       "Hiển thị giây trên đồng hồ Taskbar",
+		Description: "Đặt ShowSecondsInSystemClock=1 để xem giờ:phút:giây trực tiếp ở góc khay hệ thống.",
+		Category:    "ui_input",
+	},
+	{
+		ID:          BuiltinTaskEnableDarkMode,
+		Title:       "Bật giao diện tối (Dark Mode cho Windows & ứng dụng)",
+		Description: "Đặt AppsUseLightTheme=0 và SystemUsesLightTheme=0 để bật Dark Mode toàn hệ thống.",
+		Category:    "ui_input",
+	},
+	{
+		ID:          BuiltinTaskEnableClipboardHistory,
+		Title:       "Bật lịch sử bộ nhớ tạm Clipboard History (Win + V)",
+		Description: "Đặt EnableClipboardHistory=1 để lưu nhiều mục sao chép và dán lại nhanh bằng tổ hợp Win + V.",
+		Category:    "ui_input",
+	},
+	{
+		ID:          BuiltinTaskDisableMouseAcceleration,
+		Title:       "Tắt gia tốc chuột (Enhance Pointer Precision)",
+		Description: "Đặt MouseSpeed/MouseThreshold1/MouseThreshold2 về 0 để con trỏ chuột di chuyển chính xác 1:1.",
+		Category:    "ui_input",
+	},
+	{
 		ID:          BuiltinTaskDisableStickyKeys,
 		Title:       "Tắt cảnh báo phím dính (Sticky Keys khi nhấn Shift 5 lần)",
 		Description: "Tắt hộp thoại Sticky Keys gây phiền khi gõ phím hoặc chơi/thực hành bấm Shift liên tiếp.",
-		Category:    "explorer",
+		Category:    "ui_input",
+	},
+
+	// Group 4: privacy
+	{
+		ID:          BuiltinTaskDisableStartWebSearch,
+		Title:       "Tắt tìm kiếm web Bing trong Start Menu",
+		Description: "Đặt DisableSearchBoxSuggestions=1 để Start Menu chỉ tìm app/tệp nội bộ nhanh hơn, không gợi ý Bing.",
+		Category:    "privacy",
+	},
+	{
+		ID:          BuiltinTaskDisableWindowsTelemetry,
+		Title:       "Tắt Windows Telemetry & Advertising ID",
+		Description: "Đặt AllowTelemetry=0 và AdvertisingInfo\\Enabled=0 để giảm thu thập dữ liệu chẩn đoán và quảng cáo.",
+		Category:    "privacy",
+	},
+	{
+		ID:          BuiltinTaskDisableWindowsAdsTips,
+		Title:       "Tắt quảng cáo, ứng dụng gợi ý & mẹo phiền Windows",
+		Description: "Tắt ContentDeliveryManager (ứng dụng cài ngầm, gợi ý Start/Settings, mẹo màn hình khóa).",
+		Category:    "privacy",
+	},
+	{
+		ID:          BuiltinTaskDisableGameDVR,
+		Title:       "Tắt Xbox Game Bar & quay nền Game DVR",
+		Description: "Đặt AppCaptureEnabled=0, GameDVR_Enabled=0 và AllowGameDVR=0 để giảm tốn RAM/GPU chạy nền.",
+		Category:    "privacy",
 	},
 }
 

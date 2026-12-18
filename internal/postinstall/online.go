@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"lan-deploy/internal/contract"
+	"lan-deploy/internal/wingetpkg"
 )
 
 const (
@@ -247,13 +249,39 @@ func defaultFindWinget() (string, error) {
 	return "", fmt.Errorf("winget.exe not found")
 }
 
-// runWingetPackages installs configured Windows software packages silently via winget.
+// defaultResolveWingetLite resolves a Winget Package ID on stripped Windows Lite images
+// without winget.exe or Microsoft Store: first queries the LAN server cache (so an entire lab
+// shares 1 upstream lookup), then falls back to resolving microsoft/winget-pkgs directly over HTTPS.
+func defaultResolveWingetLite(ctx context.Context, lanClient, directClient *http.Client, serverURL string, reachable bool, pkgID string) (wingetpkg.ResolvedInstaller, error) {
+	if reachable && strings.TrimSpace(serverURL) != "" {
+		base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+		resolveURL := fmt.Sprintf("%s%s?id=%s", base, contract.RouteWingetResolve, url.QueryEscape(pkgID))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, resolveURL, nil)
+		if err == nil {
+			resp, err := lanClient.Do(req)
+			if err == nil {
+				body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+				_ = resp.Body.Close()
+				if readErr == nil && resp.StatusCode == http.StatusOK {
+					var resolved wingetpkg.ResolvedInstaller
+					if json.Unmarshal(body, &resolved) == nil && strings.TrimSpace(resolved.URL) != "" {
+						return resolved, nil
+					}
+				}
+			}
+		}
+	}
+	return wingetpkg.NewResolver(directClient).Resolve(ctx, pkgID)
+}
+
+// runWingetPackages installs configured Windows software packages silently via winget.exe,
+// or automatically falls back to Winget-Lite Direct HTTPS (resolving official vendor .msi/.exe
+// + SHA-256 from microsoft/winget-pkgs) when winget.exe is stripped on Windows Lite images.
 func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.PostInstallManifest, reachable bool) {
 	wingetExe, err := r.deps.FindWinget()
 	if err != nil || strings.TrimSpace(wingetExe) == "" {
-		msg := fmt.Sprintf("winget.exe not installed on this Windows image (skipped %d winget package(s); on stripped Windows Lite use Direct HTTPS OnlineInstallers or .msi files)", len(manifest.WingetPackages))
-		r.writeLog(msg)
-		r.errs = append(r.errs, msg)
+		r.writeLog("winget.exe not installed on this Windows image (stripped Windows Lite) — automatically switching to Winget-Lite Direct HTTPS fallback (microsoft/winget-pkgs).")
+		r.runWingetLiteFallback(ctx, manifest, reachable)
 		return
 	}
 	r.writeLog("Using winget executable: " + wingetExe)
@@ -298,6 +326,64 @@ func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.P
 	}
 }
 
+func (r *runnerState) runWingetLiteFallback(ctx context.Context, manifest contract.PostInstallManifest, reachable bool) {
+	installersDir := filepath.Join(r.baseDir, "online-installers")
+	if err := os.MkdirAll(installersDir, 0o755); err != nil {
+		r.writeLog(fmt.Sprintf("Create online-installers dir error: %v", err))
+		r.errs = append(r.errs, fmt.Sprintf("winget-lite dir: %v", err))
+		return
+	}
+
+	for _, pkgID := range manifest.WingetPackages {
+		if err := contract.ValidateWingetPackageID(pkgID); err != nil {
+			r.writeLog(fmt.Sprintf("Invalid winget package ID %q: %v", pkgID, err))
+			r.errs = append(r.errs, fmt.Sprintf("winget-lite %s: %v", pkgID, err))
+			continue
+		}
+		if reachable {
+			r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: resolving "+pkgID+" (Winget-Lite)", "")
+		}
+		resolved, err := r.deps.ResolveWingetLite(ctx, manifest.ServerURL, reachable, pkgID)
+		if err != nil {
+			msg := fmt.Sprintf("winget-lite %s: %v (winget.exe missing; configure a Direct HTTPS OnlineInstaller or local .msi)", pkgID, err)
+			r.writeLog(msg)
+			r.errs = append(r.errs, msg)
+			continue
+		}
+		r.writeLog(fmt.Sprintf("Winget-Lite resolved %s@%s (%s) -> %s", pkgID, resolved.Version, resolved.InstallerType, resolved.URL))
+
+		ext := ".exe"
+		if resolved.InstallerType == "msi" || resolved.InstallerType == "wix" {
+			ext = ".msi"
+		}
+		safeName := sanitizeWingetInstallerName(pkgID) + ext
+		item := contract.OnlineInstaller{
+			Name:       safeName,
+			URL:        resolved.URL,
+			SilentArgs: resolved.SilentArgs,
+			SHA256:     resolved.SHA256,
+		}
+		r.executeOnlineInstaller(ctx, manifest, reachable, installersDir, item)
+	}
+}
+
+func sanitizeWingetInstallerName(pkgID string) string {
+	var b strings.Builder
+	for i := 0; i < len(pkgID); i++ {
+		c := pkgID[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), ". ")
+	if out == "" {
+		return "winget_pkg"
+	}
+	return out
+}
+
 // runOnlineInstallers downloads direct HTTP/HTTPS .msi or .exe installers (with optional SHA-256 check)
 // and executes them silently — works on 100% of stripped Windows Lite images without Windows Update or winget.
 func (r *runnerState) runOnlineInstallers(ctx context.Context, manifest contract.PostInstallManifest, reachable bool) {
@@ -309,59 +395,63 @@ func (r *runnerState) runOnlineInstallers(ctx context.Context, manifest contract
 	}
 
 	for _, item := range manifest.OnlineInstallers {
-		if err := contract.ValidateOnlineInstallers([]contract.OnlineInstaller{item}); err != nil {
-			r.writeLog(fmt.Sprintf("Invalid online installer %q: %v", item.Name, err))
-			r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, err))
-			continue
-		}
+		r.executeOnlineInstaller(ctx, manifest, reachable, installersDir, item)
+	}
+}
 
-		fileName, isMSI := resolveOnlineInstallerFileName(item.Name, item.URL)
-		localPath := filepath.Join(installersDir, fileName)
+func (r *runnerState) executeOnlineInstaller(ctx context.Context, manifest contract.PostInstallManifest, reachable bool, installersDir string, item contract.OnlineInstaller) {
+	if err := contract.ValidateOnlineInstallers([]contract.OnlineInstaller{item}); err != nil {
+		r.writeLog(fmt.Sprintf("Invalid online installer %q: %v", item.Name, err))
+		r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, err))
+		return
+	}
 
-		if reachable {
-			r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: downloading "+item.Name, "")
-		}
-		r.writeLog(fmt.Sprintf("Downloading online installer %s from %s", item.Name, item.URL))
-		if err := r.downloadToFileWithSHA256(ctx, item.URL, localPath, item.SHA256); err != nil {
-			r.writeLog(fmt.Sprintf("Online installer %s download error: %v", item.Name, err))
-			r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, err))
-			continue
-		}
+	fileName, isMSI := resolveOnlineInstallerFileName(item.Name, item.URL)
+	localPath := filepath.Join(installersDir, fileName)
 
-		extraArgs, err := contract.SplitCommandArgs(item.SilentArgs)
-		if err != nil {
-			r.writeLog(fmt.Sprintf("Online installer %s invalid silent_args: %v", item.Name, err))
-			r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, err))
-			continue
-		}
+	if reachable {
+		r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: downloading "+item.Name, "")
+	}
+	r.writeLog(fmt.Sprintf("Downloading online installer %s from %s", item.Name, item.URL))
+	if err := r.downloadToFileWithSHA256(ctx, item.URL, localPath, item.SHA256); err != nil {
+		r.writeLog(fmt.Sprintf("Online installer %s download error: %v", item.Name, err))
+		r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, err))
+		return
+	}
 
-		if reachable {
-			r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: installing "+item.Name, "")
-		}
+	extraArgs, err := contract.SplitCommandArgs(item.SilentArgs)
+	if err != nil {
+		r.writeLog(fmt.Sprintf("Online installer %s invalid silent_args: %v", item.Name, err))
+		r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, err))
+		return
+	}
 
-		var res CommandResult
-		if isMSI {
-			msiExe := filepath.Join(r.deps.SystemRoot, "System32", "msiexec.exe")
-			args := append([]string{"/i", localPath, "/qn", "/norestart"}, extraArgs...)
-			r.writeLog(fmt.Sprintf("Running silent MSI %s", fileName))
-			res = r.deps.RunCommand(ctx, installersDir, msiExe, args...)
-		} else {
-			r.writeLog(fmt.Sprintf("Running silent EXE %s (args=%q)", fileName, item.SilentArgs))
-			res = r.deps.RunCommand(ctx, installersDir, localPath, extraArgs...)
-		}
+	if reachable {
+		r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: installing "+item.Name, "")
+	}
 
-		r.logLines(item.Name+": ", res.Output)
-		if res.Err != nil {
-			r.writeLog(fmt.Sprintf("Online installer %s launch error: %v", item.Name, res.Err))
-			r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, res.Err))
-			continue
-		}
-		r.writeLog(fmt.Sprintf("Online installer %s exited with code %d", item.Name, res.ExitCode))
-		if res.ExitCode == 3010 || res.ExitCode == 1641 {
-			r.rebootNeeded = true
-		} else if res.ExitCode != 0 {
-			r.errs = append(r.errs, fmt.Sprintf("online installer %s exited with code %d", item.Name, res.ExitCode))
-		}
+	var res CommandResult
+	if isMSI {
+		msiExe := filepath.Join(r.deps.SystemRoot, "System32", "msiexec.exe")
+		args := append([]string{"/i", localPath, "/qn", "/norestart"}, extraArgs...)
+		r.writeLog(fmt.Sprintf("Running silent MSI %s", fileName))
+		res = r.deps.RunCommand(ctx, installersDir, msiExe, args...)
+	} else {
+		r.writeLog(fmt.Sprintf("Running silent EXE %s (args=%q)", fileName, item.SilentArgs))
+		res = r.deps.RunCommand(ctx, installersDir, localPath, extraArgs...)
+	}
+
+	r.logLines(item.Name+": ", res.Output)
+	if res.Err != nil {
+		r.writeLog(fmt.Sprintf("Online installer %s launch error: %v", item.Name, res.Err))
+		r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, res.Err))
+		return
+	}
+	r.writeLog(fmt.Sprintf("Online installer %s exited with code %d", item.Name, res.ExitCode))
+	if res.ExitCode == 3010 || res.ExitCode == 1641 {
+		r.rebootNeeded = true
+	} else if res.ExitCode != 0 {
+		r.errs = append(r.errs, fmt.Sprintf("online installer %s exited with code %d", item.Name, res.ExitCode))
 	}
 }
 

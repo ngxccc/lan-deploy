@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"lan-deploy/internal/contract"
+	"lan-deploy/internal/wingetpkg"
 )
 
 type recordedProgress struct {
@@ -862,7 +864,63 @@ func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
 		}
 	})
 
-	t.Run("missing winget on Win Lite still runs direct HTTPS installer and rejects SHA-256 mismatch", func(t *testing.T) {
+	t.Run("missing winget on Win Lite auto-resolves Winget-Lite Direct HTTPS with SHA-256 and runs silently", func(t *testing.T) {
+		ms := newMockServer(t, nil, nil, nil)
+		baseDir := t.TempDir()
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion:  contract.ManifestSchemaVersion,
+			ClientID:       "client-winlite-autofallback",
+			ServerURL:      ms.srv.URL,
+			Hook:           contract.HookRunOnce,
+			WingetPackages: []string{"7zip.7zip", "Custom.Tool"},
+		})
+
+		var cmds []recordedCommand
+		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+			HTTPClient:     ms.srv.Client(),
+			DownloadClient: dlSrv.Client(),
+			IsAdmin:        func() (bool, error) { return true, nil },
+			SystemRoot:     `C:\Windows`,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			FindWinget:     func() (string, error) { return "", os.ErrNotExist },
+			ResolveWingetLite: func(_ context.Context, _ string, _ bool, pkgID string) (wingetpkg.ResolvedInstaller, error) {
+				if pkgID == "7zip.7zip" {
+					return wingetpkg.ResolvedInstaller{
+						PackageID:     "7zip.7zip",
+						Version:       "24.09",
+						URL:           dlSrv.URL + "/7zip.msi",
+						SHA256:        msiSHA,
+						InstallerType: "msi",
+					}, nil
+				}
+				return wingetpkg.ResolvedInstaller{
+					PackageID:     "Custom.Tool",
+					Version:       "1.0",
+					URL:           dlSrv.URL + "/tool.exe",
+					InstallerType: "nullsoft",
+					SilentArgs:    "/S",
+				}, nil
+			},
+			RunCommand: func(_ context.Context, workDir, name string, args ...string) CommandResult {
+				cmds = append(cmds, recordedCommand{WorkDir: workDir, Name: name, Args: append([]string(nil), args...)})
+				return CommandResult{Output: "OK\r\n", ExitCode: 0}
+			},
+		})
+		if err != nil {
+			t.Fatalf("expected Winget-Lite automatic fallback to succeed, got: %v", err)
+		}
+		if len(cmds) != 2 {
+			t.Fatalf("expected 2 commands (msiexec + direct exe), got %d: %+v", len(cmds), cmds)
+		}
+		if !strings.HasSuffix(strings.ToLower(cmds[0].Name), "msiexec.exe") || !strings.HasSuffix(cmds[0].Args[1], "7zip.7zip.msi") {
+			t.Errorf("unexpected Winget-Lite MSI command: %+v", cmds[0])
+		}
+		if !strings.HasSuffix(cmds[1].Name, "Custom.Tool.exe") || len(cmds[1].Args) != 1 || cmds[1].Args[0] != "/S" {
+			t.Errorf("unexpected Winget-Lite EXE command: %+v", cmds[1])
+		}
+	})
+
+	t.Run("unresolvable winget-lite still runs direct HTTPS installer and rejects SHA-256 mismatch", func(t *testing.T) {
 		ms := newMockServer(t, nil, nil, nil)
 		baseDir := t.TempDir()
 		writeManifest(t, baseDir, contract.PostInstallManifest{
@@ -870,7 +928,7 @@ func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
 			ClientID:       "client-winlite-apps",
 			ServerURL:      ms.srv.URL,
 			Hook:           contract.HookRunOnce,
-			WingetPackages: []string{"Google.Chrome"},
+			WingetPackages: []string{"Vendor.StoreOnly"},
 			OnlineInstallers: []contract.OnlineInstaller{
 				{Name: "bad-sha.msi", URL: dlSrv.URL + "/7zip.msi", SHA256: strings.Repeat("0", 64)},
 				{Name: "good.msi", URL: dlSrv.URL + "/7zip.msi", SHA256: msiSHA},
@@ -885,6 +943,9 @@ func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
 			SystemRoot:     `C:\Windows`,
 			Sleep:          func(context.Context, time.Duration) error { return nil },
 			FindWinget:     func() (string, error) { return "", os.ErrNotExist },
+			ResolveWingetLite: func(context.Context, string, bool, string) (wingetpkg.ResolvedInstaller, error) {
+				return wingetpkg.ResolvedInstaller{}, fmt.Errorf("MSIX-only package")
+			},
 			RunCommand: func(_ context.Context, _, name string, args ...string) CommandResult {
 				if strings.HasSuffix(strings.ToLower(name), "msiexec.exe") && len(args) >= 2 && strings.HasSuffix(args[1], "good.msi") {
 					goodRan = true
@@ -893,13 +954,13 @@ func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
 			},
 		})
 		if err == nil {
-			t.Fatal("expected errors from missing winget and SHA-256 mismatch")
+			t.Fatal("expected errors from winget-lite failure and SHA-256 mismatch")
 		}
-		if !strings.Contains(err.Error(), "winget.exe not installed") || !strings.Contains(err.Error(), "SHA-256 mismatch") {
-			t.Fatalf("expected both missing winget and SHA-256 mismatch errors, got: %v", err)
+		if !strings.Contains(err.Error(), "winget-lite Vendor.StoreOnly") || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+			t.Fatalf("expected both winget-lite and SHA-256 mismatch errors, got: %v", err)
 		}
 		if !goodRan {
-			t.Fatal("expected good.msi direct HTTPS installer to still execute after missing winget & bad-sha.msi")
+			t.Fatal("expected good.msi direct HTTPS installer to still execute after winget-lite & bad-sha.msi failures")
 		}
 	})
 }
@@ -1005,5 +1066,130 @@ func TestRunWithDepsSelectableExplorerUtilityTasks(t *testing.T) {
 	// Downloads group-by-date must clear Explorer folder view bags via reg.exe delete.
 	if len(cmds) != 2 || !strings.HasSuffix(strings.ToLower(cmds[0].Name), "reg.exe") || !strings.HasSuffix(strings.ToLower(cmds[1].Name), "reg.exe") {
 		t.Errorf("expected 2 reg.exe delete calls for Explorer Bags/BagMRU, got %+v", cmds)
+	}
+}
+
+
+func TestRunWithDepsSelectableFullWindowsUtilityCategories(t *testing.T) {
+	ms := newMockServer(t, nil, nil, nil)
+	baseDir := t.TempDir()
+	// Select a cross-category subset to verify each group executes accurately while unselected tweaks stay untouched.
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion: contract.ManifestSchemaVersion,
+		ClientID:      "client-win-tweaks-subset",
+		ServerURL:     ms.srv.URL,
+		Hook:          contract.HookRunOnce,
+		BuiltinTasks: []string{
+			contract.BuiltinTaskPowerHighPerformance,
+			contract.BuiltinTaskEnableLongPaths,
+			contract.BuiltinTaskEnableNumLockStartup,
+			contract.BuiltinTaskDisableAutoPlay,
+			contract.BuiltinTaskExplorerDisableRecentFiles,
+			contract.BuiltinTaskTaskbarAlignLeft,
+			contract.BuiltinTaskTaskbarCleanClutter,
+			contract.BuiltinTaskTaskbarEndTask,
+			contract.BuiltinTaskTaskbarShowSeconds,
+			contract.BuiltinTaskEnableDarkMode,
+			contract.BuiltinTaskEnableClipboardHistory,
+			contract.BuiltinTaskDisableMouseAcceleration,
+			contract.BuiltinTaskDisableStartWebSearch,
+			contract.BuiltinTaskDisableWindowsTelemetry,
+			contract.BuiltinTaskDisableWindowsAdsTips,
+			contract.BuiltinTaskDisableGameDVR,
+		},
+	})
+
+	type dwordRec struct {
+		root, sub, name string
+		val             uint32
+	}
+	type strRec struct {
+		root, sub, name, val string
+	}
+	var dwords []dwordRec
+	var strs []strRec
+	var cmds []recordedCommand
+
+	err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+		HTTPClient: ms.srv.Client(),
+		IsAdmin:    func() (bool, error) { return true, nil },
+		SystemRoot: `C:\Windows`,
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		SetRegistryDWORD: func(rootKey, subKey, valueName string, value uint32) error {
+			dwords = append(dwords, dwordRec{root: rootKey, sub: subKey, name: valueName, val: value})
+			return nil
+		},
+		SetRegistryString: func(rootKey, subKey, valueName, value string) error {
+			strs = append(strs, strRec{root: rootKey, sub: subKey, name: valueName, val: value})
+			return nil
+		},
+		RunCommand: func(_ context.Context, workDir, name string, args ...string) CommandResult {
+			cmds = append(cmds, recordedCommand{WorkDir: workDir, Name: name, Args: append([]string(nil), args...)})
+			return CommandResult{ExitCode: 0}
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunWithDeps failed: %v", err)
+	}
+
+	hasDWORD := func(root, name string, want uint32) bool {
+		for _, r := range dwords {
+			if r.root == root && r.name == name && r.val == want {
+				return true
+			}
+		}
+		return false
+	}
+	hasStr := func(root, name, want string) bool {
+		for _, r := range strs {
+			if r.root == root && r.name == name && r.val == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	if len(cmds) != 1 || !strings.HasSuffix(strings.ToLower(cmds[0].Name), "powercfg.exe") || cmds[0].Args[0] != "/setactive" {
+		t.Errorf("expected 1 powercfg /setactive call, got %+v", cmds)
+	}
+	for _, want := range []struct {
+		root, name string
+		val        uint32
+	}{
+		{"HKLM", "LongPathsEnabled", 1},
+		{"HKCU", "NoDriveTypeAutoRun", 0xFF},
+		{"HKCU", "ShowRecent", 0},
+		{"HKCU", "ShowFrequent", 0},
+		{"HKCU", "TaskbarAl", 0},
+		{"HKCU", "SearchboxTaskbarMode", 0},
+		{"HKCU", "TaskbarDa", 0},
+		{"HKCU", "TaskbarEndTask", 1},
+		{"HKCU", "ShowSecondsInSystemClock", 1},
+		{"HKCU", "AppsUseLightTheme", 0},
+		{"HKCU", "SystemUsesLightTheme", 0},
+		{"HKCU", "EnableClipboardHistory", 1},
+		{"HKCU", "DisableSearchBoxSuggestions", 1},
+		{"HKLM", "AllowTelemetry", 0},
+		{"HKCU", "SilentInstalledAppsEnabled", 0},
+		{"HKCU", "AppCaptureEnabled", 0},
+		{"HKLM", "AllowGameDVR", 0},
+	} {
+		if !hasDWORD(want.root, want.name, want.val) {
+			t.Errorf("missing expected registry DWORD %s\\%s=%d", want.root, want.name, want.val)
+		}
+	}
+	for _, wantStr := range []struct{ root, name, val string }{
+		{"HKCU", "InitialKeyboardIndicators", "2"},
+		{"HKCU", "MouseSpeed", "0"},
+		{"HKCU", "MouseThreshold1", "0"},
+		{"HKCU", "MouseThreshold2", "0"},
+	} {
+		if !hasStr(wantStr.root, wantStr.name, wantStr.val) {
+			t.Errorf("missing expected registry string %s\\%s=%q", wantStr.root, wantStr.name, wantStr.val)
+		}
+	}
+	// Unselected task HideFileExt must NOT be written.
+	if hasDWORD("HKCU", "HideFileExt", 0) {
+		t.Error("unselected task HideFileExt was unexpectedly written")
 	}
 }

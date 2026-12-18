@@ -33,12 +33,20 @@ func (r *runnerState) executeBuiltinTask(ctx context.Context, taskID string) err
 	switch taskID {
 	case contract.BuiltinTaskPowerLabNoSleep:
 		return r.taskPowerLabNoSleep(ctx)
+	case contract.BuiltinTaskPowerHighPerformance:
+		return r.taskPowerHighPerformance(ctx)
 	case contract.BuiltinTaskDisableFastStartup:
 		return r.taskDisableFastStartup()
 	case contract.BuiltinTaskTimezoneVNNTP:
 		return r.taskTimezoneVNNTP(ctx)
 	case contract.BuiltinTaskEnableRDP:
 		return r.taskEnableRDP(ctx)
+	case contract.BuiltinTaskEnableLongPaths:
+		return r.taskEnableLongPaths()
+	case contract.BuiltinTaskEnableNumLockStartup:
+		return r.taskEnableNumLockStartup()
+	case contract.BuiltinTaskDisableAutoPlay:
+		return r.taskDisableAutoPlay()
 	case contract.BuiltinTaskCleanupTemp:
 		return r.taskCleanupTemp()
 	case contract.BuiltinTaskExplorerShowFileExt:
@@ -55,8 +63,32 @@ func (r *runnerState) executeBuiltinTask(ctx context.Context, taskID string) err
 		return r.taskExplorerShowDesktopIcons()
 	case contract.BuiltinTaskExplorerCompactView:
 		return r.taskExplorerCompactView()
+	case contract.BuiltinTaskExplorerDisableRecentFiles:
+		return r.taskExplorerDisableRecentFiles()
+	case contract.BuiltinTaskTaskbarAlignLeft:
+		return r.taskTaskbarAlignLeft()
+	case contract.BuiltinTaskTaskbarCleanClutter:
+		return r.taskTaskbarCleanClutter()
+	case contract.BuiltinTaskTaskbarEndTask:
+		return r.taskTaskbarEndTask()
+	case contract.BuiltinTaskTaskbarShowSeconds:
+		return r.taskTaskbarShowSeconds()
+	case contract.BuiltinTaskEnableDarkMode:
+		return r.taskEnableDarkMode()
+	case contract.BuiltinTaskEnableClipboardHistory:
+		return r.taskEnableClipboardHistory()
+	case contract.BuiltinTaskDisableMouseAcceleration:
+		return r.taskDisableMouseAcceleration()
 	case contract.BuiltinTaskDisableStickyKeys:
 		return r.taskDisableStickyKeys()
+	case contract.BuiltinTaskDisableStartWebSearch:
+		return r.taskDisableStartWebSearch()
+	case contract.BuiltinTaskDisableWindowsTelemetry:
+		return r.taskDisableWindowsTelemetry()
+	case contract.BuiltinTaskDisableWindowsAdsTips:
+		return r.taskDisableWindowsAdsTips()
+	case contract.BuiltinTaskDisableGameDVR:
+		return r.taskDisableGameDVR()
 	default:
 		return fmt.Errorf("unsupported builtin task %q", taskID)
 	}
@@ -303,4 +335,191 @@ func defaultTempDirs(sysRoot string) []string {
 		dirs = append(dirs, tmp)
 	}
 	return dirs
+}
+
+
+func (r *runnerState) taskPowerHighPerformance(ctx context.Context) error {
+	const highPerfGUID = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+	powercfg := filepath.Join(r.deps.SystemRoot, "System32", "powercfg.exe")
+	res := r.deps.RunCommand(ctx, "", powercfg, "/setactive", highPerfGUID)
+	r.logLines("powercfg: ", res.Output)
+	if res.Err != nil {
+		return fmt.Errorf("launch powercfg /setactive: %w", res.Err)
+	}
+	if res.ExitCode != 0 {
+		// On Modern Standby systems where High Performance isn't instantiated yet, duplicate it once then activate.
+		_ = r.deps.RunCommand(ctx, "", powercfg, "/duplicatescheme", highPerfGUID)
+		res2 := r.deps.RunCommand(ctx, "", powercfg, "/setactive", highPerfGUID)
+		r.logLines("powercfg(retry): ", res2.Output)
+		if res2.Err != nil {
+			return fmt.Errorf("retry powercfg /setactive: %w", res2.Err)
+		}
+		if res2.ExitCode != 0 {
+			r.writeLog(fmt.Sprintf("powercfg High Performance unavailable on this hardware (code=%d, continuing)", res2.ExitCode))
+			return nil
+		}
+	}
+	r.writeLog("Activated Windows High Performance power plan")
+	return nil
+}
+
+func (r *runnerState) taskEnableLongPaths() error {
+	const subKey = `SYSTEM\CurrentControlSet\Control\FileSystem`
+	if err := r.deps.SetRegistryDWORD("HKLM", subKey, "LongPathsEnabled", 1); err != nil {
+		return fmt.Errorf("enable long paths registry write: %w", err)
+	}
+	r.writeLog(`Set HKLM\` + subKey + `\LongPathsEnabled = 1`)
+	return nil
+}
+
+func (r *runnerState) taskEnableNumLockStartup() error {
+	const subKey = `Control Panel\Keyboard`
+	if err := r.deps.SetRegistryString("HKCU", subKey, "InitialKeyboardIndicators", "2"); err != nil {
+		return fmt.Errorf("enable NumLock startup registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\InitialKeyboardIndicators = "2"`)
+	return nil
+}
+
+func (r *runnerState) taskDisableAutoPlay() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "NoDriveTypeAutoRun", 0xFF); err != nil {
+		return fmt.Errorf("disable AutoPlay registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\NoDriveTypeAutoRun = 0xFF`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerDisableRecentFiles() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer`
+	for _, name := range []string{"ShowRecent", "ShowFrequent"} {
+		if err := r.deps.SetRegistryDWORD("HKCU", subKey, name, 0); err != nil {
+			return fmt.Errorf("disable recent files (%s) registry write: %w", name, err)
+		}
+	}
+	r.writeLog(`Disabled Explorer Quick Access recent/frequent files (ShowRecent=0, ShowFrequent=0)`)
+	return nil
+}
+
+func (r *runnerState) taskTaskbarAlignLeft() error {
+	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "TaskbarAl", 0); err != nil {
+		return fmt.Errorf("align taskbar left registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\TaskbarAl = 0`)
+	return nil
+}
+
+func (r *runnerState) taskTaskbarCleanClutter() error {
+	if err := r.deps.SetRegistryDWORD("HKCU", `Software\Microsoft\Windows\CurrentVersion\Search`, "SearchboxTaskbarMode", 0); err != nil {
+		return fmt.Errorf("hide taskbar search box registry write: %w", err)
+	}
+	for _, name := range []string{"ShowTaskViewButton", "TaskbarDa", "TaskbarMn"} {
+		if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, name, 0); err != nil {
+			return fmt.Errorf("clean taskbar (%s) registry write: %w", name, err)
+		}
+	}
+	r.writeLog("Cleaned taskbar clutter (hidden Search box, Task View, Widgets, Chat)")
+	return nil
+}
+
+func (r *runnerState) taskTaskbarEndTask() error {
+	const subKey = explorerAdvancedSubKey + `\TaskbarDeveloperSettings`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "TaskbarEndTask", 1); err != nil {
+		return fmt.Errorf("enable taskbar End Task registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\TaskbarEndTask = 1`)
+	return nil
+}
+
+func (r *runnerState) taskTaskbarShowSeconds() error {
+	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "ShowSecondsInSystemClock", 1); err != nil {
+		return fmt.Errorf("show seconds in taskbar clock registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\ShowSecondsInSystemClock = 1`)
+	return nil
+}
+
+func (r *runnerState) taskEnableDarkMode() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+	for _, name := range []string{"AppsUseLightTheme", "SystemUsesLightTheme"} {
+		if err := r.deps.SetRegistryDWORD("HKCU", subKey, name, 0); err != nil {
+			return fmt.Errorf("enable dark mode (%s) registry write: %w", name, err)
+		}
+	}
+	r.writeLog("Enabled Windows Dark Mode (AppsUseLightTheme=0, SystemUsesLightTheme=0)")
+	return nil
+}
+
+func (r *runnerState) taskEnableClipboardHistory() error {
+	const subKey = `Software\Microsoft\Clipboard`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "EnableClipboardHistory", 1); err != nil {
+		return fmt.Errorf("enable clipboard history registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\EnableClipboardHistory = 1`)
+	return nil
+}
+
+func (r *runnerState) taskDisableMouseAcceleration() error {
+	const subKey = `Control Panel\Mouse`
+	for _, name := range []string{"MouseSpeed", "MouseThreshold1", "MouseThreshold2"} {
+		if err := r.deps.SetRegistryString("HKCU", subKey, name, "0"); err != nil {
+			return fmt.Errorf("disable mouse acceleration (%s) registry write: %w", name, err)
+		}
+	}
+	r.writeLog(`Disabled mouse acceleration (HKCU\Control Panel\Mouse: MouseSpeed=0, MouseThreshold1=0, MouseThreshold2=0)`)
+	return nil
+}
+
+func (r *runnerState) taskDisableStartWebSearch() error {
+	const subKey = `Software\Policies\Microsoft\Windows\Explorer`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "DisableSearchBoxSuggestions", 1); err != nil {
+		return fmt.Errorf("disable Start Menu Bing web search registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\DisableSearchBoxSuggestions = 1`)
+	return nil
+}
+
+func (r *runnerState) taskDisableWindowsTelemetry() error {
+	if err := r.deps.SetRegistryDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Windows\DataCollection`, "AllowTelemetry", 0); err != nil {
+		return fmt.Errorf("disable telemetry AllowTelemetry registry write: %w", err)
+	}
+	if err := r.deps.SetRegistryDWORD("HKCU", `Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo`, "Enabled", 0); err != nil {
+		return fmt.Errorf("disable AdvertisingInfo registry write: %w", err)
+	}
+	r.writeLog("Disabled Windows Telemetry (AllowTelemetry=0) and Advertising ID (Enabled=0)")
+	return nil
+}
+
+func (r *runnerState) taskDisableWindowsAdsTips() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager`
+	values := []string{
+		"SubscribedContent-338393Enabled",
+		"SubscribedContent-353694Enabled",
+		"SubscribedContent-353696Enabled",
+		"SubscribedContent-338389Enabled",
+		"SubscribedContent-310093Enabled",
+		"SilentInstalledAppsEnabled",
+		"SystemPaneSuggestionsEnabled",
+	}
+	for _, name := range values {
+		if err := r.deps.SetRegistryDWORD("HKCU", subKey, name, 0); err != nil {
+			return fmt.Errorf("disable Windows ads/tips (%s) registry write: %w", name, err)
+		}
+	}
+	r.writeLog("Disabled Windows suggested apps, ads, and tips (ContentDeliveryManager)")
+	return nil
+}
+
+func (r *runnerState) taskDisableGameDVR() error {
+	if err := r.deps.SetRegistryDWORD("HKCU", `Software\Microsoft\Windows\CurrentVersion\GameDVR`, "AppCaptureEnabled", 0); err != nil {
+		return fmt.Errorf("disable GameDVR AppCaptureEnabled registry write: %w", err)
+	}
+	if err := r.deps.SetRegistryDWORD("HKCU", `System\GameConfigStore`, "GameDVR_Enabled", 0); err != nil {
+		return fmt.Errorf("disable GameDVR_Enabled registry write: %w", err)
+	}
+	if err := r.deps.SetRegistryDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Windows\GameDVR`, "AllowGameDVR", 0); err != nil {
+		return fmt.Errorf("disable AllowGameDVR policy registry write: %w", err)
+	}
+	r.writeLog("Disabled Xbox Game Bar and Game DVR background capture")
+	return nil
 }

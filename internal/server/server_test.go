@@ -20,7 +20,9 @@ import (
 
 	"unicode/utf8"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/wingetpkg"
 	"lan-deploy/internal/server/webui"
 )
 
@@ -1658,5 +1660,67 @@ func TestPruneStaleClientsAndRequeue(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatalf("StartStaleReaper did not stop promptly on ctx.Done()")
+	}
+}
+
+
+func TestHTTPWingetResolveEndpointAndCache(t *testing.T) {
+	var upstreamHits int
+	var ghMock *httptest.Server
+	ghMock = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		switch r.URL.Path {
+		case "/manifests/g/Google/Chrome":
+			_, _ = w.Write([]byte(`[{"name":"131.0.0.1","type":"dir"}]`))
+		case "/manifests/g/Google/Chrome/131.0.0.1":
+			_, _ = fmt.Fprintf(w, `[{"name":"Google.Chrome.installer.yaml","type":"file","download_url":"%s/raw/chrome.yaml"}]`, ghMock.URL)
+		case "/raw/chrome.yaml":
+			_, _ = w.Write([]byte("InstallerType: msi\nInstallers:\n- Architecture: x64\n  InstallerUrl: https://dl.google.com/chrome64.msi\n  InstallerSha256: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghMock.Close()
+
+	resolver := wingetpkg.NewResolver(ghMock.Client())
+	resolver.APIBaseURL = ghMock.URL
+
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)})
+	h := NewHTTPHandler(qm, nil, HTTPOptions{HTTPPort: 8080, WingetResolver: resolver})
+	defer h.Close()
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	// Invalid ID returns HTTP 400.
+	badResp, err := http.Get(ts.URL + contract.RouteWingetResolve + "?id=invalid_no_dot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid winget id status = %d, want 400", badResp.StatusCode)
+	}
+
+	// Valid ID resolves and caches across multiple lab client calls.
+	for i := 0; i < 3; i++ {
+		resp, err := http.Get(ts.URL + contract.RouteWingetResolve + "?id=Google.Chrome")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got wingetpkg.ResolvedInstaller
+		err = json.NewDecoder(resp.Body).Decode(&got)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("call %d status = %d, want 200", i, resp.StatusCode)
+		}
+		if got.Version != "131.0.0.1" || got.URL != "https://dl.google.com/chrome64.msi" {
+			t.Fatalf("unexpected resolved payload: %+v", got)
+		}
+	}
+	if upstreamHits != 3 {
+		t.Fatalf("expected 3 upstream hits total (1 uncached lookup shared by 3 clients), got %d", upstreamHits)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/protocol"
 	"lan-deploy/internal/server/webui"
+	"lan-deploy/internal/wingetpkg"
 )
 
 // HTTPOptions configures callbacks and metadata for the HTTP API & Web UI server.
@@ -23,6 +24,7 @@ type HTTPOptions struct {
 	HTTPPort          int
 	Version           string
 	WindowsRunnerPath string
+	WingetResolver    *wingetpkg.Resolver
 	IPXEGenerator     func() string
 	GRUBGenerator     func() string
 	PXEActive         func() bool
@@ -42,6 +44,7 @@ type HTTPHandler struct {
 	mux              *http.ServeMux
 	smbProvisioner   *AutoSMBProvisioner
 	winRunner        *WindowsRunnerResolver
+	wingetResolver   *wingetpkg.Resolver
 	sseMu            sync.Mutex
 	sseClients       map[chan []byte]struct{}
 	unsubscribeQueue func()
@@ -66,7 +69,11 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		mux:            http.NewServeMux(),
 		smbProvisioner: NewAutoSMBProvisioner(),
 		winRunner:      NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
+		wingetResolver: opts.WingetResolver,
 		sseClients:     make(map[chan []byte]struct{}),
+	}
+	if h.wingetResolver == nil {
+		h.wingetResolver = wingetpkg.NewResolver(nil)
 	}
 
 	if queue != nil {
@@ -93,6 +100,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/api/config", h.handleConfig)
 	h.mux.HandleFunc("/api/smb/auto-share", h.handleSMBAutoShare)
 	h.mux.HandleFunc(protocol.RoutePostInstallFiles, h.handlePostInstallFiles)
+	h.mux.HandleFunc(contract.RouteWingetResolve, h.handleWingetResolve)
 	h.mux.HandleFunc(contract.RouteWinRunnerMeta, h.handleWindowsRunnerMeta)
 	h.mux.HandleFunc(contract.RouteWinRunnerBinary, h.handleWindowsRunnerBinary)
 	h.mux.HandleFunc(protocol.RouteClientsRegister, h.handleClientRegister)
@@ -733,4 +741,26 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 func writeMethodNotAllowed(w http.ResponseWriter, allow string) {
 	w.Header().Set("Allow", allow)
 	writeJSONError(w, http.StatusMethodNotAllowed, "phương thức HTTP không được hỗ trợ")
+}
+
+
+// handleWingetResolve resolves a Winget Package ID into an official direct HTTPS installer
+// (URL + SHA-256 + silent switches) and caches the result in memory so lab PCs running
+// stripped Windows Lite (no winget.exe / Microsoft Store) share one upstream lookup.
+func (h *HTTPHandler) handleWingetResolve(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ GET")
+		return
+	}
+	pkgID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if err := contract.ValidateWingetPackageID(pkgID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resolved, err := h.wingetResolver.Resolve(r.Context(), pkgID)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("không tìm thấy gói %s trên winget-pkgs: %v", pkgID, err))
+		return
+	}
+	writeJSON(w, http.StatusOK, resolved)
 }

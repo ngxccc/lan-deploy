@@ -505,18 +505,22 @@ test('parseWingetPackages, normalizeOnlineInstallers, and Wave 4 Web UI integrat
   assert.match(html, /id="btn-add-online-installer"/);
 });
 
-test('groupBuiltinTasks categorizes system vs explorer utilities and preserves selective checkbox subset', () => {
+test('groupBuiltinTasks categorizes 4 Windows utility groups and preserves selective checkbox subset', () => {
   const groups = app.groupBuiltinTasks([
     { id: 'power_lab_no_sleep', title: 'No Sleep', category: 'system' },
-    { id: 'enable_rdp', title: 'RDP', category: 'network' },
+    { id: 'enable_long_paths', title: 'Long Paths', category: 'system' },
     { id: 'explorer_show_file_ext', title: 'Show ext', category: 'explorer' },
     { id: 'explorer_disable_group_by_date', title: 'No group by date', category: 'explorer' },
+    { id: 'taskbar_align_left', title: 'Taskbar Left', category: 'ui_input' },
+    { id: 'enable_dark_mode', title: 'Dark Mode', category: 'ui_input' },
+    { id: 'disable_start_web_search', title: 'No Bing', category: 'privacy' },
   ]);
-  assert.equal(groups.length, 2);
-  assert.equal(groups[0].key, 'system');
-  assert.deepEqual(groups[0].tasks.map((t) => t.id), ['power_lab_no_sleep', 'enable_rdp']);
-  assert.equal(groups[1].key, 'explorer');
+  assert.equal(groups.length, 4);
+  assert.deepEqual(groups.map((g) => g.key), ['system', 'explorer', 'ui_input', 'privacy']);
+  assert.deepEqual(groups[0].tasks.map((t) => t.id), ['power_lab_no_sleep', 'enable_long_paths']);
   assert.deepEqual(groups[1].tasks.map((t) => t.id), ['explorer_show_file_ext', 'explorer_disable_group_by_date']);
+  assert.deepEqual(groups[2].tasks.map((t) => t.id), ['taskbar_align_left', 'enable_dark_mode']);
+  assert.deepEqual(groups[3].tasks.map((t) => t.id), ['disable_start_web_search']);
 
   const res = app.buildConfigPayload({
     image_name: 'win11.wim',

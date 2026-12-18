@@ -857,7 +857,7 @@ input:disabled, select:disabled {
   border: 1px solid var(--input);
   border-radius: calc(var(--radius) - 2px);
   background: var(--background);
-  max-height: 320px;
+  max-height: 420px;
   overflow-y: auto;
 }
 

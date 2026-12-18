@@ -1,6 +1,10 @@
 package protocol
 
-import "time"
+import (
+	"time"
+
+	"lan-deploy/internal/contract"
+)
 
 // Shared HTTP route prefixes and plugin paths coordinated across server and agent.
 const (
@@ -101,7 +105,8 @@ type PostInstallConfig struct {
 	DriverPack       string            `json:"driver_pack,omitempty"`        // default folder or .zip under postinstall/drivers/ fetched via HTTP in Windows
 	DriverModelRules []ModelDriverRule `json:"driver_model_rules,omitempty"` // optional DMI product_name -> driver_pack overrides
 	DriverTool       string            `json:"driver_tool,omitempty"`        // folder or .zip under postinstall/tools/ (e.g. SDIO) fetched via HTTP in Windows
-	Scripts          []string          `json:"scripts,omitempty"`            // ordered filenames under postinstall/scripts/ (.ps1, .cmd, .bat)
+	Scripts          []string          `json:"scripts,omitempty"`            // ordered filenames under postinstall/scripts/ (.msi, .ps1, .cmd, .bat)
+	BuiltinTasks     []string          `json:"builtin_tasks,omitempty"`      // ordered native Go task IDs executed inside lan-deploy.exe postinstall
 	RebootAfter      bool              `json:"reboot_after"`
 	KeepStagedFiles  bool              `json:"keep_staged_files"`
 }
@@ -118,9 +123,10 @@ type PostInstallItem struct {
 
 // PostInstallCatalog summarizes locally staged Windows post-install assets on the server.
 type PostInstallCatalog struct {
-	Drivers []PostInstallItem `json:"drivers"`
-	Tools   []PostInstallItem `json:"tools"`
-	Scripts []PostInstallItem `json:"scripts"`
+	Drivers      []PostInstallItem          `json:"drivers"`
+	Tools        []PostInstallItem          `json:"tools"`
+	Scripts      []PostInstallItem          `json:"scripts"`
+	BuiltinTasks []contract.BuiltinTaskSpec `json:"builtin_tasks"`
 }
 
 // PostInstallFileList is returned by GET /api/postinstall/files for mirroring folder packs on Windows.
@@ -320,7 +326,8 @@ type ServerSnapshot struct {
 	Images        []ImageFile        `json:"images"`
 	WinPEISOs     []string           `json:"winpe_isos"`
 	Plugins       []PluginStatus     `json:"plugins"`
-	PostInstall   PostInstallCatalog `json:"post_install"`
+	PostInstall   PostInstallCatalog          `json:"post_install"`
+	WindowsRunner contract.RunnerArtifactMeta `json:"windows_runner"`
 	Clients       []ClientStatus     `json:"clients"`
 	ActiveSlots     int                `json:"active_slots"`
 	MaxSlots        int                `json:"max_slots"`

@@ -357,15 +357,19 @@
               </div>
 
               <div class="subpanel">
-                <label class="checkbox-row">
-                  <input id="cfg-pi-enabled" type="checkbox">
-                  <span>Tự động cài driver &amp; phần mềm khi vào Windows (Post-Install)</span>
-                </label>
+                <div class="subpanel-head">
+                  <label class="checkbox-row">
+                    <input id="cfg-pi-enabled" type="checkbox">
+                    <span>Tự động cài driver &amp; phần mềm khi vào Windows (Post-Install)</span>
+                  </label>
+                  <span id="pi-runner-badge" class="badge badge-proxy">Kiểm tra...</span>
+                </div>
                 <p class="help-text">
-                  Cài đầy đủ driver màn hình/GPU, âm thanh, chipset, mạng, BYOB SDIO và script từ <code>postinstall/</code>.
+                  Cài đầy đủ driver màn hình/GPU, âm thanh, chipset, mạng, BYOB SDIO, tác vụ Windows tích hợp sẵn và file <code>.msi</code>/script từ <code>postinstall/</code>.
                 </p>
 
                 <div id="pi-fields" class="pi-fields mt-8">
+                  <div id="pi-runner-warn" class="alert alert-warn hidden"></div>
                   <div id="pi-postaction-warn" class="alert alert-warn hidden">
                     Lưu ý: Nên đặt "Sau khi bung xong" là <strong>Khởi động lại (Reboot)</strong> để máy tự vào Windows chạy Post-Install.
                   </div>
@@ -416,9 +420,16 @@
                   </div>
 
                   <div class="form-group">
-                    <label>Script cài phần mềm / tối ưu (postinstall/scripts/)</label>
+                    <label>Tác vụ Windows tích hợp sẵn (không cần viết script)</label>
+                    <div id="cfg-pi-builtin-tasks" class="pi-script-list">
+                      <span class="muted">Đang tải danh sách tác vụ tích hợp...</span>
+                    </div>
+                  </div>
+
+                  <div class="form-group">
+                    <label>Bộ cài tự động (.msi) &amp; Script tùy chỉnh (postinstall/scripts/)</label>
                     <div id="cfg-pi-scripts" class="pi-script-list">
-                      <span class="muted">Chưa có file .ps1, .cmd hoặc .bat trong postinstall/scripts/</span>
+                      <span class="muted">Chưa có file .msi, .ps1, .cmd hoặc .bat trong postinstall/scripts/</span>
                     </div>
                   </div>
 

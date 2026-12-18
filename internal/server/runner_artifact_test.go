@@ -165,3 +165,61 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 		t.Fatalf("expected 405 on POST meta, got %d", recPost.Code)
 	}
 }
+
+func TestSnapshotIncludesWindowsRunnerMSIAndBuiltinTasks(t *testing.T) {
+	root := t.TempDir()
+	scriptsDir := filepath.Join(root, "postinstall", "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptsDir, "01-7zip.msi"), []byte("msi-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptsDir, "02-custom.ps1"), []byte("Write-Output ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptsDir, "ignored.exe"), []byte("exe-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	peBytes := buildValidTestPE([]byte("snapshot-runner-pe"))
+	pePath := filepath.Join(root, "dist", "lan-deploy.exe")
+	if err := os.MkdirAll(filepath.Dir(pePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pePath, peBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := NewScanner(root)
+	q := NewQueueManager(QueueOptions{
+		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		Scanner:     scanner,
+	})
+	h := NewHTTPHandler(q, scanner, HTTPOptions{
+		ServerIP: "127.0.0.1",
+		HTTPPort: 8080,
+		Version:  "v3.0.0",
+	})
+	defer h.Close()
+	h.winRunner.selfExe = func() (string, error) { return filepath.Join(t.TempDir(), "lan-deploy"), nil }
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, contract.RouteSnapshot, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("snapshot status=%d, want 200", rec.Code)
+	}
+	var snap protocol.ServerSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	if !snap.WindowsRunner.Available || snap.WindowsRunner.SizeBytes != int64(len(peBytes)) {
+		t.Fatalf("expected snapshot.windows_runner available, got %+v", snap.WindowsRunner)
+	}
+	if len(snap.PostInstall.BuiltinTasks) < 5 {
+		t.Fatalf("expected snapshot.post_install.builtin_tasks populated, got %+v", snap.PostInstall.BuiltinTasks)
+	}
+	if len(snap.PostInstall.Scripts) != 2 || snap.PostInstall.Scripts[0].Name != "01-7zip.msi" || snap.PostInstall.Scripts[1].Name != "02-custom.ps1" {
+		t.Fatalf("expected .msi and .ps1 auto-scanned (excluding .exe), got %+v", snap.PostInstall.Scripts)
+	}
+}

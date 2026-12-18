@@ -23,7 +23,8 @@
   const EMPTY_MESSAGES = {
     clientsHTML: 'Chưa có máy trạm nào kết nối PXE. Khởi động máy phòng thực hành và bấm <strong>F12 / Network Boot</strong>.',
     imagesOption: '-- Chưa tìm thấy file ảnh trong images/ --',
-    scriptsText: 'Chưa có file .ps1, .cmd hoặc .bat trong postinstall/scripts/',
+    scriptsText: 'Chưa có file .msi, .ps1, .cmd hoặc .bat trong postinstall/scripts/',
+    builtinTasksText: 'Không có tác vụ tích hợp nào.',
     modelRulesText: 'Chưa có quy tắc theo model; tất cả máy sẽ dùng gói driver mặc định ở trên.',
     winpeText: 'Chưa có file .iso cứu hộ',
   };
@@ -188,6 +189,9 @@
     if (Array.isArray(pi.scripts) && pi.scripts.some((s) => String(s || '').trim() !== '')) {
       return true;
     }
+    if (Array.isArray(pi.builtin_tasks) && pi.builtin_tasks.some((t) => String(t || '').trim() !== '')) {
+      return true;
+    }
     if (Array.isArray(pi.driver_model_rules) && pi.driver_model_rules.some((r) => (
       r && (String(r.model_pattern || '').trim() !== '' || String(r.driver_pack || '').trim() !== '')
     ))) {
@@ -208,9 +212,28 @@
       !savedConfig.post_install.enabled
     );
     if (requestedEmptyEnabled && savedDisabled) {
-      return 'Đã lưu cấu hình (tự động tắt Post-Install vì chưa chọn driver, công cụ, script hoặc quy tắc model nào).';
+      return 'Đã lưu cấu hình (tự động tắt Post-Install vì chưa chọn driver, công cụ, tác vụ, script hoặc quy tắc model nào).';
     }
     return configPersisted ? 'Đã lưu cấu hình vào config.json!' : 'Đã lưu cấu hình!';
+  }
+
+  function formatWindowsRunnerBadge(runner) {
+    const meta = runner || {};
+    if (meta.available) {
+      const sizePart = meta.size_bytes ? ` (${formatBytes(meta.size_bytes)})` : '';
+      return {
+        available: true,
+        badgeText: `lan-deploy.exe sẵn sàng${sizePart}`,
+        badgeClass: 'badge badge-standalone',
+        warningText: '',
+      };
+    }
+    return {
+      available: false,
+      badgeText: 'Thiếu lan-deploy.exe',
+      badgeClass: 'badge badge-proxy',
+      warningText: 'Chưa tìm thấy binary Windows lan-deploy.exe để chạy Post-Install. Hãy build bằng ./scripts/build-all.sh hoặc chép lan-deploy.exe vào dist/ hoặc thư mục gốc.',
+    };
   }
 
   function resolveAutoFillSMBURL(smbDetection, serverIP) {
@@ -285,6 +308,9 @@
     const scripts = Array.isArray(formState.pi_scripts)
       ? formState.pi_scripts.map((s) => String(s || '').trim()).filter(Boolean)
       : [];
+    const builtinTasks = Array.isArray(formState.pi_builtin_tasks)
+      ? formState.pi_builtin_tasks.map((t) => String(t || '').trim()).filter(Boolean)
+      : [];
 
     const payload = {
       image_name: formState.image_name || '',
@@ -333,6 +359,7 @@
         driver_model_rules: normalizedRules.rules,
         driver_tool: formState.pi_driver_tool || '',
         scripts,
+        builtin_tasks: builtinTasks,
         reboot_after: Boolean(formState.pi_reboot_after),
         keep_staged_files: Boolean(formState.pi_keep_staged_files),
       },
@@ -448,6 +475,7 @@
     normalizeModelDriverRules,
     hasPostInstallItems,
     formatSaveConfigFeedback,
+    formatWindowsRunnerBadge,
     resolveAutoFillSMBURL,
     formatMulticastBanner,
     buildConfigPayload,
@@ -525,6 +553,8 @@
     btnMulticastStart: document.getElementById('btn-multicast-start'),
     btnMulticastCancel: document.getElementById('btn-multicast-cancel'),
     cfgPiEnabled: document.getElementById('cfg-pi-enabled'),
+    piRunnerBadge: document.getElementById('pi-runner-badge'),
+    piRunnerWarn: document.getElementById('pi-runner-warn'),
     piFields: document.getElementById('pi-fields'),
     piPostActionWarn: document.getElementById('pi-postaction-warn'),
     cfgPiHook: document.getElementById('cfg-pi-hook'),
@@ -534,6 +564,7 @@
     btnAddModelRule: document.getElementById('btn-add-model-rule'),
     dmiModelsDatalist: document.getElementById('dmi-models-datalist'),
     cfgPiModelRules: document.getElementById('cfg-pi-model-rules'),
+    cfgPiBuiltinTasks: document.getElementById('cfg-pi-builtin-tasks'),
     cfgPiScripts: document.getElementById('cfg-pi-scripts'),
     cfgPiReboot: document.getElementById('cfg-pi-reboot'),
     cfgPiKeep: document.getElementById('cfg-pi-keep'),
@@ -728,6 +759,13 @@
       .filter(Boolean);
   }
 
+  function getSelectedBuiltinTasks() {
+    if (!els.cfgPiBuiltinTasks) return [];
+    return Array.from(els.cfgPiBuiltinTasks.querySelectorAll('input[type="checkbox"]:checked'))
+      .map((cb) => cb.value)
+      .filter(Boolean);
+  }
+
   function getEditedModelDriverRules() {
     return Array.from(els.cfgPiModelRules.querySelectorAll('.pi-rule-row')).map((row) => {
       const patternInput = row.querySelector('.pi-rule-pattern');
@@ -756,12 +794,23 @@
     for (const el of els.cfgPiModelRules.querySelectorAll('input, select, button')) {
       el.disabled = !enabled;
     }
+    if (els.cfgPiBuiltinTasks) {
+      for (const cb of els.cfgPiBuiltinTasks.querySelectorAll('input[type="checkbox"]')) {
+        cb.disabled = !enabled;
+      }
+    }
     for (const cb of els.cfgPiScripts.querySelectorAll('input[type="checkbox"]')) {
       cb.disabled = !enabled;
     }
     els.piFields.classList.toggle('is-disabled', !enabled);
     const warn = enabled && els.cfgPostAction.value !== 'reboot';
     els.piPostActionWarn.classList.toggle('hidden', !warn);
+    if (els.piRunnerWarn) {
+      const runnerInfo = formatWindowsRunnerBadge(state.snapshot && state.snapshot.windows_runner);
+      const showRunnerWarn = enabled && !runnerInfo.available;
+      els.piRunnerWarn.textContent = runnerInfo.warningText;
+      els.piRunnerWarn.classList.toggle('hidden', !showRunnerWarn);
+    }
   }
 
   function populateSelectOptions(selectEl, items, emptyLabel, selectedValue) {
@@ -858,21 +907,32 @@
   }
 
   function renderPostInstallConfig(snap) {
-    const catalog = snap.post_install || { drivers: [], tools: [], scripts: [] };
+    const runnerInfo = formatWindowsRunnerBadge(snap.windows_runner);
+    if (els.piRunnerBadge) {
+      els.piRunnerBadge.textContent = runnerInfo.badgeText;
+      els.piRunnerBadge.className = runnerInfo.badgeClass;
+      els.piRunnerBadge.title = snap.windows_runner && snap.windows_runner.sha256
+        ? `SHA-256: ${snap.windows_runner.sha256.slice(0, 16)}... (${snap.windows_runner.source || 'auto'})`
+        : runnerInfo.warningText;
+    }
+
+    const catalog = snap.post_install || { drivers: [], tools: [], scripts: [], builtin_tasks: [] };
     const drivers = catalog.drivers || [];
     const nicZips = drivers.filter((d) => d.is_archive);
     const tools = catalog.tools || [];
     const scripts = catalog.scripts || [];
+    const builtinTasks = catalog.builtin_tasks || [];
     const piCfg = (snap.config && snap.config.post_install) || {};
 
     const selNIC = state.configDirty ? els.cfgPiNIC.value : (piCfg.nic_driver_pack || '');
     const selDriver = state.configDirty ? els.cfgPiDriverPack.value : (piCfg.driver_pack || '');
     const selTool = state.configDirty ? els.cfgPiTool.value : (piCfg.driver_tool || '');
     const selScripts = state.configDirty ? getSelectedPostInstallScripts() : (piCfg.scripts || []);
+    const selBuiltinTasks = state.configDirty ? getSelectedBuiltinTasks() : (piCfg.builtin_tasks || []);
     const selModelRules = state.configDirty ? getEditedModelDriverRules() : (piCfg.driver_model_rules || []);
 
-    const catalogKey = JSON.stringify({ drivers, tools, scripts });
-    const renderKey = JSON.stringify({ catalogKey, selNIC, selDriver, selTool, selScripts, selModelRules });
+    const catalogKey = JSON.stringify({ drivers, tools, scripts, builtinTasks });
+    const renderKey = JSON.stringify({ catalogKey, selNIC, selDriver, selTool, selScripts, selBuiltinTasks, selModelRules });
     const shouldRebuild = state.configDirty
       ? catalogKey !== state.lastPostInstallCatalogKey
       : renderKey !== state.lastPostInstallKey;
@@ -882,6 +942,24 @@
       populateSelectOptions(els.cfgPiDriverPack, drivers, '-- Không chọn --', selDriver);
       populateSelectOptions(els.cfgPiTool, tools, '-- Không chọn (ví dụ: SDIO) --', selTool);
       renderModelDriverRules(selModelRules, drivers);
+
+      if (els.cfgPiBuiltinTasks) {
+        const selectedTasks = new Set(selBuiltinTasks);
+        if (builtinTasks.length === 0) {
+          els.cfgPiBuiltinTasks.innerHTML = `<span class="muted">${escapeHTML(EMPTY_MESSAGES.builtinTasksText)}</span>`;
+        } else {
+          els.cfgPiBuiltinTasks.innerHTML = builtinTasks.map((t) => {
+            const checked = selectedTasks.has(t.id) ? 'checked' : '';
+            const titleAttr = t.description ? ` title="${escapeHTML(t.description)}"` : '';
+            return `
+              <label class="checkbox-row"${titleAttr}>
+                <input type="checkbox" value="${escapeHTML(t.id)}" ${checked}>
+                <span>${escapeHTML(t.title)}</span>
+              </label>
+            `;
+          }).join('');
+        }
+      }
 
       const selectedSet = new Set(selScripts);
       const knownScriptNames = new Set(scripts.map((s) => s.name));
@@ -893,10 +971,12 @@
         const itemsHTML = scripts.map((s) => {
           const checked = selectedSet.has(s.name) ? 'checked' : '';
           const titleAttr = s.notes ? ` title="${escapeHTML(s.notes)}"` : '';
+          const isMSI = String(s.name || '').toLowerCase().endsWith('.msi');
+          const tagHTML = isMSI ? ' <span class="badge badge-standalone">MSI silent</span>' : '';
           return `
             <label class="checkbox-row"${titleAttr}>
               <input type="checkbox" value="${escapeHTML(s.name)}" ${checked}>
-              <span class="mono">${escapeHTML(s.name)}</span>
+              <span class="mono">${escapeHTML(s.name)}</span>${tagHTML}
               <span class="muted">(${formatBytes(s.size_bytes)})</span>
             </label>
           `;
@@ -1025,6 +1105,17 @@
       li.innerHTML = `
         <span>Multicast (udp-sender)</span>
         <span class="${mc.available ? 'plugin-ok' : 'plugin-miss'}">${mc.available ? 'Sẵn sàng' : 'Chưa cài'}</span>
+      `;
+      els.pluginList.appendChild(li);
+    }
+    if (snap.windows_runner) {
+      const wr = snap.windows_runner;
+      const li = document.createElement('li');
+      li.className = 'plugin-item';
+      li.title = wr.available ? `${wr.source || 'auto'} • ${formatBytes(wr.size_bytes)}` : 'Cần build hoặc chép lan-deploy.exe để dùng Post-Install';
+      li.innerHTML = `
+        <span>Windows Post-Install Runner (lan-deploy.exe)</span>
+        <span class="${wr.available ? 'plugin-ok' : 'plugin-miss'}">${wr.available ? 'Sẵn sàng' : 'Thiếu file'}</span>
       `;
       els.pluginList.appendChild(li);
     }
@@ -1266,6 +1357,7 @@
       pi_model_rules: getEditedModelDriverRules(),
       pi_driver_tool: els.cfgPiTool.value,
       pi_scripts: getSelectedPostInstallScripts(),
+      pi_builtin_tasks: getSelectedBuiltinTasks(),
       pi_reboot_after: els.cfgPiReboot.checked,
       pi_keep_staged_files: els.cfgPiKeep.checked,
     }, state.snapshot);

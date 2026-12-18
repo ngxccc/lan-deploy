@@ -288,7 +288,7 @@ test('buildConfigPayload allows empty enabled post_install and formatSaveConfigF
   });
   assert.equal(
     feedback,
-    'Đã lưu cấu hình (tự động tắt Post-Install vì chưa chọn driver, công cụ, script hoặc quy tắc model nào).'
+    'Đã lưu cấu hình (tự động tắt Post-Install vì chưa chọn driver, công cụ, tác vụ, script hoặc quy tắc model nào).'
   );
 
   const normalFeedback = app.formatSaveConfigFeedback({
@@ -395,4 +395,49 @@ test('buildConfigPayload handles SMB auth/clear flags, Multicast fields, and new
   assert.match(html, /id="multicast-banner"/);
   assert.match(html, /id="btn-multicast-start"/);
   assert.match(html, /id="btn-multicast-cancel"/);
+});
+
+test('formatWindowsRunnerBadge and builtin_tasks payload/DOM integration work cleanly', () => {
+  const ready = app.formatWindowsRunnerBadge({ available: true, size_bytes: 5_400_000 });
+  assert.equal(ready.available, true);
+  assert.match(ready.badgeText, /lan-deploy\.exe sẵn sàng/);
+  assert.match(ready.badgeText, /5\.4 MB/);
+  assert.equal(ready.warningText, '');
+
+  const missing = app.formatWindowsRunnerBadge({ available: false });
+  assert.equal(missing.available, false);
+  assert.match(missing.badgeText, /Thiếu lan-deploy\.exe/);
+  assert.match(missing.warningText, /build-all\.sh/);
+
+  assert.equal(app.hasPostInstallItems({ builtin_tasks: ['disable_fast_startup'] }), true);
+
+  const res = app.buildConfigPayload({
+    image_name: 'win11.wim',
+    layout_mode: 'split_cd',
+    c_size_gb: '100',
+    allow_scale_down: true,
+    max_concurrency: '4',
+    auto_approve: false,
+    sync_rtc: true,
+    assign_hostname: true,
+    hostname_prefix: 'PC-',
+    hostname_start_num: '1',
+    post_action: 'reboot',
+    pi_enabled: true,
+    pi_hook: 'runonce',
+    pi_scripts: ['01-7zip.msi'],
+    pi_builtin_tasks: ['power_lab_no_sleep', 'disable_fast_startup'],
+  }, {
+    dhcp_mode: 'proxy',
+    images: [{ name: 'win11.wim', engine: 'wimlib', engine_ready: true }],
+    config: {},
+  });
+  assert.equal(res.error, '');
+  assert.deepEqual(res.payload.post_install.scripts, ['01-7zip.msi']);
+  assert.deepEqual(res.payload.post_install.builtin_tasks, ['power_lab_no_sleep', 'disable_fast_startup']);
+
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /id="pi-runner-badge"/);
+  assert.match(html, /id="pi-runner-warn"/);
+  assert.match(html, /id="cfg-pi-builtin-tasks"/);
 });

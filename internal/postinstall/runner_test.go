@@ -464,3 +464,158 @@ func TestRunWithDepsScriptFailureAndServerUnreachable(t *testing.T) {
 		}
 	})
 }
+
+func TestRunWithDepsMSIAndNativeBuiltinTasks(t *testing.T) {
+	ms := newMockServer(t, nil, nil, map[string]string{
+		"01-7zip.msi": "fake-msi-payload",
+	})
+	baseDir := t.TempDir()
+	tempDir := t.TempDir()
+	// Populate temp files to verify cleanup_temp removes children without removing tempDir itself.
+	if err := os.WriteFile(filepath.Join(tempDir, "stale.tmp"), []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tempDir, "old-sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tempDir, "old-sub", "a.log"), []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion: contract.ManifestSchemaVersion,
+		ClientID:      "client-msi-builtin",
+		ServerURL:     ms.srv.URL,
+		Hook:          contract.HookRunOnce,
+		Scripts:       []string{"01-7zip.msi"},
+		BuiltinTasks: []string{
+			contract.BuiltinTaskPowerLabNoSleep,
+			contract.BuiltinTaskDisableFastStartup,
+			contract.BuiltinTaskTimezoneVNNTP,
+			contract.BuiltinTaskEnableRDP,
+			contract.BuiltinTaskCleanupTemp,
+		},
+		KeepStagedFiles: true,
+	})
+
+	type regWrite struct {
+		root, sub, name string
+		val             uint32
+	}
+	var cmds []recordedCommand
+	var regs []regWrite
+	rdpFirewallCalled := false
+
+	deps := RunnerDeps{
+		HTTPClient: ms.srv.Client(),
+		IsAdmin:    func() (bool, error) { return true, nil },
+		SystemRoot: `C:\Windows`,
+		Now:        func() time.Time { return time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC) },
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		SetRegistryDWORD: func(rootKey, subKey, valueName string, value uint32) error {
+			regs = append(regs, regWrite{root: rootKey, sub: subKey, name: valueName, val: value})
+			return nil
+		},
+		EnsureRDPFirewall: func(context.Context) error {
+			rdpFirewallCalled = true
+			return nil
+		},
+		TempDirs: func() []string { return []string{tempDir, baseDir} },
+		RunCommand: func(_ context.Context, workDir, name string, args ...string) CommandResult {
+			cmds = append(cmds, recordedCommand{WorkDir: workDir, Name: name, Args: append([]string(nil), args...)})
+			lower := strings.ToLower(name)
+			switch {
+			case strings.HasSuffix(lower, "msiexec.exe"):
+				return CommandResult{Output: "MSI installed", ExitCode: 3010}
+			case strings.HasSuffix(lower, "w32tm.exe"):
+				// Simulate air-gapped school LAN where NTP is unreachable (best-effort must not fail run).
+				return CommandResult{Output: "The computer did not resync because no time data was available.", ExitCode: 1}
+			default:
+				return CommandResult{ExitCode: 0}
+			}
+		},
+	}
+
+	if err := RunWithDeps(context.Background(), baseDir, deps); err != nil {
+		t.Fatalf("RunWithDeps failed: %v", err)
+	}
+
+	// Verify MSI silent invocation: msiexec.exe /i <path> /qn /norestart
+	if len(cmds) < 1 || !strings.HasSuffix(strings.ToLower(cmds[0].Name), "msiexec.exe") {
+		t.Fatalf("expected first command to be msiexec.exe, got %+v", cmds)
+	}
+	if len(cmds[0].Args) != 4 || cmds[0].Args[0] != "/i" || !strings.HasSuffix(cmds[0].Args[1], "01-7zip.msi") || cmds[0].Args[2] != "/qn" || cmds[0].Args[3] != "/norestart" {
+		t.Fatalf("unexpected msiexec args: %v", cmds[0].Args)
+	}
+
+	// Verify native Win32 Registry writes (HiberbootEnabled=0 & fDenyTSConnections=0) + RDP firewall
+	if len(regs) != 2 {
+		t.Fatalf("expected 2 native registry writes, got %+v", regs)
+	}
+	if regs[0].name != "HiberbootEnabled" || regs[0].val != 0 {
+		t.Errorf("unexpected fast startup registry write: %+v", regs[0])
+	}
+	if regs[1].name != "fDenyTSConnections" || regs[1].val != 0 {
+		t.Errorf("unexpected RDP registry write: %+v", regs[1])
+	}
+	if !rdpFirewallCalled {
+		t.Error("expected EnsureRDPFirewall to be invoked for enable_rdp task")
+	}
+
+	// Verify cleanup_temp deleted temp children, kept tempDir itself, and never deleted baseDir.
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatalf("tempDir itself should still exist: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected tempDir to be empty after cleanup_temp, got %d entries", len(entries))
+	}
+	if _, err := os.Stat(filepath.Join(baseDir, "manifest.json")); err != nil {
+		t.Errorf("cleanup_temp must never sweep baseDir: %v", err)
+	}
+
+	// Verify reboot recommended message propagated from msiexec exit code 3010.
+	ms.mu.Lock()
+	last := ms.progress[len(ms.progress)-1]
+	ms.mu.Unlock()
+	if last.State != contract.StateCompleted || !strings.Contains(last.CurrentStep, "reboot recommended") {
+		t.Fatalf("expected completed with reboot recommended from MSI 3010, got %+v", last)
+	}
+}
+
+func TestRunWithDepsBuiltinTasksRunOfflineWithoutServer(t *testing.T) {
+	ms := newMockServer(t, nil, nil, nil)
+	ms.mu.Lock()
+	ms.failSnap = true
+	ms.mu.Unlock()
+
+	baseDir := t.TempDir()
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion: contract.ManifestSchemaVersion,
+		ClientID:      "client-offline-builtin",
+		ServerURL:     ms.srv.URL,
+		Hook:          contract.HookRunOnce,
+		BuiltinTasks:  []string{contract.BuiltinTaskDisableFastStartup},
+	})
+
+	wroteFastStartup := false
+	err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+		HTTPClient:    ms.srv.Client(),
+		IsAdmin:       func() (bool, error) { return true, nil },
+		ProbeAttempts: 1,
+		ProbeDelay:    0,
+		Sleep:         func(context.Context, time.Duration) error { return nil },
+		SetRegistryDWORD: func(rootKey, subKey, valueName string, value uint32) error {
+			if rootKey == "HKLM" && valueName == "HiberbootEnabled" && value == 0 {
+				wroteFastStartup = true
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected offline builtin-only run to succeed, got: %v", err)
+	}
+	if !wroteFastStartup {
+		t.Fatal("expected disable_fast_startup to execute even when LAN server is unreachable")
+	}
+}

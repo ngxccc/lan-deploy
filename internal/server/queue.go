@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/hostops"
 	"lan-deploy/internal/protocol"
@@ -927,9 +928,10 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	winpeISOs := []string{}
 	plugins := []protocol.PluginStatus{}
 	postInstall := protocol.PostInstallCatalog{
-		Drivers: []protocol.PostInstallItem{},
-		Tools:   []protocol.PostInstallItem{},
-		Scripts: []protocol.PostInstallItem{},
+		Drivers:      []protocol.PostInstallItem{},
+		Tools:        []protocol.PostInstallItem{},
+		Scripts:      []protocol.PostInstallItem{},
+		BuiltinTasks: contract.BuiltinPostInstallTasks(),
 	}
 	imagesDir := ""
 	if scanner != nil {

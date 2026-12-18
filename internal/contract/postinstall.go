@@ -39,6 +39,7 @@ const (
 	DefaultMaxZipBytes     int64 = 256 << 20
 	MaxPostInstallLogBytes       = 64 * 1024
 	MaxPostInstallScripts        = 32
+	MaxPostInstallBuiltinTasks   = 16
 	MaxAssetNameLen              = 128
 
 	StatePostInstall = "post_install"
@@ -47,7 +48,83 @@ const (
 
 	HookRunOnce       = "runonce"
 	HookSetupComplete = "setupcomplete"
+
+	BuiltinTaskPowerLabNoSleep    = "power_lab_no_sleep"
+	BuiltinTaskDisableFastStartup = "disable_fast_startup"
+	BuiltinTaskTimezoneVNNTP      = "timezone_vn_ntp"
+	BuiltinTaskEnableRDP          = "enable_rdp"
+	BuiltinTaskCleanupTemp        = "cleanup_temp"
 )
+
+// BuiltinTaskSpec describes a native Go post-install task built into `lan-deploy.exe postinstall`
+// so operators do not need to write boilerplate PowerShell/Batch scripts for common lab setups.
+type BuiltinTaskSpec struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Category    string `json:"category"`
+}
+
+var builtinTaskCatalog = []BuiltinTaskSpec{
+	{
+		ID:          BuiltinTaskPowerLabNoSleep,
+		Title:       "Tắt Sleep & Hibernate (Phòng máy)",
+		Description: "Tắt tự ngủ (standby/hibernate) và tắt ổ cứng qua powercfg để máy phòng thực hành chạy ổn định.",
+		Category:    "system",
+	},
+	{
+		ID:          BuiltinTaskDisableFastStartup,
+		Title:       "Tắt Fast Startup (An toàn PXE/NTFS)",
+		Description: "Đặt HiberbootEnabled=0 qua Win32 Registry để phân vùng C: tắt sạch, tránh lỗi NTFS dirty khi bung ảnh lại.",
+		Category:    "system",
+	},
+	{
+		ID:          BuiltinTaskTimezoneVNNTP,
+		Title:       "Múi giờ Việt Nam (UTC+7) & đồng bộ giờ",
+		Description: "Đặt múi giờ SE Asia Standard Time bằng tzutil và thử đồng bộ w32tm (không báo lỗi nếu mất mạng ngoài).",
+		Category:    "system",
+	},
+	{
+		ID:          BuiltinTaskEnableRDP,
+		Title:       "Bật Remote Desktop (RDP)",
+		Description: "Đặt fDenyTSConnections=0 qua Win32 Registry và mở Firewall TCP 3389 (LanDeploy-RDP) để điều khiển từ xa.",
+		Category:    "network",
+	},
+	{
+		ID:          BuiltinTaskCleanupTemp,
+		Title:       "Dọn tệp tạm Windows (%TEMP%)",
+		Description: "Xóa tệp tạm trong C:\\Windows\\Temp và %TEMP% sau khi cài xong driver/phần mềm (bỏ qua tệp đang khóa).",
+		Category:    "cleanup",
+	},
+}
+
+// BuiltinPostInstallTasks returns a fresh copy of the canonical native post-install tasks catalog.
+func BuiltinPostInstallTasks() []BuiltinTaskSpec {
+	out := make([]BuiltinTaskSpec, len(builtinTaskCatalog))
+	copy(out, builtinTaskCatalog)
+	return out
+}
+
+// IsValidBuiltinTaskID reports whether id matches a supported native post-install task.
+func IsValidBuiltinTaskID(id string) bool {
+	for _, spec := range builtinTaskCatalog {
+		if spec.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// IsSupportedPostInstallScriptExt reports whether ext (case-insensitive) is natively executed
+// by `lan-deploy.exe postinstall`: PowerShell (.ps1), Batch (.cmd/.bat), or silent MSI (.msi).
+func IsSupportedPostInstallScriptExt(ext string) bool {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".ps1", ".cmd", ".bat", ".msi":
+		return true
+	default:
+		return false
+	}
+}
 
 var windowsReservedDeviceNames = map[string]struct{}{
 	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
@@ -79,6 +156,7 @@ type PostInstallManifest struct {
 	DriverPack      string   `json:"driver_pack,omitempty"`
 	DriverTool      string   `json:"driver_tool,omitempty"`
 	Scripts         []string `json:"scripts,omitempty"`
+	BuiltinTasks    []string `json:"builtin_tasks,omitempty"`
 	RebootAfter     bool     `json:"reboot_after"`
 	KeepStagedFiles bool     `json:"keep_staged_files"`
 }
@@ -134,6 +212,24 @@ func ValidateSafeAssetName(name string) error {
 	return nil
 }
 
+// ValidateBuiltinTasks enforces the allowlist, cap, and uniqueness of native built-in task IDs.
+func ValidateBuiltinTasks(tasks []string) error {
+	if len(tasks) > MaxPostInstallBuiltinTasks {
+		return fmt.Errorf("too many builtin_tasks (%d > %d)", len(tasks), MaxPostInstallBuiltinTasks)
+	}
+	seen := make(map[string]struct{}, len(tasks))
+	for _, id := range tasks {
+		if !IsValidBuiltinTaskID(id) {
+			return fmt.Errorf("unsupported builtin_task %q", id)
+		}
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("duplicate builtin_task %q", id)
+		}
+		seen[id] = struct{}{}
+	}
+	return nil
+}
+
 // ValidateManifest validates a PostInstallManifest on both the staging agent and Windows runner.
 func ValidateManifest(m PostInstallManifest) error {
 	if m.SchemaVersion < 1 || m.SchemaVersion > ManifestSchemaVersion {
@@ -167,15 +263,17 @@ func ValidateManifest(m PostInstallManifest) error {
 		if err := ValidateSafeAssetName(s); err != nil {
 			return fmt.Errorf("invalid script %q: %w", s, err)
 		}
-		ext := strings.ToLower(filepath.Ext(s))
-		if ext != ".ps1" && ext != ".cmd" && ext != ".bat" {
-			return fmt.Errorf("script %q must end with .ps1, .cmd, or .bat", s)
+		if !IsSupportedPostInstallScriptExt(filepath.Ext(s)) {
+			return fmt.Errorf("script %q must end with .msi, .ps1, .cmd, or .bat", s)
 		}
 		k := strings.ToLower(s)
 		if _, dup := seen[k]; dup {
 			return fmt.Errorf("duplicate script %q", s)
 		}
 		seen[k] = struct{}{}
+	}
+	if err := ValidateBuiltinTasks(m.BuiltinTasks); err != nil {
+		return err
 	}
 	return nil
 }

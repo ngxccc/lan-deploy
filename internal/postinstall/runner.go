@@ -38,13 +38,16 @@ type CommandResult struct {
 
 // RunnerDeps holds injectable OS/network dependencies for cross-platform unit testing.
 type RunnerDeps struct {
-	HTTPClient     *http.Client
-	DownloadClient *http.Client
-	IsAdmin        func() (bool, error)
-	RunCommand     func(ctx context.Context, workDir, name string, args ...string) CommandResult
-	Sleep          func(ctx context.Context, d time.Duration) error
-	Now            func() time.Time
-	SystemRoot     string
+	HTTPClient        *http.Client
+	DownloadClient    *http.Client
+	IsAdmin           func() (bool, error)
+	RunCommand        func(ctx context.Context, workDir, name string, args ...string) CommandResult
+	SetRegistryDWORD  func(rootKey, subKey, valueName string, value uint32) error
+	EnsureRDPFirewall func(ctx context.Context) error
+	TempDirs          func() []string
+	Sleep             func(ctx context.Context, d time.Duration) error
+	Now               func() time.Time
+	SystemRoot        string
 	ProbeAttempts  int
 	ProbeDelay     time.Duration
 	Stdout         io.Writer
@@ -60,9 +63,12 @@ func DefaultDeps(stdout, stderr io.Writer) RunnerDeps {
 	return RunnerDeps{
 		HTTPClient:     &http.Client{Timeout: 30 * time.Second},
 		DownloadClient: &http.Client{Timeout: 10 * time.Minute},
-		IsAdmin:        hostops.IsAdministrator,
-		RunCommand:     defaultRunCommand,
-		Sleep:          sleepWithContext,
+		IsAdmin:           hostops.IsAdministrator,
+		RunCommand:        defaultRunCommand,
+		SetRegistryDWORD:  hostops.SetRegistryDWORD,
+		EnsureRDPFirewall: hostops.EnsureRDPFirewallRule,
+		TempDirs:          func() []string { return defaultTempDirs(sysRoot) },
+		Sleep:             sleepWithContext,
 		Now:            time.Now,
 		SystemRoot:     sysRoot,
 		ProbeAttempts:  defaultProbeAttempts,
@@ -241,6 +247,10 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		r.runScripts(ctx, manifest)
 	}
 
+	if len(manifest.BuiltinTasks) > 0 {
+		r.runBuiltinTasks(ctx, manifest, reachable)
+	}
+
 	if len(r.errs) == 0 {
 		if !manifest.KeepStagedFiles {
 			r.writeLog("Cleaning up staged post-install payloads (preserving postinstall.log and lan-deploy.exe)")
@@ -286,6 +296,19 @@ func fillDefaultDeps(d RunnerDeps) RunnerDeps {
 	}
 	if d.RunCommand == nil {
 		d.RunCommand = def.RunCommand
+	}
+	if d.SetRegistryDWORD == nil {
+		d.SetRegistryDWORD = def.SetRegistryDWORD
+	}
+	if d.EnsureRDPFirewall == nil {
+		d.EnsureRDPFirewall = def.EnsureRDPFirewall
+	}
+	if strings.TrimSpace(d.SystemRoot) == "" {
+		d.SystemRoot = def.SystemRoot
+	}
+	if d.TempDirs == nil {
+		sysRoot := d.SystemRoot
+		d.TempDirs = func() []string { return defaultTempDirs(sysRoot) }
 	}
 	if d.Sleep == nil {
 		d.Sleep = def.Sleep
@@ -737,6 +760,9 @@ func (r *runnerState) runScripts(ctx context.Context, manifest contract.PostInst
 		case ".cmd", ".bat":
 			cmdExe := filepath.Join(r.deps.SystemRoot, "System32", "cmd.exe")
 			res = r.deps.RunCommand(ctx, scriptsDir, cmdExe, "/d", "/c", "call", localScript)
+		case ".msi":
+			msiExe := filepath.Join(r.deps.SystemRoot, "System32", "msiexec.exe")
+			res = r.deps.RunCommand(ctx, scriptsDir, msiExe, "/i", localScript, "/qn", "/norestart")
 		default:
 			r.errs = append(r.errs, fmt.Sprintf("script %s: unsupported extension %q", scriptName, ext))
 			continue
@@ -749,7 +775,7 @@ func (r *runnerState) runScripts(ctx context.Context, manifest contract.PostInst
 			continue
 		}
 		r.writeLog(fmt.Sprintf("Script %s exited with code %d", scriptName, res.ExitCode))
-		if res.ExitCode == 3010 {
+		if res.ExitCode == 3010 || res.ExitCode == 1641 {
 			r.rebootNeeded = true
 		} else if res.ExitCode != 0 {
 			r.errs = append(r.errs, fmt.Sprintf("script %s exited with code %d", scriptName, res.ExitCode))

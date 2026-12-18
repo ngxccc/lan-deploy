@@ -115,3 +115,10 @@ func TestRunDoctorChecksWorkspaceAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestRDPFirewallRuleSpec(t *testing.T) {
+	r := RDPFirewallRule()
+	if r.Name != CanonicalRDPFirewallRuleName || r.Protocol != "TCP" || r.Port != 3389 {
+		t.Fatalf("unexpected RDPFirewallRule: %+v", r)
+	}
+}

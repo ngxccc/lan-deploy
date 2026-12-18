@@ -33,6 +33,13 @@ func EnsureSMBFirewallRule(ctx context.Context) error {
 	return ApplyWindowsFirewallRules(runCtx, nil, []FirewallRuleSpec{SMBFirewallRule()})
 }
 
+// EnsureRDPFirewallRule adds the canonical inbound TCP 3389 Windows Defender Firewall rule.
+func EnsureRDPFirewallRule(ctx context.Context) error {
+	runCtx, cancel := withFirewallTimeout(ctx)
+	defer cancel()
+	return ApplyWindowsFirewallRules(runCtx, nil, []FirewallRuleSpec{RDPFirewallRule()})
+}
+
 // RemoveAllFirewallRules removes all LanDeploy-* rules (including SMB).
 func RemoveAllFirewallRules(ctx context.Context, httpPort int) error {
 	runCtx, cancel := withFirewallTimeout(ctx)

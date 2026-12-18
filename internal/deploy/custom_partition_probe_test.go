@@ -242,10 +242,15 @@ TYPE=ntfs
 
 	// 4. PCI GPU scanning + ResolveGPUName
 	pciDir := t.TempDir()
-	gpuDir := filepath.Join(pciDir, "0000:01:00.0")
-	nicDir := filepath.Join(pciDir, "0000:02:00.0")
-	_ = os.MkdirAll(gpuDir, 0o755)
-	_ = os.MkdirAll(nicDir, 0o755)
+	// Use filesystem-portable names (no colons) so this test also passes on Windows CI runners.
+	gpuDir := filepath.Join(pciDir, "pci-0000-01-00.0")
+	nicDir := filepath.Join(pciDir, "pci-0000-02-00.0")
+	if err := os.MkdirAll(gpuDir, 0o755); err != nil {
+		t.Fatalf("mkdir gpuDir: %v", err)
+	}
+	if err := os.MkdirAll(nicDir, 0o755); err != nil {
+		t.Fatalf("mkdir nicDir: %v", err)
+	}
 	_ = os.WriteFile(filepath.Join(gpuDir, "class"), []byte("0x030000\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(gpuDir, "vendor"), []byte("0x10de\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(gpuDir, "device"), []byte("0x1c82\n"), 0o644)

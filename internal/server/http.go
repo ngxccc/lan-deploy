@@ -452,10 +452,8 @@ func (h *HTTPHandler) handleApproveAll(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w, http.MethodPost)
 		return
 	}
-	count := h.queue.ApproveAll()
-	writeJSON(w, http.StatusOK, map[string]int{
-		"approved": count,
-	})
+	res := h.queue.ApproveAll()
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *HTTPHandler) handleMulticastStart(w http.ResponseWriter, r *http.Request) {
@@ -541,10 +539,7 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 			writeMethodNotAllowed(w, http.MethodPost)
 			return
 		}
-		var req struct {
-			TargetDisk string `json:"target_disk"`
-			Hostname   string `json:"hostname"`
-		}
+		var req protocol.ApproveClientRequest
 		if r.Body != nil {
 			err := decodeJSONBody(r, &req)
 			if err != nil && !errors.Is(err, io.EOF) {
@@ -552,11 +547,47 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		if err := h.queue.ApproveClient(clientID, req.TargetDisk, req.Hostname); err != nil {
+		if err := h.queue.ApproveClient(clientID, req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		status, _ := h.queue.GetClient(clientID)
+		writeJSON(w, http.StatusOK, status)
+
+	case "identity":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		var identity protocol.MachineIdentity
+		if err := decodeJSONBody(r, &identity); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "dữ liệu nhận diện máy không hợp lệ: "+err.Error())
+			return
+		}
+		status, err := h.queue.SetClientIdentity(clientID, identity)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+
+	case "layout":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		var body struct {
+			LayoutOverride *protocol.ClientLayoutOverride `json:"layout_override"`
+		}
+		if err := decodeJSONBody(r, &body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "dữ liệu bố cục phân vùng không hợp lệ: "+err.Error())
+			return
+		}
+		status, err := h.queue.SetClientLayout(clientID, body.LayoutOverride)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeJSON(w, http.StatusOK, status)
 
 	case "reject":

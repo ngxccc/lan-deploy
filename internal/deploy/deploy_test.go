@@ -183,15 +183,15 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 		SizeBytes: 120 * 1000 * 1000 * 1000, // ~111.76 GiB
 		Transport: "sata",
 	}
-	plan120, err := PlanPartitions(ssd120, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 100, true)
+	plan120, err := PlanDiskPartitions(PartitionPlanRequest{Disk: ssd120, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
 	if err != nil {
 		t.Fatalf("PlanPartitions 120GB SSD failed: %v", err)
 	}
 	if plan120.EffectiveLayout != protocol.LayoutFullC {
 		t.Errorf("120GB SSD expected EffectiveLayout=full_c, got %s", plan120.EffectiveLayout)
 	}
-	if plan120.DataPartPath != "" {
-		t.Errorf("120GB SSD scaled-down should not create D: partition, got %s", plan120.DataPartPath)
+	if plan120.StagingPartPath != "" {
+		t.Errorf("120GB SSD scaled-down should not create D: partition, got %s", plan120.StagingPartPath)
 	}
 	if len(plan120.Warnings) == 0 {
 		t.Errorf("120GB SSD scale-down should emit a warning")
@@ -208,16 +208,16 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 		SizeBytes: 250 * 1000 * 1000 * 1000,
 		Transport: "sata",
 	}
-	plan250, err := PlanPartitions(hdd250, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 100, true)
+	plan250, err := PlanDiskPartitions(PartitionPlanRequest{Disk: hdd250, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
 	if err != nil {
 		t.Fatalf("PlanPartitions 250GB HDD failed: %v", err)
 	}
 	if plan250.EffectiveLayout != protocol.LayoutSplitCD {
 		t.Errorf("250GB HDD expected split_cd, got %s", plan250.EffectiveLayout)
 	}
-	if plan250.WindowsPartPath != "/dev/sda1" || plan250.DataPartPath != "/dev/sda2" {
+	if plan250.WindowsPartPath != "/dev/sda1" || plan250.StagingPartPath != "/dev/sda2" {
 		t.Errorf("250GB HDD partitions = C:%s D:%s; want /dev/sda1, /dev/sda2",
-			plan250.WindowsPartPath, plan250.DataPartPath)
+			plan250.WindowsPartPath, plan250.StagingPartPath)
 	}
 	if plan250.WindowsPartStartBytes != 1048576 {
 		t.Errorf("250GB MBR C: start = %d, want 1048576", plan250.WindowsPartStartBytes)
@@ -230,16 +230,16 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 		SizeBytes: 500 * 1000 * 1000 * 1000,
 		Transport: "nvme",
 	}
-	plan500, err := PlanPartitions(nvme500, protocol.FirmwareUEFI, protocol.LayoutSplitCD, 100, true)
+	plan500, err := PlanDiskPartitions(PartitionPlanRequest{Disk: nvme500, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
 	if err != nil {
 		t.Fatalf("PlanPartitions 500GB NVMe failed: %v", err)
 	}
 	if plan500.ESPPartPath != "/dev/nvme0n1p1" ||
 		plan500.WindowsPartPath != "/dev/nvme0n1p3" ||
-		plan500.DataPartPath != "/dev/nvme0n1p4" ||
+		plan500.StagingPartPath != "/dev/nvme0n1p4" ||
 		plan500.WindowsPartIndex != 3 {
 		t.Errorf("500GB NVMe GPT paths mismatch: ESP=%s C=%s (idx %d) D=%s",
-			plan500.ESPPartPath, plan500.WindowsPartPath, plan500.WindowsPartIndex, plan500.DataPartPath)
+			plan500.ESPPartPath, plan500.WindowsPartPath, plan500.WindowsPartIndex, plan500.StagingPartPath)
 	}
 	if plan500.DiskGUID == "" || plan500.WindowsPartGUID == "" || plan500.DiskGUID == plan500.WindowsPartGUID {
 		t.Errorf("invalid GPT GUIDs: disk=%q win=%q", plan500.DiskGUID, plan500.WindowsPartGUID)
@@ -284,12 +284,12 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 	}
 
 	// 4. Full C mode on 500 GB NVMe (no D: partition)
-	planFullC, err := PlanPartitions(nvme500, protocol.FirmwareUEFI, protocol.LayoutFullC, 100, true)
+	planFullC, err := PlanDiskPartitions(PartitionPlanRequest{Disk: nvme500, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true})
 	if err != nil {
 		t.Fatalf("PlanPartitions Full C failed: %v", err)
 	}
-	if planFullC.DataPartPath != "" || planFullC.EffectiveLayout != protocol.LayoutFullC {
-		t.Errorf("Full C mode should not create D:, got layout=%s data=%s", planFullC.EffectiveLayout, planFullC.DataPartPath)
+	if planFullC.StagingPartPath != "" || planFullC.EffectiveLayout != protocol.LayoutFullC {
+		t.Errorf("Full C mode should not create D:, got layout=%s data=%s", planFullC.EffectiveLayout, planFullC.StagingPartPath)
 	}
 
 	// 5. Reject 16 GB disk (< 32 GiB)
@@ -298,7 +298,7 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 		SizeBytes: 16 * 1024 * 1024 * 1024,
 		Transport: "sata",
 	}
-	if _, err := PlanPartitions(smallDisk, protocol.FirmwareLegacy, protocol.LayoutFullC, 100, true); err == nil {
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: smallDisk, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true}); err == nil {
 		t.Errorf("expected error for 16 GiB disk")
 	}
 
@@ -309,7 +309,7 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 		Transport: "usb",
 		Removable: false,
 	}
-	if _, err := PlanPartitions(usbDisk, protocol.FirmwareUEFI, protocol.LayoutFullC, 100, true); err == nil {
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: usbDisk, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true}); err == nil {
 		t.Errorf("expected error for USB disk")
 	}
 	remDisk := protocol.DiskInfo{
@@ -318,7 +318,7 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 		Transport: "sata",
 		Removable: true,
 	}
-	if _, err := PlanPartitions(remDisk, protocol.FirmwareUEFI, protocol.LayoutFullC, 100, true); err == nil {
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: remDisk, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true}); err == nil {
 		t.Errorf("expected error for removable disk")
 	}
 
@@ -653,19 +653,20 @@ func TestAssessDiskCapacityMatchesPlanPartitions(t *testing.T) {
 		SizeBytes: 120 * 1000 * 1000 * 1000,
 		Transport: "sata",
 	}
-	wScale := AssessDiskCapacity(ssd120, protocol.FirmwareUEFI, protocol.LayoutSplitCD, 100, true)
-	plan, err := PlanPartitions(ssd120, protocol.FirmwareUEFI, protocol.LayoutSplitCD, 100, true)
+	reqScale := PartitionPlanRequest{Disk: ssd120, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true}
+	aScale := AssessDiskPlan(reqScale)
+	plan, err := PlanDiskPartitions(reqScale)
 	if err != nil {
-		t.Fatalf("PlanPartitions failed: %v", err)
+		t.Fatalf("PlanDiskPartitions failed: %v", err)
 	}
-	if len(wScale) == 0 || len(plan.Warnings) == 0 || wScale[0] != plan.Warnings[0] {
-		t.Fatalf("AssessDiskCapacity warning %v drifted from PlanPartitions %v", wScale, plan.Warnings)
+	if len(aScale.Warnings) == 0 || len(plan.Warnings) == 0 || aScale.Warnings[0] != plan.Warnings[0] {
+		t.Fatalf("AssessDiskPlan warning %v drifted from PlanDiskPartitions %v", aScale.Warnings, plan.Warnings)
 	}
 
 	tiny := protocol.DiskInfo{Path: "/dev/sda", SizeBytes: 16 * 1024 * 1024 * 1024, Transport: "sata"}
-	wTiny := AssessDiskCapacity(tiny, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 100, true)
-	if len(wTiny) == 0 {
-		t.Fatalf("expected warning for <32 GiB disk")
+	aTiny := AssessDiskPlan(PartitionPlanRequest{Disk: tiny, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
+	if aTiny.BlockingError == "" {
+		t.Fatalf("expected blocking error for <32 GiB disk")
 	}
 }
 
@@ -972,7 +973,7 @@ func TestPlanRestoreTransportsAndPartitionOrder(t *testing.T) {
 		Firmware:         protocol.FirmwareUEFI,
 		WindowsPartPath:  "/dev/sda3",
 		WindowsPartIndex: 3,
-		DataPartPath:     "/dev/sda4",
+		StagingPartPath:     "/dev/sda4",
 	}
 
 	cases := []struct {
@@ -1184,7 +1185,7 @@ func TestMinRequiredDiskBytesAndImageAwarePlanning(t *testing.T) {
 
 	// 2. Light 50 MiB image on 20 GiB disk with default Split C/D (100 GiB) silently scales to Full C: with 0 warnings.
 	disk20 := protocol.DiskInfo{Path: "/dev/vda", SizeBytes: 20 * gib, Transport: "virtio"}
-	plan20, err := PlanPartitionsForImage(disk20, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 100, true, 50*1024*1024)
+	plan20, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk20, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024})
 	if err != nil {
 		t.Fatalf("PlanPartitionsForImage 20GiB + 50MiB failed: %v", err)
 	}
@@ -1194,12 +1195,12 @@ func TestMinRequiredDiskBytesAndImageAwarePlanning(t *testing.T) {
 	if len(plan20.Warnings) != 0 {
 		t.Fatalf("expected 0 warnings for default Split C/D auto-fit on light image, got %v", plan20.Warnings)
 	}
-	if w := AssessDiskCapacityForImage(disk20, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 100, true, 50*1024*1024); len(w) != 0 {
-		t.Fatalf("expected AssessDiskCapacityForImage 0 warnings, got %v", w)
+	if a := AssessDiskPlan(PartitionPlanRequest{Disk: disk20, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024}); len(a.Warnings) != 0 || a.BlockingError != "" {
+		t.Fatalf("expected AssessDiskPlan 0 warnings/errors, got warnings=%v err=%q", a.Warnings, a.BlockingError)
 	}
 
 	// 3. Explicit non-default CSizeGB (e.g. 60 GiB) on 20 GiB disk still emits scale-down warning.
-	planCustom, err := PlanPartitionsForImage(disk20, protocol.FirmwareLegacy, protocol.LayoutSplitCD, 60, true, 50*1024*1024)
+	planCustom, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk20, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 60, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024})
 	if err != nil {
 		t.Fatalf("PlanPartitionsForImage custom CSizeGB failed: %v", err)
 	}
@@ -1209,13 +1210,13 @@ func TestMinRequiredDiskBytesAndImageAwarePlanning(t *testing.T) {
 
 	// 4. Reject 1 GiB disk even for tiny image (< 2 GiB floor).
 	disk1 := protocol.DiskInfo{Path: "/dev/vda", SizeBytes: 1 * gib, Transport: "virtio"}
-	if _, err := PlanPartitionsForImage(disk1, protocol.FirmwareLegacy, protocol.LayoutFullC, 100, true, 50*1024*1024); err == nil {
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk1, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024}); err == nil {
 		t.Fatal("expected error for 1 GiB disk (< 2 GiB minimum)")
 	}
 
 	// 5. Reject 40 GiB disk when 20 GiB image requires 50 GiB (2.5x).
 	disk40 := protocol.DiskInfo{Path: "/dev/vda", SizeBytes: 40 * gib, Transport: "virtio"}
-	if _, err := PlanPartitionsForImage(disk40, protocol.FirmwareUEFI, protocol.LayoutFullC, 100, true, 20*gib); err == nil {
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk40, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 20 * gib}); err == nil {
 		t.Fatal("expected error for 40 GiB disk with 20 GiB image (50 GiB required)")
 	}
 }

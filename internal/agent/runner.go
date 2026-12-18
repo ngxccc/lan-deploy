@@ -180,8 +180,9 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.log("[AGENT] Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
-		r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
+	shortCode := protocol.ShortPairingCode(reg.IP, reg.MAC)
+	r.log("[AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
+		shortCode, r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
 
 	clientID, err := r.RegisterWithRetry(ctx, reg)
 	if err != nil {
@@ -222,8 +223,9 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.log("[AGENT] Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
-		r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
+	shortCode := protocol.ShortPairingCode(reg.IP, reg.MAC)
+	r.log("[AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
+		shortCode, r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
 
 	clientID, err := r.RegisterWithRetry(ctx, reg)
 	if err != nil {
@@ -419,7 +421,7 @@ func selectTargetDisk(reg protocol.ClientRegistration, requestedPath string) (pr
 	if requestedPath != "" {
 		for _, d := range reg.Disks {
 			if d.Path == requestedPath {
-				return d, nil // PlanPartitions enforces removable/USB rejection
+				return d, nil // PlanDiskPartitions enforces removable/USB unlock policy
 			}
 		}
 		return protocol.DiskInfo{}, fmt.Errorf("requested target disk %s not found on client", requestedPath)
@@ -480,7 +482,16 @@ func (r *AgentRunner) ExecuteDeployment(
 		CurrentStep:     "Planning disk partitions",
 	})
 
-	plan, err := deploy.PlanPartitionsForImage(targetDisk, fw, task.LayoutMode, task.CSizeGB, task.AllowScaleDown, task.ImageSizeBytes)
+	plan, err := deploy.PlanDiskPartitions(deploy.PartitionPlanRequest{
+		Disk:               targetDisk,
+		Firmware:           fw,
+		LayoutMode:         task.LayoutMode,
+		CSizeGB:            task.CSizeGB,
+		CustomPartitions:   task.CustomPartitions,
+		AllowScaleDown:     task.AllowScaleDown,
+		AllowRemovableDisk: task.AllowRemovableDisk,
+		ImageSizeBytes:     task.ImageSizeBytes,
+	})
 	if err != nil {
 		return fmt.Errorf("plan partitions: %w", err)
 	}
@@ -653,7 +664,7 @@ func (r *AgentRunner) prepareStagingPath(
 	plan *deploy.PartitionPlan,
 ) (string, func(), error) {
 	freeSpace := r.host.FreeBytesAt(filepath.Join(r.workDir, "images"))
-	staging, err := deploy.PlanStagingTarget(r.workDir, freeSpace, imageSizeBytes, imgName, plan.DataPartPath)
+	staging, err := deploy.PlanStagingTarget(r.workDir, freeSpace, imageSizeBytes, imgName, plan.StagingPartPath)
 	if err != nil {
 		return "", func() {}, err
 	}
@@ -669,17 +680,17 @@ func (r *AgentRunner) prepareStagingPath(
 	}
 
 	if staging.UseDataPartition {
-		unmountData, err := r.host.MountNTFS(ctx, plan.DataPartPath, staging.DataMountPoint)
+		unmountData, err := r.host.MountNTFS(ctx, plan.StagingPartPath, staging.DataMountPoint)
 		if err != nil {
 			return "", func() {}, fmt.Errorf("low RAM (%d MB free) and failed to mount D: %s for staging: %w",
-				freeSpace/(1024*1024), plan.DataPartPath, err)
+				freeSpace/(1024*1024), plan.StagingPartPath, err)
 		}
 		if unmountData != nil {
 			cleanupStack = append(cleanupStack, unmountData)
 		}
 		stageDir := staging.StageDir
 		cleanupStack = append(cleanupStack, func() { _ = os.RemoveAll(stageDir) })
-		r.log("[AGENT] Low RAM detected; staging %s temporarily on D: (%s)", imgName, plan.DataPartPath)
+		r.log("[AGENT] Low RAM detected; staging %s temporarily on D: (%s)", imgName, plan.StagingPartPath)
 	}
 
 	localImagePath := staging.ImagePath

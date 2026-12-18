@@ -300,6 +300,9 @@ func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	if cfg.CSizeGB <= 0 {
 		cfg.CSizeGB = def.CSizeGB
 	}
+	if len(cfg.CustomPartitions) > 0 {
+		cfg.CustomPartitions = protocol.NormalizeCustomPartitions(cfg.CustomPartitions)
+	}
 	if cfg.MaxConcurrency <= 0 {
 		cfg.MaxConcurrency = def.MaxConcurrency
 	}
@@ -343,6 +346,7 @@ func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 
 func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	out := cfg
+	out.CustomPartitions = protocol.CloneCustomPartitions(cfg.CustomPartitions)
 	if cfg.PostInstall.Scripts != nil {
 		out.PostInstall.Scripts = make([]string, len(cfg.PostInstall.Scripts))
 		copy(out.PostInstall.Scripts, cfg.PostInstall.Scripts)
@@ -381,8 +385,13 @@ func validateDeployConfig(mode protocol.DHCPMode, cfg protocol.DeployConfig) err
 	if cfg.MaxConcurrency < 1 || cfg.MaxConcurrency > 20 {
 		return errors.New("số máy bung đồng thời (MaxConcurrency) phải từ 1 đến 20")
 	}
-	if cfg.LayoutMode != "" && cfg.LayoutMode != protocol.LayoutSplitCD && cfg.LayoutMode != protocol.LayoutFullC {
+	if cfg.LayoutMode != "" && cfg.LayoutMode != protocol.LayoutSplitCD && cfg.LayoutMode != protocol.LayoutFullC && cfg.LayoutMode != protocol.LayoutCustom {
 		return fmt.Errorf("chế độ chia ổ đĩa không hợp lệ: %s", cfg.LayoutMode)
+	}
+	if cfg.LayoutMode == protocol.LayoutCustom {
+		if err := protocol.ValidateCustomPartitions(cfg.CustomPartitions); err != nil {
+			return err
+		}
 	}
 	if cfg.PostAction != "" && cfg.PostAction != protocol.PostActionReboot && cfg.PostAction != protocol.PostActionShutdown && cfg.PostAction != protocol.PostActionIdle {
 		return fmt.Errorf("hành động sau khi bung không hợp lệ: %s", cfg.PostAction)

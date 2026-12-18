@@ -1,0 +1,388 @@
+package contract
+
+import (
+	"archive/zip"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Canonical constants shared across server, Linux PXE agent, and Windows post-install runner.
+// Keeping these in one package eliminates constant/schema drift across roles.
+const (
+	ManifestSchemaVersion = 2
+
+	RouteSnapshot          = "/api/snapshot"
+	RouteClientsPrefix     = "/api/clients"
+	RoutePostInstallPrefix = "/postinstall/"
+	RoutePostInstallFiles  = "/api/postinstall/files"
+	RouteWinRunnerMeta     = "/api/runner/windows/meta"
+	RouteWinRunnerBinary   = "/runner/windows/lan-deploy.exe"
+	HeaderRunnerSHA256     = "X-LanDeploy-SHA256"
+	HeaderRunnerVersion    = "X-LanDeploy-Version"
+
+	PostInstallDirName               = "LanDeploy"
+	PostInstallRunOnceValueName      = "LanDeployPostInstall"
+	PostInstallSetupCompleteMarker   = "REM LAN-DEPLOY-POSTINSTALL"
+	PostInstallSetupCompleteOrigName = "SetupComplete.landeploy.orig.cmd"
+	PostInstallWindowsBaseDir        = `C:\ProgramData\LanDeploy`
+	PostInstallWindowsExeName        = "lan-deploy.exe"
+	PostInstallWindowsExePath        = PostInstallWindowsBaseDir + `\` + PostInstallWindowsExeName
+	PostInstallWindowsNICDriversDir  = PostInstallWindowsBaseDir + `\nic-drivers`
+
+	DefaultMaxZipFiles           = 2000
+	DefaultMaxZipBytes     int64 = 256 << 20
+	MaxPostInstallLogBytes       = 64 * 1024
+	MaxPostInstallScripts        = 32
+	MaxAssetNameLen              = 128
+
+	StatePostInstall = "post_install"
+	StateCompleted   = "completed"
+	StateFailed      = "failed"
+
+	HookRunOnce       = "runonce"
+	HookSetupComplete = "setupcomplete"
+)
+
+var windowsReservedDeviceNames = map[string]struct{}{
+	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
+	"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
+	"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
+}
+
+// RunnerArtifactMeta describes the staged or hosted Windows multi-call executable.
+type RunnerArtifactMeta struct {
+	OS           string `json:"os"`
+	Arch         string `json:"arch"`
+	Version      string `json:"version"`
+	Available    bool   `json:"available"`
+	SizeBytes    int64  `json:"size_bytes"`
+	SHA256       string `json:"sha256"`
+	DownloadPath string `json:"download_path"`
+	Source       string `json:"source,omitempty"`
+}
+
+// PostInstallManifest is the typed contract written by the Linux PXE agent to
+// C:\ProgramData\LanDeploy\manifest.json and consumed by `lan-deploy.exe postinstall`.
+type PostInstallManifest struct {
+	SchemaVersion   int      `json:"schema_version"`
+	ClientID        string   `json:"client_id"`
+	ServerURL       string   `json:"server_url"`
+	Hook            string   `json:"hook"`
+	RunnerSHA256    string   `json:"runner_sha256,omitempty"`
+	NICDriversDir   string   `json:"nic_drivers_dir,omitempty"`
+	DriverPack      string   `json:"driver_pack,omitempty"`
+	DriverTool      string   `json:"driver_tool,omitempty"`
+	Scripts         []string `json:"scripts,omitempty"`
+	RebootAfter     bool     `json:"reboot_after"`
+	KeepStagedFiles bool     `json:"keep_staged_files"`
+}
+
+// PostInstallFileList is returned by GET /api/postinstall/files for folder packs.
+type PostInstallFileList struct {
+	Kind  string   `json:"kind"`
+	Name  string   `json:"name"`
+	Files []string `json:"files"`
+}
+
+// ValidateSafeAssetName enforces cross-OS, HTTP, and Windows device-name safety.
+func ValidateSafeAssetName(name string) error {
+	if name == "" {
+		return fmt.Errorf("asset name is empty")
+	}
+	if len(name) > MaxAssetNameLen {
+		return fmt.Errorf("asset name %q exceeds %d bytes", name, MaxAssetNameLen)
+	}
+	if strings.TrimSpace(name) != name {
+		return fmt.Errorf("asset name %q cannot have leading or trailing whitespace", name)
+	}
+	if strings.HasPrefix(name, ".") {
+		return fmt.Errorf("asset name %q cannot start with '.'", name)
+	}
+	if strings.HasSuffix(name, ".") {
+		return fmt.Errorf("asset name %q cannot end with '.'", name)
+	}
+	if strings.Contains(name, "..") {
+		return fmt.Errorf("asset name %q cannot contain '..'", name)
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c < 0x20 || c == 0x7f {
+			return fmt.Errorf("asset name %q contains control character", name)
+		}
+		isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		isDigit := c >= '0' && c <= '9'
+		isAllowedPunct := c == '.' || c == '-' || c == '_' || c == ' ' || c == '(' || c == ')'
+		if !isAlpha && !isDigit && !isAllowedPunct {
+			return fmt.Errorf("asset name %q contains illegal character %q", name, c)
+		}
+	}
+
+	base := strings.ToUpper(name)
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	base = strings.TrimRight(base, " ")
+	if _, reserved := windowsReservedDeviceNames[base]; reserved {
+		return fmt.Errorf("asset name %q uses reserved Windows device name", name)
+	}
+	return nil
+}
+
+// ValidateManifest validates a PostInstallManifest on both the staging agent and Windows runner.
+func ValidateManifest(m PostInstallManifest) error {
+	if m.SchemaVersion < 1 || m.SchemaVersion > ManifestSchemaVersion {
+		return fmt.Errorf("unsupported manifest schema_version %d", m.SchemaVersion)
+	}
+	if strings.TrimSpace(m.ClientID) == "" {
+		return fmt.Errorf("manifest client_id is required")
+	}
+	u, err := url.Parse(strings.TrimSpace(m.ServerURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("invalid manifest server_url %q", m.ServerURL)
+	}
+	if m.Hook != "" && m.Hook != HookRunOnce && m.Hook != HookSetupComplete {
+		return fmt.Errorf("invalid manifest hook %q", m.Hook)
+	}
+	if m.DriverPack != "" {
+		if err := ValidateSafeAssetName(m.DriverPack); err != nil {
+			return fmt.Errorf("invalid driver_pack: %w", err)
+		}
+	}
+	if m.DriverTool != "" {
+		if err := ValidateSafeAssetName(m.DriverTool); err != nil {
+			return fmt.Errorf("invalid driver_tool: %w", err)
+		}
+	}
+	if len(m.Scripts) > MaxPostInstallScripts {
+		return fmt.Errorf("too many scripts (%d > %d)", len(m.Scripts), MaxPostInstallScripts)
+	}
+	seen := make(map[string]struct{}, len(m.Scripts))
+	for _, s := range m.Scripts {
+		if err := ValidateSafeAssetName(s); err != nil {
+			return fmt.Errorf("invalid script %q: %w", s, err)
+		}
+		ext := strings.ToLower(filepath.Ext(s))
+		if ext != ".ps1" && ext != ".cmd" && ext != ".bat" {
+			return fmt.Errorf("script %q must end with .ps1, .cmd, or .bat", s)
+		}
+		k := strings.ToLower(s)
+		if _, dup := seen[k]; dup {
+			return fmt.Errorf("duplicate script %q", s)
+		}
+		seen[k] = struct{}{}
+	}
+	return nil
+}
+
+// MarshalManifest validates and encodes m as deterministic CRLF-terminated UTF-8 JSON.
+func MarshalManifest(m PostInstallManifest) ([]byte, error) {
+	if m.SchemaVersion == 0 {
+		m.SchemaVersion = ManifestSchemaVersion
+	}
+	if m.Hook == "" {
+		m.Hook = HookRunOnce
+	}
+	m.ServerURL = strings.TrimRight(strings.TrimSpace(m.ServerURL), "/")
+	if err := ValidateManifest(m); err != nil {
+		return nil, err
+	}
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\r', '\n'), nil
+}
+
+// ParseManifest decodes and validates a manifest.json payload.
+func ParseManifest(raw []byte) (PostInstallManifest, error) {
+	// Strip optional UTF-8 BOM for compatibility with tools that emit BOM.
+	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+		raw = raw[3:]
+	}
+	var m PostInstallManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return PostInstallManifest{}, fmt.Errorf("decode manifest.json: %w", err)
+	}
+	if err := ValidateManifest(m); err != nil {
+		return PostInstallManifest{}, err
+	}
+	return m, nil
+}
+
+// SanitizeRelPath validates a relative archive or HTTP file-list entry against traversal.
+func SanitizeRelPath(raw string) (string, error) {
+	norm := strings.ReplaceAll(raw, `\`, "/")
+	if strings.HasPrefix(norm, "/") {
+		return "", fmt.Errorf("absolute path not allowed: %q", raw)
+	}
+	parts := strings.Split(norm, "/")
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" || p == "." {
+			continue
+		}
+		if p == ".." {
+			return "", fmt.Errorf("path traversal '..' not allowed: %q", raw)
+		}
+		if strings.ContainsRune(p, ':') || strings.ContainsRune(p, 0) {
+			return "", fmt.Errorf("illegal character in path segment %q", p)
+		}
+		clean = append(clean, p)
+	}
+	return filepath.Join(clean...), nil
+}
+
+// ExtractZipSafely extracts zipPath into destDir enforcing Zip-Slip protection,
+// symlink skipping, file count bounds, and uncompressed byte bounds identically
+// on both Linux (agent staging) and Windows (postinstall runner).
+func ExtractZipSafely(zipPath, destDir string, maxFiles int, maxBytes int64) (int, int64, error) {
+	if maxFiles <= 0 {
+		maxFiles = DefaultMaxZipFiles
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxZipBytes
+	}
+	if strings.TrimSpace(zipPath) == "" || strings.TrimSpace(destDir) == "" {
+		return 0, 0, fmt.Errorf("extract zip: zipPath and destDir are required")
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return 0, 0, fmt.Errorf("extract zip: create destDir: %w", err)
+	}
+	destAbs, err := filepath.Abs(destDir)
+	if err != nil {
+		return 0, 0, fmt.Errorf("extract zip: abs destDir: %w", err)
+	}
+	destReal, err := filepath.EvalSymlinks(destAbs)
+	if err != nil {
+		return 0, 0, fmt.Errorf("extract zip: eval destDir symlinks: %w", err)
+	}
+	destPrefix := destReal + string(os.PathSeparator)
+
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return 0, 0, fmt.Errorf("extract zip: open archive: %w", err)
+	}
+	defer r.Close()
+
+	fileCount := 0
+	var totalBytes int64
+	for _, f := range r.File {
+		if f.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		rel, err := SanitizeRelPath(f.Name)
+		if err != nil {
+			return fileCount, totalBytes, fmt.Errorf("extract zip: unsafe entry %q: %w", f.Name, err)
+		}
+		if rel == "" {
+			continue
+		}
+		targetPath := filepath.Clean(filepath.Join(destReal, rel))
+		if targetPath != destReal && !strings.HasPrefix(targetPath, destPrefix) {
+			return fileCount, totalBytes, fmt.Errorf("extract zip: entry %q escapes destination", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(targetPath, 0o755); err != nil {
+				return fileCount, totalBytes, err
+			}
+			continue
+		}
+
+		fileCount++
+		if fileCount > maxFiles {
+			return fileCount, totalBytes, fmt.Errorf("extract zip: file count exceeds limit of %d", maxFiles)
+		}
+
+		parentDir := filepath.Dir(targetPath)
+		if err := os.MkdirAll(parentDir, 0o755); err != nil {
+			return fileCount, totalBytes, err
+		}
+		parentReal, err := filepath.EvalSymlinks(parentDir)
+		if err != nil {
+			return fileCount, totalBytes, err
+		}
+		if parentReal != destReal && !strings.HasPrefix(parentReal, destPrefix) {
+			return fileCount, totalBytes, fmt.Errorf("extract zip: parent for %q escapes destination", f.Name)
+		}
+
+		n, err := extractOne(f, targetPath, maxBytes-totalBytes)
+		totalBytes += n
+		if err != nil {
+			return fileCount, totalBytes, err
+		}
+	}
+	return fileCount, totalBytes, nil
+}
+
+func extractOne(f *zip.File, targetPath string, remaining int64) (int64, error) {
+	if remaining < 0 {
+		return 0, fmt.Errorf("extract zip: total size exceeds byte limit")
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return 0, err
+	}
+	defer rc.Close()
+
+	out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	defer out.Close()
+
+	n, err := io.Copy(out, io.LimitReader(rc, remaining+1))
+	if err != nil {
+		return n, err
+	}
+	if n > remaining {
+		_ = out.Close()
+		_ = os.Remove(targetPath)
+		return n, fmt.Errorf("extract zip: total extracted size exceeds byte limit")
+	}
+	return n, out.Close()
+}
+
+// TrimUTF8Tail returns the last maxBytes of b without splitting a multi-byte UTF-8 rune.
+// Enforces a single consistent cap (MaxPostInstallLogBytes) across server and Windows runner.
+func TrimUTF8Tail(b []byte, maxBytes int) []byte {
+	if maxBytes <= 0 {
+		maxBytes = MaxPostInstallLogBytes
+	}
+	if len(b) <= maxBytes {
+		return append([]byte(nil), b...)
+	}
+	start := len(b) - maxBytes
+	for start < len(b) && (b[start]&0xC0) == 0x80 {
+		start++
+	}
+	out := make([]byte, len(b)-start)
+	copy(out, b[start:])
+	return out
+}
+
+// IsValidPEHeader checks that header starts with the DOS "MZ" signature, and when
+// at least 64 bytes with an in-bounds e_lfanew are present, also validates the "PE\0\0" marker.
+func IsValidPEHeader(header []byte) bool {
+	if len(header) < 2 || header[0] != 'M' || header[1] != 'Z' {
+		return false
+	}
+	if len(header) >= 64 {
+		peOff := int(binary.LittleEndian.Uint32(header[0x3C:0x40]))
+		if peOff > 0 && peOff+4 <= len(header) {
+			return header[peOff] == 'P' && header[peOff+1] == 'E' && header[peOff+2] == 0 && header[peOff+3] == 0
+		}
+	}
+	return true
+}
+
+// BuildDirectRunOnceCommand returns the Windows RunOnce command invoking the native
+// multi-call executable directly without a cmd.exe -> powershell.exe wrapper chain.
+func BuildDirectRunOnceCommand(exePath, baseDir string) string {
+	return fmt.Sprintf(`"%s" postinstall -base-dir "%s"`, exePath, baseDir)
+}

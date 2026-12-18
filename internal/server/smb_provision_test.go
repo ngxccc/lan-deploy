@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"lan-deploy/internal/hostops"
 	"lan-deploy/internal/protocol"
 )
 
@@ -56,17 +57,19 @@ func TestAutoSMBProvisioner_WindowsCreateAndUpdate(t *testing.T) {
 
 	for _, userExists := range []bool{false, true} {
 		var cmds []string
+		var gotUser, gotPass, gotComment string
 		p := &AutoSMBProvisioner{
 			goos: "windows",
 			randPass: func() (string, error) {
 				return "Str0ng@Pass12345", nil
 			},
+			ensureUser: func(username, password, comment string) (bool, error) {
+				gotUser, gotPass, gotComment = username, password, comment
+				return !userExists, nil
+			},
 			runCmd: func(_ context.Context, name string, args ...string) (string, error) {
 				line := name + " " + strings.Join(args, " ")
 				cmds = append(cmds, line)
-				if name == "net" && len(args) >= 2 && args[0] == "user" && len(args) == 2 && !userExists {
-					return "The user name could not be found.", errors.New("exit status 2")
-				}
 				return "The command completed successfully.", nil
 			},
 		}
@@ -78,16 +81,18 @@ func TestAutoSMBProvisioner_WindowsCreateAndUpdate(t *testing.T) {
 		if res.ShareURL != "//192.168.50.1/images" || res.Username != defaultAutoSMBUsername || res.Password != "Str0ng@Pass12345" {
 			t.Fatalf("unexpected AutoSMBResult: %+v", res)
 		}
+		if gotUser != defaultAutoSMBUsername || gotPass != "Str0ng@Pass12345" || gotComment != defaultAutoSMBComment {
+			t.Fatalf("ensureUser received (%q, %q, %q)", gotUser, gotPass, gotComment)
+		}
 
 		joined := strings.Join(cmds, "\n")
-		if userExists {
-			if !strings.Contains(joined, "net user lan-deploy-smb Str0ng@Pass12345 /Y") {
-				t.Fatalf("expected password update command, got:\n%s", joined)
-			}
-		} else {
-			if !strings.Contains(joined, "net user lan-deploy-smb Str0ng@Pass12345 /add /Y") {
-				t.Fatalf("expected user create command, got:\n%s", joined)
-			}
+		// Password must never appear in any spawned process command line.
+		if strings.Contains(joined, "Str0ng@Pass12345") || strings.Contains(joined, "net user") {
+			t.Fatalf("must use native Win32 user API without leaking password to subprocess cmdline:\n%s", joined)
+		}
+		// Must never depend on English-localized Windows Firewall group names.
+		if strings.Contains(joined, "File and Printer Sharing") {
+			t.Fatalf("must not use localized firewall group name:\n%s", joined)
 		}
 		if !strings.Contains(joined, "icacls "+imagesDir+" /grant lan-deploy-smb:(OI)(CI)RX") {
 			t.Fatalf("expected icacls read grant, got:\n%s", joined)
@@ -95,8 +100,11 @@ func TestAutoSMBProvisioner_WindowsCreateAndUpdate(t *testing.T) {
 		if !strings.Contains(joined, "net share images="+imagesDir+" /grant:lan-deploy-smb,READ") {
 			t.Fatalf("expected net share read grant, got:\n%s", joined)
 		}
-		if !strings.Contains(joined, "netsh advfirewall firewall add rule name=LAN-Deploy SMB-In dir=in action=allow protocol=TCP localport=445 profile=any") {
-			t.Fatalf("expected explicit TCP 445 firewall rule, got:\n%s", joined)
+		if !strings.Contains(joined, "netsh advfirewall firewall delete rule name="+hostops.LegacySMBFirewallRuleName) {
+			t.Fatalf("expected legacy SMB firewall rule cleanup, got:\n%s", joined)
+		}
+		if !strings.Contains(joined, "netsh advfirewall firewall add rule name="+hostops.CanonicalSMBFirewallRuleName+" dir=in action=allow protocol=TCP localport=445 profile=any") {
+			t.Fatalf("expected canonical TCP 445 firewall rule, got:\n%s", joined)
 		}
 	}
 }
@@ -130,6 +138,9 @@ func TestHTTPAutoSMBShareEndpoint(t *testing.T) {
 	handler.smbProvisioner = &AutoSMBProvisioner{
 		goos:     "windows",
 		randPass: func() (string, error) { return "Auto#Pass9876543", nil },
+		ensureUser: func(_, _, _ string) (bool, error) {
+			return true, nil
+		},
 		runCmd: func(_ context.Context, _ string, _ ...string) (string, error) {
 			return "OK", nil
 		},

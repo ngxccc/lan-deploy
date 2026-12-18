@@ -3,25 +3,13 @@
 package server
 
 import (
-	"fmt"
-	"os/exec"
-	"strings"
+	"context"
+
+	"lan-deploy/internal/hostops"
 )
 
-// EnsureSMBFirewallRule ensures inbound TCP port 445 is allowed in Windows Defender Firewall.
+// EnsureSMBFirewallRule ensures inbound TCP port 445 is allowed under the canonical
+// "LanDeploy-SMB-In" Windows Defender Firewall rule (and cleans up legacy rule names).
 func EnsureSMBFirewallRule() error {
-	_ = exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name=LAN-Deploy SMB-In").Run()
-	out, err := exec.Command(
-		"netsh", "advfirewall", "firewall", "add", "rule",
-		"name=LAN-Deploy SMB-In",
-		"dir=in",
-		"action=allow",
-		"protocol=TCP",
-		"localport=445",
-		"profile=any",
-	).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("add SMB firewall rule (TCP/445): %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return hostops.EnsureSMBFirewallRule(context.Background())
 }

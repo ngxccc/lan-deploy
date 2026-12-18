@@ -3,11 +3,10 @@
 package server
 
 import (
-	"context"
-	"os/exec"
 	"syscall"
-	"time"
 	"unsafe"
+
+	"lan-deploy/internal/hostops"
 )
 
 var (
@@ -27,27 +26,30 @@ func listLocalSMBShares() []LocalSMBShare {
 
 func listLocalSMBSharesWithErr() ([]LocalSMBShare, error) {
 	// 1. Primary: read HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Shares directly via Win32 API.
-	// This runs in <1ms, preserves full UTF-16 Unicode paths, works without Administrator privileges,
-	// and avoids PowerShell/WMI cold-start timeouts right after boot or restart.
+	// Runs in <1ms, preserves full UTF-16 Unicode paths, works without Administrator privileges,
+	// and avoids cold-start timeouts right after boot or restart.
 	regShares, regErr := readWindowsLanmanSharesRegistry()
 	if regErr == nil && len(regShares) > 0 {
 		return dedupeLocalSMBShares(regShares), nil
 	}
 
-	// 2. Fallback: query PowerShell Get-SmbShare with UTF-8 output and an 8-second cold-start budget.
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	out, psErr := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command",
-		"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-SmbShare | Where-Object { $_.Path -ne '' } | Select-Object Name,Path | ConvertTo-Json -Compress").Output()
-	if psErr == nil {
-		return dedupeLocalSMBShares(ParseWindowsSMBSharesJSON(out)), nil
+	// 2. Fallback: native Win32 netapi32.dll!NetShareEnum (level 2).
+	// Runs in <1ms, works on Windows 7/8/10/11 (unlike PowerShell Get-SmbShare which requires Win8+),
+	// and eliminates the last PowerShell subprocess from lan-deploy-server.exe.
+	apiShares, apiErr := hostops.EnumWindowsDiskShares()
+	if apiErr == nil {
+		out := make([]LocalSMBShare, 0, len(apiShares))
+		for _, sh := range apiShares {
+			out = append(out, LocalSMBShare{Name: sh.Name, Path: sh.Path})
+		}
+		return dedupeLocalSMBShares(out), nil
 	}
 
 	if regErr == nil {
 		// Registry opened cleanly and genuinely has zero disk shares.
 		return nil, nil
 	}
-	return nil, psErr
+	return nil, apiErr
 }
 
 func readWindowsLanmanSharesRegistry() ([]LocalSMBShare, error) {

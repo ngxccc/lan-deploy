@@ -16,7 +16,7 @@ import (
 	"lan-deploy/internal/protocol"
 )
 
-// Exact placeholder constants coordinated with scripts/generate-bcd-templates.ps1.
+// Exact placeholder constants coordinated with cmd/bcdgen.
 const (
 	PlaceholderUEFIDiskGUID        = "11111111-2222-3333-4444-555555555555"
 	PlaceholderUEFIPartGUID        = "66666666-7777-8888-9999-aaaaaaaaaaaa"

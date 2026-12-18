@@ -129,12 +129,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: bootassets/bcd/
-          key: bcd-templates-v1-${{ hashFiles('scripts/generate-bcd-templates.ps1') }}
+          key: bcd-templates-v2-${{ hashFiles('cmd/bcdgen/**', 'internal/deploy/bcd.go', 'internal/deploy/bcd_verify.go') }}
 
       - name: Generate BCD
         if: steps.bcd-cache.outputs.cache-hit != 'true'
-        shell: powershell
-        run: .\scripts\generate-bcd-templates.ps1
+        shell: cmd
+        run: go run ./cmd/bcdgen -out bootassets/bcd
 
       - name: Verify BCD
         shell: powershell

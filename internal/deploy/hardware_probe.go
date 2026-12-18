@@ -308,7 +308,7 @@ func scanDiskPartitions(diskName, blockDir, devDir string, blkidMap map[string]b
 		if err != nil || sectors == 0 {
 			continue
 		}
-		devPath := filepath.Join(devDir, pname)
+		devPath := filepath.ToSlash(filepath.Join(devDir, pname))
 		info := protocol.DiskPartitionInfo{
 			Path:      devPath,
 			SizeBytes: sectors * sectorSizeBytes,

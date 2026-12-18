@@ -76,10 +76,11 @@ test('computeClientStats counts client lifecycle states and formats active slot 
   });
 });
 
-test('shouldShowConfigNavDot hides redundant dirty dot when config section is already visible', () => {
+test('shouldShowConfigNavDot shows dirty dot whenever user is away from config tab (including overview)', () => {
   assert.equal(app.shouldShowConfigNavDot(false, 'clients'), false);
-  assert.equal(app.shouldShowConfigNavDot(true, 'all'), false);
+  assert.equal(app.shouldShowConfigNavDot(false, 'all'), false);
   assert.equal(app.shouldShowConfigNavDot(true, 'config'), false);
+  assert.equal(app.shouldShowConfigNavDot(true, 'all'), true);
   assert.equal(app.shouldShowConfigNavDot(true, 'clients'), true);
   assert.equal(app.shouldShowConfigNavDot(true, 'plugins'), true);
   assert.equal(app.shouldShowConfigNavDot(true, 'logs'), true);
@@ -544,4 +545,138 @@ test('groupBuiltinTasks categorizes 4 Windows utility groups and preserves selec
   });
   assert.equal(res.error, '');
   assert.deepEqual(res.payload.post_install.builtin_tasks, ['explorer_show_file_ext', 'explorer_disable_group_by_date']);
+});
+
+test('resolveVisibleSections prevents Overview from duplicating Config or Plugins and resolves subtabs cleanly', () => {
+  assert.deepEqual(app.resolveVisibleSections('all'), {
+    overviewSummary: true,
+    clients: true,
+    config: false,
+    plugins: false,
+    logs: true,
+  });
+  assert.deepEqual(app.resolveVisibleSections('config'), {
+    overviewSummary: false,
+    clients: false,
+    config: true,
+    plugins: false,
+    logs: false,
+  });
+  assert.deepEqual(app.resolveVisibleSections('plugins'), {
+    overviewSummary: false,
+    clients: false,
+    config: false,
+    plugins: true,
+    logs: false,
+  });
+  assert.deepEqual(app.resolveVisibleSections('clients'), {
+    overviewSummary: false,
+    clients: true,
+    config: false,
+    plugins: false,
+    logs: false,
+  });
+  assert.deepEqual(app.resolveVisibleSections('logs'), {
+    overviewSummary: false,
+    clients: false,
+    config: false,
+    plugins: false,
+    logs: true,
+  });
+  assert.deepEqual(app.resolveVisibleSections('unknown'), app.resolveVisibleSections('all'));
+
+  assert.equal(app.resolveConfigSubtab('general'), 'general');
+  assert.equal(app.resolveConfigSubtab('network'), 'network');
+  assert.equal(app.resolveConfigSubtab('postinstall'), 'postinstall');
+  assert.equal(app.resolveConfigSubtab('utilities'), 'utilities');
+  assert.equal(app.resolveConfigSubtab('invalid'), 'general');
+});
+
+test('summarizeActiveConfig formats concise overview summary across HTTP, SMB, Multicast, and Post-Install states', () => {
+  const summary = app.summarizeActiveConfig({
+    images: [{ name: 'win11.wim', size_bytes: 5_200_000_000, engine: 'wimlib', engine_ready: true }],
+    windows_runner: { available: true },
+    config: {
+      image_name: 'win11.wim',
+      layout_mode: 'split_cd',
+      c_size_gb: 120,
+      max_concurrency: 6,
+      post_action: 'reboot',
+      assign_hostname: true,
+      hostname_prefix: 'LAB-',
+      hostname_start_num: 1,
+      smb_share_url: '//10.0.0.5/images',
+      post_install: {
+        enabled: true,
+        online_drivers: true,
+        winget_packages: ['Google.Chrome', '7zip.7zip'],
+        builtin_tasks: ['explorer_show_file_ext', 'explorer_disable_group_by_date', 'enable_dark_mode'],
+      },
+    },
+  });
+
+  assert.equal(summary.image.value, 'win11.wim');
+  assert.equal(summary.image.tone, 'ok');
+  assert.match(summary.image.meta, /wimlib/);
+  assert.equal(summary.deploy.value, 'Chia C: 120 GB + D:');
+  assert.match(summary.deploy.meta, /6 máy • Reboot • LAB-1\+/);
+  assert.equal(summary.transfer.value, 'SMB trực tiếp');
+  assert.equal(summary.transfer.meta, '//10.0.0.5/images');
+  assert.equal(summary.postInstall.value, 'Đang bật');
+  assert.equal(summary.postInstall.tone, 'ok');
+  assert.match(summary.postInstall.meta, /Driver online/);
+  assert.match(summary.postInstall.meta, /2 Winget/);
+  assert.match(summary.postInstall.meta, /3 tiện ích/);
+
+  const mcWarn = app.summarizeActiveConfig({
+    images: [{ name: 'win10.tbi', size_bytes: 4_000_000_000, engine: 'terabyte', engine_ready: false }],
+    multicast: { available: false },
+    config: {
+      image_name: 'win10.tbi',
+      layout_mode: 'full_c',
+      multicast_enabled: true,
+      post_install: { enabled: false },
+    },
+  });
+  assert.equal(mcWarn.image.tone, 'danger');
+  assert.equal(mcWarn.deploy.value, 'Gộp Full C:');
+  assert.equal(mcWarn.transfer.value, 'Multicast (udpcast)');
+  assert.equal(mcWarn.transfer.tone, 'warn');
+  assert.equal(mcWarn.postInstall.value, 'Đang tắt');
+});
+
+test('Overview summary, Config sub-tabs, and sticky Save/Discard bar invariants hold in HTML and CSS', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+
+  // Legacy dual-column workspace-grid wrapper removed
+  assert.doesNotMatch(html, /class="workspace-grid"/);
+  assert.doesNotMatch(css, /\.workspace-grid/);
+
+  // New Overview summary & Config ergonomics elements
+  assert.match(html, /id="overview-config-summary"/);
+  assert.match(html, /id="btn-overview-edit-config"/);
+  assert.match(html, /id="config-subtabs"/);
+  assert.match(html, /data-config-tab="general"/);
+  assert.match(html, /data-config-tab="network"/);
+  assert.match(html, /data-config-tab="postinstall"/);
+  assert.match(html, /data-config-tab="utilities"/);
+  assert.match(html, /id="pi-utilities-enable-banner"/);
+  assert.match(html, /id="config-action-bar"/);
+  assert.match(html, /id="btn-discard-config"/);
+  assert.match(html, /id="btn-save-config"/);
+  assert.match(css, /\.config-action-bar[\s\S]*position:\s*sticky/);
+
+  // Validation errors report target subtab
+  const errRes = app.buildConfigPayload({
+    image_name: 'win11.wim',
+    pi_enabled: true,
+    pi_winget_custom: 'invalid-no-dot',
+  }, {
+    dhcp_mode: 'proxy',
+    images: [{ name: 'win11.wim', engine: 'wimlib', engine_ready: true }],
+    config: {},
+  });
+  assert.notEqual(errRes.error, '');
+  assert.equal(errRes.errorTab, 'postinstall');
 });

@@ -47,14 +47,14 @@ type HTTPHandler struct {
 // NewHTTPHandler constructs an HTTPHandler decoupled from internal/pxe via callbacks.
 func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HTTPHandler {
 	h := &HTTPHandler{
-		queue:         queue,
-		scanner:       scanner,
-		serverIP:      strings.TrimSpace(opts.ServerIP),
-		ifaceName:     strings.TrimSpace(opts.InterfaceName),
-		httpPort:      opts.HTTPPort,
-		ipxeGenerator: opts.IPXEGenerator,
-		grubGenerator: opts.GRUBGenerator,
-		pxeActive:     opts.PXEActive,
+		queue:          queue,
+		scanner:        scanner,
+		serverIP:       strings.TrimSpace(opts.ServerIP),
+		ifaceName:      strings.TrimSpace(opts.InterfaceName),
+		httpPort:       opts.HTTPPort,
+		ipxeGenerator:  opts.IPXEGenerator,
+		grubGenerator:  opts.GRUBGenerator,
+		pxeActive:      opts.PXEActive,
 		mux:            http.NewServeMux(),
 		smbProvisioner: NewAutoSMBProvisioner(),
 		sseClients:     make(map[chan []byte]struct{}),

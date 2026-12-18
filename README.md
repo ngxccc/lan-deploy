@@ -43,7 +43,8 @@
 lan-deploy/
 ├── cmd/
 │   ├── server/                     # Mã nguồn máy chủ PXE (ProxyDHCP/DHCP, TFTP, HTTP, Web UI)
-│   └── agent/                      # Mã nguồn client agent chạy trong Linux initramfs
+│   ├── agent/                      # Mã nguồn client agent chạy trong Linux initramfs
+│   └── bcdgen/                     # Công cụ Go tạo bcd_uefi.template & bcd_legacy.template chuẩn Microsoft
 ├── internal/                       # Các gói lõi (protocol, dhcp, tftp, http, deploy/bcd.go, ...)
 ├── dist/                           # Binary sau khi build (lan-deploy-server.exe, server/agent linux)
 ├── plugins/
@@ -73,7 +74,6 @@ lan-deploy/
 │   ├── build-all.sh                # Biên dịch toàn bộ binary Server (Win/Linux) & Agent (Linux)
 │   ├── fetch-bootassets.sh         # Tải/trích xuất undionly.kpxe, shimx64.efi, grubx64.efi, vmlinuz
 │   ├── build-initramfs.sh          # Đóng gói Alpine initramfs chứa lan-deploy-agent
-│   ├── generate-bcd-templates.ps1  # Tạo bcd_uefi.template & bcd_legacy.template chuẩn Microsoft
 │   └── vm-testbed/                 # Bộ script & hướng dẫn test trên QEMU, VirtualBox, VMware
 ├── Makefile
 ├── go.mod
@@ -88,7 +88,7 @@ lan-deploy/
 
 - **Go 1.19 trở lên** (để build binary từ mã nguồn).
 - **Linux (Debian/Ubuntu) hoặc WSL2 Ubuntu** (có `apt-get`, `docker` hoặc quyền `sudo`) để chạy `fetch-bootassets.sh` và `build-initramfs.sh`.
-- **Windows 10/11 (quyền Administrator)** — chỉ dùng **1 lần duy nhất** để chạy `generate-bcd-templates.ps1` sinh 2 file mẫu BCD hợp lệ.
+- **Windows 10/11 (quyền Administrator)** — chỉ dùng **1 lần duy nhất** để chạy `go run ./cmd/bcdgen` sinh 2 file mẫu BCD hợp lệ.
 
 ### Bước 1: Build toàn bộ binary Server & Agent
 
@@ -121,7 +121,7 @@ Kết quả nằm trong thư mục `dist/`:
 Mở **PowerShell với quyền Run as Administrator** tại thư mục gốc dự án và chạy:
 
 ```powershell
-.\scripts\generate-bcd-templates.ps1
+go run ./cmd/bcdgen
 ```
 
 Script tạo 2 đĩa ảo VHD tạm 64 MB với các định danh cố định, dùng `bcdedit.exe` chính chủ của Microsoft để sinh ra 2 file trong `bootassets/bcd/`, tự kiểm tra nhị phân rồi xóa sạch đĩa tạm:

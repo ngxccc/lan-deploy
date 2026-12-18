@@ -488,3 +488,59 @@ func VerifyBCDDeviceDescriptors(hive []byte, fw protocol.FirmwareMode) error {
 	}
 	return nil
 }
+
+// BuildPhysicalGPTDescriptor builds the 72-byte (0x48) physical GPT BcdDevicePartitionData payload
+// that follows the 16-byte zero parent header inside an 88-byte BCD device/osdevice Element.
+func BuildPhysicalGPTDescriptor(diskGUID, partGUID string) ([]byte, error) {
+	diskBytes, err := EncodeWindowsGUID(diskGUID)
+	if err != nil {
+		return nil, fmt.Errorf("encode GPT disk GUID: %w", err)
+	}
+	partBytes, err := EncodeWindowsGUID(partGUID)
+	if err != nil {
+		return nil, fmt.Errorf("encode GPT partition GUID: %w", err)
+	}
+	buf := make([]byte, bcdPartitionPayloadSize)
+	binary.LittleEndian.PutUint32(buf[0x00:0x04], bcdDeviceTypePartition)
+	binary.LittleEndian.PutUint32(buf[0x08:0x0C], bcdPartitionPayloadSize)
+	copy(buf[0x10:0x20], partBytes[:])
+	// [0x20..0x23] Reserved = 0; [0x24..0x27] PartitionStyle = 0 (GPT)
+	copy(buf[0x28:0x38], diskBytes[:])
+	return buf, nil
+}
+
+// BuildPhysicalMBRDescriptor builds the 72-byte (0x48) physical MBR BcdDevicePartitionData payload
+// that follows the 16-byte zero parent header inside an 88-byte BCD device/osdevice Element.
+func BuildPhysicalMBRDescriptor(diskSig uint32, partOffsetBytes uint64) []byte {
+	buf := make([]byte, bcdPartitionPayloadSize)
+	binary.LittleEndian.PutUint32(buf[0x00:0x04], bcdDeviceTypePartition)
+	binary.LittleEndian.PutUint32(buf[0x08:0x0C], bcdPartitionPayloadSize)
+	binary.LittleEndian.PutUint64(buf[0x10:0x18], partOffsetBytes)
+	// [0x20..0x23] Reserved = 0; [0x24..0x27] PartitionStyle = 1 (MBR)
+	binary.LittleEndian.PutUint32(buf[0x24:0x28], bcdPartitionStyleMBR)
+	binary.LittleEndian.PutUint32(buf[0x28:0x2C], diskSig)
+	return buf
+}
+
+// ReadBCDBootMgrDevice returns the raw REG_BINARY Element bytes of {bootmgr}H00001.
+func ReadBCDBootMgrDevice(hive []byte) ([]byte, error) {
+	if err := VerifyREGFChecksum(hive); err != nil {
+		return nil, err
+	}
+	elemOff, found, err := resolveREGFPath(hive, "Objects", bcdBootMgrObjectGUID, "Elements", bcdElemAppDevice)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("missing {bootmgr} device element (%s)", bcdElemAppDevice)
+	}
+	vals, err := readREGFKeyValues(hive, elemOff)
+	if err != nil {
+		return nil, err
+	}
+	el, ok := vals["element"]
+	if !ok || el.Type != regTypeBinary {
+		return nil, fmt.Errorf("{bootmgr} device element (%s) is not REG_BINARY", bcdElemAppDevice)
+	}
+	return append([]byte(nil), el.Data...), nil
+}

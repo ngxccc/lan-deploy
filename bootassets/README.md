@@ -41,7 +41,7 @@ Build trước binary `dist/lan-deploy-agent-linux-amd64` rồi chạy:
 Mở **PowerShell (Run as Administrator)** trên máy Windows 10/11 và chạy:
 
 ```powershell
-.\scripts\generate-bcd-templates.ps1
+go run ./cmd/bcdgen
 ```
 
 Script tạo 2 đĩa ảo VHD tạm và dùng `bcdedit.exe` chính chủ của Microsoft để sinh ra 2 hive BCD hợp lệ 100% chứa đúng các giá trị giữ chỗ (placeholder) mà `internal/deploy/bcd.go` sẽ vá tự động khi bung máy:

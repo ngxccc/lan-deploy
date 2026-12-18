@@ -83,6 +83,14 @@
             </svg>
             <span class="nav-label">Nhật ký hoạt động</span>
           </button>
+          <button type="button" class="nav-item" data-nav="console">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect width="18" height="16" x="3" y="4" rx="2"/>
+              <path d="m7 9 3 3-3 3"/>
+              <path d="M13 15h4"/>
+            </svg>
+            <span class="nav-label">Console Server</span>
+          </button>
         </div>
       </nav>
 
@@ -617,6 +625,29 @@
             <button id="btn-clear-log" class="btn btn-ghost btn-sm" type="button">Xóa log</button>
           </div>
           <div id="event-log" class="event-log"></div>
+        </section>
+
+        <!-- Section: Server Console Log (Dedicated Tab Only) -->
+        <section id="section-console" class="workspace-section hidden" data-section="console">
+          <div class="section-head">
+            <div>
+              <div class="section-title-row">
+                <h2>Console Server</h2>
+                <span id="console-line-count" class="badge tabular-nums">0 dòng</span>
+              </div>
+              <p class="section-sub">Log trực tiếp từ tiến trình máy chủ (PXE, Firewall, Config, Multicast, System Tray).</p>
+            </div>
+            <div class="console-toolbar">
+              <input id="console-filter-input" class="console-filter-input" type="search" placeholder="Lọc theo từ khóa (VD: PXE, Firewall, Lỗi)...">
+              <label class="checkbox-row console-autoscroll-toggle">
+                <input id="console-autoscroll" type="checkbox" checked>
+                <span>Tự cuộn</span>
+              </label>
+              <button id="btn-console-copy" class="btn btn-outline btn-sm" type="button">Sao chép</button>
+              <button id="btn-console-clear" class="btn btn-ghost btn-sm" type="button">Xóa console</button>
+            </div>
+          </div>
+          <div id="console-log-view" class="console-log-view mono" role="log" aria-live="polite"></div>
         </section>
       </main>
     </div>

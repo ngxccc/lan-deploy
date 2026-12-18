@@ -18,6 +18,7 @@
     config: 'Cấu hình bung ảnh',
     plugins: 'Engine & WinPE',
     logs: 'Nhật ký hoạt động',
+    console: 'Console Server',
   };
 
   const CONFIG_SUBTABS = ['general', 'network', 'postinstall', 'utilities'];
@@ -124,7 +125,53 @@
       config: tab === 'config',
       plugins: tab === 'plugins',
       logs: tab === 'all' || tab === 'logs',
+      console: tab === 'console',
     };
+  }
+
+  function appendConsoleEntry(entries, entry, maxEntries = 500) {
+    const list = Array.isArray(entries) ? entries.slice() : [];
+    if (!entry || typeof entry !== 'object') {
+      return list;
+    }
+    const seq = Number(entry.seq) || 0;
+    if (seq > 0 && list.some((item) => Number(item.seq) === seq)) {
+      return list;
+    }
+    list.push({
+      seq,
+      timestamp: String(entry.timestamp || ''),
+      level: String(entry.level || 'info'),
+      message: String(entry.message || ''),
+    });
+    const cap = Number.isFinite(Number(maxEntries)) && Number(maxEntries) > 0 ? Number(maxEntries) : 500;
+    if (list.length > cap) {
+      return list.slice(list.length - cap);
+    }
+    return list;
+  }
+
+  function filterConsoleEntries(entries, query) {
+    const list = Array.isArray(entries) ? entries : [];
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) {
+      return list;
+    }
+    return list.filter((entry) => {
+      const msg = String((entry && entry.message) || '').toLowerCase();
+      const ts = String((entry && entry.timestamp) || '').toLowerCase();
+      const lvl = String((entry && entry.level) || '').toLowerCase();
+      return msg.includes(q) || ts.includes(q) || lvl.includes(q);
+    });
+  }
+
+  function formatConsoleEntriesText(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    return list.map((entry) => {
+      const ts = String((entry && entry.timestamp) || '').trim();
+      const msg = String((entry && entry.message) || '');
+      return ts ? `[${ts}] ${msg}` : msg;
+    }).join('\n');
   }
 
   function resolveConfigSubtab(tab) {
@@ -713,6 +760,9 @@
     buildConfigPayload,
     formatLogModalContent,
     createLogModalController,
+    appendConsoleEntry,
+    filterConsoleEntries,
+    formatConsoleEntriesText,
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -735,6 +785,10 @@
     lastPostInstallKey: '',
     lastPostInstallCatalogKey: '',
     lastDMIModelsKey: '',
+    consoleEntries: [],
+    consoleMaxEntries: 500,
+    consoleFilter: '',
+    consoleAutoScroll: true,
     eventSource: null,
   };
 
@@ -870,6 +924,13 @@
     secConfig: document.getElementById('section-config'),
     secPlugins: document.getElementById('section-plugins'),
     secLogs: document.getElementById('section-logs'),
+    secConsole: document.getElementById('section-console'),
+    consoleLineCount: document.getElementById('console-line-count'),
+    consoleFilterInput: document.getElementById('console-filter-input'),
+    consoleAutoScroll: document.getElementById('console-autoscroll'),
+    btnConsoleCopy: document.getElementById('btn-console-copy'),
+    btnConsoleClear: document.getElementById('btn-console-clear'),
+    consoleLogView: document.getElementById('console-log-view'),
 
     logModal: document.getElementById('log-modal'),
     logModalTitle: document.getElementById('log-modal-title'),
@@ -891,6 +952,93 @@
       els.eventLog.removeChild(els.eventLog.firstChild);
     }
     els.eventLog.scrollTop = els.eventLog.scrollHeight;
+  }
+
+  function normalizeConsoleLevelClass(level) {
+    if (level === 'ok' || level === 'warn' || level === 'err') {
+      return `log-${level}`;
+    }
+    return 'log-info';
+  }
+
+  function createConsoleLineElement(entry) {
+    const row = document.createElement('div');
+    row.className = 'console-line';
+
+    const timeEl = document.createElement('span');
+    timeEl.className = 'log-time';
+    timeEl.textContent = entry.timestamp ? `[${entry.timestamp}]` : '';
+
+    const msgEl = document.createElement('span');
+    msgEl.className = normalizeConsoleLevelClass(entry.level);
+    msgEl.textContent = String(entry.message || '');
+
+    row.appendChild(timeEl);
+    row.appendChild(msgEl);
+    return row;
+  }
+
+  function updateConsoleLineCount(filteredCount, totalCount) {
+    if (!els.consoleLineCount) return;
+    const hasFilter = Boolean(String(state.consoleFilter || '').trim());
+    els.consoleLineCount.textContent = hasFilter
+      ? `${filteredCount} / ${totalCount} dòng`
+      : `${totalCount} dòng`;
+  }
+
+  function scrollConsoleToBottom() {
+    if (els.consoleLogView && state.consoleAutoScroll) {
+      els.consoleLogView.scrollTop = els.consoleLogView.scrollHeight;
+    }
+  }
+
+  function renderConsoleLogs() {
+    if (!els.consoleLogView) return;
+    const filtered = filterConsoleEntries(state.consoleEntries, state.consoleFilter);
+    updateConsoleLineCount(filtered.length, state.consoleEntries.length);
+
+    els.consoleLogView.textContent = '';
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'console-empty';
+      empty.textContent = state.consoleEntries.length === 0
+        ? 'Chưa có log console nào từ máy chủ.'
+        : 'Không có dòng log nào khớp với từ khóa lọc.';
+      els.consoleLogView.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const entry of filtered) {
+      frag.appendChild(createConsoleLineElement(entry));
+    }
+    els.consoleLogView.appendChild(frag);
+    scrollConsoleToBottom();
+  }
+
+  function handleIncomingConsoleEntry(entry) {
+    const prevLen = state.consoleEntries.length;
+    const prevLastSeq = prevLen > 0 ? Number(state.consoleEntries[prevLen - 1].seq) : 0;
+    const nextEntries = appendConsoleEntry(state.consoleEntries, entry, state.consoleMaxEntries);
+    if (nextEntries.length === prevLen && prevLen > 0 && Number(nextEntries[nextEntries.length - 1].seq) === prevLastSeq) {
+      return;
+    }
+    state.consoleEntries = nextEntries;
+    renderConsoleLogs();
+  }
+
+  async function loadConsoleLogs() {
+    try {
+      const data = await apiRequest('/api/console/logs');
+      const maxEntries = Number(data && data.max_entries);
+      if (Number.isFinite(maxEntries) && maxEntries > 0) {
+        state.consoleMaxEntries = maxEntries;
+      }
+      state.consoleEntries = Array.isArray(data && data.entries) ? data.entries : [];
+      renderConsoleLogs();
+    } catch (_) {
+      // Ignore transient error; SSE reconnect or next load will refresh.
+    }
   }
 
   function syncConfigDirtyIndicators() {
@@ -1967,6 +2115,7 @@
     es.onopen = () => {
       els.sseDot.className = 'status-dot dot-on';
       els.sseStatus.textContent = 'Trực tuyến';
+      loadConsoleLogs();
     };
 
     es.onmessage = (ev) => {
@@ -1977,6 +2126,15 @@
         // Ignore malformed frame
       }
     };
+
+    es.addEventListener('console', (ev) => {
+      try {
+        const entry = JSON.parse(ev.data);
+        handleIncomingConsoleEntry(entry);
+      } catch (_) {
+        // Ignore malformed console frame
+      }
+    });
 
     es.onerror = () => {
       els.sseDot.className = 'status-dot dot-warn';
@@ -2027,6 +2185,10 @@
     if (els.secConfig) els.secConfig.classList.toggle('hidden', !visible.config);
     if (els.secPlugins) els.secPlugins.classList.toggle('hidden', !visible.plugins);
     if (els.secLogs) els.secLogs.classList.toggle('hidden', !visible.logs);
+    if (els.secConsole) els.secConsole.classList.toggle('hidden', !visible.console);
+    if (visible.console) {
+      scrollConsoleToBottom();
+    }
     syncConfigDirtyIndicators();
     setMobileNav(false);
   }
@@ -2338,6 +2500,58 @@
       els.eventLog.innerHTML = '';
     });
 
+    if (els.consoleFilterInput) {
+      els.consoleFilterInput.addEventListener('input', () => {
+        state.consoleFilter = els.consoleFilterInput.value || '';
+        renderConsoleLogs();
+      });
+    }
+
+    if (els.consoleAutoScroll) {
+      els.consoleAutoScroll.addEventListener('change', () => {
+        state.consoleAutoScroll = Boolean(els.consoleAutoScroll.checked);
+        if (state.consoleAutoScroll) {
+          scrollConsoleToBottom();
+        }
+      });
+    }
+
+    if (els.btnConsoleCopy) {
+      els.btnConsoleCopy.addEventListener('click', async () => {
+        const filtered = filterConsoleEntries(state.consoleEntries, state.consoleFilter);
+        const text = formatConsoleEntriesText(filtered);
+        if (!text) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          }
+          els.btnConsoleCopy.textContent = 'Đã sao chép!';
+          setTimeout(() => { els.btnConsoleCopy.textContent = 'Sao chép'; }, 1800);
+        } catch (err) {
+          logEvent(`Không sao chép được console log: ${err.message}`, 'warn');
+        }
+      });
+    }
+
+    if (els.btnConsoleClear) {
+      els.btnConsoleClear.addEventListener('click', async () => {
+        try {
+          await apiRequest('/api/console/clear', { method: 'POST' });
+          state.consoleEntries = [];
+          renderConsoleLogs();
+        } catch (err) {
+          logEvent(`Không xóa được console log: ${err.message}`, 'err');
+        }
+      });
+    }
+
     els.btnLogClose.addEventListener('click', () => logModalCtrl.close());
     els.btnLogRefresh.addEventListener('click', () => logModalCtrl.refresh());
     els.logModal.addEventListener('click', (ev) => {
@@ -2371,6 +2585,7 @@
       logEvent(`Không thể tải trạng thái ban đầu: ${err.message}`, 'err');
     }
 
+    loadConsoleLogs();
     connectSSE();
   }
 

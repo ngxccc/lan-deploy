@@ -441,3 +441,66 @@ test('formatWindowsRunnerBadge and builtin_tasks payload/DOM integration work cl
   assert.match(html, /id="pi-runner-warn"/);
   assert.match(html, /id="cfg-pi-builtin-tasks"/);
 });
+
+test('parseWingetPackages, normalizeOnlineInstallers, and Wave 4 Web UI integration work cleanly', () => {
+  const wg = app.parseWingetPackages(['Google.Chrome', '7zip.7zip'], 'google.chrome, Mozilla.Firefox; Notepad++.Notepad++');
+  assert.equal(wg.error, '');
+  assert.deepEqual(wg.packages, ['Google.Chrome', '7zip.7zip', 'Mozilla.Firefox', 'Notepad++.Notepad++']);
+
+  assert.notEqual(app.parseWingetPackages([], 'no-dot-id').error, '');
+  assert.notEqual(app.parseWingetPackages([], 'Bad;Cmd.Pkg').error, '');
+
+  const sha = 'a'.repeat(64);
+  const inst = app.normalizeOnlineInstallers([
+    { name: '', url: '', silent_args: '', sha256: '' },
+    { name: '7zip.msi', url: 'https://example.com/7z.msi', silent_args: '', sha256: sha.toUpperCase() },
+    { name: 'CustomApp', url: 'https://example.com/setup.exe', silent_args: '/S', sha256: '' },
+  ]);
+  assert.equal(inst.error, '');
+  assert.deepEqual(inst.installers, [
+    { name: '7zip.msi', url: 'https://example.com/7z.msi', sha256: sha },
+    { name: 'CustomApp', url: 'https://example.com/setup.exe', silent_args: '/S' },
+  ]);
+
+  assert.notEqual(app.normalizeOnlineInstallers([{ name: 'bad', url: 'ftp://x/a.exe' }]).error, '');
+  assert.notEqual(app.normalizeOnlineInstallers([{ name: 'bad', url: 'https://x/a.exe', sha256: '1234' }]).error, '');
+
+  assert.equal(app.hasPostInstallItems({ online_drivers: true }), true);
+  assert.equal(app.hasPostInstallItems({ winget_packages: ['Google.Chrome'] }), true);
+  assert.equal(app.hasPostInstallItems({ online_installers: [{ name: 'a.msi', url: 'https://x/a.msi' }] }), true);
+
+  const res = app.buildConfigPayload({
+    image_name: 'win11.wim',
+    layout_mode: 'split_cd',
+    c_size_gb: '100',
+    allow_scale_down: true,
+    max_concurrency: '4',
+    auto_approve: false,
+    sync_rtc: true,
+    assign_hostname: true,
+    hostname_prefix: 'PC-',
+    hostname_start_num: '1',
+    post_action: 'reboot',
+    pi_enabled: true,
+    pi_hook: 'runonce',
+    pi_online_drivers: true,
+    pi_winget_presets: ['Google.Chrome'],
+    pi_winget_custom: 'Python.Python.3.12',
+    pi_online_installers: [{ name: '7zip.msi', url: 'https://example.com/7z.msi' }],
+  }, {
+    dhcp_mode: 'proxy',
+    images: [{ name: 'win11.wim', engine: 'wimlib', engine_ready: true }],
+    config: {},
+  });
+  assert.equal(res.error, '');
+  assert.equal(res.payload.post_install.online_drivers, true);
+  assert.deepEqual(res.payload.post_install.winget_packages, ['Google.Chrome', 'Python.Python.3.12']);
+  assert.deepEqual(res.payload.post_install.online_installers, [{ name: '7zip.msi', url: 'https://example.com/7z.msi' }]);
+
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /id="cfg-pi-online-drivers"/);
+  assert.match(html, /id="cfg-pi-winget-presets"/);
+  assert.match(html, /id="cfg-pi-winget-custom"/);
+  assert.match(html, /id="cfg-pi-online-installers"/);
+  assert.match(html, /id="btn-add-online-installer"/);
+});

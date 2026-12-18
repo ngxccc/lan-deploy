@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -618,4 +620,286 @@ func TestRunWithDepsBuiltinTasksRunOfflineWithoutServer(t *testing.T) {
 	if !wroteFastStartup {
 		t.Fatal("expected disable_fast_startup to execute even when LAN server is unreachable")
 	}
+}
+
+func TestRunWithDepsOnlineDriversDisabledWUResumeAndRestore(t *testing.T) {
+	ms := newMockServer(t, nil, nil, nil)
+	baseDir := t.TempDir()
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion: contract.ManifestSchemaVersion,
+		ClientID:      "client-wu-disabled",
+		ServerURL:     ms.srv.URL,
+		Hook:          contract.HookRunOnce,
+		OnlineDrivers: true,
+	})
+
+	type regWrite struct {
+		sub, name string
+		val       uint32
+	}
+	var regWrites []regWrite
+	var cmds []recordedCommand
+
+	deps := RunnerDeps{
+		HTTPClient: ms.srv.Client(),
+		IsAdmin:    func() (bool, error) { return true, nil },
+		SystemRoot: `C:\Windows`,
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		GetRegistryDWORD: func(rootKey, subKey, valueName string) (uint32, bool, error) {
+			if subKey == wuauservRegKey && valueName == "Start" {
+				return wuServiceStartDisabled, true, nil
+			}
+			return 0, false, nil
+		},
+		SetRegistryDWORD: func(rootKey, subKey, valueName string, value uint32) error {
+			regWrites = append(regWrites, regWrite{sub: subKey, name: valueName, val: value})
+			return nil
+		},
+		RunCommand: func(_ context.Context, workDir, name string, args ...string) CommandResult {
+			cmds = append(cmds, recordedCommand{WorkDir: workDir, Name: name, Args: append([]string(nil), args...)})
+			lower := strings.ToLower(name)
+			switch {
+			case strings.HasSuffix(lower, "powershell.exe"):
+				return CommandResult{Output: "Found 1 driver update(s).\r\nInstall ResultCode=2 RebootRequired=True\r\n", ExitCode: 3010}
+			case strings.HasSuffix(lower, "pnputil.exe"):
+				return CommandResult{Output: "", ExitCode: 0}
+			default:
+				return CommandResult{Output: "SERVICE_NAME: wuauserv\r\n", ExitCode: 0}
+			}
+		},
+	}
+
+	if err := RunWithDeps(context.Background(), baseDir, deps); err != nil {
+		t.Fatalf("RunWithDeps failed: %v", err)
+	}
+
+	// Must have temporarily set wuauserv Start=3 and restored Start=4 via defer.
+	if len(regWrites) != 2 || regWrites[0].val != wuServiceStartManual || regWrites[1].val != wuServiceStartDisabled {
+		t.Fatalf("expected wuauserv Start=3 then restore Start=4, got %+v", regWrites)
+	}
+
+	// Verify command order: sc start -> powershell WU -> sc stop -> pnputil /enum-devices /problem
+	if len(cmds) != 4 {
+		t.Fatalf("expected 4 commands (sc start, ps WU, sc stop, pnputil audit), got %d: %+v", len(cmds), cmds)
+	}
+	if !strings.HasSuffix(strings.ToLower(cmds[0].Name), "sc.exe") || strings.Join(cmds[0].Args, " ") != "start wuauserv" {
+		t.Errorf("unexpected cmd[0]: %+v", cmds[0])
+	}
+	if !strings.HasSuffix(strings.ToLower(cmds[1].Name), "powershell.exe") {
+		t.Errorf("unexpected cmd[1]: %+v", cmds[1])
+	}
+	if !strings.HasSuffix(strings.ToLower(cmds[2].Name), "sc.exe") || strings.Join(cmds[2].Args, " ") != "stop wuauserv" {
+		t.Errorf("unexpected cmd[2]: %+v", cmds[2])
+	}
+	if !strings.HasSuffix(strings.ToLower(cmds[3].Name), "pnputil.exe") || strings.Join(cmds[3].Args, " ") != "/enum-devices /problem" {
+		t.Errorf("unexpected cmd[3]: %+v", cmds[3])
+	}
+
+	ms.mu.Lock()
+	last := ms.progress[len(ms.progress)-1]
+	ms.mu.Unlock()
+	if last.State != contract.StateCompleted || !strings.Contains(last.CurrentStep, "reboot recommended") {
+		t.Fatalf("expected completed with reboot recommended, got %+v", last)
+	}
+}
+
+func TestRunWithDepsOnlineDriversStrippedWindowsLiteFallbackAndNoFallback(t *testing.T) {
+	t.Run("stripped WU automatically falls back to SDIO without failing", func(t *testing.T) {
+		toolZip := makeZipBytes(t, map[string]string{
+			"SDIO/SDIO_x64.exe": "stub",
+		})
+		ms := newMockServer(t, map[string][]byte{"tools/sdio.zip": toolZip}, nil, nil)
+		baseDir := t.TempDir()
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion: contract.ManifestSchemaVersion,
+			ClientID:      "client-winlite-sdio",
+			ServerURL:     ms.srv.URL,
+			Hook:          contract.HookRunOnce,
+			OnlineDrivers: true,
+			DriverTool:    "sdio.zip",
+		})
+
+		sdioRan := false
+		auditRan := false
+		deps := RunnerDeps{
+			HTTPClient: ms.srv.Client(),
+			IsAdmin:    func() (bool, error) { return true, nil },
+			SystemRoot: `C:\Windows`,
+			Sleep:      func(context.Context, time.Duration) error { return nil },
+			GetRegistryDWORD: func(rootKey, subKey, valueName string) (uint32, bool, error) {
+				// Simulate stripped Windows Lite where wuauserv key does not exist.
+				return 0, false, nil
+			},
+			RunCommand: func(_ context.Context, _, name string, args ...string) CommandResult {
+				lower := strings.ToLower(name)
+				if strings.HasSuffix(lower, "sdio_x64.exe") {
+					sdioRan = true
+				}
+				if strings.HasSuffix(lower, "pnputil.exe") && strings.Join(args, " ") == "/enum-devices /problem" {
+					auditRan = true
+					return CommandResult{Output: "Instance ID: PCI\\VEN_10DE&DEV_1234\r\n", ExitCode: 0}
+				}
+				return CommandResult{ExitCode: 0}
+			},
+		}
+
+		if err := RunWithDeps(context.Background(), baseDir, deps); err != nil {
+			t.Fatalf("expected stripped WU + SDIO fallback to succeed, got %v", err)
+		}
+		if !sdioRan || !auditRan {
+			t.Fatalf("expected sdioRan=true and auditRan=true, got sdio=%v audit=%v", sdioRan, auditRan)
+		}
+		ms.mu.Lock()
+		logBody := ms.logBody
+		ms.mu.Unlock()
+		if !strings.Contains(logBody, "stripped Windows Lite") || !strings.Contains(logBody, "Falling back automatically") || !strings.Contains(logBody, `PCI\VEN_10DE`) {
+			t.Fatalf("expected fallback + missing-driver audit in log:\n%s", logBody)
+		}
+	})
+
+	t.Run("stripped WU without fallback reports clear actionable error and logs hardware audit", func(t *testing.T) {
+		ms := newMockServer(t, nil, nil, nil)
+		baseDir := t.TempDir()
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion: contract.ManifestSchemaVersion,
+			ClientID:      "client-winlite-nofallback",
+			ServerURL:     ms.srv.URL,
+			Hook:          contract.HookRunOnce,
+			OnlineDrivers: true,
+		})
+
+		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+			HTTPClient: ms.srv.Client(),
+			IsAdmin:    func() (bool, error) { return true, nil },
+			SystemRoot: `C:\Windows`,
+			Sleep:      func(context.Context, time.Duration) error { return nil },
+			GetRegistryDWORD: func(string, string, string) (uint32, bool, error) {
+				return 0, false, nil
+			},
+			RunCommand: func(_ context.Context, _, name string, args ...string) CommandResult {
+				if strings.HasSuffix(strings.ToLower(name), "pnputil.exe") {
+					return CommandResult{Output: "Problem Device: Unknown VGA Controller\r\n", ExitCode: 0}
+				}
+				return CommandResult{ExitCode: 0}
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "wuauserv") || !strings.Contains(err.Error(), "SDIO") {
+			t.Fatalf("expected clear stripped-WU error mentioning SDIO fallback, got %v", err)
+		}
+		ms.mu.Lock()
+		logBody := ms.logBody
+		ms.mu.Unlock()
+		if !strings.Contains(logBody, "Unknown VGA Controller") {
+			t.Fatalf("expected missing-driver audit output even on failure, got:\n%s", logBody)
+		}
+	})
+}
+
+func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
+	msiPayload := []byte("direct-msi-bytes")
+	msiSum := sha256.Sum256(msiPayload)
+	msiSHA := hex.EncodeToString(msiSum[:])
+	exePayload := []byte("direct-exe-bytes")
+
+	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/7zip.msi":
+			_, _ = w.Write(msiPayload)
+		case "/tool.exe":
+			_, _ = w.Write(exePayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dlSrv.Close()
+
+	t.Run("winget + direct HTTPS MSI/EXE succeed and clean up online-installers dir", func(t *testing.T) {
+		ms := newMockServer(t, nil, nil, nil)
+		baseDir := t.TempDir()
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion:  contract.ManifestSchemaVersion,
+			ClientID:       "client-apps-online",
+			ServerURL:      ms.srv.URL,
+			Hook:           contract.HookRunOnce,
+			WingetPackages: []string{"Google.Chrome", "7zip.7zip"},
+			OnlineInstallers: []contract.OnlineInstaller{
+				{Name: "7zip.msi", URL: dlSrv.URL + "/7zip.msi", SHA256: msiSHA},
+				{Name: "ToolSetup", URL: dlSrv.URL + "/tool.exe", SilentArgs: `/S /D="C:\Tools"`},
+			},
+			KeepStagedFiles: false,
+		})
+
+		var cmds []recordedCommand
+		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+			HTTPClient:     ms.srv.Client(),
+			DownloadClient: dlSrv.Client(),
+			IsAdmin:        func() (bool, error) { return true, nil },
+			SystemRoot:     `C:\Windows`,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			FindWinget:     func() (string, error) { return `C:\Program Files\WindowsApps\winget.exe`, nil },
+			RunCommand: func(_ context.Context, workDir, name string, args ...string) CommandResult {
+				cmds = append(cmds, recordedCommand{WorkDir: workDir, Name: name, Args: append([]string(nil), args...)})
+				if strings.HasSuffix(strings.ToLower(name), "winget.exe") && len(args) >= 3 && args[2] == "7zip.7zip" {
+					return CommandResult{Output: "No applicable update found.\r\n", ExitCode: wingetExitNoUpdateNeeded}
+				}
+				return CommandResult{Output: "OK\r\n", ExitCode: 0}
+			},
+		})
+		if err != nil {
+			t.Fatalf("RunWithDeps failed: %v", err)
+		}
+		if len(cmds) != 4 {
+			t.Fatalf("expected 4 commands (2 winget + 1 msiexec + 1 direct exe), got %d: %+v", len(cmds), cmds)
+		}
+		if !strings.HasSuffix(strings.ToLower(cmds[2].Name), "msiexec.exe") || cmds[2].Args[2] != "/qn" {
+			t.Errorf("unexpected direct MSI command: %+v", cmds[2])
+		}
+		if !strings.HasSuffix(cmds[3].Name, "ToolSetup.exe") || len(cmds[3].Args) != 2 || cmds[3].Args[0] != "/S" || cmds[3].Args[1] != `/D=C:\Tools` {
+			t.Errorf("unexpected direct EXE command: %+v", cmds[3])
+		}
+		if _, err := os.Stat(filepath.Join(baseDir, "online-installers")); !os.IsNotExist(err) {
+			t.Errorf("expected online-installers directory to be cleaned up")
+		}
+	})
+
+	t.Run("missing winget on Win Lite still runs direct HTTPS installer and rejects SHA-256 mismatch", func(t *testing.T) {
+		ms := newMockServer(t, nil, nil, nil)
+		baseDir := t.TempDir()
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion:  contract.ManifestSchemaVersion,
+			ClientID:       "client-winlite-apps",
+			ServerURL:      ms.srv.URL,
+			Hook:           contract.HookRunOnce,
+			WingetPackages: []string{"Google.Chrome"},
+			OnlineInstallers: []contract.OnlineInstaller{
+				{Name: "bad-sha.msi", URL: dlSrv.URL + "/7zip.msi", SHA256: strings.Repeat("0", 64)},
+				{Name: "good.msi", URL: dlSrv.URL + "/7zip.msi", SHA256: msiSHA},
+			},
+		})
+
+		goodRan := false
+		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+			HTTPClient:     ms.srv.Client(),
+			DownloadClient: dlSrv.Client(),
+			IsAdmin:        func() (bool, error) { return true, nil },
+			SystemRoot:     `C:\Windows`,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			FindWinget:     func() (string, error) { return "", os.ErrNotExist },
+			RunCommand: func(_ context.Context, _, name string, args ...string) CommandResult {
+				if strings.HasSuffix(strings.ToLower(name), "msiexec.exe") && len(args) >= 2 && strings.HasSuffix(args[1], "good.msi") {
+					goodRan = true
+				}
+				return CommandResult{ExitCode: 0}
+			},
+		})
+		if err == nil {
+			t.Fatal("expected errors from missing winget and SHA-256 mismatch")
+		}
+		if !strings.Contains(err.Error(), "winget.exe not installed") || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+			t.Fatalf("expected both missing winget and SHA-256 mismatch errors, got: %v", err)
+		}
+		if !goodRan {
+			t.Fatal("expected good.msi direct HTTPS installer to still execute after missing winget & bad-sha.msi")
+		}
+	})
 }

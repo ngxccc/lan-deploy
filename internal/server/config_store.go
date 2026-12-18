@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/protocol"
 )
@@ -345,6 +346,14 @@ func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	if cfg.PostInstall.Scripts != nil {
 		out.PostInstall.Scripts = make([]string, len(cfg.PostInstall.Scripts))
 		copy(out.PostInstall.Scripts, cfg.PostInstall.Scripts)
+	}
+	if cfg.PostInstall.WingetPackages != nil {
+		out.PostInstall.WingetPackages = make([]string, len(cfg.PostInstall.WingetPackages))
+		copy(out.PostInstall.WingetPackages, cfg.PostInstall.WingetPackages)
+	}
+	if cfg.PostInstall.OnlineInstallers != nil {
+		out.PostInstall.OnlineInstallers = make([]contract.OnlineInstaller, len(cfg.PostInstall.OnlineInstallers))
+		copy(out.PostInstall.OnlineInstallers, cfg.PostInstall.OnlineInstallers)
 	}
 	if cfg.PostInstall.BuiltinTasks != nil {
 		out.PostInstall.BuiltinTasks = make([]string, len(cfg.PostInstall.BuiltinTasks))

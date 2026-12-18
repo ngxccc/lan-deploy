@@ -99,16 +99,19 @@ type ModelDriverRule struct {
 
 // PostInstallConfig controls Windows first-boot driver, tool, and script automation.
 type PostInstallConfig struct {
-	Enabled          bool              `json:"enabled"`
-	Hook             PostInstallHook   `json:"hook"`                         // runonce (default) or setupcomplete
-	NICDriverPack    string            `json:"nic_driver_pack,omitempty"`    // .zip under postinstall/drivers/ staged offline onto C:
-	DriverPack       string            `json:"driver_pack,omitempty"`        // default folder or .zip under postinstall/drivers/ fetched via HTTP in Windows
-	DriverModelRules []ModelDriverRule `json:"driver_model_rules,omitempty"` // optional DMI product_name -> driver_pack overrides
-	DriverTool       string            `json:"driver_tool,omitempty"`        // folder or .zip under postinstall/tools/ (e.g. SDIO) fetched via HTTP in Windows
-	Scripts          []string          `json:"scripts,omitempty"`            // ordered filenames under postinstall/scripts/ (.msi, .ps1, .cmd, .bat)
-	BuiltinTasks     []string          `json:"builtin_tasks,omitempty"`      // ordered native Go task IDs executed inside lan-deploy.exe postinstall
-	RebootAfter      bool              `json:"reboot_after"`
-	KeepStagedFiles  bool              `json:"keep_staged_files"`
+	Enabled          bool                       `json:"enabled"`
+	Hook             PostInstallHook            `json:"hook"`                         // runonce (default) or setupcomplete
+	NICDriverPack    string                     `json:"nic_driver_pack,omitempty"`    // .zip under postinstall/drivers/ staged offline onto C:
+	DriverPack       string                     `json:"driver_pack,omitempty"`        // default folder or .zip under postinstall/drivers/ fetched via HTTP in Windows
+	DriverModelRules []ModelDriverRule          `json:"driver_model_rules,omitempty"` // optional DMI product_name -> driver_pack overrides
+	OnlineDrivers    bool                       `json:"online_drivers,omitempty"`     // auto-detect hardware & install drivers via Windows Update (temporary wuauserv resume, falls back to local pack/SDIO if stripped)
+	DriverTool       string                     `json:"driver_tool,omitempty"`        // folder or .zip under postinstall/tools/ (e.g. SDIO) fetched via HTTP in Windows
+	Scripts          []string                   `json:"scripts,omitempty"`            // ordered filenames under postinstall/scripts/ (.msi, .ps1, .cmd, .bat)
+	WingetPackages   []string                   `json:"winget_packages,omitempty"`    // ordered winget package IDs (e.g. Google.Chrome) installed silently online
+	OnlineInstallers []contract.OnlineInstaller `json:"online_installers,omitempty"`  // direct HTTP/HTTPS .msi/.exe silent installers (works on stripped Win Lite without Store/winget)
+	BuiltinTasks     []string                   `json:"builtin_tasks,omitempty"`      // ordered native Go task IDs executed inside lan-deploy.exe postinstall
+	RebootAfter      bool                       `json:"reboot_after"`
+	KeepStagedFiles  bool                       `json:"keep_staged_files"`
 }
 
 // PostInstallItem describes a single driver pack, tool pack, or script discovered under postinstall/.
@@ -123,10 +126,11 @@ type PostInstallItem struct {
 
 // PostInstallCatalog summarizes locally staged Windows post-install assets on the server.
 type PostInstallCatalog struct {
-	Drivers      []PostInstallItem          `json:"drivers"`
-	Tools        []PostInstallItem          `json:"tools"`
-	Scripts      []PostInstallItem          `json:"scripts"`
-	BuiltinTasks []contract.BuiltinTaskSpec `json:"builtin_tasks"`
+	Drivers       []PostInstallItem           `json:"drivers"`
+	Tools         []PostInstallItem           `json:"tools"`
+	Scripts       []PostInstallItem           `json:"scripts"`
+	BuiltinTasks  []contract.BuiltinTaskSpec  `json:"builtin_tasks"`
+	WingetPresets []contract.WingetPresetSpec `json:"winget_presets"`
 }
 
 // PostInstallFileList is returned by GET /api/postinstall/files for mirroring folder packs on Windows.

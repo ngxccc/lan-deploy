@@ -808,6 +808,35 @@ input:disabled, select:disabled {
   font-size: 12px;
 }
 
+.pi-installer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pi-installer-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.pi-installer-line {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.6fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.pi-installer-line-sub {
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.6fr);
+}
+
+.pi-installer-row input[type="text"] {
+  height: 32px;
+  font-size: 12px;
+}
+
 .pi-script-list {
   display: flex;
   flex-direction: column;

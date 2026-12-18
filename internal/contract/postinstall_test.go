@@ -162,17 +162,15 @@ func TestIsValidPEHeader(t *testing.T) {
 
 func TestManifestSupportsMSIAndBuiltinTasks(t *testing.T) {
 	catalog := BuiltinPostInstallTasks()
-	if len(catalog) < 13 {
-		t.Fatalf("expected at least 13 builtin tasks (5 system + 8 explorer utilities), got %d", len(catalog))
+	if len(catalog) != 29 {
+		t.Fatalf("expected 29 categorized builtin tasks, got %d", len(catalog))
 	}
-	explorerCount := 0
+	catCounts := map[string]int{}
 	for _, spec := range catalog {
-		if spec.Category == "explorer" {
-			explorerCount++
-		}
+		catCounts[spec.Category]++
 	}
-	if explorerCount != 8 {
-		t.Fatalf("expected 8 explorer utility builtin tasks, got %d", explorerCount)
+	if catCounts["system"] != 9 || catCounts["explorer"] != 8 || catCounts["ui_input"] != 8 || catCounts["privacy"] != 4 {
+		t.Fatalf("unexpected builtin task category distribution: %+v", catCounts)
 	}
 	// Mutating returned slice must not corrupt canonical catalog.
 	catalog[0].ID = "corrupted"

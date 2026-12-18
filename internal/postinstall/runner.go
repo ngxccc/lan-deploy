@@ -20,6 +20,7 @@ import (
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/hostops"
+	"lan-deploy/internal/wingetpkg"
 )
 
 const (
@@ -46,6 +47,7 @@ type RunnerDeps struct {
 	SetRegistryDWORD  func(rootKey, subKey, valueName string, value uint32) error
 	SetRegistryString func(rootKey, subKey, valueName, value string) error
 	FindWinget        func() (string, error)
+	ResolveWingetLite func(ctx context.Context, serverURL string, reachable bool, pkgID string) (wingetpkg.ResolvedInstaller, error)
 	EnsureRDPFirewall func(ctx context.Context) error
 	TempDirs          func() []string
 	Sleep             func(ctx context.Context, d time.Duration) error
@@ -331,6 +333,13 @@ func fillDefaultDeps(d RunnerDeps) RunnerDeps {
 	}
 	if d.FindWinget == nil {
 		d.FindWinget = def.FindWinget
+	}
+	if d.ResolveWingetLite == nil {
+		httpClient := d.HTTPClient
+		dlClient := d.DownloadClient
+		d.ResolveWingetLite = func(ctx context.Context, serverURL string, reachable bool, pkgID string) (wingetpkg.ResolvedInstaller, error) {
+			return defaultResolveWingetLite(ctx, httpClient, dlClient, serverURL, reachable, pkgID)
+		}
 	}
 	if d.EnsureRDPFirewall == nil {
 		d.EnsureRDPFirewall = def.EnsureRDPFirewall

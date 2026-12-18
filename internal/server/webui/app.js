@@ -264,24 +264,26 @@
 
   function groupBuiltinTasks(tasks) {
     const list = Array.isArray(tasks) ? tasks : [];
-    const systemTasks = [];
-    const explorerTasks = [];
+    const buckets = {
+      system: { key: 'system', label: 'Hệ thống, Hiệu năng & Phòng máy', tasks: [] },
+      explorer: { key: 'explorer', label: 'File Explorer & Desktop', tasks: [] },
+      ui_input: { key: 'ui_input', label: 'Taskbar, Giao diện & Chuột/Phím', tasks: [] },
+      privacy: { key: 'privacy', label: 'Quyền riêng tư, Gỡ quảng cáo & Tối ưu', tasks: [] },
+    };
     for (const task of list) {
       if (!task || !task.id) continue;
-      if (String(task.category || '').toLowerCase() === 'explorer') {
-        explorerTasks.push(task);
+      const cat = String(task.category || '').toLowerCase();
+      if (cat === 'explorer') {
+        buckets.explorer.tasks.push(task);
+      } else if (cat === 'ui_input') {
+        buckets.ui_input.tasks.push(task);
+      } else if (cat === 'privacy') {
+        buckets.privacy.tasks.push(task);
       } else {
-        systemTasks.push(task);
+        buckets.system.tasks.push(task);
       }
     }
-    const groups = [];
-    if (systemTasks.length > 0) {
-      groups.push({ key: 'system', label: 'Hệ thống & Mạng (Phòng máy)', tasks: systemTasks });
-    }
-    if (explorerTasks.length > 0) {
-      groups.push({ key: 'explorer', label: 'File Explorer & Tiện ích Windows', tasks: explorerTasks });
-    }
-    return groups;
+    return [buckets.system, buckets.explorer, buckets.ui_input, buckets.privacy].filter((g) => g.tasks.length > 0);
   }
 
   function hasPostInstallItems(pi) {

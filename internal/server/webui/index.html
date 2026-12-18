@@ -430,13 +430,13 @@
                   </div>
 
                   <div class="form-group">
-                    <label>Cài phần mềm online qua winget (Windows 10/11 chuẩn)</label>
+                    <label>Cài phần mềm online theo mã Winget (tự dự phòng Direct HTTPS cho Win Lite)</label>
                     <div id="cfg-pi-winget-presets" class="pi-script-list">
                       <span class="muted">Đang tải danh sách gói winget...</span>
                     </div>
                     <input id="cfg-pi-winget-custom" type="text" placeholder="Thêm winget ID tùy chọn (phân cách dấu phẩy), VD: Mozilla.Firefox, Python.Python.3.12">
                     <p class="help-text">
-                      Cài tự động im lặng không cần chép file sẵn. Với bản Windows Lite đã lược bỏ Microsoft Store/winget, hãy dùng mục link tải trực tiếp bên dưới hoặc chép file <code>.msi</code> vào <code>postinstall/scripts/</code>.
+                      Trên Windows chuẩn sẽ chạy <code>winget.exe</code>. Nếu bản <strong>Windows Lite đã lược bỏ Store/winget</strong>, runner tự tra cứu link tải chính chủ + SHA-256 từ <code>microsoft/winget-pkgs</code> (có cache trên LAN server) để tải và cài silent trực tiếp.
                     </p>
                   </div>
 

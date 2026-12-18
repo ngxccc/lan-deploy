@@ -84,6 +84,7 @@ test('shouldShowConfigNavDot shows dirty dot whenever user is away from config t
   assert.equal(app.shouldShowConfigNavDot(true, 'clients'), true);
   assert.equal(app.shouldShowConfigNavDot(true, 'plugins'), true);
   assert.equal(app.shouldShowConfigNavDot(true, 'logs'), true);
+  assert.equal(app.shouldShowConfigNavDot(true, 'console'), true);
 });
 
 test('getThemeState aligns visible icon with active theme label', () => {
@@ -554,6 +555,7 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
     config: false,
     plugins: false,
     logs: true,
+    console: false,
   });
   assert.deepEqual(app.resolveVisibleSections('config'), {
     overviewSummary: false,
@@ -561,6 +563,7 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
     config: true,
     plugins: false,
     logs: false,
+    console: false,
   });
   assert.deepEqual(app.resolveVisibleSections('plugins'), {
     overviewSummary: false,
@@ -568,6 +571,7 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
     config: false,
     plugins: true,
     logs: false,
+    console: false,
   });
   assert.deepEqual(app.resolveVisibleSections('clients'), {
     overviewSummary: false,
@@ -575,6 +579,7 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
     config: false,
     plugins: false,
     logs: false,
+    console: false,
   });
   assert.deepEqual(app.resolveVisibleSections('logs'), {
     overviewSummary: false,
@@ -582,6 +587,15 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
     config: false,
     plugins: false,
     logs: true,
+    console: false,
+  });
+  assert.deepEqual(app.resolveVisibleSections('console'), {
+    overviewSummary: false,
+    clients: false,
+    config: false,
+    plugins: false,
+    logs: false,
+    console: true,
   });
   assert.deepEqual(app.resolveVisibleSections('unknown'), app.resolveVisibleSections('all'));
 
@@ -679,4 +693,41 @@ test('Overview summary, Config sub-tabs, and sticky Save/Discard bar invariants 
   });
   assert.notEqual(errRes.error, '');
   assert.equal(errRes.errorTab, 'postinstall');
+});
+
+test('Console Server tab helpers deduplicate, bound, filter, format, and render safely via textContent', () => {
+  let entries = [];
+  entries = app.appendConsoleEntry(entries, { seq: 1, timestamp: '10:00:01', level: 'ok', message: '[Firewall] Đã mở cổng' }, 3);
+  entries = app.appendConsoleEntry(entries, { seq: 1, timestamp: '10:00:01', level: 'ok', message: 'duplicate' }, 3);
+  entries = app.appendConsoleEntry(entries, { seq: 2, timestamp: '10:00:02', level: 'warn', message: '[Cảnh báo] Thiếu udp-sender' }, 3);
+  entries = app.appendConsoleEntry(entries, { seq: 3, timestamp: '10:00:03', level: 'err', message: '[PXE] Lỗi bind UDP 67' }, 3);
+  entries = app.appendConsoleEntry(entries, { seq: 4, timestamp: '10:00:04', level: 'info', message: '[Tray] Sẵn sàng' }, 3);
+
+  assert.equal(entries.length, 3);
+  assert.deepEqual(entries.map((e) => e.seq), [2, 3, 4]);
+
+  const pxeOnly = app.filterConsoleEntries(entries, 'pxe');
+  assert.equal(pxeOnly.length, 1);
+  assert.equal(pxeOnly[0].seq, 3);
+
+  assert.equal(
+    app.formatConsoleEntriesText(pxeOnly),
+    '[10:00:03] [PXE] Lỗi bind UDP 67'
+  );
+
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+
+  assert.match(html, /data-nav="console"/);
+  assert.match(html, /id="section-console"/);
+  assert.match(html, /id="console-line-count"/);
+  assert.match(html, /id="console-filter-input"/);
+  assert.match(html, /id="console-autoscroll"/);
+  assert.match(html, /id="btn-console-copy"/);
+  assert.match(html, /id="btn-console-clear"/);
+  assert.match(html, /id="console-log-view"/);
+  assert.match(css, /\.console-log-view\b/);
+  assert.doesNotMatch(js, /consoleLogView\.innerHTML/);
+  assert.match(js, /es\.addEventListener\('console'/);
 });

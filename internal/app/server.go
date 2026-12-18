@@ -70,6 +70,11 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		return fmt.Errorf("đường dẫn thư mục -dir không hợp lệ: %w", err)
 	}
 
+	consoleLogs := server.NewConsoleLogHub(500)
+	origLogOut := log.Writer()
+	log.SetOutput(io.MultiWriter(origLogOut, consoleLogs))
+	defer log.SetOutput(origLogOut)
+
 	scanner := server.NewScanner(rootDir)
 	configPath := strings.TrimSpace(*configFlag)
 	if configPath == "" {
@@ -170,6 +175,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		PXEActive: func() bool {
 			return pxeSvc != nil && pxeSvc.IsRunning()
 		},
+		ConsoleLogs: consoleLogs,
 	})
 	defer httpHandler.Close()
 
@@ -194,7 +200,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		stdout = os.Stdout
 	}
 	pxeRunning := pxeSvc != nil && pxeSvc.IsRunning()
-	printBanner(stdout, serverIP.String(), ifaceName, *httpPortFlag, dhcpMode, rootDir, pxeRunning, uiPlan, scanner)
+	printBanner(io.MultiWriter(stdout, consoleLogs), serverIP.String(), ifaceName, *httpPortFlag, dhcpMode, rootDir, pxeRunning, uiPlan, scanner)
 
 	errCh := make(chan error, 1)
 	go func() {

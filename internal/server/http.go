@@ -28,6 +28,7 @@ type HTTPOptions struct {
 	IPXEGenerator     func() string
 	GRUBGenerator     func() string
 	PXEActive         func() bool
+	ConsoleLogs       *ConsoleLogHub
 }
 
 // HTTPHandler serves the embedded Web UI, REST/SSE control API, and PXE boot/image files.
@@ -45,6 +46,7 @@ type HTTPHandler struct {
 	smbProvisioner   *AutoSMBProvisioner
 	winRunner        *WindowsRunnerResolver
 	wingetResolver   *wingetpkg.Resolver
+	consoleLogs      *ConsoleLogHub
 	sseMu            sync.Mutex
 	sseClients       map[chan []byte]struct{}
 	unsubscribeQueue func()
@@ -70,6 +72,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		smbProvisioner: NewAutoSMBProvisioner(),
 		winRunner:      NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
 		wingetResolver: opts.WingetResolver,
+		consoleLogs:    opts.ConsoleLogs,
 		sseClients:     make(map[chan []byte]struct{}),
 	}
 	if h.wingetResolver == nil {
@@ -97,6 +100,8 @@ func (h *HTTPHandler) registerRoutes() {
 	// REST & SSE API
 	h.mux.HandleFunc("/api/snapshot", h.handleSnapshot)
 	h.mux.HandleFunc("/api/events", h.handleEvents)
+	h.mux.HandleFunc("/api/console/logs", h.handleConsoleLogs)
+	h.mux.HandleFunc("/api/console/clear", h.handleConsoleClear)
 	h.mux.HandleFunc("/api/config", h.handleConfig)
 	h.mux.HandleFunc("/api/smb/auto-share", h.handleSMBAutoShare)
 	h.mux.HandleFunc(protocol.RoutePostInstallFiles, h.handlePostInstallFiles)
@@ -249,6 +254,13 @@ func (h *HTTPHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 		h.sseMu.Unlock()
 	}()
 
+	var consoleCh <-chan ConsoleLogEntry
+	if h.consoleLogs != nil {
+		var unsubConsole func()
+		consoleCh, unsubConsole = h.consoleLogs.Subscribe()
+		defer unsubConsole()
+	}
+
 	// Push initial snapshot immediately.
 	if initial, err := json.Marshal(h.buildSnapshot()); err == nil {
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", initial)
@@ -268,6 +280,13 @@ func (h *HTTPHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
+		case entry := <-consoleCh:
+			if data, err := json.Marshal(entry); err == nil {
+				if _, err := fmt.Fprintf(w, "event: console\ndata: %s\n\n", data); err != nil {
+					return
+				}
+				flusher.Flush()
+			}
 		case <-ticker.C:
 			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
 				return
@@ -275,6 +294,34 @@ func (h *HTTPHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func (h *HTTPHandler) handleConsoleLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	entries := []ConsoleLogEntry{}
+	maxEntries := defaultConsoleLogCapacity
+	if h.consoleLogs != nil {
+		entries = h.consoleLogs.Entries()
+		maxEntries = h.consoleLogs.MaxEntries()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries":     entries,
+		"max_entries": maxEntries,
+	})
+}
+
+func (h *HTTPHandler) handleConsoleClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if h.consoleLogs != nil {
+		h.consoleLogs.Clear()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": true})
 }
 
 func (h *HTTPHandler) handleConfig(w http.ResponseWriter, r *http.Request) {

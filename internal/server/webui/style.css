@@ -822,6 +822,7 @@ label {
 }
 
 input[type="text"],
+input[type="search"],
 input[type="password"],
 input[type="number"],
 select {
@@ -1344,6 +1345,56 @@ input:disabled, select:disabled {
 .log-warn { color: var(--status-warning); }
 .log-err { color: var(--status-danger); }
 
+/* Server Console Log */
+.console-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.console-filter-input {
+  width: 260px;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.console-autoscroll-toggle {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.console-log-view {
+  min-height: 440px;
+  max-height: calc(100vh - 240px);
+  overflow-y: auto;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.console-line {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.console-empty {
+  color: var(--muted-foreground);
+  padding: 12px 2px;
+}
+
 /* Post-Install Log Modal */
 .modal-backdrop {
   position: fixed;
@@ -1580,5 +1631,19 @@ input:disabled, select:disabled {
 
   .config-action-bar {
     padding: 10px 12px;
+  }
+
+  .console-toolbar {
+    width: 100%;
+  }
+
+  .console-filter-input {
+    width: 100%;
+    flex: 1 1 200px;
+  }
+
+  .console-log-view {
+    min-height: 320px;
+    max-height: calc(100vh - 280px);
   }
 }

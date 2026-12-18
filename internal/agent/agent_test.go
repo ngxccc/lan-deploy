@@ -173,7 +173,6 @@ type recordingHost struct {
 	mountedSMBPass    string
 	mountedNTFS       []string
 	lastRestoreSpec   deploy.CommandSpec
-	multicastRecvDest string
 	onRestoreTick     func()
 	onBeforeUmountWin func(winMount string)
 }
@@ -195,16 +194,6 @@ func (r *recordingHost) Run(ctx context.Context, spec deploy.CommandSpec) ([]byt
 func (r *recordingHost) RunStream(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
 	r.mu.Lock()
 	r.streamCommands = append(r.streamCommands, spec)
-	if spec.Name == "udp-receiver" {
-		for i := 0; i+1 < len(spec.Args); i++ {
-			if spec.Args[i] == "--file" {
-				r.multicastRecvDest = spec.Args[i+1]
-			}
-		}
-		r.mu.Unlock()
-		r.record("multicast-recv:" + r.multicastRecvDest)
-		return r.DryRunHost.RunStream(ctx, spec, onLine)
-	}
 	r.lastRestoreSpec = spec
 	r.mu.Unlock()
 	r.record("restore")
@@ -260,10 +249,12 @@ func (r *recordingHost) MountFAT(ctx context.Context, device, mountPoint string)
 
 type recordingTransport struct {
 	*DryRunTransport
-	mu              sync.Mutex
-	downloadedImage string
-	streamedURL     string
-	openStreamErr   error
+	mu                  sync.Mutex
+	downloadedImage     string
+	streamedURL         string
+	multicastStreamWave string
+	multicastRecvDest   string
+	openStreamErr       error
 }
 
 func (r *recordingTransport) DownloadFile(ctx context.Context, rawURL, destPath string, mode os.FileMode, onProgress func(written, total int64, mbps float64)) error {
@@ -284,6 +275,22 @@ func (r *recordingTransport) OpenStream(ctx context.Context, rawURL string) (io.
 		return nil, 0, err
 	}
 	return r.DryRunTransport.OpenStream(ctx, rawURL)
+}
+
+func (r *recordingTransport) OpenMulticastStream(ctx context.Context, clientID string, task *protocol.MulticastTask) (io.ReadCloser, error) {
+	r.mu.Lock()
+	if task != nil {
+		r.multicastStreamWave = task.SessionID
+	}
+	r.mu.Unlock()
+	return r.DryRunTransport.OpenMulticastStream(ctx, clientID, task)
+}
+
+func (r *recordingTransport) ReceiveMulticastFile(ctx context.Context, clientID string, task *protocol.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error {
+	r.mu.Lock()
+	r.multicastRecvDest = destPath
+	r.mu.Unlock()
+	return r.DryRunTransport.ReceiveMulticastFile(ctx, clientID, task, destPath, onProgress)
 }
 
 func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
@@ -801,6 +808,14 @@ func (t *liveRunnerHybridTransport) OpenStream(ctx context.Context, rawURL strin
 	return t.dry.OpenStream(ctx, rawURL)
 }
 
+func (t *liveRunnerHybridTransport) OpenMulticastStream(ctx context.Context, clientID string, task *protocol.MulticastTask) (io.ReadCloser, error) {
+	return t.dry.OpenMulticastStream(ctx, clientID, task)
+}
+
+func (t *liveRunnerHybridTransport) ReceiveMulticastFile(ctx context.Context, clientID string, task *protocol.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error {
+	return t.dry.ReceiveMulticastFile(ctx, clientID, task, destPath, onProgress)
+}
+
 func (t *liveRunnerHybridTransport) DownloadFile(ctx context.Context, rawURL, destPath string, mode os.FileMode, onProgress func(written, total int64, mbps float64)) error {
 	if strings.Contains(rawURL, contract.RouteWinRunnerBinary) {
 		return t.live.DownloadFile(ctx, rawURL, destPath, mode, onProgress)
@@ -1277,7 +1292,7 @@ func TestAgentRunnerPartcloneDirectHTTPStreamingZeroStaging(t *testing.T) {
 }
 
 func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
-	t.Run("partclone multicast direct 3-stage stream", func(t *testing.T) {
+	t.Run("partclone native Go multicast direct stream", func(t *testing.T) {
 		task := &protocol.DeployTask{
 			TaskID:         "task-mcast-pc",
 			ImageName:      "lab.img.zst",
@@ -1291,6 +1306,7 @@ func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
 			Multicast: &protocol.MulticastTask{
 				SessionID:      "wave-1",
 				ServerIP:       "172.168.2.207",
+				GroupAddr:      "239.255.100.1",
 				PortBase:       9000,
 				StreamToEngine: true,
 			},
@@ -1317,12 +1333,15 @@ func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
 		if err := runner.Run(context.Background()); err != nil {
 			t.Fatalf("multicast partclone stream failed: %v", err)
 		}
-		if recTransport.downloadedImage != "" || recHost.multicastRecvDest != "" || recTransport.streamedURL != "" {
-			t.Fatalf("expected pure 3-stage multicast stream without download/staging; dl=%q recv=%q stream=%q",
-				recTransport.downloadedImage, recHost.multicastRecvDest, recTransport.streamedURL)
+		if recTransport.downloadedImage != "" || recTransport.multicastRecvDest != "" || recTransport.streamedURL != "" {
+			t.Fatalf("expected native Go multicast stream without download/staging; dl=%q recv=%q httpStream=%q",
+				recTransport.downloadedImage, recTransport.multicastRecvDest, recTransport.streamedURL)
 		}
-		if recHost.lastRestoreSpec.PipeFrom == nil || recHost.lastRestoreSpec.PipeFrom.PipeFrom == nil || recHost.lastRestoreSpec.PipeFrom.PipeFrom.Name != "udp-receiver" {
-			t.Fatalf("expected udp-receiver | zstd | partclone.ntfs, got %s", recHost.lastRestoreSpec.String())
+		if recTransport.multicastStreamWave != "wave-1" {
+			t.Fatalf("expected OpenMulticastStream for wave-1, got %q", recTransport.multicastStreamWave)
+		}
+		if recHost.lastRestoreSpec.Name != "partclone.ntfs" || recHost.lastRestoreSpec.PipeFrom == nil || recHost.lastRestoreSpec.PipeFrom.Name != "zstd" || recHost.lastRestoreSpec.PipeFrom.StdinReader == nil {
+			t.Fatalf("expected native Go stream -> zstd | partclone.ntfs, got %#v", recHost.lastRestoreSpec)
 		}
 	})
 
@@ -1367,8 +1386,8 @@ func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
 		if err := runner.Run(context.Background()); err != nil {
 			t.Fatalf("multicast seekable wave failed: %v", err)
 		}
-		if !strings.Contains(recHost.multicastRecvDest, "mnt-stage-d") {
-			t.Fatalf("expected multicast file staged on D:, got %q", recHost.multicastRecvDest)
+		if !strings.Contains(recTransport.multicastRecvDest, "mnt-stage-d") {
+			t.Fatalf("expected multicast file staged on D:, got %q", recTransport.multicastRecvDest)
 		}
 		if recTransport.downloadedImage != "" {
 			t.Fatalf("expected multicast receive without HTTP download, got %q", recTransport.downloadedImage)

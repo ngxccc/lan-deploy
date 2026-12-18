@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"lan-deploy/internal/deploy"
+	"lan-deploy/internal/mcast"
 	"lan-deploy/internal/protocol"
 )
 
@@ -381,25 +381,16 @@ func TestE2EQueueFailureRetentionSlotReleaseAndUTF8Logs(t *testing.T) {
 func TestE2EMulticastLaunchFailureRollsBackCleanly(t *testing.T) {
 	root := t.TempDir()
 	imagesDir := filepath.Join(root, "images")
-	binDir := filepath.Join(root, "plugins", "multicast")
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(imagesDir, "room.wim"), []byte("wim"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Provide a fake udp-sender binary so FindUDPSender succeeds, while runner returns an immediate failure.
-	fakeSender := filepath.Join(binDir, "udp-sender")
-	if err := os.WriteFile(fakeSender, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 
 	scanner := NewScanner(root)
 	called := make(chan struct{}, 2)
-	failAdapter := NewMulticastProcessAdapter(scanner, func(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
+	failAdapter := NewNativeMulticastService(func(ctx context.Context, cfg mcast.SenderConfig, imagePath string) error {
 		called <- struct{}{}
 		return errors.New("permission denied binding multicast socket")
 	}, nil)
@@ -427,7 +418,7 @@ func TestE2EMulticastLaunchFailureRollsBackCleanly(t *testing.T) {
 	select {
 	case <-called:
 	case <-time.After(2 * time.Second):
-		t.Fatal("expected ApproveClient with MulticastMinClients=1 to launch udp-sender")
+		t.Fatal("expected ApproveClient with MulticastMinClients=1 to launch native multicast")
 	}
 
 	// Wait for the async runner failure to roll back activeWave and surface the error.
@@ -440,7 +431,7 @@ func TestE2EMulticastLaunchFailureRollsBackCleanly(t *testing.T) {
 	}
 	snap := q.Snapshot("127.0.0.1", "lo", 8080, false).Multicast
 	if snap.Active {
-		t.Fatal("expected failed udp-sender wave to roll back Active=false")
+		t.Fatal("expected failed multicast wave to roll back Active=false")
 	}
 	if !strings.Contains(snap.LastError, "permission denied") {
 		t.Fatalf("expected Multicast.LastError to record failure reason, got %q", snap.LastError)

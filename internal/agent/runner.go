@@ -569,21 +569,32 @@ func (r *AgentRunner) runRestoreStage(
 ) error {
 	switch rp.Transport {
 	case deploy.RestoreTransportMulticastStream:
-		cmdSpec, err := rp.BuildMulticastStreamCommand()
-		if err != nil {
-			return fmt.Errorf("build multicast stream command: %w", err)
+		if rp.Multicast == nil {
+			return errors.New("multicast configuration is missing")
 		}
+		// Format partitions first so the client joins the multicast wave ready to write at full LAN speed.
 		if err := ensurePartitioned(); err != nil {
 			return err
 		}
-		r.log("[DEPLOY] Streaming Multicast wave %s directly into %s: %s", rp.Multicast.SessionID, rp.Engine.Name(), cmdSpec.String())
+		streamBody, err := r.transport.OpenMulticastStream(ctx, clientID, rp.Multicast)
+		if err != nil {
+			return fmt.Errorf("open native multicast stream: %w", err)
+		}
+		defer streamBody.Close()
+
+		counter := &countingReader{r: streamBody, started: r.now(), now: r.now}
+		cmdSpec, err := rp.BuildStreamCommand(counter)
+		if err != nil {
+			return fmt.Errorf("build multicast stream command: %w", err)
+		}
+		r.log("[DEPLOY] Streaming Multicast wave %s (Native Go) directly into %s: %s", rp.Multicast.SessionID, rp.Engine.Name(), cmdSpec.String())
 		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
 			ClientID:        clientID,
 			State:           protocol.StateDeploying,
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Multicast streaming %s", rp.ImageFileName),
 		})
-		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, 90, "Multicast streaming", nil); err != nil {
+		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, 90, "Multicast streaming", counter.MBps); err != nil {
 			return fmt.Errorf("multicast image restore failed: %w", err)
 		}
 		return nil
@@ -794,32 +805,25 @@ func (r *AgentRunner) receiveMulticastFile(
 	destPath string,
 	totalBytes int64,
 ) error {
+	if rp.Multicast == nil {
+		return errors.New("multicast configuration is missing")
+	}
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return err
 	}
-	spec, err := rp.BuildMulticastReceiveCommand(destPath)
-	if err != nil {
-		return err
-	}
-	start := r.now()
-	lastReport := start
-	err = r.host.RunStream(ctx, spec, func(line string) {
-		written, ok := deploy.ParseUDPCastProgress(line)
-		if !ok {
-			return
-		}
+	lastReport := r.now()
+	err := r.transport.ReceiveMulticastFile(ctx, clientID, rp.Multicast, destPath, func(written, total int64, mbps float64) {
 		if r.now().Sub(lastReport) < time.Second {
 			return
 		}
 		lastReport = r.now()
-		elapsed := r.now().Sub(start).Seconds()
-		var mbps float64
-		if elapsed > 0 {
-			mbps = (float64(written) / (1024 * 1024)) / elapsed
+		expected := total
+		if expected <= 0 {
+			expected = totalBytes
 		}
 		var pct float64 = 10
-		if totalBytes > 0 {
-			ratio := float64(written) / float64(totalBytes)
+		if expected > 0 {
+			ratio := float64(written) / float64(expected)
 			if ratio > 1 {
 				ratio = 1
 			}

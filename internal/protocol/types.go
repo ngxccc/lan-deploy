@@ -23,7 +23,6 @@ const (
 	RouteMulticastCancel   = "/api/multicast/cancel"
 	TeraBytePluginRelPath  = "plugins/terabyte/imagel"
 	TeraBytePluginRoute    = "/plugins/terabyte/imagel"
-	MulticastPluginRelPath = "plugins/multicast/udp-sender"
 )
 
 // FirmwareMode indicates whether a client booted in Legacy BIOS or UEFI mode.
@@ -253,10 +252,10 @@ type DeployConfig struct {
 	SMBPassword         string              `json:"smb_password,omitempty"`      // optional SMB password (masked in API snapshots)
 	HasSMBPassword      bool                `json:"has_smb_password,omitempty"`  // read-only indicator in API/SSE snapshots
 	ClearSMBPassword    bool                `json:"clear_smb_password,omitempty"`
-	MulticastEnabled    bool                `json:"multicast_enabled"`               // use udpcast wave delivery instead of unicast
+	MulticastEnabled    bool                `json:"multicast_enabled"`               // use built-in native Go multicast wave delivery
 	MulticastMinClients int                 `json:"multicast_min_clients"`           // minimum queued clients to auto-start a wave (default 2)
-	MulticastWaitSec    int                 `json:"multicast_wait_sec"`              // max seconds udp-sender waits for late joiners (default 30)
-	MulticastPortBase   int                 `json:"multicast_port_base"`             // even UDP port base for udpcast (default 9000)
+	MulticastWaitSec    int                 `json:"multicast_wait_sec"`              // max seconds sender waits for late joiners (default 30)
+	MulticastPortBase   int                 `json:"multicast_port_base"`             // even UDP port base for native multicast (default 9000)
 	MulticastMaxBitrate string              `json:"multicast_max_bitrate,omitempty"` // optional rate cap e.g. "80m" or "800m"
 	PostInstall         PostInstallConfig   `json:"post_install"`                    // optional Windows first-boot driver/tool/script runner
 }
@@ -315,10 +314,11 @@ type DeployTask struct {
 	PostInstall        PostInstallConfig   `json:"post_install"`
 }
 
-// MulticastTask carries udpcast wave parameters dispatched to all clients in a multicast batch.
+// MulticastTask carries built-in native Go multicast wave parameters dispatched to all clients in a batch.
 type MulticastTask struct {
 	SessionID      string `json:"session_id"`
 	ServerIP       string `json:"server_ip"`
+	GroupAddr      string `json:"group_addr,omitempty"`
 	PortBase       int    `json:"port_base"`
 	StreamToEngine bool   `json:"stream_to_engine"` // true for partclone direct pipe; false for seekable .tbi/.wim/.esd
 }
@@ -436,7 +436,7 @@ type SMBDetectionInfo struct {
 	SetupCommand string `json:"setup_command,omitempty"`
 }
 
-// MulticastStatus reports udp-sender availability and active/waiting multicast wave state.
+// MulticastStatus reports built-in native Go multicast availability and active/waiting wave state.
 type MulticastStatus struct {
 	Available      bool   `json:"available"`
 	BinaryPath     string `json:"binary_path,omitempty"`

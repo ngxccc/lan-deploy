@@ -16,7 +16,7 @@ func TestConsoleLogHubRingBufferAndClassification(t *testing.T) {
 	defer unsub()
 
 	_, _ = hub.Write([]byte("2026/12/18 10:11:12 [Firewall] Đã mở các cổng PXE/TFTP/HTTP (8080).\n"))
-	_, _ = hub.Write([]byte("2026/12/18 10:11:13 [Cảnh báo] Thiếu udp-sender"))
+	_, _ = hub.Write([]byte("2026/12/18 10:11:13 [Cảnh báo] Thiếu plugin imagel"))
 	_, _ = hub.Write([]byte(" trên máy chủ.\n"))
 	_, _ = hub.Write([]byte("2026/12/18 10:11:14 [PXE] Lỗi mở socket UDP 67\n"))
 	_, _ = hub.Write([]byte("2026/12/18 10:11:15 [PXE] Client booted\n"))
@@ -25,7 +25,7 @@ func TestConsoleLogHubRingBufferAndClassification(t *testing.T) {
 	if len(entries) != 3 {
 		t.Fatalf("expected 3 bounded entries, got %d: %+v", len(entries), entries)
 	}
-	if entries[0].Timestamp != "10:11:13" || entries[0].Level != "warn" || !strings.Contains(entries[0].Message, "Thiếu udp-sender trên máy chủ.") {
+	if entries[0].Timestamp != "10:11:13" || entries[0].Level != "warn" || !strings.Contains(entries[0].Message, "Thiếu plugin imagel trên máy chủ.") {
 		t.Fatalf("unexpected entry[0]: %+v", entries[0])
 	}
 	if entries[1].Timestamp != "10:11:14" || entries[1].Level != "err" {

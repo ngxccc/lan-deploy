@@ -3,9 +3,7 @@ package server
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 
@@ -127,30 +125,6 @@ func (s *Scanner) ScanPlugins() []protocol.PluginStatus {
 			Notes:       "Tích hợp sẵn trong môi trường Linux PXE — hỗ trợ file .wim và .esd.",
 		},
 	}
-}
-
-// FindUDPSender locates the host udp-sender binary for Multicast wave delivery,
-// checking plugins/multicast/udp-sender[.exe] first and then system PATH.
-func (s *Scanner) FindUDPSender() (path string, available bool, notes string) {
-	candidates := []string{
-		filepath.Join(s.rootDir, filepath.FromSlash(protocol.MulticastPluginRelPath)),
-		filepath.Join(s.rootDir, filepath.FromSlash(protocol.MulticastPluginRelPath)+".exe"),
-	}
-	if runtime.GOOS == "windows" {
-		candidates[0], candidates[1] = candidates[1], candidates[0]
-	}
-	for _, cand := range candidates {
-		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Size() > 0 {
-			return cand, true, "Đã sẵn sàng phát Multicast bằng udp-sender cục bộ."
-		}
-	}
-	if found, err := exec.LookPath("udp-sender"); err == nil && strings.TrimSpace(found) != "" {
-		return found, true, "Đã sẵn sàng phát Multicast bằng udp-sender trên hệ thống."
-	}
-	if runtime.GOOS == "windows" {
-		return "", false, "Chưa có udp-sender.exe — đặt udp-sender.exe (từ gói udpcast Windows/Cygwin) vào plugins/multicast/udp-sender.exe hoặc thêm vào PATH."
-	}
-	return "", false, "Chưa có udp-sender — cài gói udpcast (ví dụ: sudo apt install udpcast) hoặc đặt binary vào plugins/multicast/udp-sender."
 }
 
 // ScanImages lists supported deployable image files inside images/.

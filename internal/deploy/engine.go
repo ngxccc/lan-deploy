@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"lan-deploy/internal/mcast"
 	"lan-deploy/internal/protocol"
 )
 
@@ -36,7 +37,6 @@ type DeployEngine interface {
 type StreamingEngine interface {
 	DeployEngine
 	BuildStreamCommand(binaryPath string, req RestoreRequest, stream io.Reader) (CommandSpec, error)
-	BuildMulticastStreamCommand(binaryPath string, req RestoreRequest, portBase int, serverIP string) (CommandSpec, error)
 }
 
 // GetEngine returns the DeployEngine implementation for the requested engine type.
@@ -366,42 +366,6 @@ func (a *PartcloneAdapter) BuildStreamCommand(binaryPath string, req RestoreRequ
 	}, nil
 }
 
-// BuildMulticastStreamCommand constructs a shell-free pipeline receiving a partclone image via
-// udp-receiver and streaming directly into `[zstd -dc |] partclone.ntfs` with zero disk staging.
-func (a *PartcloneAdapter) BuildMulticastStreamCommand(binaryPath string, req RestoreRequest, portBase int, serverIP string) (CommandSpec, error) {
-	if strings.TrimSpace(req.TargetPartPath) == "" {
-		return CommandSpec{}, fmt.Errorf("partclone multicast: target partition path is required")
-	}
-	recvSpec, err := buildUDPReceiverBase(portBase, serverIP, "")
-	if err != nil {
-		return CommandSpec{}, err
-	}
-
-	bin := strings.TrimSpace(binaryPath)
-	if bin == "" {
-		bin = "partclone.ntfs"
-	}
-
-	lower := strings.ToLower(strings.TrimSpace(req.ImagePath))
-	if strings.HasSuffix(lower, ".zst") || strings.HasSuffix(lower, ".zstd") {
-		return CommandSpec{
-			Name: bin,
-			Args: []string{"-r", "-s", "-", "-o", req.TargetPartPath},
-			PipeFrom: &CommandSpec{
-				Name:     "zstd",
-				Args:     []string{"-dc"},
-				PipeFrom: &recvSpec,
-			},
-		}, nil
-	}
-
-	return CommandSpec{
-		Name:     bin,
-		Args:     []string{"-r", "-s", "-", "-o", req.TargetPartPath},
-		PipeFrom: &recvSpec,
-	}, nil
-}
-
 // WimlibAdapter applies a Windows `.wim` or `.esd` image directly onto a target NTFS partition
 // using `wimlib-imagex apply <wim> <index> <part>`.
 type WimlibAdapter struct{}
@@ -436,71 +400,7 @@ func (a *WimlibAdapter) BuildCommand(binaryPath string, req RestoreRequest) (Com
 	}, nil
 }
 
-var (
-	reMulticastBitrate = regexp.MustCompile(`^[1-9][0-9]*[kKmMgG]?$`)
-	reUDPCastBytes     = regexp.MustCompile(`(?i)bytes=\s*([0-9][0-9,\s]*)(?:\s*([KMG]))?`)
-)
-
-// ValidateMulticastBitrate validates an optional udp-sender --max-bitrate value (e.g. "80m", "800m", "100000k").
+// ValidateMulticastBitrate validates an optional native multicast rate cap (e.g. "80m", "800m", "100000k").
 func ValidateMulticastBitrate(rate string) error {
-	r := strings.TrimSpace(rate)
-	if r == "" {
-		return nil
-	}
-	if !reMulticastBitrate.MatchString(r) {
-		return fmt.Errorf("giới hạn băng thông multicast không hợp lệ (%q): dùng dạng số kèm k/m/g (ví dụ 80m, 800m)", rate)
-	}
-	return nil
-}
-
-func buildUDPReceiverBase(portBase int, serverIP, destFile string) (CommandSpec, error) {
-	if portBase < 1024 || portBase > 65500 || portBase%2 != 0 {
-		return CommandSpec{}, fmt.Errorf("udp-receiver: portbase must be an even port between 1024 and 65500, got %d", portBase)
-	}
-	args := []string{
-		"--nokbd",
-		"--portbase", strconv.Itoa(portBase),
-		"--start-timeout", "180",
-		"--receive-timeout", "60",
-		"--stat-period", "1000",
-	}
-	if ip := strings.TrimSpace(serverIP); ip != "" {
-		args = append(args, "--mcast-rdv-address", ip)
-	}
-	if f := strings.TrimSpace(destFile); f != "" {
-		args = append(args, "--file", f)
-	}
-	return CommandSpec{Name: "udp-receiver", Args: args}, nil
-}
-
-// BuildMulticastReceiveFileCommand builds a shell-free udp-receiver command writing to destPath
-// (used for seekable image formats like .tbi, .wim, .esd in a shared multicast wave).
-func BuildMulticastReceiveFileCommand(portBase int, serverIP, destPath string) (CommandSpec, error) {
-	if strings.TrimSpace(destPath) == "" {
-		return CommandSpec{}, fmt.Errorf("udp-receiver: destination path is required")
-	}
-	return buildUDPReceiverBase(portBase, serverIP, destPath)
-}
-
-// ParseUDPCastProgress extracts received bytes from udp-receiver stderr stat lines
-// (e.g. "bytes= 123 456 789 re-xmits=000000 (  0.0%) slice=0112" or "bytes= 512M").
-func ParseUDPCastProgress(line string) (int64, bool) {
-	m := reUDPCastBytes.FindStringSubmatch(line)
-	if len(m) < 2 {
-		return 0, false
-	}
-	numStr := strings.ReplaceAll(strings.ReplaceAll(m[1], " ", ""), ",", "")
-	val, err := strconv.ParseInt(numStr, 10, 64)
-	if err != nil || val < 0 {
-		return 0, false
-	}
-	switch strings.ToUpper(m[2]) {
-	case "K":
-		val *= 1024
-	case "M":
-		val *= 1024 * 1024
-	case "G":
-		val *= 1024 * 1024 * 1024
-	}
-	return val, true
+	return mcast.ValidateBitrate(rate)
 }

@@ -85,7 +85,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: bootassets/initramfs.cpio.gz
-          key: initramfs-v2-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
+          key: initramfs-v3-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/protocol/**', '!internal/protocol/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
 
       - name: Build initramfs
         if: steps.initramfs-cache.outputs.cache-hit != 'true'
@@ -172,7 +172,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           go vet ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -count=1 ./cmd/lan-deploy ./internal/cli ./internal/contract ./internal/hostops ./internal/bcdgen ./internal/postinstall ./internal/pxe ./internal/protocol ./internal/deploy
+          go test -count=1 ./cmd/lan-deploy ./internal/cli ./internal/contract ./internal/hostops ./internal/bcdgen ./internal/postinstall ./internal/pxe ./internal/protocol ./internal/deploy ./internal/mcast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Windows E2E
@@ -225,7 +225,7 @@ jobs:
       - name: Install E2E tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf libwin-hivex-perl libhivex-bin samba cifs-utils udpcast
+          sudo apt-get install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf libwin-hivex-perl libhivex-bin samba cifs-utils
 
       - name: Hivex E2E
         run: |

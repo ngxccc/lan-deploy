@@ -18,7 +18,7 @@ help:
 	@echo "  make vet                   Run go vet across all packages"
 	@echo "  make bootassets            Download/extract PXE boot assets (Debian/Ubuntu)"
 	@echo "  make initramfs             Build minimal Alpine initramfs (auto-trims host /lib/modules on Linux)"
-	@echo "  make verify-transports    Verify real Samba SMB mount & udpcast Multicast loopback on Linux"
+	@echo "  make verify-transports    Verify real Samba SMB mount & Native Go Multicast on Linux"
 	@echo "  make run-dev               Run server in HTTP/UI-only mode (-no-pxe) on :8080"
 	@echo "  make dry-run-agent-legacy  Simulate Legacy BIOS agent against local server"
 	@echo "  make dry-run-agent-uefi    Simulate UEFI agent against local server"

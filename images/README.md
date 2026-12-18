@@ -1,6 +1,6 @@
 # Thư mục ảnh hệ điều hành (`images/`)
 
-Đặt toàn bộ file ảnh hệ điều hành cần triển khai qua mạng LAN vào thư mục này. `lan-deploy-server` sẽ tự động quét và hiển thị danh sách ảnh trên giao diện Web UI Dashboard (`http://<server-ip>:8080`).
+Đặt toàn bộ file ảnh hệ điều hành cần triển khai qua mạng LAN vào thư mục này. `lan-deploy` sẽ tự động quét và hiển thị danh sách ảnh trên giao diện Web UI Dashboard (`http://<server-ip>:8080`).
 
 ## Các định dạng ảnh được hỗ trợ
 

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"lan-deploy/internal/hostops"
 	"lan-deploy/internal/protocol"
 	"lan-deploy/internal/pxe"
 	"lan-deploy/internal/server"
@@ -89,14 +90,14 @@ func RunServer(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	// Setup firewall rules unless disabled.
 	firewallApplied := false
 	if !*noFirewallFlag {
-		if err := pxe.EnsureFirewallRules(*httpPortFlag); err != nil {
+		if err := hostops.EnsurePXEFirewallRules(context.Background(), *httpPortFlag); err != nil {
 			log.Printf("[Cảnh báo] Không thể tự động cấu hình firewall (cần quyền root/Administrator): %v", err)
 		} else {
 			firewallApplied = true
 			log.Printf("[Firewall] Đã mở các cổng PXE/TFTP/HTTP (%d).", *httpPortFlag)
 		}
 		if strings.TrimSpace(queueMgr.Config().SMBShareURL) != "" {
-			if err := server.EnsureSMBFirewallRule(); err != nil {
+			if err := hostops.EnsureSMBFirewallRule(context.Background()); err != nil {
 				log.Printf("[Cảnh báo] Không thể tự động mở Firewall TCP 445 cho SMB: %v", err)
 			} else {
 				log.Printf("[Firewall] Đã mở cổng SMB (TCP 445).")
@@ -137,7 +138,7 @@ func RunServer(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		})
 		if err := pxeSvc.Start(runCtx); err != nil {
 			if firewallApplied {
-				_ = pxe.RemoveFirewallRules()
+				_ = hostops.RemoveAllFirewallRules(context.Background(), *httpPortFlag)
 			}
 			return fmt.Errorf("không thể khởi chạy dịch vụ PXE: %w (gợi ý: chạy với quyền root/Administrator hoặc dùng -no-pxe để test Web UI)", err)
 		}
@@ -200,7 +201,7 @@ func RunServer(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 
 	if firewallApplied {
-		if err := pxe.RemoveFirewallRules(); err != nil {
+		if err := hostops.RemoveAllFirewallRules(context.Background(), *httpPortFlag); err != nil {
 			log.Printf("Cảnh báo dọn dẹp firewall: %v", err)
 		} else {
 			log.Println("[Firewall] Đã gỡ bỏ các rule tạm thời.")

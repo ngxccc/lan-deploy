@@ -33,7 +33,7 @@
 - **Menu WinPE cứu hộ tùy chọn:**
   - Chỉ cần thả file `.iso` (NHV Boot / Anhdv Boot) vào `bootassets/winpe/` để mở mục boot cứu hộ thủ công ngay từ menu PXE.
 - **Đóng gói gọn nhẹ, không phụ thuộc bên ngoài:**
-  - Go 1.19 thuần thư viện chuẩn (`zero external dependencies`), biên dịch ra file thực thi tĩnh duy nhất cho cả Windows (`lan-deploy-server.exe`) và Linux (`lan-deploy-server-linux-amd64`).
+  - Go 1.19 thuần thư viện chuẩn (`zero external dependencies`), biên dịch ra đúng 2 file thực thi tĩnh thống nhất cho Windows (`lan-deploy.exe`) và Linux (`lan-deploy`) với các subcommand `server`, `agent`, `bcdgen`, `doctor`, `version`.
 
 ---
 
@@ -42,11 +42,9 @@
 ```text
 lan-deploy/
 ├── cmd/
-│   ├── server/                     # Mã nguồn máy chủ PXE (ProxyDHCP/DHCP, TFTP, HTTP, Web UI)
-│   ├── agent/                      # Mã nguồn client agent chạy trong Linux initramfs
-│   └── bcdgen/                     # Công cụ Go tạo bcd_uefi.template & bcd_legacy.template chuẩn Microsoft
-├── internal/                       # Các gói lõi (protocol, dhcp, tftp, http, deploy/bcd.go, ...)
-├── dist/                           # Binary sau khi build (lan-deploy-server.exe, server/agent linux)
+│   └── lan-deploy/                 # CLI thống nhất (server, agent, bcdgen, doctor, version)
+├── internal/                       # Các gói lõi (app, cli, contract, hostops, bcdgen, pxe, server, agent, deploy, protocol)
+├── dist/                           # 2 binary sau khi build (lan-deploy.exe, lan-deploy)
 ├── plugins/
 │   └── terabyte/
 │       ├── README.md               # Hướng dẫn đặt binary TeraByte bản quyền
@@ -65,15 +63,15 @@ lan-deploy/
 │   ├── shimx64.efi                 # Shim đã ký Microsoft UEFI CA (Secure Boot)
 │   ├── grubx64.efi                 # Signed GRUB netboot (grubnetx64.efi.signed)
 │   ├── vmlinuz                     # Nhân Linux x86_64 đã ký Secure Boot
-│   ├── initramfs.cpio.gz           # Alpine Linux tối giản + lan-deploy-agent (~80–120 MB)
+│   ├── initramfs.cpio.gz           # Alpine Linux tối giản + lan-deploy (~80–120 MB)
 │   ├── bcd/
 │   │   ├── bcd_uefi.template       # Mẫu Windows BCD cho UEFI/GPT (tạo 1 lần trên Windows)
 │   │   └── bcd_legacy.template     # Mẫu Windows BCD cho Legacy/MBR (tạo 1 lần trên Windows)
 │   └── winpe/                      # (Tùy chọn) File .iso WinPE cứu hộ (NHV Boot / Anhdv Boot)
 ├── scripts/
-│   ├── build-all.sh                # Biên dịch toàn bộ binary Server (Win/Linux) & Agent (Linux)
+│   ├── build-all.sh                # Biên dịch 2 binary thống nhất (dist/lan-deploy.exe & dist/lan-deploy)
 │   ├── fetch-bootassets.sh         # Tải/trích xuất undionly.kpxe, shimx64.efi, grubx64.efi, vmlinuz
-│   ├── build-initramfs.sh          # Đóng gói Alpine initramfs chứa lan-deploy-agent
+│   ├── build-initramfs.sh          # Đóng gói Alpine initramfs chứa lan-deploy
 │   └── vm-testbed/                 # Bộ script & hướng dẫn test trên QEMU, VirtualBox, VMware
 ├── Makefile
 ├── go.mod
@@ -88,7 +86,7 @@ lan-deploy/
 
 - **Go 1.19 trở lên** (để build binary từ mã nguồn).
 - **Linux (Debian/Ubuntu) hoặc WSL2 Ubuntu** (có `apt-get`, `docker` hoặc quyền `sudo`) để chạy `fetch-bootassets.sh` và `build-initramfs.sh`.
-- **Windows 10/11 (quyền Administrator)** — chỉ dùng **1 lần duy nhất** để chạy `go run ./cmd/bcdgen` sinh 2 file mẫu BCD hợp lệ.
+- **Windows 10/11 (quyền Administrator)** — chỉ dùng **1 lần duy nhất** để chạy `go run ./cmd/lan-deploy bcdgen` sinh 2 file mẫu BCD hợp lệ.
 
 ### Bước 1: Build toàn bộ binary Server & Agent
 
@@ -99,9 +97,8 @@ make build
 ```
 
 Kết quả nằm trong thư mục `dist/`:
-- `dist/lan-deploy-server.exe` — Máy chủ chạy trên Windows 64-bit.
-- `dist/lan-deploy-server-linux-amd64` — Máy chủ chạy trên Linux 64-bit.
-- `dist/lan-deploy-agent-linux-amd64` — Agent Linux tĩnh (`CGO_ENABLED=0`) nhúng vào `initramfs.cpio.gz`.
+- `dist/lan-deploy.exe` — Binary thống nhất cho Windows 64-bit (`server`, `bcdgen`, `doctor`, `version`; bấm đúp chạy mặc định `server`).
+- `dist/lan-deploy` — Binary tĩnh cho Linux 64-bit (`CGO_ENABLED=0`, dùng cho cả Control Server và nhúng vào `initramfs.cpio.gz` chạy `lan-deploy agent`).
 
 ### Bước 2: Chép plugin TeraByte `imagel` và file ảnh OS
 
@@ -121,7 +118,7 @@ Kết quả nằm trong thư mục `dist/`:
 Mở **PowerShell với quyền Run as Administrator** tại thư mục gốc dự án và chạy:
 
 ```powershell
-go run ./cmd/bcdgen
+go run ./cmd/lan-deploy bcdgen
 ```
 
 Script tạo 2 đĩa ảo VHD tạm 64 MB với các định danh cố định, dùng `bcdedit.exe` chính chủ của Microsoft để sinh ra 2 file trong `bootassets/bcd/`, tự kiểm tra nhị phân rồi xóa sạch đĩa tạm:
@@ -158,13 +155,13 @@ Chạy trên Linux/WSL2 (tự ưu tiên dùng Docker không cần root; nếu kh
 ./scripts/build-initramfs.sh --modules-dir /lib/modules/$(uname -r)
 ```
 
-Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine Linux gồm đầy đủ `sfdisk`, `sgdisk`, `dosfstools`, `ntfs-3g`, `efibootmgr`, `cifs-utils`, `hivex`, `hivex-perl` (`hivexregedit`), `curl`, `partclone`, `wimlib`, `zstd`, `udpcast` (`udp-receiver`), `/usr/local/bin/lan-deploy-agent` và `/init` tự động cấu hình mạng DHCP, đọc tham số `server=http://<ip>:<port>` từ `/proc/cmdline` và khởi chạy Agent.
+Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine Linux gồm đầy đủ `sfdisk`, `sgdisk`, `dosfstools`, `ntfs-3g`, `efibootmgr`, `cifs-utils`, `hivex`, `hivex-perl` (`hivexregedit`), `curl`, `partclone`, `wimlib`, `zstd`, `udpcast` (`udp-receiver`), `/usr/local/bin/lan-deploy` và `/init` tự động cấu hình mạng DHCP, đọc tham số `server=http://<ip>:<port>` từ `/proc/cmdline` và khởi chạy Agent.
 
 ---
 
 ## 4. Hướng dẫn chạy & Sử dụng Web UI Dashboard
 
-### Tham số dòng lệnh của Server (`cmd/server`)
+### Tham số dòng lệnh của Server (`lan-deploy server`)
 
 | Cờ (Flag) | Mặc định | Mô tả |
 | :--- | :--- | :--- |
@@ -180,7 +177,7 @@ Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine
 | `-no-pxe` | `false` | Chỉ bật HTTP/Web UI (không mở cổng DHCP 67 / TFTP 69) để test giao diện và dry-run không cần quyền root/Admin. |
 | `-no-firewall` | `false` | Bỏ qua bước tự động thêm rule Windows Firewall khi chạy trên Windows. |
 
-### Tham số dòng lệnh của Client Agent (`cmd/agent`)
+### Tham số dòng lệnh của Client Agent (`lan-deploy agent`)
 
 | Cờ (Flag) | Mô tả |
 | :--- | :--- |
@@ -195,18 +192,18 @@ Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine
 **1. Chạy trên máy chủ Windows trong mạng phòng máy đã có Router DHCP (ProxyDHCP — khuyến nghị):**
 Mở PowerShell/CMD với quyền **Run as Administrator**:
 ```powershell
-.\dist\lan-deploy-server.exe -mode proxy -ip 192.168.1.10 -http-port 8080 -dir .
+.\dist\lan-deploy.exe -mode proxy -ip 192.168.1.10 -http-port 8080 -dir .
 ```
 
 **2. Chạy trên máy chủ Linux trong mạng switch cách ly không có Router (Standalone DHCP):**
 ```bash
-sudo ./dist/lan-deploy-server-linux-amd64 -mode standalone -ip 192.168.50.1 \
+sudo ./dist/lan-deploy server -mode standalone -ip 192.168.50.1 \
   -pool-start 192.168.50.50 -pool-end 192.168.50.200 -mask 255.255.255.0 -http-port 8080 -dir .
 ```
 
 **3. Chạy thử giao diện & dry-run không cần quyền Admin/root:**
 ```bash
-./dist/lan-deploy-server-linux-amd64 -no-pxe -http-port 8080 -dir .
+./dist/lan-deploy server -no-pxe -http-port 8080 -dir .
 ```
 
 ### Sử dụng Web UI Dashboard
@@ -246,7 +243,7 @@ Luôn kiểm thử trước trên máy ảo theo đúng trình tự 3 bước đ
 ### Chuẩn bị hạ tầng phòng máy
 
 - Dùng **Switch 1 Gbps**; máy chủ triển khai nên cắm dây **CAT5e/CAT6 chuẩn Gigabit** trực tiếp vào switch trung tâm và chứa thư mục `images/` trên **SSD** (đọc tuần tự cao).
-- Khởi chạy `lan-deploy-server` ở chế độ `-mode proxy` (nếu cắm chung mạng phòng máy có router) hoặc `-mode standalone` (nếu rút dây uplink và chỉ cắm cục bộ vào switch).
+- Khởi chạy `lan-deploy` ở chế độ `-mode proxy` (nếu cắm chung mạng phòng máy có router) hoặc `-mode standalone` (nếu rút dây uplink và chỉ cắm cục bộ vào switch).
 - Thiết lập giới hạn luồng bung đồng thời (Smart Concurrency) khoảng **3–5 máy/lượt** trên switch 1 Gbps (mỗi máy đạt ~20–35 MB/s ổn định, tổng băng thông bão hòa ~110 MB/s).
 
 ### A. Trên dàn HP Compaq 6000 Pro (Legacy BIOS)
@@ -282,7 +279,7 @@ Luôn kiểm thử trước trên máy ảo theo đúng trình tự 3 bước đ
 ### 1. Windows Firewall chặn PXE / TFTP / HTTP
 - **Triệu chứng:** Máy trạm dừng ở `PXE-E51` / `PXE-E32: TFTP open timeout`, hoặc boot xong `undionly.kpxe` nhưng không tải được HTTP từ cổng `8080`.
 - **Cách xử lý:**
-  - Chạy `lan-deploy-server.exe` bằng quyền **Run as Administrator** (không gắn cờ `-no-firewall`) để chương trình tự mở cổng.
+  - Chạy `lan-deploy.exe` bằng quyền **Run as Administrator** (không gắn cờ `-no-firewall`) để chương trình tự mở cổng.
   - Đảm bảo Profile mạng LAN trên Windows đang đặt là **Private** (không phải Public).
   - Nếu chạy với `-no-firewall` hoặc muốn mở thủ công qua PowerShell (Admin):
     ```powershell
@@ -311,7 +308,7 @@ Luôn kiểm thử trước trên máy ảo theo đúng trình tự 3 bước đ
 ### 5. Scale phân vùng khi bung ảnh 100 GB lên SSD 120 GB
 - **Bản chất:** SSD dán nhãn **120 GB** thực tế hệ nhị phân chỉ có khoảng **111.79 GiB** (120 × 10⁹ bytes). Khi bung lên máy UEFI/GPT, ổ đĩa còn cần khoảng 100–260 MB cho phân vùng EFI (ESP) + 16 MB MSR + bảng GPT.
 - **Khuyến nghị:**
-  - Giữ phân vùng `C:` trong file ảnh nguồn `.tbi` ở mức **≤ 100 GB** (như `NVT.TBI` 100 GB) và dữ liệu thực tế bên trong nhỏ hơn dung lượng ổ đích; `lan-deploy-agent` sẽ tự tạo phân vùng đích chiếm tối đa phần không gian còn lại trên SSD 120 GB và scale/mở rộng hệ thống tệp NTFS sạch sẽ mà không bị tràn dung lượng.
+  - Giữ phân vùng `C:` trong file ảnh nguồn `.tbi` ở mức **≤ 100 GB** (như `NVT.TBI` 100 GB) và dữ liệu thực tế bên trong nhỏ hơn dung lượng ổ đích; `lan-deploy agent` sẽ tự tạo phân vùng đích chiếm tối đa phần không gian còn lại trên SSD 120 GB và scale/mở rộng hệ thống tệp NTFS sạch sẽ mà không bị tràn dung lượng.
   - Nếu ổ đích có dung lượng nhỏ hơn phân vùng gốc (ví dụ SSD 120 GB bị trừ over-provisioning chỉ còn ~110 GB trong khi ảnh gốc tạo ở phân vùng > 110 GB), hãy đảm bảo chế độ tự co giãn phân vùng (auto-scale) của TeraByte `imagel` hoạt động và dung lượng dữ liệu đã dùng (`used space`) trong ảnh nhỏ hơn ổ đích tối thiểu 5 GB.
 
 ### 6. Lỗi TeraByte `2233` và `2206`

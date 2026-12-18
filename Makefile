@@ -2,7 +2,7 @@
 
 DIST_DIR := dist
 
-.PHONY: all build server-win server-linux agent-linux test test-webui vet \
+.PHONY: all build win linux test test-webui vet \
         bootassets initramfs verify-transports run-dev dry-run-agent-legacy dry-run-agent-uefi \
         vm-qemu-legacy vm-qemu-uefi vm-vbox clean help
 
@@ -10,10 +10,9 @@ all: build
 
 help:
 	@echo "lan-deploy build & test targets:"
-	@echo "  make build                 Build all server & agent binaries into dist/"
-	@echo "  make server-win            Build Windows amd64 server (dist/lan-deploy-server.exe)"
-	@echo "  make server-linux          Build Linux amd64 server (dist/lan-deploy-server-linux-amd64)"
-	@echo "  make agent-linux           Build static Linux amd64 agent (dist/lan-deploy-agent-linux-amd64)"
+	@echo "  make build                 Build unified Windows & Linux binaries into dist/"
+	@echo "  make win                   Build Windows amd64 binary (dist/lan-deploy.exe)"
+	@echo "  make linux                 Build static Linux amd64 binary (dist/lan-deploy)"
 	@echo "  make test                  Run Go unit tests"
 	@echo "  make test-webui            Run Web UI Node.js unit tests (zero dependencies)"
 	@echo "  make vet                   Run go vet across all packages"
@@ -31,14 +30,11 @@ help:
 build:
 	@./scripts/build-all.sh all
 
-server-win:
-	@./scripts/build-all.sh server-win
+win:
+	@./scripts/build-all.sh win
 
-server-linux:
-	@./scripts/build-all.sh server-linux
-
-agent-linux:
-	@./scripts/build-all.sh agent-linux
+linux:
+	@./scripts/build-all.sh linux
 
 test:
 	go test -v ./...
@@ -52,7 +48,7 @@ vet:
 bootassets:
 	./scripts/fetch-bootassets.sh
 
-initramfs: agent-linux
+initramfs: linux
 	@if [ -z "$(KERNEL_MODULES_DIR)" ] && [ "$$(uname -s)" = "Linux" ] && [ -f "/lib/modules/$$(uname -r)/modules.dep" ] && PATH="$$PATH:/usr/sbin:/sbin" command -v depmod >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then \
 		TRIM_ROOT="$$(mktemp -d)"; \
 		trap 'rm -rf "$$TRIM_ROOT"' EXIT; \
@@ -66,13 +62,13 @@ verify-transports:
 	./scripts/vm-testbed/verify-transports.sh all
 
 run-dev:
-	go run ./cmd/server -no-pxe -http-port 8080 -dir .
+	go run ./cmd/lan-deploy server -no-pxe -http-port 8080 -dir .
 
 dry-run-agent-legacy:
-	go run ./cmd/agent -server http://127.0.0.1:8080 -dry-run -mock-firmware legacy
+	go run ./cmd/lan-deploy agent -server http://127.0.0.1:8080 -dry-run -mock-firmware legacy
 
 dry-run-agent-uefi:
-	go run ./cmd/agent -server http://127.0.0.1:8080 -dry-run -mock-firmware uefi
+	go run ./cmd/lan-deploy agent -server http://127.0.0.1:8080 -dry-run -mock-firmware uefi
 
 vm-qemu-legacy:
 	./scripts/vm-testbed/test-qemu-pxe.sh legacy

@@ -2,9 +2,7 @@ package server
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -328,30 +326,6 @@ func ParseWindowsLanmanShareMultiSZ(valueName string, entries []string) (LocalSM
 		return LocalSMBShare{}, false
 	}
 	return LocalSMBShare{Name: name, Path: sharePath}, true
-}
-
-// ParseWindowsSMBSharesJSON parses JSON output from `Get-SmbShare | Select-Object Name,Path | ConvertTo-Json`,
-// handling both JSON arrays and single JSON objects (PowerShell omits array brackets for 1 element).
-func ParseWindowsSMBSharesJSON(raw []byte) []LocalSMBShare {
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
-	if len(trimmed) == 0 {
-		return nil
-	}
-	if trimmed[0] == '[' {
-		var list []LocalSMBShare
-		if err := json.Unmarshal(trimmed, &list); err != nil {
-			return nil
-		}
-		return filterValidShares(list)
-	}
-	if trimmed[0] == '{' {
-		var single LocalSMBShare
-		if err := json.Unmarshal(trimmed, &single); err != nil {
-			return nil
-		}
-		return filterValidShares([]LocalSMBShare{single})
-	}
-	return nil
 }
 
 // ParseSambaConfShares extracts [share] sections and their path= directives from smb.conf.

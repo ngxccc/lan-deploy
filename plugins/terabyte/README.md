@@ -25,6 +25,6 @@ plugins/terabyte/imagel
 
 ## Cơ chế hoạt động
 
-- Khi `lan-deploy-server` khởi chạy, máy chủ tự động kiểm tra sự tồn tại của `plugins/terabyte/imagel` và phục vụ file này qua HTTP nội bộ cho các máy trạm.
-- Khi kỹ thuật viên duyệt bung file `.tbi` (ví dụ `NVT.TBI`), `lan-deploy-agent` trên máy trạm sẽ tự tải `imagel` vào RAM (`/tmp/imagel`), cấp quyền thực thi và gọi `imagel` để bung phân vùng Windows trực tiếp lên phân vùng đích đã được chuẩn bị sẵn (hỗ trợ cả máy đích Legacy/MBR lẫn UEFI/GPT).
+- Khi `lan-deploy server` khởi chạy, máy chủ tự động kiểm tra sự tồn tại của `plugins/terabyte/imagel` và phục vụ file này qua HTTP nội bộ cho các máy trạm.
+- Khi kỹ thuật viên duyệt bung file `.tbi` (ví dụ `NVT.TBI`), `lan-deploy agent` trên máy trạm sẽ tự tải `imagel` vào RAM (`/tmp/imagel`), cấp quyền thực thi và gọi `imagel` để bung phân vùng Windows trực tiếp lên phân vùng đích đã được chuẩn bị sẵn (hỗ trợ cả máy đích Legacy/MBR lẫn UEFI/GPT).
 - Nếu thiếu `plugins/terabyte/imagel`, các ảnh `.wim` và `.img.zst` vẫn có thể hoạt động bình thường, nhưng tác vụ bung ảnh `.tbi` sẽ báo lỗi thiếu công cụ `imagel`.

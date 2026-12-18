@@ -663,13 +663,6 @@ func TestServiceLifecycle(t *testing.T) {
 		t.Fatalf("second Stop failed: %v", err)
 	}
 
-	// Firewall no-op check on Linux.
-	if err := EnsureFirewallRules(8080); err != nil {
-		t.Fatalf("EnsureFirewallRules failed: %v", err)
-	}
-	if err := RemoveFirewallRules(); err != nil {
-		t.Fatalf("RemoveFirewallRules failed: %v", err)
-	}
 }
 
 func TestLeasePoolExpiryAndReclaimWithFakeClock(t *testing.T) {

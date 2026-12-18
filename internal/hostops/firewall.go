@@ -9,14 +9,12 @@ import (
 )
 
 const (
-	// LegacySMBFirewallRuleName was used by pre-unification releases and is cleaned up automatically.
-	LegacySMBFirewallRuleName = "LAN-Deploy SMB-In"
 	// CanonicalSMBFirewallRuleName is the unified LanDeploy-* rule name for inbound SMB TCP 445.
 	CanonicalSMBFirewallRuleName = "LanDeploy-SMB-In"
 )
 
 // FirewallRuleSpec defines an inbound Windows Defender Firewall rule managed by lan-deploy.
-// All canonical rules share the "LanDeploy-" prefix and avoid localized Windows Firewall group names.
+// All rules share the "LanDeploy-" prefix and avoid localized Windows Firewall group names.
 type FirewallRuleSpec struct {
 	Name     string
 	Protocol string
@@ -71,10 +69,6 @@ func ApplyWindowsFirewallRules(ctx context.Context, execFn CommandExec, rules []
 		execFn = defaultExec
 	}
 	for _, r := range rules {
-		if r.Name == CanonicalSMBFirewallRuleName {
-			// Clean up pre-unification rule name if present so duplicate TCP 445 rules never accumulate.
-			_, _ = execFn(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+LegacySMBFirewallRuleName)
-		}
 		_, _ = execFn(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+r.Name)
 		out, err := execFn(ctx,
 			"netsh", "advfirewall", "firewall", "add", "rule",
@@ -92,33 +86,25 @@ func ApplyWindowsFirewallRules(ctx context.Context, execFn CommandExec, rules []
 	return nil
 }
 
-// RemoveWindowsFirewallRules removes all specified LanDeploy-* rules (plus legacy "LAN-Deploy SMB-In")
-// using a locale-independent existence probe (`show rule` returns non-zero when absent on every
-// Windows UI language, avoiding fragile English "no rules match" substring matching).
+// RemoveWindowsFirewallRules removes all specified LanDeploy-* rules using a locale-independent
+// existence probe (`show rule` returns non-zero when absent on every Windows UI language).
 func RemoveWindowsFirewallRules(ctx context.Context, execFn CommandExec, rules []FirewallRuleSpec) error {
 	if execFn == nil {
 		execFn = defaultExec
 	}
-	seen := make(map[string]struct{}, len(rules)+1)
-	names := make([]string, 0, len(rules)+1)
-	for _, r := range rules {
-		if _, ok := seen[r.Name]; !ok {
-			seen[r.Name] = struct{}{}
-			names = append(names, r.Name)
-		}
-	}
-	if _, ok := seen[LegacySMBFirewallRuleName]; !ok {
-		names = append(names, LegacySMBFirewallRuleName)
-	}
-
+	seen := make(map[string]struct{}, len(rules))
 	var errs []string
-	for _, name := range names {
-		if _, showErr := execFn(ctx, "netsh", "advfirewall", "firewall", "show", "rule", "name="+name); showErr != nil {
+	for _, r := range rules {
+		if _, ok := seen[r.Name]; ok {
 			continue
 		}
-		out, err := execFn(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+name)
+		seen[r.Name] = struct{}{}
+		if _, showErr := execFn(ctx, "netsh", "advfirewall", "firewall", "show", "rule", "name="+r.Name); showErr != nil {
+			continue
+		}
+		out, err := execFn(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+r.Name)
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v (%s)", name, err, out))
+			errs = append(errs, fmt.Sprintf("%s: %v (%s)", r.Name, err, out))
 		}
 	}
 	if len(errs) > 0 {

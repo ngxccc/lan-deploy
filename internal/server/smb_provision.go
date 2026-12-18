@@ -175,7 +175,7 @@ func (p *AutoSMBProvisioner) Provision(ctx context.Context, serverIP, imagesDir 
 	}
 
 	// 4. Open TCP 445 explicitly under unified LanDeploy-SMB-In rule (locale-independent;
-	// avoids English-only `group=File and Printer Sharing` and cleans up legacy rule names).
+	// avoids English-only `group=File and Printer Sharing`).
 	_ = hostops.ApplyWindowsFirewallRules(ctx, run, []hostops.FirewallRuleSpec{hostops.SMBFirewallRule()})
 
 	return AutoSMBResult{

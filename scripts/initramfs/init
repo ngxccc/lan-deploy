@@ -101,19 +101,19 @@ if [ "${DEBUG_SHELL}" -eq 1 ]; then
     /bin/sh
 fi
 
-AGENT_BIN="/usr/local/bin/lan-deploy-agent"
+AGENT_BIN="/usr/local/bin/lan-deploy"
 if [ -x "${AGENT_BIN}" ]; then
     while true; do
-        echo "[init] Starting ${AGENT_BIN}..."
+        echo "[init] Starting ${AGENT_BIN} agent..."
         if [ -n "${SERVER_URL}" ]; then
             # shellcheck disable=SC2086
-            "${AGENT_BIN}" -server "${SERVER_URL}" ${EXTRA_ARGS}
+            "${AGENT_BIN}" agent -server "${SERVER_URL}" ${EXTRA_ARGS}
         else
             # shellcheck disable=SC2086
-            "${AGENT_BIN}" ${EXTRA_ARGS}
+            "${AGENT_BIN}" agent ${EXTRA_ARGS}
         fi
         RC=$?
-        echo "[init] lan-deploy-agent exited with status ${RC}."
+        echo "[init] lan-deploy agent exited with status ${RC}."
         echo "[init] Press Enter within 5s for rescue shell, or restarting agent..."
         if read -r -t 5 _; then
             /bin/sh

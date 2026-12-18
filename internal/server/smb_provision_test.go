@@ -100,8 +100,8 @@ func TestAutoSMBProvisioner_WindowsCreateAndUpdate(t *testing.T) {
 		if !strings.Contains(joined, "net share images="+imagesDir+" /grant:lan-deploy-smb,READ") {
 			t.Fatalf("expected net share read grant, got:\n%s", joined)
 		}
-		if !strings.Contains(joined, "netsh advfirewall firewall delete rule name="+hostops.LegacySMBFirewallRuleName) {
-			t.Fatalf("expected legacy SMB firewall rule cleanup, got:\n%s", joined)
+		if strings.Contains(joined, "LAN-Deploy SMB-In") {
+			t.Fatalf("must not reference removed legacy firewall rule name, got:\n%s", joined)
 		}
 		if !strings.Contains(joined, "netsh advfirewall firewall add rule name="+hostops.CanonicalSMBFirewallRuleName+" dir=in action=allow protocol=TCP localport=445 profile=any") {
 			t.Fatalf("expected canonical TCP 445 firewall rule, got:\n%s", joined)

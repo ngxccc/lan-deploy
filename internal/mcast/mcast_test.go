@@ -704,7 +704,10 @@ func TestAIMDAdaptiveBitrateAndTopNackAndReceiverStats(t *testing.T) {
 
 func TestKickReceiverAbortsOnlyTargetPeer(t *testing.T) {
 	portBase := allocateEvenPortPair(t)
-	serverIP, groupAddr, iface, _ := resolveTestTransport(t, portBase)
+	serverIP, groupAddr, iface, isMulticast := resolveTestTransport(t, portBase)
+	if !isMulticast {
+		t.Skip("host lacks multicast routing for multi-receiver kick test")
+	}
 	payload := make([]byte, 1024*1024)
 	if _, err := rand.Read(payload); err != nil {
 		t.Fatal(err)
@@ -722,6 +725,8 @@ func TestKickReceiverAbortsOnlyTargetPeer(t *testing.T) {
 		MinReceivers:  2,
 		MinWait:       150 * time.Millisecond,
 		MaxWait:       5 * time.Second,
+		ChunkSize:     1024,
+		BlockChunks:   64,
 		MaxBitrate:    "40m",
 		AckTimeout:    120 * time.Millisecond,
 		DataHook: func(pkt Packet, raw []byte) bool {

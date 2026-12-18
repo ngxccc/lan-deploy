@@ -269,9 +269,7 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 	var ctrlBindAddr = &net.UDPAddr{IP: net.IPv4zero, Port: s.cfg.PortBase + 1}
 	if serverIP := net.ParseIP(strings.TrimSpace(s.cfg.ServerIP)).To4(); serverIP != nil {
 		localDataAddr = &net.UDPAddr{IP: serverIP, Port: 0}
-		if serverIP.IsLoopback() {
-			ctrlBindAddr.IP = serverIP
-		}
+		ctrlBindAddr.IP = serverIP
 	}
 
 	dataConn, err := net.DialUDP("udp4", localDataAddr, dataDst)

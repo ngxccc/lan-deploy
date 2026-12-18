@@ -14,6 +14,7 @@ import (
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/hostops"
+	"lan-deploy/internal/mcast"
 	"lan-deploy/internal/protocol"
 )
 
@@ -37,7 +38,7 @@ type QueueOptions struct {
 	MachineStore  *MachineStore
 	Scanner       *Scanner
 	SMBDetector   *SMBDetector
-	Multicast     *MulticastProcessAdapter
+	Multicast     *NativeMulticastService
 	LogStore      *PostInstallLogStore
 	ServerIP      string
 	InterfaceName string
@@ -67,7 +68,7 @@ type QueueManager struct {
 	machineStore *MachineStore
 	scanner      *Scanner
 	smbDetector  *SMBDetector
-	multicast    *MulticastProcessAdapter
+	multicast    *NativeMulticastService
 	logStore     *PostInstallLogStore
 	serverIP     string
 	ifaceName    string
@@ -102,6 +103,10 @@ func NewQueueManager(opts QueueOptions) *QueueManager {
 	if smbDet == nil {
 		smbDet = NewSMBDetector()
 	}
+	mcSvc := opts.Multicast
+	if mcSvc == nil {
+		mcSvc = NewNativeMulticastService(nil, nil)
+	}
 	logStore := opts.LogStore
 	if logStore == nil {
 		logStore = NewPostInstallLogStore(deploy.MaxPostInstallLogBytes)
@@ -112,7 +117,7 @@ func NewQueueManager(opts QueueOptions) *QueueManager {
 		machineStore:    machineStore,
 		scanner:         opts.Scanner,
 		smbDetector:     smbDet,
-		multicast:       opts.Multicast,
+		multicast:       mcSvc,
 		logStore:        logStore,
 		serverIP:        strings.TrimSpace(opts.ServerIP),
 		ifaceName:       strings.TrimSpace(opts.InterfaceName),
@@ -619,7 +624,7 @@ func (q *QueueManager) ForceStartMulticast() (sessionID string, clientCount int,
 	return pending.sessionID, len(pending.batchIDs), nil
 }
 
-// CancelMulticast stops any active udp-sender wave and marks its deploying clients as failed.
+// CancelMulticast stops any active multicast wave and marks its deploying clients as failed.
 func (q *QueueManager) CancelMulticast() bool {
 	q.mu.Lock()
 	var cancelFn context.CancelFunc
@@ -1102,12 +1107,7 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	}
 
 	if mcAdapter != nil {
-		binPath, avail, notes := mcAdapter.BinaryStatus()
-		mcStatus.Available = avail
-		mcStatus.BinaryPath = binPath
-		mcStatus.Notes = notes
-	} else if scanner != nil {
-		binPath, avail, notes := scanner.FindUDPSender()
+		binPath, avail, notes := mcAdapter.Status()
 		mcStatus.Available = avail
 		mcStatus.BinaryPath = binPath
 		mcStatus.Notes = notes
@@ -1270,7 +1270,7 @@ func (q *QueueManager) planMulticastWaveLocked(cfg protocol.DeployConfig, forced
 		return nil, errors.New("chưa có máy trạm nào trong hàng đợi để phát Multicast")
 	}
 	if q.multicast == nil {
-		msg := "dịch vụ Multicast (udp-sender) chưa được khởi tạo trên máy chủ"
+		msg := "dịch vụ Multicast chưa được khởi tạo trên máy chủ"
 		q.lastWaveErr = msg
 		return nil, errors.New(msg)
 	}
@@ -1315,10 +1315,13 @@ func (q *QueueManager) planMulticastWaveLocked(cfg protocol.DeployConfig, forced
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	groupAddr := mcast.GroupAddrForPort(portBase)
 	req := MulticastRequest{
 		SessionID:    sessionID,
 		ImagePath:    filepath.Join(q.scanner.ImagesDir(), img.Name),
 		ImageName:    img.Name,
+		ServerIP:     q.serverIP,
+		GroupAddr:    groupAddr,
 		PortBase:     portBase,
 		MinReceivers: minRecv,
 		WaitSec:      cfg.MulticastWaitSec,
@@ -1343,6 +1346,7 @@ func (q *QueueManager) planMulticastWaveLocked(cfg protocol.DeployConfig, forced
 		q.clientMulticast[c.ID] = &protocol.MulticastTask{
 			SessionID:      sessionID,
 			ServerIP:       q.serverIP,
+			GroupAddr:      groupAddr,
 			PortBase:       portBase,
 			StreamToEngine: streamToEngine,
 		}

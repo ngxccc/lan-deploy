@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"lan-deploy/internal/deploy"
+	"lan-deploy/internal/mcast"
 	"lan-deploy/internal/protocol"
 )
 
@@ -219,21 +219,18 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	root := t.TempDir()
 	imgDir := filepath.Join(root, "images")
-	mcDir := filepath.Join(root, "plugins", "multicast")
 	_ = os.MkdirAll(imgDir, 0o755)
-	_ = os.MkdirAll(mcDir, 0o755)
 	_ = os.WriteFile(filepath.Join(imgDir, "lab.img.zst"), []byte("ZST-DATA"), 0o644)
-	_ = os.WriteFile(filepath.Join(mcDir, "udp-sender"), []byte("fake-bin"), 0o755)
 
 	scanner := NewScanner(root)
 	var mu sync.Mutex
-	var launchedSpecs []deploy.CommandSpec
+	var launchedCfgs []mcast.SenderConfig
 	releaseWave := make(chan struct{})
 	waveStarted := make(chan struct{}, 4)
 
-	mcAdapter := NewMulticastProcessAdapter(scanner, func(ctx context.Context, spec deploy.CommandSpec, _ func(string)) error {
+	mcAdapter := NewNativeMulticastService(func(ctx context.Context, cfg mcast.SenderConfig, _ string) error {
 		mu.Lock()
-		launchedSpecs = append(launchedSpecs, spec)
+		launchedCfgs = append(launchedCfgs, cfg)
 		mu.Unlock()
 		waveStarted <- struct{}{}
 		select {
@@ -313,14 +310,14 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	select {
 	case <-waveStarted:
 	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for wave-1 udp-sender to start")
+		t.Fatalf("timed out waiting for wave-1 native multicast to start")
 	}
 
 	poll1, err := qm.PollClient(c1, "http://172.168.2.207:8080")
 	if err != nil || poll1.Task == nil || poll1.Task.Multicast == nil {
 		t.Fatalf("expected client 1 to receive Multicast task, got poll=%+v err=%v", poll1, err)
 	}
-	if !poll1.Task.Multicast.StreamToEngine || poll1.Task.Multicast.PortBase != 9000 || poll1.Task.Multicast.ServerIP != "172.168.2.207" {
+	if !poll1.Task.Multicast.StreamToEngine || poll1.Task.Multicast.PortBase != 9000 || poll1.Task.Multicast.ServerIP != "172.168.2.207" || poll1.Task.Multicast.GroupAddr != "239.255.100.1" {
 		t.Fatalf("unexpected multicast task: %+v", poll1.Task.Multicast)
 	}
 
@@ -349,7 +346,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	select {
 	case <-waveStarted:
 	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for wave-2 udp-sender to start")
+		t.Fatalf("timed out waiting for wave-2 native multicast to start")
 	}
 
 	st3After, _ := qm.GetClient(c3)
@@ -373,11 +370,11 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(launchedSpecs) != 2 {
-		t.Fatalf("expected 2 udp-sender runs, got %d", len(launchedSpecs))
+	if len(launchedCfgs) != 2 {
+		t.Fatalf("expected 2 native multicast runs, got %d", len(launchedCfgs))
 	}
-	if !strings.Contains(launchedSpecs[0].String(), "--max-bitrate 800m") || !strings.Contains(launchedSpecs[0].String(), "--min-receivers 2") {
-		t.Fatalf("unexpected wave-1 command: %s", launchedSpecs[0].String())
+	if launchedCfgs[0].MaxBitrate != "800m" || launchedCfgs[0].MinReceivers != 2 || launchedCfgs[0].GroupAddr != "239.255.100.1" {
+		t.Fatalf("unexpected wave-1 sender config: %+v", launchedCfgs[0])
 	}
 }
 
@@ -387,15 +384,15 @@ func TestMulticastLaunchFailureRollsBackClientsToQueued(t *testing.T) {
 	_ = os.MkdirAll(imgDir, 0o755)
 	_ = os.WriteFile(filepath.Join(imgDir, "lab.img.zst"), []byte("ZST-DATA"), 0o644)
 
-	// Deliberately provide no udp-sender binary and isolate PATH so BinaryStatus fails.
-	t.Setenv("PATH", t.TempDir())
 	scanner := NewScanner(root)
-	mcAdapter := NewMulticastProcessAdapter(scanner, nil, nil)
+	mcAdapter := NewNativeMulticastService(nil, nil)
 
+	// Deliberately configure an odd PortBase directly in store to trigger synchronous launch validation failure.
 	cfg := protocol.DefaultDeployConfig()
 	cfg.ImageName = "lab.img.zst"
 	cfg.MulticastEnabled = true
 	cfg.MulticastMinClients = 3
+	cfg.MulticastPortBase = 9001
 
 	qm := NewQueueManager(QueueOptions{
 		ConfigStore:   NewConfigStore(protocol.DHCPModeProxy, cfg, nil),
@@ -416,7 +413,7 @@ func TestMulticastLaunchFailureRollsBackClientsToQueued(t *testing.T) {
 	}
 
 	if _, _, err := qm.ForceStartMulticast(); err == nil {
-		t.Fatalf("expected ForceStartMulticast to fail when udp-sender is unavailable")
+		t.Fatalf("expected ForceStartMulticast to fail synchronously on invalid PortBase")
 	}
 
 	after, ok := qm.GetClient(st.ID)

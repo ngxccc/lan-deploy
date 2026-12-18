@@ -102,7 +102,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		ConfigStore:   cfgStore,
 		MachineStore:  machineStore,
 		Scanner:       scanner,
-		Multicast:     server.NewMulticastProcessAdapter(scanner, nil, log.Printf),
+		Multicast:     server.NewNativeMulticastService(nil, log.Printf),
 		ServerIP:      serverIP.String(),
 		InterfaceName: ifaceName,
 	})
@@ -413,6 +413,7 @@ func printBanner(w io.Writer, ip, iface string, port int, mode protocol.DHCPMode
 	_, _ = fmt.Fprintf(w, "  Thư mục dữ liệu          : %s\n", rootDir)
 	_, _ = fmt.Fprintf(w, "  File ảnh phát hiện       : %d file trong images/\n", len(imgs))
 	_, _ = fmt.Fprintf(w, "  Plugin TeraByte (imagel) : %s\n", tbStatus)
+	_, _ = fmt.Fprintf(w, "  Multicast (Native Go)    : SẴN SÀNG (tích hợp sẵn)\n")
 	_, _ = fmt.Fprintf(w, "  WinPE Rescue ISO         : %d file trong bootassets/winpe/\n", len(isos))
 	_, _ = fmt.Fprintln(w, "------------------------------------------------------------------")
 	_, _ = fmt.Fprintln(w, "  Nhấn Ctrl+C (hoặc chọn Thoát ở System Tray) để dừng an toàn.")

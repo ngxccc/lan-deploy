@@ -316,7 +316,7 @@ test('resolveAutoFillSMBURL prefers detected share and falls back to suggested U
   );
 });
 
-test('formatMulticastBanner reflects waiting, active, and missing udp-sender states', () => {
+test('formatMulticastBanner reflects waiting, active, and unavailable native multicast states', () => {
   const hidden = app.formatMulticastBanner({ multicast_enabled: false }, { active: false });
   assert.equal(hidden.visible, false);
 
@@ -654,7 +654,7 @@ test('summarizeActiveConfig formats concise overview summary across HTTP, SMB, M
   });
   assert.equal(mcWarn.image.tone, 'danger');
   assert.equal(mcWarn.deploy.value, 'Gộp Full C:');
-  assert.equal(mcWarn.transfer.value, 'Multicast (udpcast)');
+  assert.equal(mcWarn.transfer.value, 'Multicast (Native Go)');
   assert.equal(mcWarn.transfer.tone, 'warn');
   assert.equal(mcWarn.postInstall.value, 'Đang tắt');
 });
@@ -699,7 +699,7 @@ test('Console Server tab helpers deduplicate, bound, filter, format, and render 
   let entries = [];
   entries = app.appendConsoleEntry(entries, { seq: 1, timestamp: '10:00:01', level: 'ok', message: '[Firewall] Đã mở cổng' }, 3);
   entries = app.appendConsoleEntry(entries, { seq: 1, timestamp: '10:00:01', level: 'ok', message: 'duplicate' }, 3);
-  entries = app.appendConsoleEntry(entries, { seq: 2, timestamp: '10:00:02', level: 'warn', message: '[Cảnh báo] Thiếu udp-sender' }, 3);
+  entries = app.appendConsoleEntry(entries, { seq: 2, timestamp: '10:00:02', level: 'warn', message: '[Cảnh báo] Thiếu plugin imagel' }, 3);
   entries = app.appendConsoleEntry(entries, { seq: 3, timestamp: '10:00:03', level: 'err', message: '[PXE] Lỗi bind UDP 67' }, 3);
   entries = app.appendConsoleEntry(entries, { seq: 4, timestamp: '10:00:04', level: 'info', message: '[Tray] Sẵn sàng' }, 3);
 

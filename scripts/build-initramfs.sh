@@ -127,7 +127,6 @@ ALPINE_PKGS=(
     partclone
     wimlib
     zstd
-    udpcast
     iproute2
     ethtool
     dmidecode
@@ -153,7 +152,6 @@ REQUIRED_ROOTFS_BINS=(
     wimlib-imagex
     partclone.ntfs
     zstd
-    udp-receiver
     efibootmgr
     hivexregedit
     hivexget

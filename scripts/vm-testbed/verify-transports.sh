@@ -3,14 +3,14 @@ set -euo pipefail
 
 # Verify real SMB and Multicast transports on Linux (used by CI and local dev):
 #   - smb:       ephemeral authenticated Samba (smbd) + LiveHost.MountSMB E2E
-#   - multicast: real udp-sender -> udp-receiver loopback transfer + SHA-256 check
+#   - multicast: native Go internal/mcast multi-receiver transfer + SHA-256 check
 #
 # Usage:
 #   ./scripts/vm-testbed/verify-transports.sh [all|smb|multicast]
 #
 # Prerequisites:
 #   - smb:       sudo, smbd, smbpasswd, mount.cifs (cifs-utils), go
-#   - multicast: udp-sender, udp-receiver (udpcast), sha256sum
+#   - multicast: go
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -117,35 +117,13 @@ EOF
 }
 
 verify_multicast() {
-    require_cmd udp-sender
-    require_cmd udp-receiver
-    require_cmd sha256sum
+    require_cmd go
 
-    MCAST_SRC="/tmp/ci-mcast-src.bin"
-    MCAST_DST="/tmp/ci-mcast-dst.bin"
-    rm -f "${MCAST_SRC}" "${MCAST_DST}"
-
-    echo "==> [Multicast E2E] Verifying udpcast loopback transfer on lo..."
-    dd if=/dev/urandom of="${MCAST_SRC}" bs=1M count=2 status=none
-    udp-sender --nopointopoint --nokbd --interface lo --portbase 9000 \
-        --min-receivers 1 --min-wait 1 --max-wait 10 \
-        --file "${MCAST_SRC}" >/tmp/mcast-sender.log 2>&1 &
-    MCAST_SENDER_PID=$!
-    sleep 1
-    udp-receiver --nokbd --interface lo --portbase 9000 \
-        --start-timeout 20 --receive-timeout 20 \
-        --file "${MCAST_DST}" >/tmp/mcast-receiver.log 2>&1
-    wait "${MCAST_SENDER_PID}"
-    MCAST_SENDER_PID=""
-
-    local src_hash dst_hash
-    src_hash="$(sha256sum "${MCAST_SRC}" | awk '{print $1}')"
-    dst_hash="$(sha256sum "${MCAST_DST}" | awk '{print $1}')"
-    if [[ "${src_hash}" != "${dst_hash}" ]]; then
-        echo "ERROR: udpcast loopback SHA-256 mismatch: src=${src_hash} dst=${dst_hash}" >&2
-        exit 1
-    fi
-    echo "Verified udpcast loopback transfer SHA-256: ${src_hash}"
+    echo "==> [Multicast E2E] Verifying built-in native Go Multicast (internal/mcast)..."
+    go test -v -race -count=1 ./internal/mcast -run '^(TestMulticastLoopbackE2E|TestMulticastPacketLossRecoveryAndOpenStream|TestMulticastEvictsDeadReceiverAndContinues)$' | tee /tmp/mcast-e2e.log
+    grep -q -- '--- PASS: TestMulticastLoopbackE2E' /tmp/mcast-e2e.log
+    grep -q -- '--- PASS: TestMulticastPacketLossRecoveryAndOpenStream' /tmp/mcast-e2e.log
+    echo "==> [Multicast E2E] Verified native Go Multicast transfer + packet-loss recovery + SHA-256"
 }
 
 case "${MODE}" in

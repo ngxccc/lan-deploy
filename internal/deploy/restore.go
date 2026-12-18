@@ -143,43 +143,6 @@ func (p *RestorePlan) BuildStreamCommand(stream io.Reader) (CommandSpec, error) 
 	return spec, nil
 }
 
-// BuildMulticastStreamCommand constructs and validates a direct multicast streaming pipeline.
-func (p *RestorePlan) BuildMulticastStreamCommand() (CommandSpec, error) {
-	if p == nil || p.Engine == nil {
-		return CommandSpec{}, errors.New("restore plan is incomplete")
-	}
-	if p.Multicast == nil {
-		return CommandSpec{}, errors.New("multicast configuration is missing")
-	}
-	se, ok := p.Engine.(StreamingEngine)
-	if !ok {
-		return CommandSpec{}, fmt.Errorf("engine %q does not support multicast streaming", p.Engine.Name())
-	}
-	spec, err := se.BuildMulticastStreamCommand(p.BinaryPath, p.Request, p.Multicast.PortBase, p.Multicast.ServerIP)
-	if err != nil {
-		return CommandSpec{}, err
-	}
-	if err := spec.Validate(); err != nil {
-		return CommandSpec{}, err
-	}
-	return spec, nil
-}
-
-// BuildMulticastReceiveCommand constructs and validates a udp-receiver file command for seekable waves.
-func (p *RestorePlan) BuildMulticastReceiveCommand(destPath string) (CommandSpec, error) {
-	if p == nil || p.Multicast == nil {
-		return CommandSpec{}, errors.New("multicast configuration is missing")
-	}
-	spec, err := BuildMulticastReceiveFileCommand(p.Multicast.PortBase, p.Multicast.ServerIP, destPath)
-	if err != nil {
-		return CommandSpec{}, err
-	}
-	if err := spec.Validate(); err != nil {
-		return CommandSpec{}, err
-	}
-	return spec, nil
-}
-
 // StagingPlan describes where a file-backed image should be staged on the client.
 type StagingPlan struct {
 	UseDataPartition bool

@@ -16,9 +16,9 @@
   - Chỉ cần duy trì **1 file ảnh duy nhất** của phân vùng ổ `C:` 100 GB chuẩn MBR (ví dụ `NVT.TBI`).
   - Không cần chuyển đổi MBR ↔ GPT thủ công hay lưu 2 bộ ảnh riêng biệt. Khi bung sang máy UEFI/GPT, Agent tự khởi tạo bảng phân vùng GPT (ESP FAT32 + MSR + phân vùng `C:` NTFS), bung dữ liệu `.tbi` bằng **TeraByte Image for Linux (`imagel`)**, tự động cài bootloader EFI và vá (patch) hive Windows BCD chuẩn Microsoft từ `bcd_uefi.template`. Tương tự với máy Legacy/MBR bằng `bcd_legacy.template`.
   - Hỗ trợ thêm định dạng `.wim` / `.esd` (`wimlib`) và `.img.zst` / `.img` (`partclone` + `zstd`, hỗ trợ stream trực tiếp qua HTTP không cần tải tệp đệm).
-- **Tăng tốc bung hàng loạt (SMB Auto-Detect + Multicast `udpcast`):**
+- **Tăng tốc bung hàng loạt (SMB Auto-Detect + Multicast Native Go tích hợp sẵn):**
   - Tự dò SMB share đang chia sẻ thư mục `images/` trên Windows/Linux, cho phép **Tự động điền** URL SMB và hỗ trợ đăng nhập `Username`/`Password` (ẩn mật khẩu trên API/SSE).
-  - Tích hợp **Multicast (`udp-sender` / `udp-receiver`)**: gộp nhiều máy trạm cùng bung 1 đợt sóng duy nhất, giảm nghẽn băng thông switch (stream trực tiếp không đệm cho Partclone, nhận 1 đợt rồi bung cục bộ cho `.tbi`/`.wim`/`.esd`).
+  - Tích hợp **Multicast Native Go (`internal/mcast`)**: chạy ngay trên cả Windows và Linux không cần cài `udpcast`/`udp-sender`, gộp nhiều máy trạm cùng bung 1 đợt sóng duy nhất với truyền lại theo NACK bitmap, giới hạn băng thông và kiểm tra toàn vẹn SHA-256 (stream trực tiếp không đệm cho Partclone, nhận 1 đợt rồi bung cục bộ cho `.tbi`/`.wim`/`.esd`).
 - **Smart Concurrency Queue (Hàng đợi thông minh):**
   - Giới hạn số máy bung song song để tối ưu băng thông Gigabit Switch và tránh nghẽn I/O ổ cứng máy chủ; các máy vượt ngưỡng tự động xếp hàng và vào bung ngay khi có slot trống.
 - **Approve-to-Deploy Safety Gate (Cổng duyệt an toàn):**
@@ -155,7 +155,7 @@ Chạy trên Linux/WSL2 (tự ưu tiên dùng Docker không cần root; nếu kh
 ./scripts/build-initramfs.sh --modules-dir /lib/modules/$(uname -r)
 ```
 
-Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine Linux gồm đầy đủ `sfdisk`, `sgdisk`, `dosfstools`, `ntfs-3g`, `efibootmgr`, `cifs-utils`, `hivex`, `hivex-perl` (`hivexregedit`), `curl`, `partclone`, `wimlib`, `zstd`, `udpcast` (`udp-receiver`), `/usr/local/bin/lan-deploy` và `/init` tự động cấu hình mạng DHCP, đọc tham số `server=http://<ip>:<port>` từ `/proc/cmdline` và khởi chạy Agent.
+Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine Linux gồm đầy đủ `sfdisk`, `sgdisk`, `dosfstools`, `ntfs-3g`, `efibootmgr`, `cifs-utils`, `hivex`, `hivex-perl` (`hivexregedit`), `curl`, `partclone`, `wimlib`, `zstd`, `/usr/local/bin/lan-deploy` (đã tích hợp sẵn Native Go Multicast) và `/init` tự động cấu hình mạng DHCP, đọc tham số `server=http://<ip>:<port>` từ `/proc/cmdline` và khởi chạy Agent.
 
 ---
 

@@ -556,11 +556,11 @@
     let transferMeta = `Tối đa ${concurrency} máy song song`;
     let transferTone = 'neutral';
     if (cfg.multicast_enabled) {
-      const mcReady = Boolean(snap.multicast && snap.multicast.available);
-      transferValue = 'Multicast (udpcast)';
+      const mcReady = !snap.multicast || Boolean(snap.multicast.available);
+      transferValue = 'Multicast (Native Go)';
       transferMeta = mcReady
         ? `Tối thiểu ${cfg.multicast_min_clients || 2} máy • UDP ${cfg.multicast_port_base || 9000}`
-        : 'Thiếu binary udp-sender trên server';
+        : (snap.multicast && snap.multicast.notes) || 'Multicast chưa sẵn sàng';
       transferTone = mcReady ? 'ok' : 'warn';
     } else if (String(cfg.smb_share_url || '').trim()) {
       transferValue = 'SMB trực tiếp';
@@ -879,7 +879,7 @@
     }
     let text = `Chế độ Multicast đang bật — đã duyệt ${waiting}/${minClients} máy (tự phát khi đủ ${minClients} máy hoặc bấm "Phát Multicast ngay").`;
     if (!available) {
-      text = mc.notes || 'Chưa có binary udp-sender trên máy chủ.';
+      text = mc.notes || 'Dịch vụ Multicast chưa sẵn sàng trên máy chủ.';
     } else if (mc.last_error) {
       text = `Lỗi Multicast gần nhất: ${mc.last_error}`;
     }
@@ -1720,10 +1720,10 @@
 
     if (els.mcStatusBadge) {
       if (mc.available) {
-        els.mcStatusBadge.textContent = mc.active ? `Đang phát (${mc.session_id || 'wave'})` : 'udp-sender sẵn sàng';
+        els.mcStatusBadge.textContent = mc.active ? `Đang phát (${mc.session_id || 'wave'})` : 'Tích hợp sẵn (Native Go)';
         els.mcStatusBadge.className = 'badge badge-standalone';
       } else {
-        els.mcStatusBadge.textContent = 'Thiếu udp-sender';
+        els.mcStatusBadge.textContent = 'Chưa sẵn sàng';
         els.mcStatusBadge.className = 'badge badge-proxy';
       }
     }
@@ -2327,8 +2327,8 @@
       li.className = 'plugin-item';
       li.title = mc.notes || '';
       li.innerHTML = `
-        <span>Multicast (udp-sender)</span>
-        <span class="${mc.available ? 'plugin-ok' : 'plugin-miss'}">${mc.available ? 'Sẵn sàng' : 'Chưa cài'}</span>
+        <span>Multicast (Native Go Built-in)</span>
+        <span class="${mc.available ? 'plugin-ok' : 'plugin-miss'}">${mc.available ? 'Tích hợp sẵn' : 'Chưa sẵn sàng'}</span>
       `;
       els.pluginList.appendChild(li);
     }

@@ -299,12 +299,6 @@ func (d *DryRunHost) RunStream(ctx context.Context, spec deploy.CommandSpec, onL
 		"Progress: 90% Rate: 118.2 MB/s",
 		"Progress: 100% Rate: 115.0 MB/s",
 	}
-	if spec.Name == "udp-receiver" {
-		samples = []string{
-			"bytes= 50M re-xmits=000000 (  0.0%) slice=0112",
-			"bytes= 100M re-xmits=000000 (  0.0%) slice=0112",
-		}
-	}
 
 	for _, line := range samples {
 		if err := ctx.Err(); err != nil {

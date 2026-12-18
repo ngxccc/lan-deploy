@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"lan-deploy/internal/mcast"
+	"lan-deploy/internal/protocol"
 )
 
 // HTTPStatusError captures a non-2xx HTTP status response so callers can distinguish
@@ -31,6 +34,8 @@ func (e *HTTPStatusError) Error() string {
 type ArtifactTransport interface {
 	DownloadFile(ctx context.Context, rawURL, destPath string, mode os.FileMode, onProgress func(written, total int64, mbps float64)) error
 	OpenStream(ctx context.Context, rawURL string) (body io.ReadCloser, contentLength int64, err error)
+	OpenMulticastStream(ctx context.Context, clientID string, task *protocol.MulticastTask) (io.ReadCloser, error)
+	ReceiveMulticastFile(ctx context.Context, clientID string, task *protocol.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error
 	FetchBytes(ctx context.Context, rawURL string) ([]byte, error)
 }
 
@@ -60,6 +65,39 @@ func (t *HTTPArtifactTransport) DownloadFile(
 
 func (t *HTTPArtifactTransport) OpenStream(ctx context.Context, rawURL string) (io.ReadCloser, int64, error) {
 	return openHTTPStream(ctx, t.HTTPClient, rawURL)
+}
+
+func (t *HTTPArtifactTransport) OpenMulticastStream(ctx context.Context, clientID string, task *protocol.MulticastTask) (io.ReadCloser, error) {
+	if task == nil {
+		return nil, fmt.Errorf("multicast task is required")
+	}
+	return mcast.OpenStream(ctx, mcast.ReceiverConfig{
+		SessionID: task.SessionID,
+		ClientID:  clientID,
+		ServerIP:  task.ServerIP,
+		GroupAddr: task.GroupAddr,
+		PortBase:  task.PortBase,
+	})
+}
+
+func (t *HTTPArtifactTransport) ReceiveMulticastFile(
+	ctx context.Context,
+	clientID string,
+	task *protocol.MulticastTask,
+	destPath string,
+	onProgress func(written, total int64, mbps float64),
+) error {
+	if task == nil {
+		return fmt.Errorf("multicast task is required")
+	}
+	return mcast.ReceiveFile(ctx, mcast.ReceiverConfig{
+		SessionID:  task.SessionID,
+		ClientID:   clientID,
+		ServerIP:   task.ServerIP,
+		GroupAddr:  task.GroupAddr,
+		PortBase:   task.PortBase,
+		OnProgress: onProgress,
+	}, destPath)
 }
 
 func (t *HTTPArtifactTransport) FetchBytes(ctx context.Context, rawURL string) ([]byte, error) {
@@ -96,6 +134,31 @@ func (d *DryRunTransport) OpenStream(_ context.Context, rawURL string) (io.ReadC
 	d.log("[DRY-RUN] open HTTP image stream %s", rawURL)
 	payload := "DRYRUN-IMAGE-STREAM"
 	return io.NopCloser(strings.NewReader(payload)), int64(len(payload)), nil
+}
+
+func (d *DryRunTransport) OpenMulticastStream(_ context.Context, _ string, task *protocol.MulticastTask) (io.ReadCloser, error) {
+	if task == nil {
+		return nil, fmt.Errorf("multicast task is required")
+	}
+	d.log("[DRY-RUN] open native Multicast stream wave=%s (%s:%d)", task.SessionID, task.GroupAddr, task.PortBase)
+	return io.NopCloser(strings.NewReader("DRYRUN-MULTICAST-STREAM")), nil
+}
+
+func (d *DryRunTransport) ReceiveMulticastFile(
+	_ context.Context,
+	_ string,
+	task *protocol.MulticastTask,
+	destPath string,
+	onProgress func(written, total int64, mbps float64),
+) error {
+	if task == nil {
+		return fmt.Errorf("multicast task is required")
+	}
+	d.log("[DRY-RUN] receive native Multicast wave=%s (%s:%d) -> %s", task.SessionID, task.GroupAddr, task.PortBase, destPath)
+	if onProgress != nil {
+		onProgress(100, 100, 110.0)
+	}
+	return nil
 }
 
 func (d *DryRunTransport) FetchBytes(ctx context.Context, rawURL string) ([]byte, error) {

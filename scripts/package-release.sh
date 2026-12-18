@@ -103,7 +103,6 @@ OUT_ABS="$(cd "${OUT_DIR}" && pwd)"
 mkdir -p \
     "${BUNDLE_ABS}/images" \
     "${BUNDLE_ABS}/plugins/terabyte" \
-    "${BUNDLE_ABS}/plugins/multicast" \
     "${BUNDLE_ABS}/bootassets/winpe" \
     "${BUNDLE_ABS}/postinstall/drivers" \
     "${BUNDLE_ABS}/postinstall/tools" \

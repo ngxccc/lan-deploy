@@ -901,37 +901,7 @@ func TestPartcloneStreamingAndMulticastCommands(t *testing.T) {
 		}
 	}
 
-	// 5. Multicast 3-stage stream: udp-receiver | zstd -dc | partclone.ntfs
-	mcStream, err := pc.BuildMulticastStreamCommand("", RestoreRequest{
-		ImagePath:      "lab.img.zst",
-		TargetPartPath: "/dev/sda3",
-	}, 9000, "172.168.2.207")
-	if err != nil {
-		t.Fatalf("BuildMulticastStreamCommand: %v", err)
-	}
-	if err := mcStream.Validate(); err != nil {
-		t.Fatalf("Validate(multicast stream): %v", err)
-	}
-	if mcStream.PipeFrom == nil || mcStream.PipeFrom.PipeFrom == nil || mcStream.PipeFrom.PipeFrom.Name != "udp-receiver" {
-		t.Fatalf("expected 3-stage udp-receiver | zstd | partclone.ntfs, got %s", mcStream.String())
-	}
-	if !strings.Contains(mcStream.String(), "--portbase 9000") || !strings.Contains(mcStream.String(), "--mcast-rdv-address 172.168.2.207") {
-		t.Fatalf("unexpected multicast pipeline string: %s", mcStream.String())
-	}
-
-	// 6. Multicast file receiver for seekable formats (.tbi/.wim/.esd)
-	mcFile, err := BuildMulticastReceiveFileCommand(9002, "172.168.2.207", "/tmp/NVT.TBI")
-	if err != nil {
-		t.Fatalf("BuildMulticastReceiveFileCommand: %v", err)
-	}
-	if !strings.Contains(mcFile.String(), "--file /tmp/NVT.TBI") || !strings.Contains(mcFile.String(), "--portbase 9002") {
-		t.Fatalf("unexpected multicast file receiver: %s", mcFile.String())
-	}
-	if _, err := BuildMulticastReceiveFileCommand(9001, "172.168.2.207", "/tmp/NVT.TBI"); err == nil {
-		t.Fatalf("expected odd portbase 9001 to be rejected")
-	}
-
-	// 7. Bitrate validation and progress parser
+	// 5. Native Go Multicast bitrate validation
 	for _, valid := range []string{"", "80m", "800M", "100000k", "1g"} {
 		if err := ValidateMulticastBitrate(valid); err != nil {
 			t.Errorf("ValidateMulticastBitrate(%q) unexpected error: %v", valid, err)
@@ -941,12 +911,6 @@ func TestPartcloneStreamingAndMulticastCommands(t *testing.T) {
 		if err := ValidateMulticastBitrate(invalid); err == nil {
 			t.Errorf("ValidateMulticastBitrate(%q) expected error, got nil", invalid)
 		}
-	}
-	if b, ok := ParseUDPCastProgress("bytes= 123 456 789 re-xmits=000000 (  0.0%) slice=0112"); !ok || b != 123456789 {
-		t.Errorf("ParseUDPCastProgress spaced bytes = (%d, %v), want (123456789, true)", b, ok)
-	}
-	if b, ok := ParseUDPCastProgress("bytes= 512M re-xmits=0"); !ok || b != 512*1024*1024 {
-		t.Errorf("ParseUDPCastProgress M suffix = (%d, %v), want (%d, true)", b, ok, 512*1024*1024)
 	}
 }
 
@@ -973,7 +937,7 @@ func TestPlanRestoreTransportsAndPartitionOrder(t *testing.T) {
 		Firmware:         protocol.FirmwareUEFI,
 		WindowsPartPath:  "/dev/sda3",
 		WindowsPartIndex: 3,
-		StagingPartPath:     "/dev/sda4",
+		StagingPartPath:  "/dev/sda4",
 	}
 
 	cases := []struct {

@@ -92,8 +92,15 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	}
 	cfgStore.InitImageFromScanner(scanner)
 
+	machinesPath := filepath.Join(filepath.Dir(configPath), "machines.json")
+	machineStore, mErr := server.OpenMachineStore(machinesPath)
+	if mErr != nil {
+		log.Printf("[Cảnh báo] Không thể đọc danh bạ máy từ %s (%v) — dùng danh bạ trống (giữ nguyên file cũ).", machinesPath, mErr)
+	}
+
 	queueMgr := server.NewQueueManager(server.QueueOptions{
 		ConfigStore:   cfgStore,
+		MachineStore:  machineStore,
 		Scanner:       scanner,
 		Multicast:     server.NewMulticastProcessAdapter(scanner, nil, log.Printf),
 		ServerIP:      serverIP.String(),

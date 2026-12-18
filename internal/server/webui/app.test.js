@@ -665,7 +665,7 @@ test('Overview summary, Config sub-tabs, and sticky Save/Discard bar invariants 
 
   // Legacy dual-column workspace-grid wrapper removed
   assert.doesNotMatch(html, /class="workspace-grid"/);
-  assert.doesNotMatch(css, /\.workspace-grid/);
+  assert.doesNotMatch(css, /\.workspace-grid\b/);
 
   // New Overview summary & Config ergonomics elements
   assert.match(html, /id="overview-config-summary"/);
@@ -730,4 +730,235 @@ test('Console Server tab helpers deduplicate, bound, filter, format, and render 
   assert.match(css, /\.console-log-view\b/);
   assert.doesNotMatch(js, /consoleLogView\.innerHTML/);
   assert.match(js, /es\.addEventListener\('console'/);
+});
+
+test('usableDiskBytes and usableDiskGiB match Go firmware overhead math', () => {
+  const gib = 1024 * 1024 * 1024;
+  const mib = 1024 * 1024;
+  const disk256 = 256_000_000_000;
+
+  assert.equal(app.usableDiskBytes(disk256, 'uefi'), disk256 - 218 * mib);
+  assert.equal(app.usableDiskBytes(disk256, 'legacy'), disk256 - 2 * mib);
+  assert.equal(app.usableDiskBytes(100 * mib, 'uefi'), 0);
+
+  // 256 GB decimal ~= 238.4 GiB raw -> minus 218 MiB (~0.21 GiB) => 238.2 GiB
+  assert.equal(app.usableDiskGiB(disk256, 'uefi'), 238.2);
+  assert.equal(app.usableDiskGiB(100 * gib, 'legacy'), 100.0);
+});
+
+test('normalizeCustomPartitions enforces 1..4 rows, label limits, and last-row-only FillRemaining', () => {
+  const ok = app.normalizeCustomPartitions([
+    { label: '  ', size_gb: 100, fill_remaining: false },
+    { label: 'Apps', size_gb: 60, fill_remaining: false },
+    { label: 'Data', size_gb: 999, fill_remaining: true },
+  ]);
+  assert.equal(ok.error, '');
+  assert.equal(ok.fixedGB, 160);
+  assert.equal(ok.hasFill, true);
+  assert.deepEqual(ok.partitions, [
+    { label: 'Windows', size_gb: 100, fill_remaining: false },
+    { label: 'Apps', size_gb: 60, fill_remaining: false },
+    { label: 'Data', size_gb: 0, fill_remaining: true },
+  ]);
+
+  assert.match(app.normalizeCustomPartitions([]).error, /ít nhất 1/);
+  assert.match(
+    app.normalizeCustomPartitions([
+      { size_gb: 50 }, { size_gb: 50 }, { size_gb: 50 }, { size_gb: 50 }, { size_gb: 50 },
+    ]).error,
+    /tối đa 4/
+  );
+  assert.match(
+    app.normalizeCustomPartitions([
+      { label: 'Windows', fill_remaining: true },
+      { label: 'Data', size_gb: 50 },
+    ]).error,
+    /cuối cùng/
+  );
+  assert.match(
+    app.normalizeCustomPartitions([{ label: 'Win', size_gb: 0 }]).error,
+    /1 GiB/
+  );
+  assert.match(
+    app.normalizeCustomPartitions([{ label: 'x'.repeat(33), size_gb: 50 }]).error,
+    /32 ký tự/
+  );
+});
+
+test('assessClientDiskCapacity hard-blocks overflow, USB without confirm, and allows valid custom layouts', () => {
+  const gib = 1024 * 1024 * 1024;
+  const ssd240 = { path: '/dev/nvme0n1', size_bytes: 240 * gib, transport: 'nvme', media_type: 'ssd', removable: false };
+  const usb64 = { path: '/dev/sdb', size_bytes: 64 * gib, transport: 'usb', media_type: 'ssd', removable: true };
+
+  // Valid 3-partition custom layout on 240 GiB UEFI SSD
+  const ok = app.assessClientDiskCapacity({
+    disk: ssd240,
+    firmware: 'uefi',
+    layout: {
+      layout_mode: 'custom',
+      custom_partitions: [
+        { label: 'Windows', size_gb: 100, fill_remaining: false },
+        { label: 'Apps', size_gb: 60, fill_remaining: false },
+        { label: 'Data', size_gb: 0, fill_remaining: true },
+      ],
+    },
+    allowScaleDown: true,
+    allowRemovableDisk: false,
+    imageSizeBytes: 8 * gib,
+  });
+  assert.equal(ok.blocked, false);
+  assert.equal(ok.segments.length, 3);
+  assert.equal(ok.segments[0].letter, 'C');
+  assert.equal(ok.segments[1].letter, 'D');
+  assert.equal(ok.segments[2].letter, 'E');
+  assert.ok(ok.segments[2].sizeGiB >= 79 && ok.segments[2].sizeGiB <= 80);
+
+  // Hard block when fixed + 1 GiB fill exceeds usable GiB
+  const over = app.assessClientDiskCapacity({
+    disk: ssd240,
+    firmware: 'uefi',
+    layout: {
+      layout_mode: 'custom',
+      custom_partitions: [
+        { label: 'Windows', size_gb: 150, fill_remaining: false },
+        { label: 'Apps', size_gb: 100, fill_remaining: false },
+        { label: 'Data', size_gb: 0, fill_remaining: true },
+      ],
+    },
+    allowScaleDown: true,
+    allowRemovableDisk: false,
+    imageSizeBytes: 8 * gib,
+  });
+  assert.equal(over.blocked, true);
+  assert.ok(over.shortfallGiB > 10);
+  assert.match(over.blockingError, /thiếu/);
+
+  // USB locked until allowRemovableDisk is checked
+  const usbBlocked = app.assessClientDiskCapacity({
+    disk: usb64,
+    firmware: 'uefi',
+    layout: { layout_mode: 'full_c' },
+    allowScaleDown: true,
+    allowRemovableDisk: false,
+    imageSizeBytes: 5 * gib,
+  });
+  assert.equal(usbBlocked.blocked, true);
+  assert.equal(usbBlocked.needsRemovableConfirm, true);
+
+  const usbUnlocked = app.assessClientDiskCapacity({
+    disk: usb64,
+    firmware: 'uefi',
+    layout: { layout_mode: 'full_c' },
+    allowScaleDown: true,
+    allowRemovableDisk: true,
+    imageSizeBytes: 5 * gib,
+  });
+  assert.equal(usbUnlocked.blocked, false);
+});
+
+test('buildConfigPayload and summarizeActiveConfig support custom partitions and report general tab errors', () => {
+  const snap = {
+    dhcp_mode: 'proxy',
+    images: [{ name: 'win11.wim', size_bytes: 5_000_000_000, engine: 'wimlib', engine_ready: true }],
+    config: {},
+  };
+
+  const good = app.buildConfigPayload({
+    image_name: 'win11.wim',
+    layout_mode: 'custom',
+    custom_partitions: [
+      { label: 'Windows', size_gb: 100, fill_remaining: false },
+      { label: 'Data', size_gb: 0, fill_remaining: true },
+    ],
+  }, snap);
+  assert.equal(good.error, '');
+  assert.equal(good.payload.layout_mode, 'custom');
+  assert.equal(good.payload.custom_partitions.length, 2);
+
+  const bad = app.buildConfigPayload({
+    image_name: 'win11.wim',
+    layout_mode: 'custom',
+    custom_partitions: [],
+  }, snap);
+  assert.notEqual(bad.error, '');
+  assert.equal(bad.errorTab, 'general');
+
+  const summary = app.summarizeActiveConfig({
+    images: snap.images,
+    config: {
+      image_name: 'win11.wim',
+      layout_mode: 'custom',
+      custom_partitions: good.payload.custom_partitions,
+    },
+  });
+  assert.equal(summary.deploy.value, 'Tùy chỉnh: C: 100G • D: dư');
+});
+
+test('formatDiskOptionLabel, formatHardwareSummary, and formatApproveAllSummary format rich metadata clearly', () => {
+  const gib = 1024 * 1024 * 1024;
+  const nvmeLabel = app.formatDiskOptionLabel({
+    path: '/dev/nvme0n1',
+    model: 'Samsung 980',
+    size_bytes: 256 * gib,
+    transport: 'nvme',
+    media_type: 'ssd',
+    removable: false,
+    part_table: 'gpt',
+  });
+  assert.match(nvmeLabel, /\/dev\/nvme0n1/);
+  assert.match(nvmeLabel, /SSD • NVMe/);
+  assert.match(nvmeLabel, /256\.0 GiB/);
+  assert.match(nvmeLabel, /GPT/);
+
+  const usbLabel = app.formatDiskOptionLabel({
+    path: '/dev/sdb',
+    model: 'SanDisk Ultra',
+    size_bytes: 32 * gib,
+    transport: 'usb',
+    removable: true,
+    part_table: 'mbr',
+  });
+  assert.match(usbLabel, /⚠/);
+  assert.match(usbLabel, /USB\/Di động/);
+
+  const hw = app.formatHardwareSummary({
+    cpu_model: 'Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz',
+    cpu_cores: 6,
+    cpu_threads: 12,
+    ram_bytes: 16 * gib,
+    nic: { name: 'enp3s0', speed_mbps: 1000, driver: 'r8169' },
+    gpus: [{ vendor_id: '8086', device_id: '9bc8', name: 'Intel UHD Graphics 630' }],
+  });
+  assert.match(hw, /i5-10400 \(6C\/12T\)/);
+  assert.match(hw, /16\.0 GB RAM/);
+  assert.match(hw, /1000 Mbps/);
+  assert.match(hw, /Intel UHD Graphics 630/);
+
+  assert.match(app.formatApproveAllSummary({ approved: 3, skipped: 1 }), /Đã duyệt 3 máy; bỏ qua 1 máy/);
+  assert.match(app.formatApproveAllSummary({ approved: 4, skipped: 0 }), /Đã duyệt hàng loạt 4 máy/);
+});
+
+test('Custom partition editor, Hardware Detail modal, and Per-Client Layout modal exist with safe DOM rendering', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+
+  assert.match(html, /value="custom"/);
+  assert.match(html, /id="cfg-custom-partitions-box"/);
+  assert.match(html, /id="btn-add-custom-part"/);
+  assert.match(html, /id="client-detail-modal"/);
+  assert.match(html, /id="identity-form"/);
+  assert.match(html, /id="detail-hw-grid"/);
+  assert.match(html, /id="detail-disks-list"/);
+  assert.match(html, /id="client-layout-modal"/);
+  assert.match(html, /id="cl-capacity-bar"/);
+  assert.match(css, /\.custom-part-row\b/);
+  assert.match(css, /\.usb-danger-box\b/);
+  assert.match(css, /\.capacity-block-box\b/);
+  assert.match(css, /\.hw-spec-grid\b/);
+
+  // Ensure hardware detail and disk modal sections never use innerHTML on untrusted device strings
+  assert.doesNotMatch(js, /detailHwGrid\.innerHTML/);
+  assert.doesNotMatch(js, /detailDisksList\.innerHTML/);
+  assert.doesNotMatch(js, /clCapacityBar\.innerHTML/);
 });

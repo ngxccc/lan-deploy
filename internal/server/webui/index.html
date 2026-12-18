@@ -226,9 +226,9 @@
             <table class="clients-table">
               <thead>
                 <tr>
-                  <th>Máy trạm (MAC / IP / Model)</th>
+                  <th>Máy trạm &amp; Cấu hình</th>
                   <th>Firmware</th>
-                  <th>Ổ cứng đích</th>
+                  <th>Ổ cứng đích &amp; Phân vùng</th>
                   <th>Tên máy</th>
                   <th>Trạng thái &amp; Tiến độ</th>
                   <th class="col-actions">Thao tác</th>
@@ -288,14 +288,27 @@
                 <div class="form-group">
                   <label for="cfg-layout">Bố cục phân vùng (Clean Disk)</label>
                   <select id="cfg-layout" name="layout_mode">
-                    <option value="split_cd">Chia C: 100GB + D: phần dư</option>
+                    <option value="split_cd">Chia C: + D: phần dư</option>
                     <option value="full_c">Gộp Full C:</option>
+                    <option value="custom">Tùy chỉnh nhiều phân vùng (C:, D:, E:, F:)</option>
                   </select>
                 </div>
-                <div class="form-group form-group-sm">
-                  <label for="cfg-csize">Dung lượng C: (GB)</label>
+                <div class="form-group form-group-sm" id="cfg-csize-group">
+                  <label for="cfg-csize">Dung lượng C: (GiB)</label>
                   <input id="cfg-csize" name="c_size_gb" type="number" min="20" max="2000" value="100">
                 </div>
+              </div>
+
+              <div id="cfg-custom-partitions-box" class="subpanel custom-parts-box hidden">
+                <div class="subpanel-head">
+                  <span class="subpanel-title">Phân vùng tùy chỉnh (1–4 phân vùng NTFS: C:, D:, E:, F:)</span>
+                  <button type="button" id="btn-add-custom-part" class="btn btn-outline btn-sm">+ Thêm phân vùng</button>
+                </div>
+                <div id="cfg-custom-partitions-list" class="custom-parts-list mt-8"></div>
+                <div id="cfg-custom-partitions-summary" class="help-text mono"></div>
+                <p class="help-text">
+                  Tối đa 4 phân vùng NTFS để an toàn trên cả UEFI GPT (EFI 200 MiB + MSR 16 MiB) và Legacy MBR (giới hạn 4 primary). Dung lượng sẽ được kiểm tra cứng theo dung lượng khả dụng (GiB) thực tế của từng máy trước khi cho phép duyệt.
+                </p>
               </div>
 
               <div class="form-row">
@@ -668,6 +681,121 @@
       </div>
       <div id="log-modal-notice" class="alert alert-warn hidden"></div>
       <pre id="log-modal-body" class="log-modal-pre mono"></pre>
+    </div>
+  </div>
+
+  <!-- Client Hardware Details & Machine Identity Modal -->
+  <div id="client-detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="detail-modal-title">Chi tiết máy trạm</h2>
+          <div id="detail-modal-subtitle" class="muted mono"></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-detail-close" class="btn btn-ghost btn-sm" type="button">Đóng</button>
+        </div>
+      </div>
+      <div class="modal-scroll-body">
+        <form id="identity-form" class="detail-section">
+          <div class="detail-section-head">
+            <h3>Định danh máy (lưu bền theo MAC)</h3>
+            <span class="muted">Ưu tiên hiển thị: Tên lưu &gt; Hostname mặc định &gt; Tên Windows cũ &gt; Asset Tag</span>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="id-label">Tên nhận diện / Vị trí bàn (≤64 ký tự)</label>
+              <input id="id-label" type="text" maxlength="64" placeholder="VD: Phòng 301 - Máy 05">
+            </div>
+            <div class="form-group">
+              <label for="id-default-hostname">Hostname Windows mặc định (≤15 ký tự NetBIOS)</label>
+              <input id="id-default-hostname" type="text" maxlength="15" class="mono" placeholder="VD: P301-05">
+            </div>
+          </div>
+          <div class="form-group mt-8">
+            <label for="id-notes">Ghi chú (tùy chọn, ≤256 ký tự)</label>
+            <input id="id-notes" type="text" maxlength="256" placeholder="VD: Máy giáo viên, SSD NVMe mới thay">
+          </div>
+          <div class="identity-form-footer mt-8">
+            <span id="identity-feedback" class="feedback-text"></span>
+            <div class="action-btns">
+              <button type="button" id="btn-identity-clear" class="btn btn-ghost btn-sm">Xóa định danh</button>
+              <button type="submit" id="btn-identity-save" class="btn btn-primary btn-sm">Lưu định danh</button>
+            </div>
+          </div>
+        </form>
+
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <h3>Cấu hình phần cứng</h3>
+          </div>
+          <div id="detail-hw-grid" class="hw-spec-grid"></div>
+        </div>
+
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <h3>Tất cả ổ đĩa phát hiện được &amp; phân vùng hiện có</h3>
+          </div>
+          <div id="detail-disks-list" class="detail-disks-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Per-Client Custom Partition Layout Modal -->
+  <div id="client-layout-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="layout-modal-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="layout-modal-title">Chia ổ riêng cho máy trạm</h2>
+          <div id="layout-modal-disk-meta" class="muted mono"></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-layout-close" class="btn btn-ghost btn-sm" type="button">Đóng</button>
+        </div>
+      </div>
+      <form id="client-layout-form" class="modal-scroll-body">
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cl-layout-mode">Bố cục áp dụng cho máy này</label>
+            <select id="cl-layout-mode">
+              <option value="global">Dùng bố cục mặc định toàn cục</option>
+              <option value="split_cd">Chia riêng: C: + D: phần dư</option>
+              <option value="full_c">Chia riêng: Gộp Full C:</option>
+              <option value="custom">Chia riêng: Tùy chỉnh nhiều phân vùng (C:, D:, E:, F:)</option>
+            </select>
+          </div>
+          <div class="form-group form-group-sm hidden" id="cl-csize-group">
+            <label for="cl-csize">Dung lượng C: (GiB)</label>
+            <input id="cl-csize" type="number" min="20" max="2000" value="100">
+          </div>
+        </div>
+
+        <div id="cl-custom-box" class="subpanel custom-parts-box hidden mt-8">
+          <div class="subpanel-head">
+            <span class="subpanel-title">Phân vùng tùy chỉnh (1–4 phân vùng NTFS)</span>
+            <button type="button" id="btn-cl-add-part" class="btn btn-outline btn-sm">+ Thêm phân vùng</button>
+          </div>
+          <div id="cl-custom-list" class="custom-parts-list mt-8"></div>
+        </div>
+
+        <div id="cl-capacity-card" class="capacity-meter-card mt-12">
+          <div class="capacity-meter-head">
+            <strong>Kiểm tra dung lượng ổ đích</strong>
+            <span id="cl-capacity-badge" class="badge badge-standalone">Hợp lệ</span>
+          </div>
+          <div id="cl-capacity-bar" class="capacity-bar"></div>
+          <div id="cl-capacity-text" class="capacity-meter-text"></div>
+        </div>
+
+        <div class="identity-form-footer mt-12">
+          <span id="cl-layout-feedback" class="feedback-text"></span>
+          <div class="action-btns">
+            <button type="button" id="btn-cl-layout-reset" class="btn btn-ghost btn-sm">Dùng mặc định</button>
+            <button type="submit" id="btn-cl-layout-save" class="btn btn-primary btn-sm">Áp dụng cho máy này</button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 

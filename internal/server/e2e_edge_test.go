@@ -307,10 +307,10 @@ func TestE2EQueueFailureRetentionSlotReleaseAndUTF8Logs(t *testing.T) {
 		Disks: []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256e9}},
 	})
 
-	if err := q.ApproveClient(reg1.ID, "/dev/sda", "PC-01"); err != nil {
+	if err := q.ApproveClient(reg1.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-01"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.ApproveClient(reg2.ID, "/dev/sda", "PC-02"); err != nil {
+	if err := q.ApproveClient(reg2.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-02"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -336,7 +336,7 @@ func TestE2EQueueFailureRetentionSlotReleaseAndUTF8Logs(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Re-approve PC-01; because PC-02 released the slot, PC-01 gets scheduled right away.
-	if err := q.ApproveClient(reg1.ID, "/dev/sda", "PC-01"); err != nil {
+	if err := q.ApproveClient(reg1.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-01"}); err != nil {
 		t.Fatal(err)
 	}
 	if resp, err := q.PollClient(reg1.ID, ts.URL); err != nil || resp.Task == nil {
@@ -420,7 +420,7 @@ func TestE2EMulticastLaunchFailureRollsBackCleanly(t *testing.T) {
 		MAC: "02:11:22:33:44:55", IP: "10.0.0.10", Firmware: protocol.FirmwareLegacy,
 		Disks: []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256e9}},
 	})
-	if err := q.ApproveClient(c.ID, "/dev/sda", "MCAST-01"); err != nil {
+	if err := q.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "MCAST-01"}); err != nil {
 		t.Fatal(err)
 	}
 

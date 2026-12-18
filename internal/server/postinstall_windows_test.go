@@ -169,7 +169,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 			},
 		}
 		st := q.RegisterClient(reg)
-		if err := q.ApproveClient(st.ID, "/dev/sda", "WIN-CI-01"); err != nil {
+		if err := q.ApproveClient(st.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "WIN-CI-01"}); err != nil {
 			t.Fatalf("ApproveClient: %v", err)
 		}
 		if err := q.UpdateProgress(protocol.ProgressUpdate{

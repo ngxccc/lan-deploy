@@ -1647,3 +1647,304 @@ input:disabled, select:disabled {
     max-height: calc(100vh - 280px);
   }
 }
+
+/* Custom Partition Editor & Capacity Meter */
+.custom-parts-box {
+  margin-top: 10px;
+}
+
+.custom-parts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.custom-part-row {
+  display: grid;
+  grid-template-columns: 44px minmax(110px, 1fr) 110px auto auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.part-letter-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.part-size-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.part-size-wrap input {
+  width: 74px;
+  text-align: right;
+  font-family: var(--mono);
+}
+
+.part-fill-label {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* Client Identity, Hardware Specs & Disk Cell */
+.client-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.client-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--foreground);
+}
+
+.pairing-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.client-hw-line {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 3px;
+}
+
+.client-inline-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  flex-wrap: wrap;
+}
+
+.disk-cell-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.layout-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--foreground);
+}
+
+.layout-pill-override {
+  border-color: var(--status-warning);
+  color: var(--status-warning);
+}
+
+.usb-danger-box {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--status-danger);
+  background: color-mix(in srgb, var(--status-danger) 10%, transparent);
+  font-size: 11px;
+  color: var(--status-danger);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.capacity-block-box {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--status-danger);
+  background: color-mix(in srgb, var(--status-danger) 10%, transparent);
+  font-size: 11px;
+  color: var(--status-danger);
+}
+
+.capacity-ok-text {
+  color: var(--status-positive);
+}
+
+/* Wide Modals (Hardware Detail & Per-Client Layout) */
+.modal-card-wide {
+  width: min(820px, 100%);
+  max-height: 86vh;
+}
+
+.modal-scroll-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 2px;
+}
+
+.detail-section {
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  padding: 12px 14px;
+  background: var(--secondary);
+}
+
+.detail-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.detail-section-head h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.identity-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hw-spec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+.hw-spec-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: calc(var(--radius) - 3px);
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.hw-spec-label {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.hw-spec-val {
+  font-size: 12px;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.detail-disks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.detail-disk-card {
+  padding: 10px 12px;
+  border-radius: calc(var(--radius) - 3px);
+  background: var(--card);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-disk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.detail-disk-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.capacity-meter-card {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.capacity-meter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.capacity-bar {
+  display: flex;
+  height: 12px;
+  width: 100%;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: var(--background);
+  border: 1px solid var(--border);
+}
+
+.capacity-seg {
+  height: 100%;
+  transition: width 150ms ease;
+}
+
+.capacity-seg-0 { background: #3b82f6; }
+.capacity-seg-1 { background: #10b981; }
+.capacity-seg-2 { background: #f59e0b; }
+.capacity-seg-3 { background: #8b5cf6; }
+.capacity-seg-over { background: var(--status-danger); }
+
+.capacity-meter-text {
+  font-size: 12px;
+  color: var(--foreground);
+}
+
+.mt-12 {
+  margin-top: 12px;
+}
+
+@media (max-width: 720px) {
+  .custom-part-row {
+    grid-template-columns: 38px 1fr;
+  }
+  .hw-spec-grid {
+    grid-template-columns: 1fr;
+  }
+}

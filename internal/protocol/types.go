@@ -52,13 +52,28 @@ const (
 	EngineWimlib    EngineType = "wimlib"
 )
 
-// PartitionLayoutMode controls how Clean Disk lays out C: and optional D: on the target disk.
+// PartitionLayoutMode controls how Clean Disk lays out NTFS partitions on the target disk.
 type PartitionLayoutMode string
 
 const (
-	LayoutSplitCD PartitionLayoutMode = "split_cd" // C: = ImageSize (e.g. 100GB) + D: = remaining NTFS
-	LayoutFullC   PartitionLayoutMode = "full_c"   // C: expands across entire disk
+	LayoutSplitCD PartitionLayoutMode = "split_cd" // C: = CSizeGB (e.g. 100 GiB) + D: = remaining NTFS
+	LayoutFullC   PartitionLayoutMode = "full_c"   // C: expands across entire usable disk
+	LayoutCustom  PartitionLayoutMode = "custom"   // 1..4 user-defined NTFS partitions (C:, D:, E:, F:)
 )
+
+// PartitionSpec defines one user-configured NTFS partition in custom layout mode.
+type PartitionSpec struct {
+	Label         string `json:"label"`                    // NTFS volume label (<=32 chars; defaults: Windows, Data, Apps, Backup)
+	SizeGB        int    `json:"size_gb"`                  // Requested size in GiB (0 when FillRemaining is true)
+	FillRemaining bool   `json:"fill_remaining,omitempty"` // Consume remaining usable disk space (last partition only)
+}
+
+// ClientLayoutOverride allows overriding the global partition layout for a specific client before approval.
+type ClientLayoutOverride struct {
+	LayoutMode       PartitionLayoutMode `json:"layout_mode"`
+	CSizeGB          int                 `json:"c_size_gb,omitempty"`
+	CustomPartitions []PartitionSpec     `json:"custom_partitions,omitempty"`
+}
 
 // ClientState tracks the lifecycle of a PXE-booted client machine.
 type ClientState string
@@ -140,29 +155,72 @@ type PostInstallFileList struct {
 	Files []string `json:"files"`
 }
 
+// DiskPartitionInfo describes an existing partition currently present on a detected disk.
+type DiskPartitionInfo struct {
+	Path      string `json:"path"`              // e.g. /dev/sda1, /dev/nvme0n1p3
+	SizeBytes uint64 `json:"size_bytes"`        // partition size in bytes
+	FSType    string `json:"fs_type,omitempty"` // e.g. ntfs, vfat, ext4
+	Label     string `json:"label,omitempty"`   // existing volume label
+}
+
 // DiskInfo describes a single storage device detected on a client.
 type DiskInfo struct {
-	Path      string `json:"path"`       // e.g. /dev/sda, /dev/nvme0n1
-	Model     string `json:"model"`      // e.g. WDC WD2500AAKX
-	SizeBytes uint64 `json:"size_bytes"` // total capacity in bytes
-	Transport string `json:"transport"`  // sata, nvme, usb, virtio, scsi
-	Removable bool   `json:"removable"`  // true for USB flash / SD cards (filtered out by default)
-	PartTable string `json:"part_table"` // mbr, gpt, unknown
+	Path       string              `json:"path"`                 // e.g. /dev/sda, /dev/nvme0n1
+	Model      string              `json:"model"`                // e.g. WDC WD2500AAKX
+	Serial     string              `json:"serial,omitempty"`     // drive serial number
+	SizeBytes  uint64              `json:"size_bytes"`           // total capacity in bytes
+	Transport  string              `json:"transport"`            // sata, nvme, usb, virtio, scsi
+	MediaType  string              `json:"media_type,omitempty"` // ssd, hdd, unknown
+	Removable  bool                `json:"removable"`            // true for USB flash / SD cards (locked by default)
+	PartTable  string              `json:"part_table"`           // mbr, gpt, unknown
+	Partitions []DiskPartitionInfo `json:"partitions,omitempty"` // existing partitions discovered on boot
+}
+
+// GPUInfo describes a PCI display controller detected on the client.
+type GPUInfo struct {
+	VendorID string `json:"vendor_id,omitempty"` // 4-hex lowercase PCI vendor ID
+	DeviceID string `json:"device_id,omitempty"` // 4-hex lowercase PCI device ID
+	Name     string `json:"name,omitempty"`      // human-readable GPU name resolved server-side
+}
+
+// NICInfo describes the client's active boot network interface.
+type NICInfo struct {
+	Name      string `json:"name,omitempty"`       // e.g. eth0, enp3s0
+	SpeedMbps int    `json:"speed_mbps,omitempty"` // negotiated link speed in Mbps (e.g. 1000)
+	Driver    string `json:"driver,omitempty"`     // kernel driver name (e.g. r8169, e1000e)
+}
+
+// MachineIdentity is a persistent, human-readable server-side record keyed by canonical MAC.
+type MachineIdentity struct {
+	Label           string    `json:"label,omitempty"`            // display name / desk label (<=64 chars)
+	DefaultHostname string    `json:"default_hostname,omitempty"` // optional NetBIOS Windows ComputerName (<=15 chars)
+	Notes           string    `json:"notes,omitempty"`            // optional admin note
+	UpdatedAt       time.Time `json:"updated_at,omitempty"`
 }
 
 // ClientRegistration is sent by the Linux client agent upon boot.
 type ClientRegistration struct {
-	MAC        string       `json:"mac"`
-	IP         string       `json:"ip"`
-	Model      string       `json:"model"`  // from DMI product_name (e.g. HP Compaq 6000 Pro AiO)
-	Vendor     string       `json:"vendor"` // from DMI sys_vendor
-	Serial     string       `json:"serial"` // from DMI product_serial
-	RAMBytes   uint64       `json:"ram_bytes"`
-	Firmware   FirmwareMode `json:"firmware"`
-	SecureBoot    bool         `json:"secure_boot"`
-	CIFSSupported bool         `json:"cifs_supported,omitempty"` // true when Linux kernel /proc/filesystems supports cifs
-	Arch          string       `json:"arch"` // amd64, 386
-	Disks      []DiskInfo   `json:"disks"`
+	MAC              string       `json:"mac"`
+	IP               string       `json:"ip"`
+	Model            string       `json:"model"`                       // from DMI product_name (e.g. HP Compaq 6000 Pro AiO)
+	Vendor           string       `json:"vendor"`                      // from DMI sys_vendor
+	Serial           string       `json:"serial"`                      // from DMI product_serial
+	AssetTag         string       `json:"asset_tag,omitempty"`         // from DMI chassis_asset_tag
+	BoardVendor      string       `json:"board_vendor,omitempty"`      // from DMI board_vendor
+	BoardName        string       `json:"board_name,omitempty"`        // from DMI board_name
+	BIOSVersion      string       `json:"bios_version,omitempty"`      // from DMI bios_version
+	CPUModel         string       `json:"cpu_model,omitempty"`         // from /proc/cpuinfo
+	CPUCores         int          `json:"cpu_cores,omitempty"`         // physical cores
+	CPUThreads       int          `json:"cpu_threads,omitempty"`       // logical CPU threads
+	GPUs             []GPUInfo    `json:"gpus,omitempty"`              // PCI VGA/3D controllers
+	NIC              *NICInfo     `json:"nic,omitempty"`               // active boot NIC details
+	ExistingHostname string       `json:"existing_hostname,omitempty"` // read-only probe from existing Windows SYSTEM hive
+	RAMBytes         uint64       `json:"ram_bytes"`
+	Firmware         FirmwareMode `json:"firmware"`
+	SecureBoot       bool         `json:"secure_boot"`
+	CIFSSupported    bool         `json:"cifs_supported,omitempty"` // true when Linux kernel /proc/filesystems supports cifs
+	Arch             string       `json:"arch"`                     // amd64, 386
+	Disks            []DiskInfo   `json:"disks"`
 }
 
 // ImageFile describes a deployable disk/partition image discovered in images/.
@@ -176,24 +234,25 @@ type ImageFile struct {
 
 // DeployConfig holds the active deployment settings selected on the Web UI.
 type DeployConfig struct {
-	ImageName        string              `json:"image_name"`
-	Engine           EngineType          `json:"engine"`
-	LayoutMode       PartitionLayoutMode `json:"layout_mode"`
-	CSizeGB          int                 `json:"c_size_gb"`          // default 100
-	AllowScaleDown   bool                `json:"allow_scale_down"`   // auto scale/resize for 120GB SSDs
-	MaxConcurrency   int                 `json:"max_concurrency"`    // Smart Concurrency Queue slots (default 4)
-	AutoApprove      bool                `json:"auto_approve"`       // ONLY allowed when DHCPMode == standalone
-	SyncRTC          bool                `json:"sync_rtc"`           // sync server clock to client RTC
-	AssignHostname   bool                `json:"assign_hostname"`    // patch Windows ComputerName offline
-	HostnamePrefix   string              `json:"hostname_prefix"`    // e.g. "PC-"
-	HostnameStartNum int                 `json:"hostname_start_num"` // e.g. 1 -> PC-01
-	PostAction       PostAction          `json:"post_action"`        // reboot, shutdown, idle
-	TBIImagePartID      string              `json:"tbi_image_part_id"`               // e.g. "0x1" for single-partition C: .tbi
-	SMBShareURL         string              `json:"smb_share_url"`                   // optional SMB share path if used instead of HTTP
-	SMBUsername         string              `json:"smb_username,omitempty"`          // optional SMB username (supports DOMAIN\user)
-	SMBPassword         string              `json:"smb_password,omitempty"`          // optional SMB password (masked in API snapshots)
-	HasSMBPassword      bool                `json:"has_smb_password,omitempty"`      // read-only indicator in API/SSE snapshots
-	ClearSMBPassword    bool                `json:"clear_smb_password,omitempty"`    // request-only flag to clear saved SMB password
+	ImageName           string              `json:"image_name"`
+	Engine              EngineType          `json:"engine"`
+	LayoutMode          PartitionLayoutMode `json:"layout_mode"`
+	CSizeGB             int                 `json:"c_size_gb"`                   // default 100
+	CustomPartitions    []PartitionSpec     `json:"custom_partitions,omitempty"` // used when LayoutMode == custom
+	AllowScaleDown      bool                `json:"allow_scale_down"`            // auto scale/resize for 120GB SSDs
+	MaxConcurrency      int                 `json:"max_concurrency"`             // Smart Concurrency Queue slots (default 4)
+	AutoApprove         bool                `json:"auto_approve"`                // ONLY allowed when DHCPMode == standalone
+	SyncRTC             bool                `json:"sync_rtc"`                    // sync server clock to client RTC
+	AssignHostname      bool                `json:"assign_hostname"`             // patch Windows ComputerName offline
+	HostnamePrefix      string              `json:"hostname_prefix"`             // e.g. "PC-"
+	HostnameStartNum    int                 `json:"hostname_start_num"`          // e.g. 1 -> PC-01
+	PostAction          PostAction          `json:"post_action"`                 // reboot, shutdown, idle
+	TBIImagePartID      string              `json:"tbi_image_part_id"`           // e.g. "0x1" for single-partition C: .tbi
+	SMBShareURL         string              `json:"smb_share_url"`               // optional SMB share path if used instead of HTTP
+	SMBUsername         string              `json:"smb_username,omitempty"`      // optional SMB username (supports DOMAIN\user)
+	SMBPassword         string              `json:"smb_password,omitempty"`      // optional SMB password (masked in API snapshots)
+	HasSMBPassword      bool                `json:"has_smb_password,omitempty"`  // read-only indicator in API/SSE snapshots
+	ClearSMBPassword    bool                `json:"clear_smb_password,omitempty"`
 	MulticastEnabled    bool                `json:"multicast_enabled"`               // use udpcast wave delivery instead of unicast
 	MulticastMinClients int                 `json:"multicast_min_clients"`           // minimum queued clients to auto-start a wave (default 2)
 	MulticastWaitSec    int                 `json:"multicast_wait_sec"`              // max seconds udp-sender waits for late joiners (default 30)
@@ -205,16 +264,16 @@ type DeployConfig struct {
 // DefaultDeployConfig returns safe, production defaults aligned with the Final Decision Spec.
 func DefaultDeployConfig() DeployConfig {
 	return DeployConfig{
-		Engine:           EngineTeraByte,
-		LayoutMode:       LayoutSplitCD,
-		CSizeGB:          100,
-		AllowScaleDown:   true,
-		MaxConcurrency:   4,
-		AutoApprove:      false,
-		SyncRTC:          true,
-		AssignHostname:   true,
-		HostnamePrefix:   "PC-",
-		HostnameStartNum: 1,
+		Engine:              EngineTeraByte,
+		LayoutMode:          LayoutSplitCD,
+		CSizeGB:             100,
+		AllowScaleDown:      true,
+		MaxConcurrency:      4,
+		AutoApprove:         false,
+		SyncRTC:             true,
+		AssignHostname:      true,
+		HostnamePrefix:      "PC-",
+		HostnameStartNum:    1,
 		PostAction:          PostActionReboot,
 		TBIImagePartID:      "0x1",
 		MulticastMinClients: 2,
@@ -231,27 +290,29 @@ func DefaultDeployConfig() DeployConfig {
 
 // DeployTask is the concrete assignment returned to a client agent once approved and granted a queue slot.
 type DeployTask struct {
-	TaskID           string              `json:"task_id"`
-	ImageURL         string              `json:"image_url"`
-	ImageName        string              `json:"image_name"`
-	ImageSizeBytes   int64               `json:"image_size_bytes"`
-	Engine           EngineType          `json:"engine"`
-	PluginURL        string              `json:"plugin_url,omitempty"` // e.g. /plugins/terabyte/imagel
-	TargetDisk       string              `json:"target_disk"`          // e.g. /dev/sda
-	Firmware         FirmwareMode        `json:"firmware"`
-	LayoutMode       PartitionLayoutMode `json:"layout_mode"`
-	CSizeGB          int                 `json:"c_size_gb"`
-	AllowScaleDown   bool                `json:"allow_scale_down"`
-	TBIImagePartID   string              `json:"tbi_image_part_id"`
-	SyncRTC          bool                `json:"sync_rtc"`
-	AssignedHostname string              `json:"assigned_hostname,omitempty"`
-	PostAction       PostAction          `json:"post_action"`
-	BCDTemplateURL   string              `json:"bcd_template_url,omitempty"`
-	SMBShareURL      string              `json:"smb_share_url,omitempty"`
-	SMBUsername      string              `json:"smb_username,omitempty"`
-	SMBPassword      string              `json:"smb_password,omitempty"`
-	Multicast        *MulticastTask      `json:"multicast,omitempty"`
-	PostInstall      PostInstallConfig   `json:"post_install"`
+	TaskID             string              `json:"task_id"`
+	ImageURL           string              `json:"image_url"`
+	ImageName          string              `json:"image_name"`
+	ImageSizeBytes     int64               `json:"image_size_bytes"`
+	Engine             EngineType          `json:"engine"`
+	PluginURL          string              `json:"plugin_url,omitempty"` // e.g. /plugins/terabyte/imagel
+	TargetDisk         string              `json:"target_disk"`          // e.g. /dev/sda
+	AllowRemovableDisk bool                `json:"allow_removable_disk,omitempty"`
+	Firmware           FirmwareMode        `json:"firmware"`
+	LayoutMode         PartitionLayoutMode `json:"layout_mode"`
+	CSizeGB            int                 `json:"c_size_gb"`
+	CustomPartitions   []PartitionSpec     `json:"custom_partitions,omitempty"`
+	AllowScaleDown     bool                `json:"allow_scale_down"`
+	TBIImagePartID     string              `json:"tbi_image_part_id"`
+	SyncRTC            bool                `json:"sync_rtc"`
+	AssignedHostname   string              `json:"assigned_hostname,omitempty"`
+	PostAction         PostAction          `json:"post_action"`
+	BCDTemplateURL     string              `json:"bcd_template_url,omitempty"`
+	SMBShareURL        string              `json:"smb_share_url,omitempty"`
+	SMBUsername        string              `json:"smb_username,omitempty"`
+	SMBPassword        string              `json:"smb_password,omitempty"`
+	Multicast          *MulticastTask      `json:"multicast,omitempty"`
+	PostInstall        PostInstallConfig   `json:"post_install"`
 }
 
 // MulticastTask carries udpcast wave parameters dispatched to all clients in a multicast batch.
@@ -264,23 +325,47 @@ type MulticastTask struct {
 
 // ClientStatus represents the server's live state for a registered client.
 type ClientStatus struct {
-	ID               string             `json:"id"`
-	Registration     ClientRegistration `json:"registration"`
-	State            ClientState        `json:"state"`
-	TargetDisk       string             `json:"target_disk"`
-	AssignedHostname string             `json:"assigned_hostname"`
-	QueuePosition    int                `json:"queue_position"` // 0 if not queued, 1..N when waiting
-	ProgressPercent  float64            `json:"progress_percent"`
-	SpeedMBps        float64            `json:"speed_mbps"`
-	CurrentStep      string             `json:"current_step"`
-	ErrorMessage     string             `json:"error_message,omitempty"`
-	Warnings         []string           `json:"warnings,omitempty"`
-	FirstSeen        time.Time          `json:"first_seen"`
-	LastSeen         time.Time          `json:"last_seen"`
-	StartedAt               *time.Time         `json:"started_at,omitempty"`
-	FinishedAt              *time.Time         `json:"finished_at,omitempty"`
-	HasPostInstallLog       bool               `json:"has_postinstall_log,omitempty"`
-	PostInstallLogUpdatedAt *time.Time         `json:"postinstall_log_updated_at,omitempty"`
+	ID                      string                `json:"id"`
+	DisplayName             string                `json:"display_name,omitempty"`
+	MachineLabel            string                `json:"machine_label,omitempty"`
+	DefaultHostname         string                `json:"default_hostname,omitempty"`
+	MachineNotes            string                `json:"machine_notes,omitempty"`
+	ShortCode               string                `json:"short_code,omitempty"`
+	Registration            ClientRegistration    `json:"registration"`
+	State                   ClientState           `json:"state"`
+	TargetDisk              string                `json:"target_disk"`
+	AllowRemovableDisk      bool                  `json:"allow_removable_disk,omitempty"`
+	LayoutOverride          *ClientLayoutOverride `json:"layout_override,omitempty"`
+	CapacityError           string                `json:"capacity_error,omitempty"`
+	UsableDiskGiB           float64               `json:"usable_disk_gib,omitempty"`
+	AssignedHostname        string                `json:"assigned_hostname"`
+	QueuePosition           int                   `json:"queue_position"` // 0 if not queued, 1..N when waiting
+	ProgressPercent         float64               `json:"progress_percent"`
+	SpeedMBps               float64               `json:"speed_mbps"`
+	CurrentStep             string                `json:"current_step"`
+	ErrorMessage            string                `json:"error_message,omitempty"`
+	Warnings                []string              `json:"warnings,omitempty"`
+	FirstSeen               time.Time             `json:"first_seen"`
+	LastSeen                time.Time             `json:"last_seen"`
+	StartedAt               *time.Time            `json:"started_at,omitempty"`
+	FinishedAt              *time.Time            `json:"finished_at,omitempty"`
+	HasPostInstallLog       bool                  `json:"has_postinstall_log,omitempty"`
+	PostInstallLogUpdatedAt *time.Time            `json:"postinstall_log_updated_at,omitempty"`
+}
+
+// ApproveClientRequest carries per-client approval parameters sent by the Web UI.
+type ApproveClientRequest struct {
+	TargetDisk         string                `json:"target_disk,omitempty"`
+	Hostname           string                `json:"hostname,omitempty"`
+	AllowRemovableDisk bool                  `json:"allow_removable_disk,omitempty"`
+	LayoutOverride     *ClientLayoutOverride `json:"layout_override,omitempty"`
+}
+
+// ApproveAllResult reports partial-approve outcomes when approving all pending clients.
+type ApproveAllResult struct {
+	Approved       int               `json:"approved"`
+	Skipped        int               `json:"skipped"`
+	SkippedReasons map[string]string `json:"skipped_reasons,omitempty"`
 }
 
 // ClientLogResponse is returned by GET /api/clients/{id}/logs for on-demand Web UI inspection.
@@ -321,25 +406,25 @@ type PluginStatus struct {
 
 // ServerSnapshot is pushed to the Web UI via REST and SSE.
 type ServerSnapshot struct {
-	DHCPMode      DHCPMode           `json:"dhcp_mode"`
-	ServerIP      string             `json:"server_ip"`
-	InterfaceName string             `json:"interface_name"`
-	HTTPPort      int                `json:"http_port"`
-	PXEActive     bool               `json:"pxe_active"`
-	Config        DeployConfig       `json:"config"`
-	Images        []ImageFile        `json:"images"`
-	WinPEISOs     []string           `json:"winpe_isos"`
-	Plugins       []PluginStatus     `json:"plugins"`
-	PostInstall   PostInstallCatalog          `json:"post_install"`
-	WindowsRunner contract.RunnerArtifactMeta `json:"windows_runner"`
-	Clients       []ClientStatus     `json:"clients"`
-	ActiveSlots     int                `json:"active_slots"`
-	MaxSlots        int                `json:"max_slots"`
-	SMBDetection    SMBDetectionInfo   `json:"smb_detection"`
-	Multicast       MulticastStatus    `json:"multicast"`
-	ConfigPersisted bool               `json:"config_persisted,omitempty"`
-	ConfigRestored  bool               `json:"config_restored,omitempty"`
-	ServerTime      time.Time          `json:"server_time"`
+	DHCPMode        DHCPMode                    `json:"dhcp_mode"`
+	ServerIP        string                      `json:"server_ip"`
+	InterfaceName   string                      `json:"interface_name"`
+	HTTPPort        int                         `json:"http_port"`
+	PXEActive       bool                        `json:"pxe_active"`
+	Config          DeployConfig                `json:"config"`
+	Images          []ImageFile                 `json:"images"`
+	WinPEISOs       []string                    `json:"winpe_isos"`
+	Plugins         []PluginStatus              `json:"plugins"`
+	PostInstall     PostInstallCatalog          `json:"post_install"`
+	WindowsRunner   contract.RunnerArtifactMeta `json:"windows_runner"`
+	Clients         []ClientStatus              `json:"clients"`
+	ActiveSlots     int                         `json:"active_slots"`
+	MaxSlots        int                         `json:"max_slots"`
+	SMBDetection    SMBDetectionInfo            `json:"smb_detection"`
+	Multicast       MulticastStatus             `json:"multicast"`
+	ConfigPersisted bool                        `json:"config_persisted,omitempty"`
+	ConfigRestored  bool                        `json:"config_restored,omitempty"`
+	ServerTime      time.Time                   `json:"server_time"`
 }
 
 // SMBDetectionInfo reports any locally shared SMB folder covering images/ plus a ready-to-use setup command.

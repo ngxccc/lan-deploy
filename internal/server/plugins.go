@@ -44,6 +44,11 @@ func (s *Scanner) ConfigPath() string {
 	return filepath.Join(s.rootDir, "config.json")
 }
 
+// MachinesPath returns the persistent machine identity directory path (machines.json) inside rootDir.
+func (s *Scanner) MachinesPath() string {
+	return filepath.Join(s.rootDir, "machines.json")
+}
+
 // ImagesDir returns the directory containing deployable images.
 func (s *Scanner) ImagesDir() string {
 	return filepath.Join(s.rootDir, "images")

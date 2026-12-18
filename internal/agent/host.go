@@ -236,6 +236,17 @@ func (d *DryRunHost) ProbeHardware(serverHost string) protocol.ClientRegistratio
 	if reg.Model == "" {
 		reg.Model = "DryRun Virtual PC"
 	}
+	if reg.CPUModel == "" {
+		reg.CPUModel = "Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz"
+		reg.CPUCores = 6
+		reg.CPUThreads = 12
+	}
+	if reg.NIC == nil {
+		reg.NIC = &protocol.NICInfo{Name: "eth0", SpeedMbps: 1000, Driver: "virtio_net"}
+	}
+	if len(reg.GPUs) == 0 {
+		reg.GPUs = []protocol.GPUInfo{{VendorID: "8086", DeviceID: "9bc8", Name: "Intel UHD Graphics 630"}}
+	}
 	if len(d.MockDisks) > 0 {
 		reg.Disks = append([]protocol.DiskInfo(nil), d.MockDisks...)
 	} else {
@@ -244,8 +255,9 @@ func (d *DryRunHost) ProbeHardware(serverHost string) protocol.ClientRegistratio
 			Model:     "DryRun Virtual SSD 250GB",
 			SizeBytes: 250 * 1000 * 1000 * 1000,
 			Transport: "sata",
+			MediaType: "ssd",
 			Removable: false,
-			PartTable: "unknown",
+			PartTable: "gpt",
 		}}
 	}
 	return reg

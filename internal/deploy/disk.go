@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -37,6 +38,41 @@ const (
 	trailingAlignBytes uint64 = 1 * mibBytes
 )
 
+// PartitionPlanRequest contains all inputs needed to assess capacity and generate a deterministic disk plan.
+type PartitionPlanRequest struct {
+	Disk               protocol.DiskInfo
+	Firmware           protocol.FirmwareMode
+	LayoutMode         protocol.PartitionLayoutMode
+	CSizeGB            int
+	CustomPartitions   []protocol.PartitionSpec
+	AllowScaleDown     bool
+	AllowRemovableDisk bool
+	ImageSizeBytes     int64
+}
+
+// ResolvedPartition describes one concrete NTFS partition in the computed plan.
+type ResolvedPartition struct {
+	Letter        string // C, D, E, F
+	Label         string // NTFS volume label
+	PartIndex     int    // 1..4 on MBR; 3..6 on UEFI GPT
+	PartPath      string // e.g. /dev/sda1 or /dev/nvme0n1p3
+	SizeBytes     uint64 // allocated bytes
+	SizeGB        int    // whole GiB allocated
+	FillRemaining bool
+}
+
+// DiskAssessment captures usable capacity, resolved partitions, non-blocking warnings, and any blocking error.
+type DiskAssessment struct {
+	UsableBytes      uint64
+	UsableGiB        float64
+	EffectiveLayout  protocol.PartitionLayoutMode
+	EffectiveCSizeGB int
+	StartBytes       uint64
+	Partitions       []ResolvedPartition
+	Warnings         []string
+	BlockingError    string
+}
+
 // PartitionPlan defines the deterministic partition layout, disk identifiers, and
 // exact shell-free commands to initialize a clean disk before restoring Windows.
 type PartitionPlan struct {
@@ -48,30 +84,48 @@ type PartitionPlan struct {
 	WindowsPartGUID       string // RFC 4122 UUID for Windows C: partition (UEFI GPT)
 	ESPPartPath           string
 	WindowsPartPath       string
-	DataPartPath          string
+	StagingPartPath       string // largest non-C: NTFS partition for low-RAM image staging
 	WindowsPartIndex      int
 	WindowsPartStartBytes uint64
 	EffectiveLayout       protocol.PartitionLayoutMode
 	EffectiveCSizeGB      int
+	Partitions            []ResolvedPartition
 	Warnings              []string
 	Commands              []CommandSpec
 }
 
-// ProbeHardware gathers DMI hardware info, firmware/Secure Boot status, memory,
-// network identity, and block devices on a Linux client.
+// ProbeHardware gathers DMI hardware info, CPU/GPU/NIC specs, firmware/Secure Boot status,
+// memory, network identity, all block devices with existing partitions, and existing Windows ComputerName.
 func ProbeHardware(serverIP string) protocol.ClientRegistration {
+	const dmiDir = "/sys/class/dmi/id"
+	cpuModel, cpuCores, cpuThreads := readCPUInfo("/proc/cpuinfo")
+	blkidMap := probeBlkid(context.Background())
+	disks := scanBlockDevicesWithBlkid("/sys/block", "/dev", blkidMap)
+	ipAddr, macAddr, ifaceName := detectNetworkIdentity(serverIP)
+
 	reg := protocol.ClientRegistration{
-		Model:         readTrimmedFile("/sys/class/dmi/id/product_name"),
-		Vendor:        readTrimmedFile("/sys/class/dmi/id/sys_vendor"),
-		Serial:        readTrimmedFile("/sys/class/dmi/id/product_serial"),
-		RAMBytes:      readMemTotalBytes("/proc/meminfo"),
-		Firmware:      detectFirmware("/sys/firmware/efi"),
-		SecureBoot:    detectSecureBoot("/sys/firmware/efi/efivars"),
-		CIFSSupported: detectKernelFilesystem("/proc/filesystems", "cifs"),
-		Arch:          runtime.GOARCH,
-		Disks:         scanBlockDevices("/sys/block", "/dev"),
+		MAC:              macAddr,
+		IP:               ipAddr,
+		Model:            readCleanDMI(dmiDir, "product_name"),
+		Vendor:           readCleanDMI(dmiDir, "sys_vendor"),
+		Serial:           readCleanDMI(dmiDir, "product_serial"),
+		AssetTag:         readCleanDMI(dmiDir, "chassis_asset_tag"),
+		BoardVendor:      readCleanDMI(dmiDir, "board_vendor"),
+		BoardName:        readCleanDMI(dmiDir, "board_name"),
+		BIOSVersion:      readCleanDMI(dmiDir, "bios_version"),
+		CPUModel:         cpuModel,
+		CPUCores:         cpuCores,
+		CPUThreads:       cpuThreads,
+		GPUs:             scanPCIGPUs("/sys/bus/pci/devices"),
+		NIC:              detectNICInfo("/sys/class/net", ifaceName),
+		RAMBytes:         readMemTotalBytes("/proc/meminfo"),
+		Firmware:         detectFirmware("/sys/firmware/efi"),
+		SecureBoot:       detectSecureBoot("/sys/firmware/efi/efivars"),
+		CIFSSupported:    detectKernelFilesystem("/proc/filesystems", "cifs"),
+		Arch:             runtime.GOARCH,
+		Disks:            disks,
+		ExistingHostname: probeExistingWindowsHostname(context.Background(), disks),
 	}
-	reg.IP, reg.MAC = detectNetworkIdentity(serverIP)
 	return reg
 }
 
@@ -153,7 +207,7 @@ func readMemTotalBytes(meminfoPath string) uint64 {
 	return 0
 }
 
-func detectNetworkIdentity(serverIP string) (ipAddr string, macAddr string) {
+func detectNetworkIdentity(serverIP string) (ipAddr string, macAddr string, ifaceName string) {
 	var preferredIP string
 	if strings.TrimSpace(serverIP) != "" {
 		host := strings.TrimSpace(serverIP)
@@ -170,10 +224,10 @@ func detectNetworkIdentity(serverIP string) (ipAddr string, macAddr string) {
 
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return preferredIP, ""
+		return preferredIP, "", ""
 	}
 
-	var fallbackIP, fallbackMAC string
+	var fallbackIP, fallbackMAC, fallbackIface string
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagUp == 0 {
 			continue
@@ -194,19 +248,20 @@ func detectNetworkIdentity(serverIP string) (ipAddr string, macAddr string) {
 			}
 			ipStr := v4.String()
 			if preferredIP != "" && ipStr == preferredIP {
-				return ipStr, mac
+				return ipStr, mac, iface.Name
 			}
 			if fallbackIP == "" {
 				fallbackIP = ipStr
 				fallbackMAC = mac
+				fallbackIface = iface.Name
 			}
 		}
 	}
 
 	if preferredIP != "" {
-		return preferredIP, fallbackMAC
+		return preferredIP, fallbackMAC, fallbackIface
 	}
-	return fallbackIP, fallbackMAC
+	return fallbackIP, fallbackMAC, fallbackIface
 }
 
 func shouldSkipBlockDevice(name string) bool {
@@ -220,6 +275,10 @@ func shouldSkipBlockDevice(name string) bool {
 }
 
 func scanBlockDevices(sysBlockDir, devDir string) []protocol.DiskInfo {
+	return scanBlockDevicesWithBlkid(sysBlockDir, devDir, nil)
+}
+
+func scanBlockDevicesWithBlkid(sysBlockDir, devDir string, blkidMap map[string]blkidEntry) []protocol.DiskInfo {
 	entries, err := os.ReadDir(sysBlockDir)
 	if err != nil {
 		return nil
@@ -252,12 +311,15 @@ func scanBlockDevices(sysBlockDir, devDir string) []protocol.DiskInfo {
 		partTable := detectPartitionTable(devPath)
 
 		disks = append(disks, protocol.DiskInfo{
-			Path:      devPath,
-			Model:     model,
-			SizeBytes: sectors * sectorSizeBytes,
-			Transport: transport,
-			Removable: removable,
-			PartTable: partTable,
+			Path:       devPath,
+			Model:      model,
+			Serial:     readDiskSerial(blockDir),
+			SizeBytes:  sectors * sectorSizeBytes,
+			Transport:  transport,
+			MediaType:  detectDiskMediaType(blockDir, transport),
+			Removable:  removable,
+			PartTable:  partTable,
+			Partitions: scanDiskPartitions(name, blockDir, devDir, blkidMap),
 		})
 	}
 
@@ -312,11 +374,16 @@ func detectPartitionTable(devPath string) string {
 	return "unknown"
 }
 
-// SelectInternalDisks strictly filters out removable media and USB storage devices.
+// IsRemovableDisk reports whether a disk is flagged removable or connected over USB.
+func IsRemovableDisk(d protocol.DiskInfo) bool {
+	return d.Removable || strings.EqualFold(strings.TrimSpace(d.Transport), "usb")
+}
+
+// SelectInternalDisks filters out removable media and USB storage devices.
 func SelectInternalDisks(disks []protocol.DiskInfo) []protocol.DiskInfo {
 	out := make([]protocol.DiskInfo, 0, len(disks))
 	for _, d := range disks {
-		if d.Removable || strings.EqualFold(strings.TrimSpace(d.Transport), "usb") {
+		if IsRemovableDisk(d) {
 			continue
 		}
 		out = append(out, d)
@@ -325,8 +392,6 @@ func SelectInternalDisks(disks []protocol.DiskInfo) []protocol.DiskInfo {
 }
 
 // FormatPartitionDevice returns the Linux partition block device path for a disk and 1-based partition number.
-// For disks ending in a digit (e.g. /dev/nvme0n1, /dev/mmcblk0) it inserts 'p' (/dev/nvme0n1p1);
-// otherwise it appends the number directly (/dev/sda1).
 func FormatPartitionDevice(diskPath string, partNum int) string {
 	if diskPath == "" {
 		return ""
@@ -368,13 +433,6 @@ func randomUUIDv4() (string, error) {
 	), nil
 }
 
-type diskCapacityResult struct {
-	startBytes       uint64
-	effectiveLayout  protocol.PartitionLayoutMode
-	effectiveCSizeGB int
-	warnings         []string
-}
-
 // MinRequiredDiskBytes computes the minimum disk size required for an image.
 // When imageSizeBytes > 0, it uses max(2 GiB, imageSizeBytes * 2.5) to account
 // for decompression overhead; otherwise it falls back to 32 GiB.
@@ -389,208 +447,332 @@ func MinRequiredDiskBytes(imageSizeBytes int64) uint64 {
 	return scaled
 }
 
-func evaluateDiskCapacity(
-	disk protocol.DiskInfo,
-	fw protocol.FirmwareMode,
-	layout protocol.PartitionLayoutMode,
-	cSizeGB int,
-	allowScaleDown bool,
-	imageSizeBytes int64,
-) (diskCapacityResult, error) {
-	if cSizeGB <= 0 {
-		cSizeGB = 100
+// UsableDiskBytes returns the Windows partition start offset and exact usable NTFS capacity
+// after subtracting firmware partition table / EFI / MSR / trailing alignment overhead.
+func UsableDiskBytes(diskSizeBytes uint64, fw protocol.FirmwareMode) (startBytes uint64, usableBytes uint64) {
+	if fw == protocol.FirmwareUEFI {
+		startBytes = gptWinStartSector * sectorSizeBytes // 217 MiB
+	} else {
+		startBytes = mbrStartSector * sectorSizeBytes // 1 MiB
 	}
+	overhead := startBytes + trailingAlignBytes
+	if diskSizeBytes <= overhead {
+		return startBytes, 0
+	}
+	return startBytes, diskSizeBytes - overhead
+}
+
+func round1(v float64) float64 {
+	return math.Round(v*10) / 10
+}
+
+func partIndexBase(fw protocol.FirmwareMode) int {
+	if fw == protocol.FirmwareUEFI {
+		return 3
+	}
+	return 1
+}
+
+// AssessDiskPlan evaluates usable capacity, partition layout validity, and removable-disk safety
+// using the exact same rules across Web UI, Server approval, and Agent execution.
+func AssessDiskPlan(req PartitionPlanRequest) DiskAssessment {
+	fw := req.Firmware
 	if fw != protocol.FirmwareUEFI {
 		fw = protocol.FirmwareLegacy
 	}
-	if layout != protocol.LayoutFullC {
+	startBytes, usableBytes := UsableDiskBytes(req.Disk.SizeBytes, fw)
+	usableGiB := round1(float64(usableBytes) / float64(gibBytes))
+
+	out := DiskAssessment{
+		UsableBytes:     usableBytes,
+		UsableGiB:       usableGiB,
+		EffectiveLayout: req.LayoutMode,
+		StartBytes:      startBytes,
+	}
+
+	if strings.TrimSpace(req.Disk.Path) == "" {
+		out.BlockingError = "chưa chọn ổ đĩa đích"
+		return out
+	}
+	if IsRemovableDisk(req.Disk) && !req.AllowRemovableDisk {
+		out.BlockingError = fmt.Sprintf("ổ đĩa %s là thiết bị USB/di động — cần tích xác nhận cho phép ghi đè ổ USB trước khi duyệt", req.Disk.Path)
+		return out
+	}
+
+	minRequired := MinRequiredDiskBytes(req.ImageSizeBytes)
+	if req.Disk.SizeBytes < minRequired {
+		out.BlockingError = fmt.Sprintf("ổ đĩa %s quá nhỏ (%.1f GiB); dung lượng tối thiểu cần %.0f GiB",
+			req.Disk.Path, float64(req.Disk.SizeBytes)/float64(gibBytes), float64(minRequired)/float64(gibBytes))
+		return out
+	}
+
+	layout := req.LayoutMode
+	if layout == "" {
 		layout = protocol.LayoutSplitCD
 	}
+	out.EffectiveLayout = layout
 
-	var startBytes uint64
-	if fw == protocol.FirmwareLegacy {
-		startBytes = mbrStartSector * sectorSizeBytes // 1 MiB = 1048576
-	} else {
-		startBytes = gptWinStartSector * sectorSizeBytes // 217 MiB
-	}
+	switch layout {
+	case protocol.LayoutCustom:
+		parts := protocol.NormalizeCustomPartitions(req.CustomPartitions)
+		if err := protocol.ValidateCustomPartitions(parts); err != nil {
+			out.BlockingError = err.Error()
+			return out
+		}
 
-	minRequired := MinRequiredDiskBytes(imageSizeBytes)
-	if disk.SizeBytes < minRequired {
-		return diskCapacityResult{}, fmt.Errorf("disk %s is too small (%.1f GiB); minimum required is %.0f GiB",
-			disk.Path, float64(disk.SizeBytes)/float64(gibBytes), float64(minRequired)/float64(gibBytes))
-	}
-	usableBytes := disk.SizeBytes - startBytes - trailingAlignBytes
-	requestedCBytes := uint64(cSizeGB) * gibBytes
+		var fixedGiB int
+		hasFill := false
+		for _, p := range parts {
+			if p.FillRemaining {
+				hasFill = true
+			} else {
+				fixedGiB += p.SizeGB
+			}
+		}
+		fixedBytes := uint64(fixedGiB) * gibBytes
 
-	res := diskCapacityResult{
-		startBytes:       startBytes,
-		effectiveLayout:  layout,
-		effectiveCSizeGB: cSizeGB,
-	}
+		if hasFill {
+			minNeeded := fixedBytes + gibBytes
+			if usableBytes < minNeeded {
+				shortfallGiB := float64(minNeeded-usableBytes) / float64(gibBytes)
+				out.BlockingError = fmt.Sprintf(
+					"tổng phân vùng tùy chỉnh cần tối thiểu %d GiB (bao gồm tối thiểu 1 GiB cho phần còn lại) nhưng ổ %s chỉ có %.1f GiB khả dụng (thiếu %.1f GiB)",
+					fixedGiB+1, req.Disk.Path, float64(usableBytes)/float64(gibBytes), shortfallGiB,
+				)
+				return out
+			}
+		} else if usableBytes < fixedBytes {
+			shortfallGiB := float64(fixedBytes-usableBytes) / float64(gibBytes)
+			out.BlockingError = fmt.Sprintf(
+				"tổng phân vùng tùy chỉnh (%d GiB) vượt quá dung lượng khả dụng của ổ %s (%.1f GiB, thiếu %.1f GiB)",
+				fixedGiB, req.Disk.Path, float64(usableBytes)/float64(gibBytes), shortfallGiB,
+			)
+			return out
+		}
 
-	canScaleDown := allowScaleDown && (disk.SizeBytes >= minScaleDownDiskBytes || (imageSizeBytes > 0 && disk.SizeBytes >= minRequired))
-	isDefaultSplit := layout == protocol.LayoutSplitCD && cSizeGB == 100 && imageSizeBytes > 0
-
-	// Handle 120 GB SSD (~111 GiB real capacity) and smaller drives gracefully when AllowScaleDown is enabled.
-	if usableBytes < requestedCBytes {
-		if canScaleDown {
-			res.effectiveLayout = protocol.LayoutFullC
-			res.effectiveCSizeGB = int(usableBytes / gibBytes)
-			if !isDefaultSplit {
-				res.warnings = append(res.warnings, fmt.Sprintf(
-					"disk %s usable capacity (%.1f GiB) is smaller than requested C: (%d GiB); automatically adjusted to Full C: (%d GiB)",
-					disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB, res.effectiveCSizeGB,
+		baseIdx := partIndexBase(fw)
+		resolved := make([]ResolvedPartition, len(parts))
+		for i, p := range parts {
+			partIdx := baseIdx + i
+			var szBytes uint64
+			var szGB int
+			if p.FillRemaining {
+				szBytes = usableBytes - fixedBytes
+				szGB = int(szBytes / gibBytes)
+			} else {
+				szBytes = uint64(p.SizeGB) * gibBytes
+				szGB = p.SizeGB
+			}
+			resolved[i] = ResolvedPartition{
+				Letter:        protocol.PartitionLetter(i),
+				Label:         p.Label,
+				PartIndex:     partIdx,
+				PartPath:      FormatPartitionDevice(req.Disk.Path, partIdx),
+				SizeBytes:     szBytes,
+				SizeGB:        szGB,
+				FillRemaining: p.FillRemaining,
+			}
+		}
+		if req.ImageSizeBytes > 0 {
+			cBytes := resolved[0].SizeBytes
+			if cBytes < uint64(req.ImageSizeBytes) {
+				out.BlockingError = fmt.Sprintf(
+					"phân vùng C: (%d GiB) nhỏ hơn dung lượng tệp ảnh (%.1f GiB)",
+					resolved[0].SizeGB, float64(req.ImageSizeBytes)/float64(gibBytes),
+				)
+				return out
+			}
+			if cBytes < minRequired {
+				out.Warnings = append(out.Warnings, fmt.Sprintf(
+					"phân vùng C: (%d GiB) khá sát so với dung lượng ước tính giải nén của ảnh (khuyến nghị >= %.0f GiB)",
+					resolved[0].SizeGB, float64(minRequired)/float64(gibBytes),
 				))
+			}
+		}
+		out.EffectiveCSizeGB = resolved[0].SizeGB
+		out.Partitions = resolved
+		return out
+
+	case protocol.LayoutSplitCD, protocol.LayoutFullC:
+		cSizeGB := req.CSizeGB
+		if cSizeGB <= 0 {
+			cSizeGB = 100
+		}
+		requestedCBytes := uint64(cSizeGB) * gibBytes
+		effectiveLayout := layout
+		effectiveCSizeGB := cSizeGB
+
+		canScaleDown := req.AllowScaleDown && (req.Disk.SizeBytes >= minScaleDownDiskBytes || (req.ImageSizeBytes > 0 && req.Disk.SizeBytes >= minRequired))
+		isDefaultSplit := layout == protocol.LayoutSplitCD && cSizeGB == 100 && req.ImageSizeBytes > 0
+
+		if usableBytes < requestedCBytes {
+			if canScaleDown {
+				effectiveLayout = protocol.LayoutFullC
+				effectiveCSizeGB = int(usableBytes / gibBytes)
+				if !isDefaultSplit {
+					out.Warnings = append(out.Warnings, fmt.Sprintf(
+						"ổ %s khả dụng (%.1f GiB) nhỏ hơn ổ C: yêu cầu (%d GiB); tự động chuyển sang Full C: (%d GiB)",
+						req.Disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB, effectiveCSizeGB,
+					))
+				}
+			} else {
+				shortfallGiB := float64(requestedCBytes-usableBytes) / float64(gibBytes)
+				out.BlockingError = fmt.Sprintf(
+					"ổ %s chỉ có %.1f GiB khả dụng, nhỏ hơn ổ C: yêu cầu (%d GiB, thiếu %.1f GiB) và đang tắt tự động thu gọn",
+					req.Disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB, shortfallGiB,
+				)
+				return out
+			}
+		} else if layout == protocol.LayoutSplitCD {
+			remaining := usableBytes - requestedCBytes
+			notEnoughForD := remaining < minDataPartBytes || (cSizeGB == 100 && req.Disk.SizeBytes <= 120*1000*1000*1000+gibBytes && remaining < 15*gibBytes)
+			if notEnoughForD {
+				if canScaleDown {
+					effectiveLayout = protocol.LayoutFullC
+					effectiveCSizeGB = int(usableBytes / gibBytes)
+					out.Warnings = append(out.Warnings, fmt.Sprintf(
+						"ổ %s (%.1f GiB) không đủ dung lượng tách ổ D: sau khi dành %d GiB cho C: (còn %.1f GiB); tự động chuyển sang Full C:",
+						req.Disk.Path, float64(req.Disk.SizeBytes)/float64(gibBytes), cSizeGB, float64(remaining)/float64(gibBytes),
+					))
+				} else if remaining < minDataPartBytes {
+					out.BlockingError = fmt.Sprintf(
+						"ổ %s chỉ còn %.1f GiB cho ổ D: (tối thiểu cần 10 GiB); hãy bật tự động thu gọn, giảm ổ C:, hoặc chọn Full C:",
+						req.Disk.Path, float64(remaining)/float64(gibBytes),
+					)
+					return out
+				} else {
+					out.Warnings = append(out.Warnings, fmt.Sprintf(
+						"ổ %s (%.1f GiB) chỉ còn %.1f GiB cho ổ D: sau khi dành %d GiB cho C:; khuyến nghị bật tự động thu gọn cho SSD 120 GB",
+						req.Disk.Path, float64(req.Disk.SizeBytes)/float64(gibBytes), float64(remaining)/float64(gibBytes), cSizeGB,
+					))
+				}
 			}
 		} else {
-			return diskCapacityResult{}, fmt.Errorf("disk %s usable capacity (%.1f GiB) is smaller than requested C: (%d GiB) and scale-down is not permitted",
-				disk.Path, float64(usableBytes)/float64(gibBytes), cSizeGB)
+			effectiveCSizeGB = int(usableBytes / gibBytes)
 		}
-	} else if layout == protocol.LayoutSplitCD {
-		remaining := usableBytes - requestedCBytes
-		// Treat a nominal 120 GB SSD (~111 GiB) with cSizeGB==100 or any disk leaving < 10 GiB
-		// for D: as having insufficient room for a separate Data partition.
-		notEnoughForD := remaining < minDataPartBytes || (cSizeGB == 100 && disk.SizeBytes <= 120*1000*1000*1000+gibBytes && remaining < 15*gibBytes)
-		if notEnoughForD {
-			if canScaleDown {
-				res.effectiveLayout = protocol.LayoutFullC
-				res.effectiveCSizeGB = int(usableBytes / gibBytes)
-				res.warnings = append(res.warnings, fmt.Sprintf(
-					"disk %s (%.1f GiB) does not leave sufficient space for D: after %d GiB C: (%.1f GiB remaining); automatically adjusted to Full C:",
-					disk.Path, float64(disk.SizeBytes)/float64(gibBytes), cSizeGB, float64(remaining)/float64(gibBytes),
-				))
-			} else if remaining < minDataPartBytes {
-				return diskCapacityResult{}, fmt.Errorf("disk %s leaves only %.1f GiB for D: (minimum 10 GiB required); enable allow_scale_down or use full_c",
-					disk.Path, float64(remaining)/float64(gibBytes))
-			} else {
-				res.warnings = append(res.warnings, fmt.Sprintf(
-					"disk %s (%.1f GiB) leaves tight space (%.1f GiB) for D: after %d GiB C:; enable allow_scale_down for 120 GB SSDs",
-					disk.Path, float64(disk.SizeBytes)/float64(gibBytes), float64(remaining)/float64(gibBytes), cSizeGB,
-				))
+
+		baseIdx := partIndexBase(fw)
+		out.EffectiveLayout = effectiveLayout
+		out.EffectiveCSizeGB = effectiveCSizeGB
+		if effectiveLayout == protocol.LayoutFullC {
+			out.Partitions = []ResolvedPartition{
+				{
+					Letter:        "C",
+					Label:         "Windows",
+					PartIndex:     baseIdx,
+					PartPath:      FormatPartitionDevice(req.Disk.Path, baseIdx),
+					SizeBytes:     usableBytes,
+					SizeGB:        effectiveCSizeGB,
+					FillRemaining: true,
+				},
+			}
+		} else {
+			cBytes := uint64(effectiveCSizeGB) * gibBytes
+			dBytes := usableBytes - cBytes
+			out.Partitions = []ResolvedPartition{
+				{
+					Letter:    "C",
+					Label:     "Windows",
+					PartIndex: baseIdx,
+					PartPath:  FormatPartitionDevice(req.Disk.Path, baseIdx),
+					SizeBytes: cBytes,
+					SizeGB:    effectiveCSizeGB,
+				},
+				{
+					Letter:        "D",
+					Label:         "Data",
+					PartIndex:     baseIdx + 1,
+					PartPath:      FormatPartitionDevice(req.Disk.Path, baseIdx+1),
+					SizeBytes:     dBytes,
+					SizeGB:        int(dBytes / gibBytes),
+					FillRemaining: true,
+				},
 			}
 		}
-	} else {
-		res.effectiveCSizeGB = int(usableBytes / gibBytes)
-	}
+		return out
 
-	return res, nil
+	default:
+		out.BlockingError = fmt.Sprintf("chế độ chia ổ đĩa không hỗ trợ: %q", layout)
+		return out
+	}
 }
 
-// AssessDiskCapacity evaluates disk capacity against the exact same thresholds used by
-// PlanPartitions so server UI warnings never drift from agent partitioning decisions.
-func AssessDiskCapacity(
-	disk protocol.DiskInfo,
-	fw protocol.FirmwareMode,
-	layout protocol.PartitionLayoutMode,
-	cSizeGB int,
-	allowScaleDown bool,
-) []string {
-	return AssessDiskCapacityForImage(disk, fw, layout, cSizeGB, allowScaleDown, 0)
-}
-
-// AssessDiskCapacityForImage evaluates disk capacity using imageSizeBytes to size the minimum threshold.
-func AssessDiskCapacityForImage(
-	disk protocol.DiskInfo,
-	fw protocol.FirmwareMode,
-	layout protocol.PartitionLayoutMode,
-	cSizeGB int,
-	allowScaleDown bool,
-	imageSizeBytes int64,
-) []string {
-	if disk.SizeBytes == 0 {
-		return nil
+// PlanDiskPartitions computes a safe, deterministic MBR or GPT partition plan (1..4 NTFS partitions)
+// and exact shell-free partitioning/formatting commands for the target disk.
+func PlanDiskPartitions(req PartitionPlanRequest) (*PartitionPlan, error) {
+	if req.Firmware != protocol.FirmwareLegacy && req.Firmware != protocol.FirmwareUEFI {
+		return nil, fmt.Errorf("unsupported firmware mode: %q", req.Firmware)
 	}
-	res, err := evaluateDiskCapacity(disk, fw, layout, cSizeGB, allowScaleDown, imageSizeBytes)
-	if err != nil {
-		return []string{err.Error()}
-	}
-	return res.warnings
-}
-
-// PlanPartitions computes a safe, deterministic MBR or GPT partition plan and exact
-// shell-free partitioning/formatting commands for the target disk.
-func PlanPartitions(
-	disk protocol.DiskInfo,
-	fw protocol.FirmwareMode,
-	layout protocol.PartitionLayoutMode,
-	cSizeGB int,
-	allowScaleDown bool,
-) (*PartitionPlan, error) {
-	return PlanPartitionsForImage(disk, fw, layout, cSizeGB, allowScaleDown, 0)
-}
-
-// PlanPartitionsForImage computes a partition plan using imageSizeBytes for minimum capacity checks.
-func PlanPartitionsForImage(
-	disk protocol.DiskInfo,
-	fw protocol.FirmwareMode,
-	layout protocol.PartitionLayoutMode,
-	cSizeGB int,
-	allowScaleDown bool,
-	imageSizeBytes int64,
-) (*PartitionPlan, error) {
-	if strings.TrimSpace(disk.Path) == "" {
-		return nil, fmt.Errorf("target disk path is empty")
-	}
-	if disk.Removable || strings.EqualFold(strings.TrimSpace(disk.Transport), "usb") {
-		return nil, fmt.Errorf("refusing to partition removable/USB disk %s (transport=%s, removable=%v)",
-			disk.Path, disk.Transport, disk.Removable)
-	}
-	if fw != protocol.FirmwareLegacy && fw != protocol.FirmwareUEFI {
-		return nil, fmt.Errorf("unsupported firmware mode: %q", fw)
-	}
-	if layout != protocol.LayoutSplitCD && layout != protocol.LayoutFullC {
-		return nil, fmt.Errorf("unsupported partition layout mode: %q", layout)
+	if req.LayoutMode != protocol.LayoutSplitCD && req.LayoutMode != protocol.LayoutFullC && req.LayoutMode != protocol.LayoutCustom {
+		return nil, fmt.Errorf("unsupported partition layout mode: %q", req.LayoutMode)
 	}
 
-	capEval, err := evaluateDiskCapacity(disk, fw, layout, cSizeGB, allowScaleDown, imageSizeBytes)
-	if err != nil {
-		return nil, err
+	assess := AssessDiskPlan(req)
+	if assess.BlockingError != "" {
+		return nil, fmt.Errorf("%s", assess.BlockingError)
 	}
-	startBytes := capEval.startBytes
-	effectiveLayout := capEval.effectiveLayout
-	effectiveCSizeGB := capEval.effectiveCSizeGB
-	warnings := capEval.warnings
+	if len(assess.Partitions) == 0 {
+		return nil, fmt.Errorf("partition plan produced no partitions")
+	}
+
+	// Pick the largest non-C: NTFS partition as staging target for low-RAM hosts without SMB.
+	stagingPath := ""
+	var maxStagingBytes uint64
+	for _, p := range assess.Partitions[1:] {
+		if p.SizeBytes > maxStagingBytes {
+			maxStagingBytes = p.SizeBytes
+			stagingPath = p.PartPath
+		}
+	}
 
 	plan := &PartitionPlan{
-		Firmware:              fw,
-		DiskPath:              disk.Path,
-		WindowsPartStartBytes: startBytes,
-		EffectiveLayout:       effectiveLayout,
-		EffectiveCSizeGB:      effectiveCSizeGB,
-		Warnings:              warnings,
+		Firmware:              req.Firmware,
+		DiskPath:              req.Disk.Path,
+		WindowsPartIndex:      assess.Partitions[0].PartIndex,
+		WindowsPartPath:       assess.Partitions[0].PartPath,
+		StagingPartPath:       stagingPath,
+		WindowsPartStartBytes: assess.StartBytes,
+		EffectiveLayout:       assess.EffectiveLayout,
+		EffectiveCSizeGB:      assess.EffectiveCSizeGB,
+		Partitions:            assess.Partitions,
+		Warnings:              assess.Warnings,
 	}
 
-	switch fw {
+	switch req.Firmware {
 	case protocol.FirmwareLegacy:
 		sig, err := randomNonZeroUint32()
 		if err != nil {
 			return nil, fmt.Errorf("generate MBR disk signature: %w", err)
 		}
 		plan.DiskSignature = sig
-		plan.WindowsPartIndex = 1
-		plan.WindowsPartPath = FormatPartitionDevice(disk.Path, 1)
 
 		var sfdiskBuf strings.Builder
 		fmt.Fprintf(&sfdiskBuf, "label: dos\nlabel-id: 0x%08x\nunit: sectors\n\n", sig)
-		if effectiveLayout == protocol.LayoutSplitCD {
-			cSectors := (uint64(effectiveCSizeGB) * gibBytes) / sectorSizeBytes
-			fmt.Fprintf(&sfdiskBuf, "start=%d, size=%d, type=7, bootable\n", mbrStartSector, cSectors)
-			fmt.Fprintf(&sfdiskBuf, "type=7\n")
-			plan.DataPartPath = FormatPartitionDevice(disk.Path, 2)
-		} else {
-			fmt.Fprintf(&sfdiskBuf, "start=%d, type=7, bootable\n", mbrStartSector)
+
+		curStart := mbrStartSector
+		for i, p := range assess.Partitions {
+			bootFlag := ""
+			if i == 0 {
+				bootFlag = ", bootable"
+			}
+			if p.FillRemaining {
+				fmt.Fprintf(&sfdiskBuf, "start=%d, type=7%s\n", curStart, bootFlag)
+			} else {
+				partSectors := p.SizeBytes / sectorSizeBytes
+				fmt.Fprintf(&sfdiskBuf, "start=%d, size=%d, type=7%s\n", curStart, partSectors, bootFlag)
+				curStart += partSectors
+			}
 		}
 
 		plan.Commands = []CommandSpec{
-			{Name: "wipefs", Args: []string{"-a", disk.Path}},
-			{Name: "sfdisk", Args: []string{"--wipe", "always", disk.Path}, Stdin: sfdiskBuf.String()},
-			{Name: "partprobe", Args: []string{disk.Path}},
-			{Name: "mkfs.ntfs", Args: []string{"-Q", "-L", "Windows", plan.WindowsPartPath}},
+			{Name: "wipefs", Args: []string{"-a", req.Disk.Path}},
+			{Name: "sfdisk", Args: []string{"--wipe", "always", req.Disk.Path}, Stdin: sfdiskBuf.String()},
+			{Name: "partprobe", Args: []string{req.Disk.Path}},
 		}
-		if plan.DataPartPath != "" {
+		for _, p := range assess.Partitions {
 			plan.Commands = append(plan.Commands, CommandSpec{
 				Name: "mkfs.ntfs",
-				Args: []string{"-Q", "-L", "Data", plan.DataPartPath},
+				Args: []string{"-Q", "-L", p.Label, p.PartPath},
 			})
 		}
 
@@ -610,15 +792,7 @@ func PlanPartitionsForImage(
 		plan.DiskGUID = diskGUID
 		plan.ESPPartGUID = espPartGUID
 		plan.WindowsPartGUID = winPartGUID
-		plan.ESPPartPath = FormatPartitionDevice(disk.Path, 1)
-		plan.WindowsPartIndex = 3
-		plan.WindowsPartPath = FormatPartitionDevice(disk.Path, 3)
-
-		cSizeSpec := "0"
-		if effectiveLayout == protocol.LayoutSplitCD {
-			cSizeSpec = fmt.Sprintf("+%dG", effectiveCSizeGB)
-			plan.DataPartPath = FormatPartitionDevice(disk.Path, 4)
-		}
+		plan.ESPPartPath = FormatPartitionDevice(req.Disk.Path, 1)
 
 		sgdiskArgs := []string{
 			fmt.Sprintf("--disk-guid=%s", diskGUID),
@@ -629,32 +803,39 @@ func PlanPartitionsForImage(
 			"-n", fmt.Sprintf("2:%d:+%dM", gptMSRStartSector, gptMSRSizeMiB),
 			"-t", "2:0C01",
 			"-c", "2:Microsoft Reserved",
-			"-n", fmt.Sprintf("3:%d:%s", gptWinStartSector, cSizeSpec),
-			"-t", "3:0700",
-			"-c", "3:Windows",
-			fmt.Sprintf("--partition-guid=3:%s", winPartGUID),
 		}
-		if plan.DataPartPath != "" {
+
+		for i, p := range assess.Partitions {
+			startSpec := "0"
+			if i == 0 {
+				startSpec = fmt.Sprintf("%d", gptWinStartSector)
+			}
+			sizeSpec := "0"
+			if !p.FillRemaining {
+				sizeSpec = fmt.Sprintf("+%dG", p.SizeGB)
+			}
 			sgdiskArgs = append(sgdiskArgs,
-				"-n", "4:0:0",
-				"-t", "4:0700",
-				"-c", "4:Data",
+				"-n", fmt.Sprintf("%d:%s:%s", p.PartIndex, startSpec, sizeSpec),
+				"-t", fmt.Sprintf("%d:0700", p.PartIndex),
+				"-c", fmt.Sprintf("%d:%s", p.PartIndex, p.Label),
 			)
+			if i == 0 {
+				sgdiskArgs = append(sgdiskArgs, fmt.Sprintf("--partition-guid=%d:%s", p.PartIndex, winPartGUID))
+			}
 		}
-		sgdiskArgs = append(sgdiskArgs, disk.Path)
+		sgdiskArgs = append(sgdiskArgs, req.Disk.Path)
 
 		plan.Commands = []CommandSpec{
-			{Name: "wipefs", Args: []string{"-a", disk.Path}},
-			{Name: "sgdisk", Args: []string{"--zap-all", disk.Path}},
+			{Name: "wipefs", Args: []string{"-a", req.Disk.Path}},
+			{Name: "sgdisk", Args: []string{"--zap-all", req.Disk.Path}},
 			{Name: "sgdisk", Args: sgdiskArgs},
-			{Name: "partprobe", Args: []string{disk.Path}},
+			{Name: "partprobe", Args: []string{req.Disk.Path}},
 			{Name: "mkfs.vfat", Args: []string{"-F", "32", "-n", "EFI", plan.ESPPartPath}},
-			{Name: "mkfs.ntfs", Args: []string{"-Q", "-L", "Windows", plan.WindowsPartPath}},
 		}
-		if plan.DataPartPath != "" {
+		for _, p := range assess.Partitions {
 			plan.Commands = append(plan.Commands, CommandSpec{
 				Name: "mkfs.ntfs",
-				Args: []string{"-Q", "-L", "Data", plan.DataPartPath},
+				Args: []string{"-Q", "-L", p.Label, p.PartPath},
 			})
 		}
 	}

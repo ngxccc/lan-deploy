@@ -34,6 +34,7 @@ const (
 // QueueOptions configures all dependencies of QueueManager at construction time.
 type QueueOptions struct {
 	ConfigStore   *ConfigStore
+	MachineStore  *MachineStore
 	Scanner       *Scanner
 	SMBDetector   *SMBDetector
 	Multicast     *MulticastProcessAdapter
@@ -61,14 +62,15 @@ type pendingWaveLaunch struct {
 // QueueManager manages registered PXE clients, the Approve-to-Deploy Safety Gate,
 // the Smart Concurrency Queue, and single-lock Multicast wave coordination.
 type QueueManager struct {
-	mu          sync.RWMutex
-	configStore *ConfigStore
-	scanner     *Scanner
-	smbDetector *SMBDetector
-	multicast   *MulticastProcessAdapter
-	logStore    *PostInstallLogStore
-	serverIP    string
-	ifaceName   string
+	mu           sync.RWMutex
+	configStore  *ConfigStore
+	machineStore *MachineStore
+	scanner      *Scanner
+	smbDetector  *SMBDetector
+	multicast    *MulticastProcessAdapter
+	logStore     *PostInstallLogStore
+	serverIP     string
+	ifaceName    string
 
 	clients         map[string]*protocol.ClientStatus
 	clientOrder     []string
@@ -92,6 +94,10 @@ func NewQueueManager(opts QueueOptions) *QueueManager {
 	if cfgStore == nil {
 		cfgStore = NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
 	}
+	machineStore := opts.MachineStore
+	if machineStore == nil {
+		machineStore = NewMachineStore(nil)
+	}
 	smbDet := opts.SMBDetector
 	if smbDet == nil {
 		smbDet = NewSMBDetector()
@@ -103,6 +109,7 @@ func NewQueueManager(opts QueueOptions) *QueueManager {
 
 	return &QueueManager{
 		configStore:     cfgStore,
+		machineStore:    machineStore,
 		scanner:         opts.Scanner,
 		smbDetector:     smbDet,
 		multicast:       opts.Multicast,
@@ -201,8 +208,7 @@ func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
 	}
 	for _, c := range q.clients {
 		if c.State == protocol.StatePendingApproval || c.State == protocol.StateQueued || c.State == protocol.StateFailed {
-			internalDisks := deploy.SelectInternalDisks(c.Registration.Disks)
-			c.Warnings = buildClientWarnings(c.Registration, internalDisks, c.TargetDisk, committed, imgSize)
+			evaluateClientDiskAndWarnings(c, committed, imgSize)
 		}
 	}
 	pending := q.scheduleLocked()
@@ -221,34 +227,36 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 	cfg := q.configStore.Get()
 	mode := q.configStore.Mode()
 	now := time.Now()
-	id := normalizeClientID(reg.MAC)
+	enriched := enrichRegistration(reg)
+
+	id := normalizeClientID(enriched.MAC)
 	if id == "" {
 		q.anonClientID++
-		if strings.TrimSpace(reg.IP) != "" {
-			id = "ip-" + strings.ReplaceAll(strings.TrimSpace(reg.IP), ".", "-")
+		if strings.TrimSpace(enriched.IP) != "" {
+			id = "ip-" + strings.ReplaceAll(strings.TrimSpace(enriched.IP), ".", "-")
 		} else {
 			id = fmt.Sprintf("client-%d", q.anonClientID)
 		}
 	}
 
-	internalDisks := deploy.SelectInternalDisks(reg.Disks)
+	internalDisks := deploy.SelectInternalDisks(enriched.Disks)
 	selectedDisk := ""
 	if len(internalDisks) > 0 {
 		selectedDisk = internalDisks[0].Path
 	}
 
 	imgSize := q.resolveImageSize(cfg.ImageName)
-	warnings := buildClientWarnings(reg, internalDisks, selectedDisk, cfg, imgSize)
 
 	existing, exists := q.clients[id]
 	if exists && (existing.State == protocol.StateQueued || existing.State == protocol.StateDeploying || existing.State == protocol.StatePostDeploy || existing.State == protocol.StatePostInstall || existing.State == protocol.StateFailed) {
 		// Preserve active/queued/failed lifecycle so errors stay visible until operator retries; refresh hardware/heartbeat metadata.
-		existing.Registration = cloneRegistration(reg)
+		existing.Registration = enriched
 		existing.LastSeen = now
-		existing.Warnings = warnings
 		if existing.TargetDisk == "" {
 			existing.TargetDisk = selectedDisk
 		}
+		q.applyIdentityLocked(existing)
+		evaluateClientDiskAndWarnings(existing, cfg, imgSize)
 		out := cloneClientStatus(existing)
 		obs := q.snapshotObserversLocked()
 		q.mu.Unlock()
@@ -259,7 +267,7 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 	var status *protocol.ClientStatus
 	if exists {
 		status = existing
-		status.Registration = cloneRegistration(reg)
+		status.Registration = enriched
 		status.LastSeen = now
 		status.State = protocol.StatePendingApproval
 		status.QueuePosition = 0
@@ -270,21 +278,20 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		status.FinishedAt = nil
 		status.HasPostInstallLog = false
 		status.PostInstallLogUpdatedAt = nil
+		status.AllowRemovableDisk = false
 		q.logStore.Delete(status.ID)
 		q.detachClientFromWaveLocked(status.ID)
 		if status.TargetDisk == "" || !diskExists(internalDisks, status.TargetDisk) {
 			status.TargetDisk = selectedDisk
 		}
-		status.Warnings = buildClientWarnings(reg, internalDisks, status.TargetDisk, cfg, imgSize)
 		status.CurrentStep = "Đang chờ quản trị viên duyệt"
 	} else {
 		status = &protocol.ClientStatus{
 			ID:           id,
-			Registration: cloneRegistration(reg),
+			Registration: enriched,
 			State:        protocol.StatePendingApproval,
 			TargetDisk:   selectedDisk,
 			CurrentStep:  "Đang chờ quản trị viên duyệt",
-			Warnings:     warnings,
 			FirstSeen:    now,
 			LastSeen:     now,
 		}
@@ -292,11 +299,18 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		q.clientOrder = append(q.clientOrder, id)
 	}
 
+	q.applyIdentityLocked(status)
+	if strings.TrimSpace(status.AssignedHostname) == "" && status.DefaultHostname != "" {
+		status.AssignedHostname = status.DefaultHostname
+	}
+	evaluateClientDiskAndWarnings(status, cfg, imgSize)
+
 	var pending *pendingWaveLaunch
-	// Safety Gate: ONLY auto-approve when Standalone DHCP + AutoApprove enabled + internal disk found + selected image ready.
+	// Safety Gate: ONLY auto-approve when Standalone DHCP + AutoApprove enabled + internal disk found + no capacity error + selected image ready.
 	if mode == protocol.DHCPModeStandalone &&
 		cfg.AutoApprove &&
 		len(internalDisks) > 0 &&
+		status.CapacityError == "" &&
 		q.isSelectedImageReadyLocked(cfg) {
 		q.enqueueApprovedLocked(status, status.TargetDisk, "", cfg)
 		pending = q.scheduleLocked()
@@ -311,8 +325,91 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 	return out
 }
 
-// ApproveClient moves a pending (or previously failed/rejected) client into the deployment queue.
-func (q *QueueManager) ApproveClient(clientID, targetDisk, customHostname string) error {
+// SetClientIdentity persists a human-readable label, default NetBIOS hostname, and notes for a client's MAC.
+func (q *QueueManager) SetClientIdentity(clientID string, identity protocol.MachineIdentity) (protocol.ClientStatus, error) {
+	q.mu.Lock()
+	c, ok := q.findClientLocked(clientID)
+	if !ok {
+		q.mu.Unlock()
+		return protocol.ClientStatus{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
+	}
+	key := normalizeClientID(c.Registration.MAC)
+	if key == "" {
+		key = c.ID
+	}
+	saved, err := q.machineStore.Set(key, identity)
+	if err != nil {
+		q.mu.Unlock()
+		return protocol.ClientStatus{}, err
+	}
+
+	q.applyIdentityLocked(c)
+	if c.State == protocol.StatePendingApproval || c.State == protocol.StateRejected || c.State == protocol.StateFailed {
+		if saved.DefaultHostname != "" {
+			c.AssignedHostname = saved.DefaultHostname
+		}
+	}
+
+	out := cloneClientStatus(c)
+	obs := q.snapshotObserversLocked()
+	q.mu.Unlock()
+
+	notifyObservers(obs)
+	return out, nil
+}
+
+// SetClientLayout saves or clears a per-client partition layout override prior to deployment.
+func (q *QueueManager) SetClientLayout(clientID string, ov *protocol.ClientLayoutOverride) (protocol.ClientStatus, error) {
+	if ov != nil {
+		if err := protocol.ValidateLayoutOverride(ov); err != nil {
+			return protocol.ClientStatus{}, err
+		}
+	}
+
+	q.mu.Lock()
+	c, ok := q.findClientLocked(clientID)
+	if !ok {
+		q.mu.Unlock()
+		return protocol.ClientStatus{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
+	}
+	if c.State != protocol.StatePendingApproval && c.State != protocol.StateRejected && c.State != protocol.StateFailed {
+		q.mu.Unlock()
+		return protocol.ClientStatus{}, fmt.Errorf("chỉ có thể đổi bố cục phân vùng khi máy trạm đang chờ duyệt hoặc lỗi (hiện tại: %s)", c.State)
+	}
+
+	if ov == nil {
+		c.LayoutOverride = nil
+	} else {
+		cp := protocol.CloneLayoutOverride(ov)
+		if cp.LayoutMode == protocol.LayoutCustom {
+			cp.CustomPartitions = protocol.NormalizeCustomPartitions(cp.CustomPartitions)
+		}
+		c.LayoutOverride = cp
+	}
+
+	cfg := q.configStore.Get()
+	imgSize := q.resolveImageSize(cfg.ImageName)
+	evaluateClientDiskAndWarnings(c, cfg, imgSize)
+
+	out := cloneClientStatus(c)
+	obs := q.snapshotObserversLocked()
+	q.mu.Unlock()
+
+	notifyObservers(obs)
+	return out, nil
+}
+
+// ApproveClient validates target disk, USB safety unlock, and capacity before moving a client into the queue.
+func (q *QueueManager) ApproveClient(clientID string, req protocol.ApproveClientRequest) error {
+	if err := protocol.ValidateNetBIOSHostname(req.Hostname); err != nil {
+		return err
+	}
+	if req.LayoutOverride != nil {
+		if err := protocol.ValidateLayoutOverride(req.LayoutOverride); err != nil {
+			return err
+		}
+	}
+
 	q.mu.Lock()
 
 	c, ok := q.findClientLocked(clientID)
@@ -326,22 +423,57 @@ func (q *QueueManager) ApproveClient(clientID, targetDisk, customHostname string
 		return fmt.Errorf("máy trạm %s đang ở trạng thái %s, không thể duyệt lại", c.ID, c.State)
 	}
 
-	disk := strings.TrimSpace(targetDisk)
-	if disk == "" {
-		disk = c.TargetDisk
+	diskPath := strings.TrimSpace(req.TargetDisk)
+	if diskPath == "" {
+		diskPath = c.TargetDisk
 	}
-	if disk == "" {
+	if diskPath == "" {
 		q.mu.Unlock()
 		return fmt.Errorf("máy trạm %s chưa có ổ cứng gắn trong hợp lệ để bung ảnh", c.ID)
 	}
 
-	cfg := q.configStore.Get()
-	// Recalculate warnings for the explicitly chosen disk.
-	internalDisks := deploy.SelectInternalDisks(c.Registration.Disks)
-	imgSize := q.resolveImageSize(cfg.ImageName)
-	c.Warnings = buildClientWarnings(c.Registration, internalDisks, disk, cfg, imgSize)
+	diskObj, found := findDiskByPath(c.Registration.Disks, diskPath)
+	if !found {
+		q.mu.Unlock()
+		return fmt.Errorf("ổ đĩa %s không tồn tại trên máy trạm %s", diskPath, c.ID)
+	}
 
-	q.enqueueApprovedLocked(c, disk, customHostname, cfg)
+	cfg := q.configStore.Get()
+	imgSize := q.resolveImageSize(cfg.ImageName)
+
+	effectiveOverride := c.LayoutOverride
+	if req.LayoutOverride != nil {
+		cp := protocol.CloneLayoutOverride(req.LayoutOverride)
+		if cp.LayoutMode == protocol.LayoutCustom {
+			cp.CustomPartitions = protocol.NormalizeCustomPartitions(cp.CustomPartitions)
+		}
+		effectiveOverride = cp
+	}
+	mode, cSize, customParts := resolveEffectiveLayout(effectiveOverride, cfg)
+
+	assess := deploy.AssessDiskPlan(deploy.PartitionPlanRequest{
+		Disk:               diskObj,
+		Firmware:           c.Registration.Firmware,
+		LayoutMode:         mode,
+		CSizeGB:            cSize,
+		CustomPartitions:   customParts,
+		AllowScaleDown:     cfg.AllowScaleDown,
+		AllowRemovableDisk: req.AllowRemovableDisk,
+		ImageSizeBytes:     imgSize,
+	})
+	if assess.BlockingError != "" {
+		q.mu.Unlock()
+		return errors.New(assess.BlockingError)
+	}
+
+	c.TargetDisk = diskPath
+	c.AllowRemovableDisk = req.AllowRemovableDisk
+	if req.LayoutOverride != nil {
+		c.LayoutOverride = effectiveOverride
+	}
+	evaluateClientDiskAndWarnings(c, cfg, imgSize)
+
+	q.enqueueApprovedLocked(c, diskPath, req.Hostname, cfg)
 	pending := q.scheduleLocked()
 	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
@@ -351,27 +483,44 @@ func (q *QueueManager) ApproveClient(clientID, targetDisk, customHostname string
 	return nil
 }
 
-// ApproveAll approves all clients currently waiting in StatePendingApproval that have a valid internal disk.
-func (q *QueueManager) ApproveAll() int {
+// ApproveAll performs partial approval: valid pending clients enter the queue while clients
+// failing capacity or removable-disk safety checks remain pending with explicit reasons.
+func (q *QueueManager) ApproveAll() protocol.ApproveAllResult {
 	q.mu.Lock()
 
 	cfg := q.configStore.Get()
-	approved := 0
+	imgSize := q.resolveImageSize(cfg.ImageName)
+	res := protocol.ApproveAllResult{}
+
 	for _, id := range q.clientOrder {
 		c, ok := q.clients[id]
 		if !ok || c.State != protocol.StatePendingApproval {
 			continue
 		}
-		if strings.TrimSpace(c.TargetDisk) == "" {
+		evaluateClientDiskAndWarnings(c, cfg, imgSize)
+		if strings.TrimSpace(c.TargetDisk) == "" || c.CapacityError != "" {
+			res.Skipped++
+			if res.SkippedReasons == nil {
+				res.SkippedReasons = make(map[string]string)
+			}
+			label := c.DisplayName
+			if label == "" {
+				label = c.ID
+			}
+			reason := c.CapacityError
+			if reason == "" {
+				reason = "chưa có ổ cứng gắn trong hợp lệ"
+			}
+			res.SkippedReasons[label] = reason
 			continue
 		}
 		q.enqueueApprovedLocked(c, c.TargetDisk, "", cfg)
-		approved++
+		res.Approved++
 	}
 
 	var pending *pendingWaveLaunch
 	var obs []func()
-	if approved > 0 {
+	if res.Approved > 0 {
 		pending = q.scheduleLocked()
 		obs = q.snapshotObserversLocked()
 	}
@@ -379,7 +528,7 @@ func (q *QueueManager) ApproveAll() int {
 
 	_ = q.startPendingWave(pending)
 	notifyObservers(obs)
-	return approved
+	return res
 }
 
 // RejectClient rejects a client and frees any queue/active slot it held.
@@ -639,28 +788,32 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (protoc
 			mcTask = &cp
 		}
 
+		effMode, effCSize, effCustom := resolveEffectiveLayout(c.LayoutOverride, cfg)
+
 		resp.Task = &protocol.DeployTask{
-			TaskID:           taskID,
-			ImageURL:         imageURL,
-			ImageName:        imgName,
-			ImageSizeBytes:   img.SizeBytes,
-			Engine:           engine,
-			PluginURL:        pluginURL,
-			TargetDisk:       c.TargetDisk,
-			Firmware:         c.Registration.Firmware,
-			LayoutMode:       cfg.LayoutMode,
-			CSizeGB:          cfg.CSizeGB,
-			AllowScaleDown:   cfg.AllowScaleDown,
-			TBIImagePartID:   cfg.TBIImagePartID,
-			SyncRTC:          cfg.SyncRTC,
-			AssignedHostname: c.AssignedHostname,
-			PostAction:       cfg.PostAction,
-			BCDTemplateURL:   base + bcdRoute,
-			SMBShareURL:      strings.TrimSpace(cfg.SMBShareURL),
-			SMBUsername:      strings.TrimSpace(cfg.SMBUsername),
-			SMBPassword:      cfg.SMBPassword,
-			Multicast:        mcTask,
-			PostInstall:      resolveClientPostInstall(c.Registration.Model, cfg.PostInstall),
+			TaskID:             taskID,
+			ImageURL:           imageURL,
+			ImageName:          imgName,
+			ImageSizeBytes:     img.SizeBytes,
+			Engine:             engine,
+			PluginURL:          pluginURL,
+			TargetDisk:         c.TargetDisk,
+			AllowRemovableDisk: c.AllowRemovableDisk,
+			Firmware:           c.Registration.Firmware,
+			LayoutMode:         effMode,
+			CSizeGB:            effCSize,
+			CustomPartitions:   effCustom,
+			AllowScaleDown:     cfg.AllowScaleDown,
+			TBIImagePartID:     cfg.TBIImagePartID,
+			SyncRTC:            cfg.SyncRTC,
+			AssignedHostname:   c.AssignedHostname,
+			PostAction:         cfg.PostAction,
+			BCDTemplateURL:     base + bcdRoute,
+			SMBShareURL:        strings.TrimSpace(cfg.SMBShareURL),
+			SMBUsername:        strings.TrimSpace(cfg.SMBUsername),
+			SMBPassword:        cfg.SMBPassword,
+			Multicast:          mcTask,
+			PostInstall:        resolveClientPostInstall(c.Registration.Model, cfg.PostInstall),
 		}
 	}
 
@@ -1007,6 +1160,8 @@ func (q *QueueManager) enqueueApprovedLocked(c *protocol.ClientStatus, targetDis
 	custom := strings.TrimSpace(customHostname)
 	if custom != "" {
 		c.AssignedHostname = custom
+	} else if strings.TrimSpace(c.AssignedHostname) == "" && strings.TrimSpace(c.DefaultHostname) != "" {
+		c.AssignedHostname = strings.TrimSpace(c.DefaultHostname)
 	} else if cfg.AssignHostname && strings.TrimSpace(c.AssignedHostname) == "" {
 		prefix := cfg.HostnamePrefix
 		if prefix == "" {
@@ -1287,12 +1442,17 @@ func isHexString(s string) bool {
 }
 
 func diskExists(disks []protocol.DiskInfo, path string) bool {
+	_, ok := findDiskByPath(disks, path)
+	return ok
+}
+
+func findDiskByPath(disks []protocol.DiskInfo, path string) (protocol.DiskInfo, bool) {
 	for _, d := range disks {
 		if d.Path == path {
-			return true
+			return d, true
 		}
 	}
-	return false
+	return protocol.DiskInfo{}, false
 }
 
 func (q *QueueManager) resolveImageSize(imageName string) int64 {
@@ -1307,38 +1467,136 @@ func (q *QueueManager) resolveImageSize(imageName string) int64 {
 	return 0
 }
 
-func buildClientWarnings(reg protocol.ClientRegistration, internalDisks []protocol.DiskInfo, selectedDisk string, cfg protocol.DeployConfig, imageSizeBytes int64) []string {
-	warnings := make([]string, 0)
-
-	if len(internalDisks) == 0 {
-		warnings = append(warnings, "Không tìm thấy ổ cứng gắn trong (đã lọc bỏ ổ USB/di động) — không thể tự động bung ảnh.")
+func (q *QueueManager) applyIdentityLocked(c *protocol.ClientStatus) {
+	c.ShortCode = protocol.ShortPairingCode(c.Registration.IP, c.Registration.MAC)
+	key := normalizeClientID(c.Registration.MAC)
+	if key == "" {
+		key = c.ID
+	}
+	if id, ok := q.machineStore.Get(key); ok {
+		c.MachineLabel = id.Label
+		c.DefaultHostname = id.DefaultHostname
+		c.MachineNotes = id.Notes
 	} else {
-		var chosen *protocol.DiskInfo
-		for i := range internalDisks {
-			if internalDisks[i].Path == selectedDisk {
-				chosen = &internalDisks[i]
-				break
-			}
-		}
-		if chosen == nil {
-			chosen = &internalDisks[0]
-		}
+		c.MachineLabel = ""
+		c.DefaultHostname = ""
+		c.MachineNotes = ""
+	}
+	c.DisplayName = resolveClientDisplayName(c)
+}
 
-		warnings = append(warnings, deploy.AssessDiskCapacityForImage(*chosen, reg.Firmware, cfg.LayoutMode, cfg.CSizeGB, cfg.AllowScaleDown, imageSizeBytes)...)
+func resolveClientDisplayName(c *protocol.ClientStatus) string {
+	if s := strings.TrimSpace(c.MachineLabel); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(c.DefaultHostname); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(c.Registration.ExistingHostname); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(c.Registration.AssetTag); s != "" {
+		return s
+	}
+	if model := strings.TrimSpace(c.Registration.Model); model != "" {
+		if c.ShortCode != "" {
+			return model + " " + c.ShortCode
+		}
+		return model
+	}
+	if mac := strings.TrimSpace(c.Registration.MAC); mac != "" {
+		return mac
+	}
+	return c.ID
+}
+
+func resolveEffectiveLayout(ov *protocol.ClientLayoutOverride, cfg protocol.DeployConfig) (protocol.PartitionLayoutMode, int, []protocol.PartitionSpec) {
+	if ov != nil && ov.LayoutMode != "" {
+		cSize := ov.CSizeGB
+		if cSize <= 0 {
+			cSize = cfg.CSizeGB
+		}
+		return ov.LayoutMode, cSize, protocol.CloneCustomPartitions(ov.CustomPartitions)
+	}
+	return cfg.LayoutMode, cfg.CSizeGB, protocol.CloneCustomPartitions(cfg.CustomPartitions)
+}
+
+func evaluateClientDiskAndWarnings(c *protocol.ClientStatus, cfg protocol.DeployConfig, imageSizeBytes int64) {
+	warnings := make([]string, 0)
+	internalDisks := deploy.SelectInternalDisks(c.Registration.Disks)
+
+	var chosen *protocol.DiskInfo
+	if c.TargetDisk != "" {
+		if d, ok := findDiskByPath(c.Registration.Disks, c.TargetDisk); ok {
+			chosen = &d
+		}
 	}
 
-	if reg.Firmware == protocol.FirmwareUEFI && reg.SecureBoot {
+	if chosen == nil {
+		c.UsableDiskGiB = 0
+		if len(c.Registration.Disks) == 0 {
+			c.CapacityError = "không tìm thấy ổ đĩa nào trên máy trạm"
+			warnings = append(warnings, "Không tìm thấy ổ đĩa nào trên máy trạm.")
+		} else {
+			c.CapacityError = "chưa chọn ổ cứng gắn trong hợp lệ (chỉ phát hiện ổ USB/di động)"
+			warnings = append(warnings, "Không tìm thấy ổ cứng gắn trong (chỉ phát hiện ổ USB/di động) — cần chọn ổ và xác nhận USB nếu muốn bung ảnh.")
+		}
+	} else {
+		mode, cSize, customParts := resolveEffectiveLayout(c.LayoutOverride, cfg)
+		assess := deploy.AssessDiskPlan(deploy.PartitionPlanRequest{
+			Disk:               *chosen,
+			Firmware:           c.Registration.Firmware,
+			LayoutMode:         mode,
+			CSizeGB:            cSize,
+			CustomPartitions:   customParts,
+			AllowScaleDown:     cfg.AllowScaleDown,
+			AllowRemovableDisk: c.AllowRemovableDisk,
+			ImageSizeBytes:     imageSizeBytes,
+		})
+		c.UsableDiskGiB = assess.UsableGiB
+		c.CapacityError = assess.BlockingError
+		warnings = append(warnings, assess.Warnings...)
+		if len(internalDisks) == 0 {
+			warnings = append(warnings, "Máy trạm chỉ có ổ USB/di động — kiểm tra kỹ trước khi ghi đè.")
+		}
+	}
+
+	if c.Registration.Firmware == protocol.FirmwareUEFI && c.Registration.SecureBoot {
 		warnings = append(warnings, "Máy đang bật Secure Boot — có thể cần tắt trong BIOS nếu không khởi động được sau khi bung.")
 	}
+	c.Warnings = warnings
+}
 
-	return warnings
+func enrichRegistration(reg protocol.ClientRegistration) protocol.ClientRegistration {
+	out := cloneRegistration(reg)
+	for i := range out.GPUs {
+		if strings.TrimSpace(out.GPUs[i].Name) == "" {
+			out.GPUs[i].Name = deploy.ResolveGPUName(out.GPUs[i].VendorID, out.GPUs[i].DeviceID)
+		}
+	}
+	return out
 }
 
 func cloneRegistration(reg protocol.ClientRegistration) protocol.ClientRegistration {
 	out := reg
 	if reg.Disks != nil {
 		out.Disks = make([]protocol.DiskInfo, len(reg.Disks))
-		copy(out.Disks, reg.Disks)
+		for i, d := range reg.Disks {
+			dc := d
+			if d.Partitions != nil {
+				dc.Partitions = make([]protocol.DiskPartitionInfo, len(d.Partitions))
+				copy(dc.Partitions, d.Partitions)
+			}
+			out.Disks[i] = dc
+		}
+	}
+	if reg.GPUs != nil {
+		out.GPUs = make([]protocol.GPUInfo, len(reg.GPUs))
+		copy(out.GPUs, reg.GPUs)
+	}
+	if reg.NIC != nil {
+		nc := *reg.NIC
+		out.NIC = &nc
 	}
 	return out
 }
@@ -1346,6 +1604,7 @@ func cloneRegistration(reg protocol.ClientRegistration) protocol.ClientRegistrat
 func cloneClientStatus(c *protocol.ClientStatus) protocol.ClientStatus {
 	out := *c
 	out.Registration = cloneRegistration(c.Registration)
+	out.LayoutOverride = protocol.CloneLayoutOverride(c.LayoutOverride)
 	if c.Warnings != nil {
 		out.Warnings = make([]string, len(c.Warnings))
 		copy(out.Warnings, c.Warnings)

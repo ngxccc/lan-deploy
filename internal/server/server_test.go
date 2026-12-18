@@ -255,7 +255,7 @@ func TestSmartConcurrencyQueueAndSequentialHostnames(t *testing.T) {
 		ids = append(ids, st.ID)
 	}
 
-	approved := qm.ApproveAll()
+	approved := qm.ApproveAll().Approved
 	if approved != 4 {
 		t.Fatalf("expected 4 approved, got %d", approved)
 	}
@@ -598,7 +598,7 @@ func TestQueueManagerSubscribeRaceAndDeadlockFree(t *testing.T) {
 						{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"},
 					},
 				})
-				_ = qm.ApproveClient(st.ID, "/dev/sda", "")
+				_ = qm.ApproveClient(st.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""})
 			}
 		}(g)
 	}
@@ -927,7 +927,7 @@ func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
 		Firmware: protocol.FirmwareUEFI,
 		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
 	})
-	_ = qm.ApproveClient(c.ID, "/dev/sda", "")
+	_ = qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""})
 
 	var wg sync.WaitGroup
 	for g := 0; g < 4; g++ {
@@ -1093,7 +1093,7 @@ func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 	}
 
 	// Advance to deploying -> post_install.
-	if err := qm.ApproveClient(c.ID, "/dev/sda", "PC-07"); err != nil {
+	if err := qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-07"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := qm.UpdateProgress(protocol.ProgressUpdate{ClientID: c.ID, State: protocol.StatePostInstall, ProgressPercent: 99, CurrentStep: "PostInstall"}); err != nil {
@@ -1172,7 +1172,7 @@ func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 	wg.Wait()
 
 	// Re-approving failed client clears stored log.
-	if err := qm.ApproveClient(c.ID, "/dev/sda", "PC-07"); err != nil {
+	if err := qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-07"}); err != nil {
 		t.Fatal(err)
 	}
 	stAfter, _ := qm.GetClient(c.ID)
@@ -1336,7 +1336,7 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 	}
 
 	c := qm.RegisterClient(reg)
-	if err := qm.ApproveClient(c.ID, "", ""); err != nil {
+	if err := qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("ApproveClient: %v", err)
 	}
 
@@ -1388,7 +1388,7 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 	}
 
 	// Clicking Approve on a failed client must cleanly clear error/progress and allocate a new TaskID.
-	if err := qm.ApproveClient(c.ID, "", ""); err != nil {
+	if err := qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("ApproveClient retry: %v", err)
 	}
 	retried, ok := qm.GetClient(c.ID)
@@ -1530,13 +1530,13 @@ func TestPruneStaleClientsAndRequeue(t *testing.T) {
 	cFailedStale := qm.RegisterClient(mkReg("00:11:22:33:44:0a"))
 
 	// Transition clients to their target states.
-	if err := qm.ApproveClient(cDeploying.ID, "", ""); err != nil {
+	if err := qm.ApproveClient(cDeploying.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("approve deploying: %v", err)
 	}
-	if err := qm.ApproveClient(cQueuedStale.ID, "", ""); err != nil {
+	if err := qm.ApproveClient(cQueuedStale.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("approve queued stale: %v", err)
 	}
-	if err := qm.ApproveClient(cQueuedFresh.ID, "", ""); err != nil {
+	if err := qm.ApproveClient(cQueuedFresh.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("approve queued fresh: %v", err)
 	}
 	if err := qm.RejectClient(cRejectedStale.ID); err != nil {

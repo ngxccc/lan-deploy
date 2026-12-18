@@ -181,7 +181,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 		Firmware: protocol.FirmwareUEFI,
 		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata"}},
 	})
-	if err := qm.ApproveClient(st.ID, "/dev/sda", ""); err != nil {
+	if err := qm.ApproveClient(st.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 	poll, err := qm.PollClient(st.ID, "http://172.168.2.207:8080")
@@ -298,7 +298,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	c3 := regClient("aa:bb:cc:00:00:03", "172.168.2.13")
 
 	// Approving 1st client keeps it queued waiting for 2nd client
-	if err := qm.ApproveClient(c1, "/dev/sda", ""); err != nil {
+	if err := qm.ApproveClient(c1, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 	st1, _ := qm.GetClient(c1)
@@ -307,7 +307,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	}
 
 	// Approving 2nd client auto-starts wave-1 for both!
-	if err := qm.ApproveClient(c2, "/dev/sda", ""); err != nil {
+	if err := qm.ApproveClient(c2, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -325,7 +325,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	}
 
 	// Approving 3rd client while wave-1 is active holds it in waitQueue
-	if err := qm.ApproveClient(c3, "/dev/sda", ""); err != nil {
+	if err := qm.ApproveClient(c3, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 	st3, _ := qm.GetClient(c3)
@@ -411,7 +411,7 @@ func TestMulticastLaunchFailureRollsBackClientsToQueued(t *testing.T) {
 		Firmware: protocol.FirmwareUEFI,
 		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata"}},
 	})
-	if err := qm.ApproveClient(st.ID, "/dev/sda", ""); err != nil {
+	if err := qm.ApproveClient(st.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 

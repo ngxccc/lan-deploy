@@ -38,6 +38,346 @@
   const MAX_MODEL_PATTERN_BYTES = 128;
   const MAX_WINGET_PACKAGES = 32;
   const MAX_ONLINE_INSTALLERS = 16;
+  const GIB_BYTES = 1024 * 1024 * 1024;
+  const MIB_BYTES = 1024 * 1024;
+  const UEFI_OVERHEAD_BYTES = 218 * MIB_BYTES;
+  const LEGACY_OVERHEAD_BYTES = 2 * MIB_BYTES;
+  const MIN_SUPPORTED_DISK_BYTES = 32 * GIB_BYTES;
+  const MIN_DYNAMIC_DISK_BYTES = 2 * GIB_BYTES;
+  const MIN_SCALE_DOWN_DISK_BYTES = 40 * GIB_BYTES;
+  const MIN_DATA_PART_BYTES = 10 * GIB_BYTES;
+  const MAX_CUSTOM_PARTITIONS = 4;
+  const MAX_PARTITION_LABEL_BYTES = 32;
+  const CUSTOM_DRIVE_LETTERS = ['C', 'D', 'E', 'F'];
+  const DEFAULT_PARTITION_LABELS = ['Windows', 'Data', 'Apps', 'Backup'];
+
+  function usableDiskBytes(diskSizeBytes, firmware) {
+    const size = Number(diskSizeBytes) || 0;
+    const overhead = firmware === 'uefi' ? UEFI_OVERHEAD_BYTES : LEGACY_OVERHEAD_BYTES;
+    if (size <= overhead) return 0;
+    return size - overhead;
+  }
+
+  function usableDiskGiB(diskSizeBytes, firmware) {
+    return Math.round((usableDiskBytes(diskSizeBytes, firmware) / GIB_BYTES) * 10) / 10;
+  }
+
+  function formatGiB(bytes) {
+    const b = Number(bytes) || 0;
+    if (b <= 0) return '0 GiB';
+    const gib = b / GIB_BYTES;
+    return `${gib.toFixed(gib >= 1000 ? 0 : 1)} GiB`;
+  }
+
+  function isRemovableDisk(disk) {
+    if (!disk) return false;
+    return Boolean(disk.removable || String(disk.transport || '').toLowerCase() === 'usb');
+  }
+
+  function defaultCustomPartitions() {
+    return [
+      { label: 'Windows', size_gb: 100, fill_remaining: false },
+      { label: 'Data', size_gb: 0, fill_remaining: true },
+    ];
+  }
+
+  function normalizeCustomPartitions(rawSpecs) {
+    const input = Array.isArray(rawSpecs) ? rawSpecs : [];
+    if (input.length === 0) {
+      return {
+        partitions: [],
+        fixedGB: 0,
+        hasFill: false,
+        error: 'Chế độ chia phân vùng tùy chỉnh cần ít nhất 1 phân vùng (C:).',
+      };
+    }
+    if (input.length > MAX_CUSTOM_PARTITIONS) {
+      return {
+        partitions: [],
+        fixedGB: 0,
+        hasFill: false,
+        error: `Chỉ hỗ trợ tối đa ${MAX_CUSTOM_PARTITIONS} phân vùng (C:, D:, E:, F:) để tương thích cả UEFI GPT và Legacy MBR.`,
+      };
+    }
+
+    const partitions = [];
+    let fixedGB = 0;
+    let fillCount = 0;
+    for (let i = 0; i < input.length; i++) {
+      const row = input[i] || {};
+      const letter = CUSTOM_DRIVE_LETTERS[i] || `P${i + 1}`;
+      const rawLabel = String(row.label ?? '').trim();
+      const label = rawLabel || DEFAULT_PARTITION_LABELS[i] || `Vol${i + 1}`;
+      if (/[\x00-\x1f\x7f]/.test(label)) {
+        return {
+          partitions: [],
+          fixedGB: 0,
+          hasFill: false,
+          error: `Nhãn phân vùng ${letter}: chứa ký tự điều khiển không hợp lệ.`,
+        };
+      }
+      if (byteLengthUTF8(label) > MAX_PARTITION_LABEL_BYTES) {
+        return {
+          partitions: [],
+          fixedGB: 0,
+          hasFill: false,
+          error: `Nhãn phân vùng ${letter}: vượt quá ${MAX_PARTITION_LABEL_BYTES} ký tự.`,
+        };
+      }
+      const fillRemaining = Boolean(row.fill_remaining);
+      if (fillRemaining) {
+        fillCount++;
+        if (fillCount > 1) {
+          return {
+            partitions: [],
+            fixedGB: 0,
+            hasFill: false,
+            error: 'Chỉ được chọn tối đa 1 phân vùng ở chế độ "Phần còn lại".',
+          };
+        }
+        if (i !== input.length - 1) {
+          return {
+            partitions: [],
+            fixedGB: 0,
+            hasFill: false,
+            error: `Chế độ "Phần còn lại" chỉ áp dụng cho phân vùng cuối cùng (${CUSTOM_DRIVE_LETTERS[input.length - 1]}:).`,
+          };
+        }
+        partitions.push({ label, size_gb: 0, fill_remaining: true });
+      } else {
+        const sizeGB = parseInt(row.size_gb, 10);
+        if (!Number.isFinite(sizeGB) || sizeGB < 1) {
+          return {
+            partitions: [],
+            fixedGB: 0,
+            hasFill: false,
+            error: `Dung lượng phân vùng ${letter}: phải từ 1 GiB trở lên.`,
+          };
+        }
+        fixedGB += sizeGB;
+        partitions.push({ label, size_gb: sizeGB, fill_remaining: false });
+      }
+    }
+
+    return { partitions, fixedGB, hasFill: fillCount > 0, error: '' };
+  }
+
+  function formatLayoutBrief(layout) {
+    const l = layout || {};
+    const mode = l.layout_mode || 'split_cd';
+    if (mode === 'full_c') return 'Full C:';
+    if (mode === 'custom') {
+      const parts = Array.isArray(l.custom_partitions) ? l.custom_partitions : [];
+      if (parts.length === 0) return 'Tùy chỉnh (chưa đặt)';
+      return parts.map((p, idx) => {
+        const letter = CUSTOM_DRIVE_LETTERS[idx] || `P${idx + 1}`;
+        return p.fill_remaining ? `${letter}: dư` : `${letter}: ${p.size_gb}G`;
+      }).join(' • ');
+    }
+    return `C: ${Number(l.c_size_gb) || 100}G + D: dư`;
+  }
+
+  function minRequiredDiskBytes(imageSizeBytes) {
+    const imgSize = Number(imageSizeBytes) || 0;
+    if (imgSize <= 0) return MIN_SUPPORTED_DISK_BYTES;
+    const scaled = Math.floor((imgSize * 5) / 2);
+    return scaled < MIN_DYNAMIC_DISK_BYTES ? MIN_DYNAMIC_DISK_BYTES : scaled;
+  }
+
+  function assessClientDiskCapacity({ disk, firmware, layout, allowScaleDown, allowRemovableDisk, imageSizeBytes }) {
+    const fw = firmware === 'uefi' ? 'uefi' : 'legacy';
+    const diskSize = disk ? (Number(disk.size_bytes) || 0) : 0;
+    const usableBytes = usableDiskBytes(diskSize, fw);
+    const usableGiBVal = usableDiskGiB(diskSize, fw);
+    const l = layout || {};
+    const mode = l.layout_mode || 'split_cd';
+    const out = {
+      usableBytes,
+      usableGiB: usableGiBVal,
+      effectiveLayout: mode,
+      segments: [],
+      warnings: [],
+      blockingError: '',
+      blocked: false,
+      needsRemovableConfirm: false,
+      shortfallGiB: 0,
+    };
+
+    if (!disk || !disk.path) {
+      out.blockingError = 'Chưa chọn ổ đĩa đích.';
+      out.blocked = true;
+      return out;
+    }
+
+    if (isRemovableDisk(disk) && !allowRemovableDisk) {
+      out.needsRemovableConfirm = true;
+      out.blockingError = `Ổ đĩa ${disk.path} là thiết bị USB/di động — cần tích xác nhận cho phép ghi đè trước khi duyệt.`;
+      out.blocked = true;
+      return out;
+    }
+
+    const minReq = minRequiredDiskBytes(imageSizeBytes);
+    if (diskSize < minReq) {
+      out.blockingError = `Ổ đĩa ${disk.path} quá nhỏ (${(diskSize / GIB_BYTES).toFixed(1)} GiB); dung lượng tối thiểu cần ${(minReq / GIB_BYTES).toFixed(0)} GiB.`;
+      out.blocked = true;
+      return out;
+    }
+
+    if (mode === 'custom') {
+      const norm = normalizeCustomPartitions(l.custom_partitions);
+      if (norm.error) {
+        out.blockingError = norm.error;
+        out.blocked = true;
+        return out;
+      }
+      const fixedBytes = norm.fixedGB * GIB_BYTES;
+      if (norm.hasFill) {
+        const minNeeded = fixedBytes + GIB_BYTES;
+        if (usableBytes < minNeeded) {
+          out.shortfallGiB = Math.round(((minNeeded - usableBytes) / GIB_BYTES) * 10) / 10;
+          out.blockingError = `Tổng phân vùng tùy chỉnh cần tối thiểu ${norm.fixedGB + 1} GiB (gồm tối thiểu 1 GiB cho phần còn lại), nhưng ổ ${disk.path} chỉ có ${(usableBytes / GIB_BYTES).toFixed(1)} GiB khả dụng (thiếu ${out.shortfallGiB.toFixed(1)} GiB).`;
+          out.blocked = true;
+          return out;
+        }
+      } else if (usableBytes < fixedBytes) {
+        out.shortfallGiB = Math.round(((fixedBytes - usableBytes) / GIB_BYTES) * 10) / 10;
+        out.blockingError = `Tổng phân vùng tùy chỉnh (${norm.fixedGB} GiB) vượt quá dung lượng khả dụng của ổ ${disk.path} (${(usableBytes / GIB_BYTES).toFixed(1)} GiB, thiếu ${out.shortfallGiB.toFixed(1)} GiB).`;
+        out.blocked = true;
+        return out;
+      }
+
+      out.segments = norm.partitions.map((p, idx) => {
+        const szBytes = p.fill_remaining ? Math.max(0, usableBytes - fixedBytes) : p.size_gb * GIB_BYTES;
+        return {
+          letter: CUSTOM_DRIVE_LETTERS[idx],
+          label: p.label,
+          sizeBytes: szBytes,
+          sizeGiB: Math.round((szBytes / GIB_BYTES) * 10) / 10,
+          fillRemaining: p.fill_remaining,
+        };
+      });
+
+      const imgSize = Number(imageSizeBytes) || 0;
+      if (imgSize > 0 && out.segments.length > 0) {
+        const cSeg = out.segments[0];
+        if (cSeg.sizeBytes < imgSize) {
+          out.blockingError = `Phân vùng C: (${cSeg.sizeGiB.toFixed(1)} GiB) nhỏ hơn dung lượng tệp ảnh (${(imgSize / GIB_BYTES).toFixed(1)} GiB).`;
+          out.blocked = true;
+          return out;
+        }
+        if (cSeg.sizeBytes < minReq) {
+          out.warnings.push(`Phân vùng C: (${cSeg.sizeGiB.toFixed(1)} GiB) khá sát dung lượng giải nén khuyến nghị (>= ${(minReq / GIB_BYTES).toFixed(0)} GiB).`);
+        }
+      }
+      return out;
+    }
+
+    const cSizeGB = parseInt(l.c_size_gb, 10) || 100;
+    const requestedCBytes = cSizeGB * GIB_BYTES;
+    const canScale = Boolean(allowScaleDown) && (diskSize >= MIN_SCALE_DOWN_DISK_BYTES || (Number(imageSizeBytes) > 0 && diskSize >= minReq));
+
+    if (mode === 'full_c') {
+      out.effectiveLayout = 'full_c';
+      out.segments = [{ letter: 'C', label: 'Windows', sizeBytes: usableBytes, sizeGiB: usableGiBVal, fillRemaining: true }];
+      return out;
+    }
+
+    // split_cd
+    if (usableBytes < requestedCBytes) {
+      if (canScale) {
+        out.effectiveLayout = 'full_c';
+        out.segments = [{ letter: 'C', label: 'Windows', sizeBytes: usableBytes, sizeGiB: usableGiBVal, fillRemaining: true }];
+        out.warnings.push(`Ổ ${disk.path} khả dụng (${(usableBytes / GIB_BYTES).toFixed(1)} GiB) nhỏ hơn C: (${cSizeGB} GiB); tự chuyển sang Full C:.`);
+        return out;
+      }
+      out.shortfallGiB = Math.round(((requestedCBytes - usableBytes) / GIB_BYTES) * 10) / 10;
+      out.blockingError = `Ổ ${disk.path} chỉ có ${(usableBytes / GIB_BYTES).toFixed(1)} GiB khả dụng, nhỏ hơn C: yêu cầu (${cSizeGB} GiB, thiếu ${out.shortfallGiB.toFixed(1)} GiB) và đang tắt Allow Scale Down.`;
+      out.blocked = true;
+      return out;
+    }
+
+    const remaining = usableBytes - requestedCBytes;
+    const notEnoughForD = remaining < MIN_DATA_PART_BYTES || (cSizeGB === 100 && diskSize <= 120_000_000_000 + GIB_BYTES && remaining < 15 * GIB_BYTES);
+    if (notEnoughForD) {
+      if (canScale) {
+        out.effectiveLayout = 'full_c';
+        out.segments = [{ letter: 'C', label: 'Windows', sizeBytes: usableBytes, sizeGiB: usableGiBVal, fillRemaining: true }];
+        out.warnings.push(`Không đủ dung lượng tách D: (còn ${(remaining / GIB_BYTES).toFixed(1)} GiB); tự chuyển sang Full C:.`);
+        return out;
+      }
+      if (remaining < MIN_DATA_PART_BYTES) {
+        out.blockingError = `Ổ ${disk.path} chỉ còn ${(remaining / GIB_BYTES).toFixed(1)} GiB cho ổ D: (tối thiểu 10 GiB); hãy giảm C:, bật Allow Scale Down hoặc chọn Full C:.`;
+        out.blocked = true;
+        return out;
+      }
+    }
+
+    out.segments = [
+      { letter: 'C', label: 'Windows', sizeBytes: requestedCBytes, sizeGiB: cSizeGB, fillRemaining: false },
+      { letter: 'D', label: 'Data', sizeBytes: remaining, sizeGiB: Math.round((remaining / GIB_BYTES) * 10) / 10, fillRemaining: true },
+    ];
+    return out;
+  }
+
+  function formatDiskOptionLabel(disk) {
+    if (!disk) return '';
+    const rem = isRemovableDisk(disk);
+    const media = String(disk.media_type || '').toUpperCase();
+    const rawTransport = String(disk.transport || '').toLowerCase();
+    const transportMap = { nvme: 'NVMe', sata: 'SATA', scsi: 'SCSI', virtio: 'VirtIO', usb: 'USB' };
+    const transport = transportMap[rawTransport] || rawTransport.toUpperCase();
+    const tags = [];
+    if (rem) tags.push('USB/Di động');
+    if (media === 'SSD' || media === 'HDD') tags.push(media);
+    if (transport && (!rem || rawTransport !== 'usb')) tags.push(transport);
+    const tagStr = tags.length > 0 ? `[${tags.join(' • ')}] ` : '';
+    const partTbl = disk.part_table && disk.part_table !== 'unknown' ? ` • ${String(disk.part_table).toUpperCase()}` : '';
+    const prefix = rem ? '⚠ ' : '';
+    return `${prefix}${disk.path} — ${tagStr}${disk.model || 'Disk'} (${formatGiB(disk.size_bytes)}${partTbl})`;
+  }
+
+  function shortenCPUModel(cpuModel) {
+    const s = String(cpuModel || '')
+      .replace(/\(R\)|\(TM\)|CPU/gi, '')
+      .replace(/\s+@\s+[\d.]+\s*[GM]Hz/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return s.length > 34 ? `${s.slice(0, 33)}…` : s;
+  }
+
+  function formatHardwareSummary(reg) {
+    const r = reg || {};
+    const parts = [];
+    if (r.cpu_model) {
+      const coreTag = r.cpu_cores && r.cpu_threads
+        ? ` (${r.cpu_cores}C/${r.cpu_threads}T)`
+        : (r.cpu_threads ? ` (${r.cpu_threads}T)` : '');
+      parts.push(`${shortenCPUModel(r.cpu_model)}${coreTag}`);
+    }
+    if (r.ram_bytes > 0) {
+      parts.push(formatRAM(r.ram_bytes));
+    }
+    if (r.nic && r.nic.speed_mbps > 0) {
+      parts.push(`${r.nic.speed_mbps} Mbps`);
+    }
+    if (Array.isArray(r.gpus) && r.gpus.length > 0) {
+      const gpuName = r.gpus[0].name || `${r.gpus[0].vendor_id || ''}:${r.gpus[0].device_id || ''}`;
+      if (gpuName && gpuName !== ':') {
+        parts.push(gpuName.length > 26 ? `${gpuName.slice(0, 25)}…` : gpuName);
+      }
+    }
+    return parts.join(' • ');
+  }
+
+  function formatApproveAllSummary(res) {
+    const r = res || {};
+    const approved = Number(r.approved || 0);
+    const skipped = Number(r.skipped || 0);
+    if (skipped > 0) {
+      return `Đã duyệt ${approved} máy; bỏ qua ${skipped} máy chưa đạt điều kiện (thiếu dung lượng / ổ USB).`;
+    }
+    return `Đã duyệt hàng loạt ${approved} máy trạm vào hàng đợi.`;
+  }
 
   function escapeHTML(str) {
     return String(str ?? '')
@@ -202,7 +542,9 @@
 
     const layoutText = cfg.layout_mode === 'full_c'
       ? 'Gộp Full C:'
-      : `Chia C: ${cfg.c_size_gb || 100} GB + D:`;
+      : cfg.layout_mode === 'custom'
+        ? `Tùy chỉnh: ${formatLayoutBrief(cfg)}`
+        : `Chia C: ${cfg.c_size_gb || 100} GB + D:`;
     const postActionMap = { reboot: 'Reboot', shutdown: 'Shutdown', idle: 'Idle' };
     const postActionText = postActionMap[cfg.post_action] || 'Reboot';
     const concurrency = Number(cfg.max_concurrency) || 4;
@@ -557,6 +899,15 @@
     const images = Array.isArray(snap.images) ? snap.images : [];
     const selectedImage = images.find((i) => i.name === formState.image_name);
     const isProxy = snap.dhcp_mode !== 'standalone';
+    let customPartitions = [];
+    if ((formState.layout_mode || 'split_cd') === 'custom') {
+      const cpRes = normalizeCustomPartitions(formState.custom_partitions);
+      if (cpRes.error) {
+        return { payload: null, error: cpRes.error, errorTab: 'general' };
+      }
+      customPartitions = cpRes.partitions;
+    }
+
     const normalizedRules = normalizeModelDriverRules(formState.pi_model_rules);
     if (normalizedRules.error) {
       return { payload: null, error: normalizedRules.error, errorTab: 'postinstall' };
@@ -586,6 +937,7 @@
       engine: selectedImage ? selectedImage.engine : (snapCfg.engine || 'terabyte'),
       layout_mode: formState.layout_mode || 'split_cd',
       c_size_gb: parseInt(formState.c_size_gb, 10) || 100,
+      custom_partitions: customPartitions,
       allow_scale_down: Boolean(formState.allow_scale_down),
       max_concurrency: parseInt(formState.max_concurrency, 10) || 4,
       auto_approve: isProxy ? false : Boolean(formState.auto_approve),
@@ -763,6 +1115,17 @@
     appendConsoleEntry,
     filterConsoleEntries,
     formatConsoleEntriesText,
+    usableDiskBytes,
+    usableDiskGiB,
+    formatGiB,
+    isRemovableDisk,
+    defaultCustomPartitions,
+    normalizeCustomPartitions,
+    formatLayoutBrief,
+    assessClientDiskCapacity,
+    formatDiskOptionLabel,
+    formatHardwareSummary,
+    formatApproveAllSummary,
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -780,6 +1143,10 @@
     configDirty: false,
     draftDisks: Object.create(null),
     draftHosts: Object.create(null),
+    draftAllowRemovable: Object.create(null),
+    detailClientId: '',
+    layoutClientId: '',
+    lastCustomPartsKey: '',
     prevClientStates: Object.create(null),
     lastImagesKey: '',
     lastPostInstallKey: '',
@@ -832,7 +1199,12 @@
     cfgImage: document.getElementById('cfg-image'),
     imageWarning: document.getElementById('image-warning'),
     cfgLayout: document.getElementById('cfg-layout'),
+    cfgCSizeGroup: document.getElementById('cfg-csize-group'),
     cfgCSize: document.getElementById('cfg-csize'),
+    cfgCustomPartsBox: document.getElementById('cfg-custom-partitions-box'),
+    cfgCustomPartsList: document.getElementById('cfg-custom-partitions-list'),
+    cfgCustomPartsSummary: document.getElementById('cfg-custom-partitions-summary'),
+    btnAddCustomPart: document.getElementById('btn-add-custom-part'),
     cfgConcurrency: document.getElementById('cfg-concurrency'),
     cfgPostAction: document.getElementById('cfg-post-action'),
     cfgScaleDown: document.getElementById('cfg-scaledown'),
@@ -939,6 +1311,38 @@
     logModalBody: document.getElementById('log-modal-body'),
     btnLogRefresh: document.getElementById('btn-log-refresh'),
     btnLogClose: document.getElementById('btn-log-close'),
+
+    detailModal: document.getElementById('client-detail-modal'),
+    detailModalTitle: document.getElementById('detail-modal-title'),
+    detailModalSubtitle: document.getElementById('detail-modal-subtitle'),
+    btnDetailClose: document.getElementById('btn-detail-close'),
+    identityForm: document.getElementById('identity-form'),
+    idLabel: document.getElementById('id-label'),
+    idDefaultHostname: document.getElementById('id-default-hostname'),
+    idNotes: document.getElementById('id-notes'),
+    identityFeedback: document.getElementById('identity-feedback'),
+    btnIdentitySave: document.getElementById('btn-identity-save'),
+    btnIdentityClear: document.getElementById('btn-identity-clear'),
+    detailHwGrid: document.getElementById('detail-hw-grid'),
+    detailDisksList: document.getElementById('detail-disks-list'),
+
+    layoutModal: document.getElementById('client-layout-modal'),
+    layoutModalTitle: document.getElementById('layout-modal-title'),
+    layoutModalDiskMeta: document.getElementById('layout-modal-disk-meta'),
+    btnLayoutClose: document.getElementById('btn-layout-close'),
+    clientLayoutForm: document.getElementById('client-layout-form'),
+    clLayoutMode: document.getElementById('cl-layout-mode'),
+    clCSizeGroup: document.getElementById('cl-csize-group'),
+    clCSize: document.getElementById('cl-csize'),
+    clCustomBox: document.getElementById('cl-custom-box'),
+    clCustomList: document.getElementById('cl-custom-list'),
+    btnClAddPart: document.getElementById('btn-cl-add-part'),
+    clCapacityBadge: document.getElementById('cl-capacity-badge'),
+    clCapacityBar: document.getElementById('cl-capacity-bar'),
+    clCapacityText: document.getElementById('cl-capacity-text'),
+    clLayoutFeedback: document.getElementById('cl-layout-feedback'),
+    btnClLayoutReset: document.getElementById('btn-cl-layout-reset'),
+    btnClLayoutSave: document.getElementById('btn-cl-layout-save'),
   };
 
   function logEvent(message, level = 'info') {
@@ -1087,8 +1491,167 @@
     }
   }
 
+  function readCustomPartitionRows(containerEl) {
+    if (!containerEl) return [];
+    return Array.from(containerEl.querySelectorAll('.custom-part-row')).map((row) => {
+      const labelInput = row.querySelector('.custom-part-label');
+      const sizeInput = row.querySelector('.custom-part-size');
+      const fillInput = row.querySelector('.custom-part-fill');
+      const fillRemaining = Boolean(fillInput && fillInput.checked);
+      return {
+        label: labelInput ? labelInput.value : '',
+        size_gb: fillRemaining ? 0 : (parseInt(sizeInput ? sizeInput.value : '0', 10) || 0),
+        fill_remaining: fillRemaining,
+      };
+    });
+  }
+
+  function renderCustomPartitionRows(containerEl, specs, addBtnEl) {
+    if (!containerEl) return;
+    const list = (Array.isArray(specs) && specs.length > 0) ? specs.slice(0, MAX_CUSTOM_PARTITIONS) : defaultCustomPartitions();
+    containerEl.textContent = '';
+
+    list.forEach((spec, idx) => {
+      const isLast = idx === list.length - 1;
+      const letter = CUSTOM_DRIVE_LETTERS[idx] || `P${idx + 1}`;
+      const fillChecked = isLast && Boolean(spec.fill_remaining);
+
+      const row = document.createElement('div');
+      row.className = 'custom-part-row';
+
+      const pill = document.createElement('span');
+      pill.className = 'part-letter-pill';
+      pill.textContent = `${letter}:`;
+
+      const labelInput = document.createElement('input');
+      labelInput.type = 'text';
+      labelInput.className = 'custom-part-label';
+      labelInput.maxLength = MAX_PARTITION_LABEL_BYTES;
+      labelInput.placeholder = DEFAULT_PARTITION_LABELS[idx] || `Vol${idx + 1}`;
+      labelInput.value = spec.label || DEFAULT_PARTITION_LABELS[idx] || '';
+
+      const sizeWrap = document.createElement('div');
+      sizeWrap.className = 'part-size-wrap';
+
+      const sizeInput = document.createElement('input');
+      sizeInput.type = 'number';
+      sizeInput.className = 'custom-part-size';
+      sizeInput.min = '1';
+      sizeInput.max = '16384';
+      sizeInput.disabled = fillChecked;
+      sizeInput.placeholder = fillChecked ? 'Còn lại' : 'GiB';
+      sizeInput.value = fillChecked ? '' : String(spec.size_gb || (idx === 0 ? 100 : 50));
+
+      const unitSpan = document.createElement('span');
+      unitSpan.className = 'muted';
+      unitSpan.textContent = 'GiB';
+
+      sizeWrap.appendChild(sizeInput);
+      sizeWrap.appendChild(unitSpan);
+
+      row.appendChild(pill);
+      row.appendChild(labelInput);
+      row.appendChild(sizeWrap);
+
+      if (isLast) {
+        const fillLabel = document.createElement('label');
+        fillLabel.className = 'checkbox-row part-fill-label';
+        const fillCb = document.createElement('input');
+        fillCb.type = 'checkbox';
+        fillCb.className = 'custom-part-fill';
+        fillCb.checked = fillChecked;
+        const fillText = document.createElement('span');
+        fillText.textContent = 'Phần còn lại';
+        fillLabel.appendChild(fillCb);
+        fillLabel.appendChild(fillText);
+        row.appendChild(fillLabel);
+      } else {
+        const spacer = document.createElement('span');
+        spacer.className = 'muted';
+        spacer.textContent = '';
+        row.appendChild(spacer);
+      }
+
+      if (idx > 0) {
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'btn btn-ghost btn-sm custom-part-remove';
+        rmBtn.textContent = 'Xóa';
+        rmBtn.dataset.partIdx = String(idx);
+        row.appendChild(rmBtn);
+      } else {
+        const lockSpan = document.createElement('span');
+        lockSpan.className = 'muted';
+        lockSpan.textContent = 'OS';
+        row.appendChild(lockSpan);
+      }
+
+      containerEl.appendChild(row);
+    });
+
+    if (addBtnEl) {
+      addBtnEl.disabled = list.length >= MAX_CUSTOM_PARTITIONS;
+    }
+  }
+
+  function addCustomPartitionRow(containerEl, addBtnEl) {
+    const current = readCustomPartitionRows(containerEl);
+    if (current.length >= MAX_CUSTOM_PARTITIONS) return;
+    // Clear fill_remaining on previous last row so only the newly added last row fills remaining
+    const next = current.map((p, i) => ({
+      label: p.label || DEFAULT_PARTITION_LABELS[i],
+      size_gb: p.fill_remaining ? (i === 0 ? 100 : 50) : (p.size_gb || 50),
+      fill_remaining: false,
+    }));
+    const newIdx = next.length;
+    next.push({
+      label: DEFAULT_PARTITION_LABELS[newIdx] || `Vol${newIdx + 1}`,
+      size_gb: 0,
+      fill_remaining: true,
+    });
+    renderCustomPartitionRows(containerEl, next, addBtnEl);
+  }
+
+  function removeCustomPartitionRow(containerEl, idx, addBtnEl) {
+    const current = readCustomPartitionRows(containerEl);
+    if (idx <= 0 || idx >= current.length) return;
+    current.splice(idx, 1);
+    renderCustomPartitionRows(containerEl, current, addBtnEl);
+  }
+
+  function updateGlobalCustomSummary() {
+    if (!els.cfgCustomPartsSummary || !els.cfgCustomPartsList) return;
+    const rows = readCustomPartitionRows(els.cfgCustomPartsList);
+    const norm = normalizeCustomPartitions(rows);
+    if (norm.error) {
+      els.cfgCustomPartsSummary.textContent = `⚠ ${norm.error}`;
+      els.cfgCustomPartsSummary.className = 'help-text error-text';
+      return;
+    }
+    const brief = formatLayoutBrief({ layout_mode: 'custom', custom_partitions: norm.partitions });
+    const reqText = norm.hasFill
+      ? `Tối thiểu cần ${norm.fixedGB + 1} GiB khả dụng (${norm.fixedGB} GiB cố định + ≥1 GiB phần còn lại)`
+      : `Tổng dung lượng cố định: ${norm.fixedGB} GiB`;
+    els.cfgCustomPartsSummary.textContent = `${brief} — ${reqText}`;
+    els.cfgCustomPartsSummary.className = 'help-text mono';
+  }
+
   function syncLayoutInputs() {
-    els.cfgCSize.disabled = els.cfgLayout.value === 'full_c';
+    const mode = els.cfgLayout.value;
+    els.cfgCSize.disabled = mode === 'full_c' || mode === 'custom';
+    if (els.cfgCSizeGroup) {
+      els.cfgCSizeGroup.classList.toggle('hidden', mode === 'custom');
+    }
+    if (els.cfgCustomPartsBox) {
+      const showCustom = mode === 'custom';
+      els.cfgCustomPartsBox.classList.toggle('hidden', !showCustom);
+      if (showCustom && els.cfgCustomPartsList && els.cfgCustomPartsList.querySelectorAll('.custom-part-row').length === 0) {
+        renderCustomPartitionRows(els.cfgCustomPartsList, defaultCustomPartitions(), els.btnAddCustomPart);
+      }
+      if (showCustom) {
+        updateGlobalCustomSummary();
+      }
+    }
   }
 
   function syncHostnameInputs() {
@@ -1704,6 +2267,16 @@
       const c = snap.config;
       els.cfgLayout.value = c.layout_mode || 'split_cd';
       els.cfgCSize.value = c.c_size_gb || 100;
+      if (els.cfgCustomPartsList) {
+        const serverParts = (Array.isArray(c.custom_partitions) && c.custom_partitions.length > 0)
+          ? c.custom_partitions
+          : defaultCustomPartitions();
+        const cpKey = JSON.stringify(serverParts);
+        if (cpKey !== state.lastCustomPartsKey) {
+          renderCustomPartitionRows(els.cfgCustomPartsList, serverParts, els.btnAddCustomPart);
+          state.lastCustomPartsKey = cpKey;
+        }
+      }
       els.cfgConcurrency.value = c.max_concurrency || 4;
       els.cfgPostAction.value = c.post_action || 'reboot';
       els.cfgScaleDown.checked = Boolean(c.allow_scale_down);
@@ -1781,18 +2354,59 @@
     }
   }
 
+  function getSelectedImageSizeBytes(snap) {
+    const s = snap || state.snapshot || {};
+    const cfgImg = s.config && s.config.image_name;
+    const images = Array.isArray(s.images) ? s.images : [];
+    const found = images.find((i) => i.name === cfgImg);
+    return found ? Number(found.size_bytes || 0) : 0;
+  }
+
+  function getClientEffectiveLayout(client, snap) {
+    const cfg = (snap && snap.config) || {};
+    if (client && client.layout_override && client.layout_override.layout_mode) {
+      return {
+        layout_mode: client.layout_override.layout_mode,
+        c_size_gb: client.layout_override.c_size_gb || cfg.c_size_gb || 100,
+        custom_partitions: client.layout_override.custom_partitions || [],
+        isOverride: true,
+      };
+    }
+    return {
+      layout_mode: cfg.layout_mode || 'split_cd',
+      c_size_gb: cfg.c_size_gb || 100,
+      custom_partitions: cfg.custom_partitions || [],
+      isOverride: false,
+    };
+  }
+
+  function resolveClientSelectedDisk(client) {
+    const reg = (client && client.registration) || {};
+    const allDisks = Array.isArray(reg.disks) ? reg.disks : [];
+    const draftPath = state.draftDisks[client.id];
+    const targetPath = draftPath !== undefined ? draftPath : client.target_disk;
+    if (targetPath) {
+      const matched = allDisks.find((d) => d.path === targetPath);
+      if (matched) return matched;
+    }
+    const firstInternal = allDisks.find((d) => !isRemovableDisk(d));
+    return firstInternal || allDisks[0] || null;
+  }
+
   function renderClients(snap) {
     const clients = snap.clients || [];
     syncDMIModelsDatalist(clients);
 
     for (const c of clients) {
       const prev = state.prevClientStates[c.id];
+      const disp = c.display_name || c.assigned_hostname || c.registration.mac || c.id;
       if (!prev) {
-        logEvent(`Máy mới kết nối: ${c.registration.mac || c.id} (${c.registration.ip || '?'}) — ${c.registration.model || 'Unknown'}`, 'info');
+        const codeTag = c.short_code ? ` [${c.short_code}]` : '';
+        logEvent(`Máy mới kết nối: ${disp}${codeTag} (${c.registration.ip || '?'}) — ${c.registration.model || 'Unknown'}`, 'info');
       } else if (prev !== c.state) {
         const label = STATE_LABELS[c.state] || c.state;
         const lvl = c.state === 'completed' ? 'ok' : c.state === 'failed' ? 'err' : 'info';
-        logEvent(`Máy ${c.assigned_hostname || c.registration.mac || c.id}: ${STATE_LABELS[prev] || prev} → ${label}`, lvl);
+        logEvent(`Máy ${disp}: ${STATE_LABELS[prev] || prev} → ${label}`, lvl);
       }
       state.prevClientStates[c.id] = c.state;
     }
@@ -1819,15 +2433,43 @@
     const activeElement = document.activeElement;
     const focusedClientId = activeElement && activeElement.dataset ? activeElement.dataset.clientId : null;
     const focusedField = activeElement && activeElement.dataset ? activeElement.dataset.field : null;
+    const imageSizeBytes = getSelectedImageSizeBytes(snap);
+    const allowScaleDown = Boolean(snap.config && snap.config.allow_scale_down);
 
     const rowsHTML = clients.map((c) => {
       const reg = c.registration || {};
-      const internalDisks = (reg.disks || []).filter(
-        (d) => !d.removable && String(d.transport || '').toLowerCase() !== 'usb'
-      );
+      const allDisks = Array.isArray(reg.disks) ? reg.disks : [];
       const editable = c.state === 'pending_approval' || c.state === 'failed' || c.state === 'rejected';
-      const selectedDisk = state.draftDisks[c.id] ?? c.target_disk ?? (internalDisks[0] ? internalDisks[0].path : '');
-      const hostnameVal = state.draftHosts[c.id] ?? c.assigned_hostname ?? '';
+      const selectedDiskObj = resolveClientSelectedDisk(c);
+      const selectedDiskPath = selectedDiskObj ? selectedDiskObj.path : '';
+      const selectedIsRemovable = isRemovableDisk(selectedDiskObj);
+      const allowRemovable = state.draftAllowRemovable[c.id] !== undefined
+        ? Boolean(state.draftAllowRemovable[c.id])
+        : Boolean(c.allow_removable_disk);
+      const hostnameVal = state.draftHosts[c.id] ?? c.assigned_hostname ?? c.default_hostname ?? '';
+
+      const effectiveLayout = getClientEffectiveLayout(c, snap);
+      const assessment = assessClientDiskCapacity({
+        disk: selectedDiskObj,
+        firmware: reg.firmware,
+        layout: effectiveLayout,
+        allowScaleDown,
+        allowRemovableDisk: allowRemovable,
+        imageSizeBytes,
+      });
+
+      const displayName = c.display_name || reg.mac || c.id;
+      const shortCodeHTML = c.short_code
+        ? `<span class="pairing-badge" title="Mã ghép đôi hiển thị trên màn hình PXE">${escapeHTML(c.short_code)}</span>`
+        : '';
+      const hwSummary = formatHardwareSummary(reg);
+      const secondaryParts = [];
+      if (reg.mac && reg.mac !== displayName) secondaryParts.push(reg.mac);
+      if (reg.ip) secondaryParts.push(reg.ip);
+      const modelSub = reg.model && !displayName.includes(reg.model) ? ` • ${reg.model}` : '';
+      const notesHTML = c.machine_notes
+        ? `<div class="client-hw-line">Ghi chú: ${escapeHTML(c.machine_notes)}</div>`
+        : '';
 
       const fwIsUEFI = reg.firmware === 'uefi';
       const fwBadge = fwIsUEFI
@@ -1838,21 +2480,63 @@
         : '';
 
       let diskHTML = '';
-      if (internalDisks.length === 0) {
-        diskHTML = '<span class="error-text">Không có ổ cứng gắn trong</span>';
+      if (allDisks.length === 0) {
+        diskHTML = '<span class="error-text">Không phát hiện thấy ổ cứng nào</span>';
       } else {
-        const opts = internalDisks
+        const opts = allDisks
           .map((d) => {
-            const sel = d.path === selectedDisk ? 'selected' : '';
-            const label = `${d.path} — ${d.model || d.transport || 'Disk'} (${formatBytes(d.size_bytes)})`;
-            return `<option value="${escapeHTML(d.path)}" ${sel}>${escapeHTML(label)}</option>`;
+            const sel = d.path === selectedDiskPath ? 'selected' : '';
+            return `<option value="${escapeHTML(d.path)}" ${sel}>${escapeHTML(formatDiskOptionLabel(d))}</option>`;
           })
           .join('');
         diskHTML = `<select class="disk-select" data-client-id="${escapeHTML(c.id)}" data-field="disk" ${editable ? '' : 'disabled'}>${opts}</select>`;
       }
 
-      const warnHTML = (c.warnings && c.warnings.length > 0)
-        ? `<ul class="warning-list">${c.warnings.map((w) => `<li class="warning-item">⚠ ${escapeHTML(w)}</li>`).join('')}</ul>`
+      const layoutPillClass = effectiveLayout.isOverride ? 'layout-pill layout-pill-override' : 'layout-pill';
+      const layoutBrief = formatLayoutBrief(effectiveLayout);
+      const usableMetaHTML = selectedDiskObj
+        ? `<span>Khả dụng: <strong class="mono">${assessment.usableGiB.toFixed(1)} GiB</strong></span>`
+        : '';
+      const layoutBtnHTML = editable
+        ? `<button type="button" class="btn btn-ghost btn-sm" data-action="layout" data-client-id="${escapeHTML(c.id)}">${effectiveLayout.isOverride ? 'Sửa chia ổ riêng' : 'Chia ổ riêng'}</button>`
+        : '';
+      const diskMetaHTML = `
+        <div class="disk-cell-meta">
+          ${usableMetaHTML}
+          <span class="${layoutPillClass}" title="${effectiveLayout.isOverride ? 'Đang dùng bố cục chia ổ riêng cho máy này' : 'Đang dùng bố cục mặc định toàn cục'}">${escapeHTML(layoutBrief)}</span>
+          ${layoutBtnHTML}
+        </div>
+      `;
+
+      const usbBoxHTML = (selectedIsRemovable && editable)
+        ? `
+          <div class="usb-danger-box">
+            <div>⚠ Cảnh báo: <strong>${escapeHTML(selectedDiskPath)}</strong> là ổ USB/thiết bị di động! Toàn bộ dữ liệu sẽ bị xóa sạch.</div>
+            <label class="checkbox-row">
+              <input type="checkbox" data-client-id="${escapeHTML(c.id)}" data-field="allow-removable" ${allowRemovable ? 'checked' : ''}>
+              <span>Tôi xác nhận cho phép ghi đè ổ USB/di động này</span>
+            </label>
+          </div>
+        `
+        : '';
+
+      const capacityBlockHTML = (assessment.blocked && !assessment.needsRemovableConfirm)
+        ? `<div class="capacity-block-box">⛔ ${escapeHTML(assessment.blockingError)}</div>`
+        : (!selectedIsRemovable && selectedDiskObj && !assessment.blocked
+          ? ''
+          : '');
+
+      const mergedWarnings = [];
+      const seenWarn = new Set();
+      for (const w of [...(assessment.warnings || []), ...(c.warnings || [])]) {
+        const trimmed = String(w || '').trim();
+        if (trimmed && !seenWarn.has(trimmed)) {
+          seenWarn.add(trimmed);
+          mergedWarnings.push(trimmed);
+        }
+      }
+      const warnHTML = mergedWarnings.length > 0
+        ? `<ul class="warning-list">${mergedWarnings.map((w) => `<li class="warning-item">⚠ ${escapeHTML(w)}</li>`).join('')}</ul>`
         : '';
 
       const queueTag = c.state === 'queued' && c.queue_position > 0 ? ` (#${c.queue_position})` : '';
@@ -1863,11 +2547,15 @@
 
       const actionButtons = [];
       if (editable) {
-        const noDisk = internalDisks.length === 0;
+        const approveDisabled = allDisks.length === 0 || assessment.blocked;
+        const approveTitle = approveDisabled ? (assessment.blockingError || 'Không đủ điều kiện duyệt') : 'Duyệt máy vào hàng đợi bung ảnh';
         actionButtons.push(
-          `<button class="btn btn-success btn-sm" data-action="approve" data-client-id="${escapeHTML(c.id)}" ${noDisk ? 'disabled' : ''}>Duyệt</button>`
+          `<button class="btn btn-success btn-sm" data-action="approve" data-client-id="${escapeHTML(c.id)}" ${approveDisabled ? 'disabled' : ''} title="${escapeHTML(approveTitle)}">Duyệt</button>`
         );
       }
+      actionButtons.push(
+        `<button class="btn btn-outline btn-sm" data-action="detail" data-client-id="${escapeHTML(c.id)}">Chi tiết</button>`
+      );
       if (c.state === 'pending_approval') {
         actionButtons.push(
           `<button class="btn btn-ghost btn-sm" data-action="reject" data-client-id="${escapeHTML(c.id)}">Từ chối</button>`
@@ -1879,7 +2567,6 @@
         );
       }
       if (c.has_postinstall_log) {
-        const displayName = c.assigned_hostname || reg.mac || c.id;
         actionButtons.push(
           `<button class="btn btn-outline btn-sm" data-action="view-log" data-client-id="${escapeHTML(c.id)}" data-client-label="${escapeHTML(displayName)}">Xem log</button>`
         );
@@ -1888,9 +2575,13 @@
       return `
         <tr>
           <td>
-            <div class="client-mac">${escapeHTML(reg.mac || c.id)}</div>
-            <div class="client-meta mono">${escapeHTML(reg.ip || '--')}</div>
-            <div class="client-meta">${escapeHTML(reg.model || 'Unknown Model')} • ${formatRAM(reg.ram_bytes)}</div>
+            <div class="client-title-row">
+              <span class="client-name">${escapeHTML(displayName)}</span>
+              ${shortCodeHTML}
+            </div>
+            <div class="client-meta mono">${escapeHTML(secondaryParts.join(' • ') || '--')}${escapeHTML(modelSub)}</div>
+            ${hwSummary ? `<div class="client-hw-line">${escapeHTML(hwSummary)}</div>` : ''}
+            ${notesHTML}
           </td>
           <td>
             ${fwBadge}
@@ -1898,6 +2589,9 @@
           </td>
           <td>
             ${diskHTML}
+            ${diskMetaHTML}
+            ${usbBoxHTML}
+            ${capacityBlockHTML}
             ${warnHTML}
           </td>
           <td>
@@ -1936,6 +2630,396 @@
       if (target && !target.disabled) {
         target.focus();
       }
+    }
+  }
+
+  function findClientById(clientId) {
+    const clients = (state.snapshot && state.snapshot.clients) || [];
+    return clients.find((c) => c.id === clientId) || null;
+  }
+
+  function appendHwSpecItem(container, label, value, isMono = false) {
+    const item = document.createElement('div');
+    item.className = 'hw-spec-item';
+    const lbl = document.createElement('span');
+    lbl.className = 'hw-spec-label';
+    lbl.textContent = label;
+    const val = document.createElement('span');
+    val.className = isMono ? 'hw-spec-val mono' : 'hw-spec-val';
+    val.textContent = value || '--';
+    item.appendChild(lbl);
+    item.appendChild(val);
+    container.appendChild(item);
+  }
+
+  function openClientDetailModal(clientId) {
+    const c = findClientById(clientId);
+    if (!c || !els.detailModal) return;
+    state.detailClientId = clientId;
+    const reg = c.registration || {};
+
+    if (els.detailModalTitle) {
+      els.detailModalTitle.textContent = `Chi tiết máy — ${c.display_name || reg.mac || c.id}`;
+    }
+    if (els.detailModalSubtitle) {
+      const subParts = [reg.mac || c.id, reg.ip || '--'];
+      if (c.short_code) subParts.push(`Mã ghép: ${c.short_code}`);
+      els.detailModalSubtitle.textContent = subParts.join(' • ');
+    }
+
+    if (els.idLabel) els.idLabel.value = c.machine_label || '';
+    if (els.idDefaultHostname) els.idDefaultHostname.value = c.default_hostname || '';
+    if (els.idNotes) els.idNotes.value = c.machine_notes || '';
+    if (els.identityFeedback) {
+      els.identityFeedback.textContent = '';
+      els.identityFeedback.className = 'feedback-text';
+    }
+
+    if (els.detailHwGrid) {
+      els.detailHwGrid.textContent = '';
+      const modelFull = [reg.vendor, reg.model].filter(Boolean).join(' ') || '--';
+      const cpuFull = reg.cpu_model
+        ? `${reg.cpu_model}${reg.cpu_cores || reg.cpu_threads ? ` (${reg.cpu_cores || '?'} nhân / ${reg.cpu_threads || '?'} luồng)` : ''}`
+        : '--';
+      const gpuFull = Array.isArray(reg.gpus) && reg.gpus.length > 0
+        ? reg.gpus.map((g) => g.name || `PCI ${g.vendor_id || ''}:${g.device_id || ''}`).join('; ')
+        : '--';
+      const boardFull = [reg.board_vendor, reg.board_name].filter(Boolean).join(' ') || '--';
+      const nicFull = reg.nic
+        ? [
+          reg.nic.name,
+          reg.nic.speed_mbps > 0 ? `${reg.nic.speed_mbps} Mbps` : '',
+          reg.nic.driver ? `driver: ${reg.nic.driver}` : '',
+        ].filter(Boolean).join(' • ')
+        : '--';
+      const fwFull = `${String(reg.firmware || 'legacy').toUpperCase()}${reg.firmware === 'uefi' ? (reg.secure_boot ? ' (Secure Boot: Bật)' : ' (Secure Boot: Tắt)') : ''}`;
+
+      appendHwSpecItem(els.detailHwGrid, 'Hãng / Model', modelFull);
+      appendHwSpecItem(els.detailHwGrid, 'CPU', cpuFull);
+      appendHwSpecItem(els.detailHwGrid, 'RAM', formatRAM(reg.ram_bytes));
+      appendHwSpecItem(els.detailHwGrid, 'Card đồ họa (GPU)', gpuFull);
+      appendHwSpecItem(els.detailHwGrid, 'Mainboard', boardFull);
+      appendHwSpecItem(els.detailHwGrid, 'BIOS', reg.bios_version || '--', true);
+      appendHwSpecItem(els.detailHwGrid, 'Serial Number', reg.serial || '--', true);
+      appendHwSpecItem(els.detailHwGrid, 'Asset Tag (DMI)', reg.asset_tag || '--', true);
+      appendHwSpecItem(els.detailHwGrid, 'Tên Windows hiện tại (tự dò)', reg.existing_hostname || '(Không phát hiện)', true);
+      appendHwSpecItem(els.detailHwGrid, 'Card mạng (NIC)', nicFull, true);
+      appendHwSpecItem(els.detailHwGrid, 'Firmware / Boot', fwFull);
+      appendHwSpecItem(els.detailHwGrid, 'Kiến trúc / SMB (CIFS)', `${reg.arch || 'amd64'} • ${reg.cifs_supported ? 'Hỗ trợ CIFS' : 'Chỉ HTTP'}`);
+    }
+
+    if (els.detailDisksList) {
+      els.detailDisksList.textContent = '';
+      const disks = Array.isArray(reg.disks) ? reg.disks : [];
+      if (disks.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'muted';
+        empty.textContent = 'Không phát hiện thấy ổ đĩa nào.';
+        els.detailDisksList.appendChild(empty);
+      } else {
+        for (const d of disks) {
+          const card = document.createElement('div');
+          card.className = 'detail-disk-card';
+
+          const head = document.createElement('div');
+          head.className = 'detail-disk-head';
+
+          const title = document.createElement('strong');
+          title.className = 'mono';
+          title.textContent = `${d.path} — ${d.model || 'Unknown Disk'}`;
+
+          const badgesWrap = document.createElement('div');
+          badgesWrap.className = 'action-btns';
+
+          const capBadge = document.createElement('span');
+          capBadge.className = 'badge badge-standalone';
+          capBadge.textContent = `${formatGiB(d.size_bytes)} (Khả dụng: ${usableDiskGiB(d.size_bytes, reg.firmware).toFixed(1)} GiB)`;
+          badgesWrap.appendChild(capBadge);
+
+          if (d.media_type && d.media_type !== 'unknown') {
+            const mediaBadge = document.createElement('span');
+            mediaBadge.className = 'badge badge-uefi';
+            mediaBadge.textContent = String(d.media_type).toUpperCase();
+            badgesWrap.appendChild(mediaBadge);
+          }
+
+          if (isRemovableDisk(d)) {
+            const usbBadge = document.createElement('span');
+            usbBadge.className = 'badge badge-proxy';
+            usbBadge.textContent = 'USB / Di động';
+            badgesWrap.appendChild(usbBadge);
+          }
+
+          head.appendChild(title);
+          head.appendChild(badgesWrap);
+          card.appendChild(head);
+
+          const meta = document.createElement('div');
+          meta.className = 'client-meta mono';
+          meta.textContent = [
+            `Giao tiếp: ${String(d.transport || 'unknown').toUpperCase()}`,
+            `Bảng phân vùng: ${String(d.part_table || 'unknown').toUpperCase()}`,
+            d.serial ? `S/N: ${d.serial}` : '',
+          ].filter(Boolean).join(' • ');
+          card.appendChild(meta);
+
+          const partsWrap = document.createElement('div');
+          partsWrap.className = 'detail-disk-parts';
+          const parts = Array.isArray(d.partitions) ? d.partitions : [];
+          if (parts.length === 0) {
+            const none = document.createElement('span');
+            none.className = 'muted';
+            none.textContent = 'Chưa có phân vùng nào trên ổ đĩa này.';
+            partsWrap.appendChild(none);
+          } else {
+            for (const p of parts) {
+              const chip = document.createElement('span');
+              chip.className = 'chip';
+              const fsPart = p.fs_type ? ` ${p.fs_type.toUpperCase()}` : '';
+              const lblPart = p.label ? ` "${p.label}"` : '';
+              chip.textContent = `${p.path} (${formatGiB(p.size_bytes)}${fsPart}${lblPart})`;
+              partsWrap.appendChild(chip);
+            }
+          }
+          card.appendChild(partsWrap);
+          els.detailDisksList.appendChild(card);
+        }
+      }
+    }
+
+    els.detailModal.classList.remove('hidden');
+  }
+
+  function closeClientDetailModal() {
+    state.detailClientId = '';
+    if (els.detailModal) els.detailModal.classList.add('hidden');
+  }
+
+  async function saveClientIdentity(clearAll = false) {
+    const clientId = state.detailClientId;
+    if (!clientId) return;
+    const payload = clearAll
+      ? { label: '', default_hostname: '', notes: '' }
+      : {
+        label: els.idLabel ? els.idLabel.value.trim() : '',
+        default_hostname: els.idDefaultHostname ? els.idDefaultHostname.value.trim() : '',
+        notes: els.idNotes ? els.idNotes.value.trim() : '',
+      };
+
+    if (els.btnIdentitySave) els.btnIdentitySave.disabled = true;
+    if (els.identityFeedback) {
+      els.identityFeedback.textContent = 'Đang lưu...';
+      els.identityFeedback.className = 'feedback-text';
+    }
+    try {
+      const updated = await apiRequest(`/api/clients/${encodeURIComponent(clientId)}/identity`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (clearAll) {
+        if (els.idLabel) els.idLabel.value = '';
+        if (els.idDefaultHostname) els.idDefaultHostname.value = '';
+        if (els.idNotes) els.idNotes.value = '';
+      }
+      await refreshSnapshot();
+      if (els.detailModalTitle && updated) {
+        els.detailModalTitle.textContent = `Chi tiết máy — ${updated.display_name || clientId}`;
+      }
+      if (els.identityFeedback) {
+        els.identityFeedback.textContent = clearAll ? 'Đã xóa định danh đã lưu.' : 'Đã lưu định danh vào machines.json!';
+        els.identityFeedback.className = 'feedback-text ok';
+      }
+      logEvent(clearAll ? `Đã xóa định danh máy ${clientId}.` : `Đã cập nhật tên máy ${updated.display_name || clientId}.`, 'ok');
+    } catch (err) {
+      if (els.identityFeedback) {
+        els.identityFeedback.textContent = err.message;
+        els.identityFeedback.className = 'feedback-text error';
+      }
+    } finally {
+      if (els.btnIdentitySave) els.btnIdentitySave.disabled = false;
+    }
+  }
+
+  function syncClientLayoutModalUI() {
+    const c = findClientById(state.layoutClientId);
+    if (!c || !els.clLayoutMode) return;
+    const reg = c.registration || {};
+    const selectedDiskObj = resolveClientSelectedDisk(c);
+    const mode = els.clLayoutMode.value;
+
+    if (els.clCSizeGroup) els.clCSizeGroup.classList.toggle('hidden', mode !== 'split_cd');
+    if (els.clCustomBox) {
+      els.clCustomBox.classList.toggle('hidden', mode !== 'custom');
+      if (mode === 'custom' && els.clCustomList && els.clCustomList.querySelectorAll('.custom-part-row').length === 0) {
+        renderCustomPartitionRows(els.clCustomList, defaultCustomPartitions(), els.btnClAddPart);
+      }
+    }
+
+    const snapCfg = (state.snapshot && state.snapshot.config) || {};
+    let candidateLayout;
+    if (mode === 'global') {
+      candidateLayout = {
+        layout_mode: snapCfg.layout_mode || 'split_cd',
+        c_size_gb: snapCfg.c_size_gb || 100,
+        custom_partitions: snapCfg.custom_partitions || [],
+      };
+    } else if (mode === 'custom') {
+      candidateLayout = {
+        layout_mode: 'custom',
+        custom_partitions: readCustomPartitionRows(els.clCustomList),
+      };
+    } else {
+      candidateLayout = {
+        layout_mode: mode,
+        c_size_gb: parseInt(els.clCSize ? els.clCSize.value : '100', 10) || 100,
+      };
+    }
+
+    // Evaluate capacity regardless of removable lock inside the partition planner modal
+    const assessment = assessClientDiskCapacity({
+      disk: selectedDiskObj,
+      firmware: reg.firmware,
+      layout: candidateLayout,
+      allowScaleDown: Boolean(snapCfg.allow_scale_down),
+      allowRemovableDisk: true,
+      imageSizeBytes: getSelectedImageSizeBytes(state.snapshot),
+    });
+
+    if (els.clCapacityBadge) {
+      els.clCapacityBadge.textContent = assessment.blocked ? 'Vượt dung lượng / Lỗi' : 'Hợp lệ';
+      els.clCapacityBadge.className = assessment.blocked ? 'badge badge-proxy' : 'badge badge-standalone';
+    }
+
+    if (els.clCapacityBar) {
+      els.clCapacityBar.textContent = '';
+      if (assessment.blocked) {
+        const seg = document.createElement('div');
+        seg.className = 'capacity-seg capacity-seg-over';
+        seg.style.width = '100%';
+        els.clCapacityBar.appendChild(seg);
+      } else if (assessment.usableBytes > 0) {
+        assessment.segments.forEach((s, idx) => {
+          const pct = Math.max(2, Math.min(100, (s.sizeBytes / assessment.usableBytes) * 100));
+          const seg = document.createElement('div');
+          seg.className = `capacity-seg capacity-seg-${idx % 4}`;
+          seg.style.width = `${pct.toFixed(1)}%`;
+          seg.title = `${s.letter}: ${s.label} (${s.sizeGiB.toFixed(1)} GiB)`;
+          els.clCapacityBar.appendChild(seg);
+        });
+      }
+    }
+
+    if (els.clCapacityText) {
+      if (assessment.blocked) {
+        els.clCapacityText.textContent = `⛔ ${assessment.blockingError}`;
+        els.clCapacityText.className = 'capacity-meter-text error-text';
+      } else {
+        const segText = assessment.segments
+          .map((s) => `${s.letter}: ${s.label} (${s.sizeGiB.toFixed(1)} GiB)`)
+          .join(' • ');
+        const warnText = assessment.warnings.length > 0 ? ` — ⚠ ${assessment.warnings.join(' ')}` : '';
+        els.clCapacityText.textContent = `Khả dụng: ${assessment.usableGiB.toFixed(1)} GiB → ${segText}${warnText}`;
+        els.clCapacityText.className = 'capacity-meter-text capacity-ok-text';
+      }
+    }
+
+    if (els.btnClLayoutSave) {
+      // Always allow saving 'global' reset; block saving invalid/overflow per-client override
+      els.btnClLayoutSave.disabled = mode !== 'global' && assessment.blocked;
+    }
+  }
+
+  function openClientLayoutModal(clientId) {
+    const c = findClientById(clientId);
+    if (!c || !els.layoutModal) return;
+    state.layoutClientId = clientId;
+    const reg = c.registration || {};
+    const selectedDiskObj = resolveClientSelectedDisk(c);
+    const snapCfg = (state.snapshot && state.snapshot.config) || {};
+
+    if (els.layoutModalTitle) {
+      els.layoutModalTitle.textContent = `Chia ổ riêng — ${c.display_name || reg.mac || c.id}`;
+    }
+    if (els.layoutModalDiskMeta) {
+      els.layoutModalDiskMeta.textContent = selectedDiskObj
+        ? `${selectedDiskObj.path} • ${selectedDiskObj.model || 'Disk'} • Khả dụng: ${usableDiskGiB(selectedDiskObj.size_bytes, reg.firmware).toFixed(1)} GiB (${String(reg.firmware || 'legacy').toUpperCase()})`
+        : 'Chưa phát hiện ổ cứng đích';
+    }
+    if (els.clLayoutFeedback) {
+      els.clLayoutFeedback.textContent = '';
+      els.clLayoutFeedback.className = 'feedback-text';
+    }
+
+    if (c.layout_override && c.layout_override.layout_mode) {
+      els.clLayoutMode.value = c.layout_override.layout_mode;
+      if (els.clCSize) els.clCSize.value = c.layout_override.c_size_gb || snapCfg.c_size_gb || 100;
+      if (c.layout_override.layout_mode === 'custom') {
+        renderCustomPartitionRows(els.clCustomList, c.layout_override.custom_partitions, els.btnClAddPart);
+      }
+    } else {
+      els.clLayoutMode.value = 'global';
+      if (els.clCSize) els.clCSize.value = snapCfg.c_size_gb || 100;
+      const seedParts = (Array.isArray(snapCfg.custom_partitions) && snapCfg.custom_partitions.length > 0)
+        ? snapCfg.custom_partitions
+        : defaultCustomPartitions();
+      renderCustomPartitionRows(els.clCustomList, seedParts, els.btnClAddPart);
+    }
+
+    syncClientLayoutModalUI();
+    els.layoutModal.classList.remove('hidden');
+  }
+
+  function closeClientLayoutModal() {
+    state.layoutClientId = '';
+    if (els.layoutModal) els.layoutModal.classList.add('hidden');
+  }
+
+  async function saveClientLayoutOverride(forceGlobal = false) {
+    const clientId = state.layoutClientId;
+    if (!clientId) return;
+    const mode = forceGlobal ? 'global' : (els.clLayoutMode ? els.clLayoutMode.value : 'global');
+    let overridePayload = null;
+    if (mode === 'split_cd' || mode === 'full_c') {
+      overridePayload = {
+        layout_mode: mode,
+        c_size_gb: mode === 'split_cd' ? (parseInt(els.clCSize ? els.clCSize.value : '100', 10) || 100) : 0,
+      };
+    } else if (mode === 'custom') {
+      const norm = normalizeCustomPartitions(readCustomPartitionRows(els.clCustomList));
+      if (norm.error) {
+        if (els.clLayoutFeedback) {
+          els.clLayoutFeedback.textContent = norm.error;
+          els.clLayoutFeedback.className = 'feedback-text error';
+        }
+        return;
+      }
+      overridePayload = {
+        layout_mode: 'custom',
+        custom_partitions: norm.partitions,
+      };
+    }
+
+    if (els.btnClLayoutSave) els.btnClLayoutSave.disabled = true;
+    try {
+      await apiRequest(`/api/clients/${encodeURIComponent(clientId)}/layout`, {
+        method: 'POST',
+        body: JSON.stringify({ layout_override: overridePayload }),
+      });
+      await refreshSnapshot();
+      logEvent(
+        overridePayload
+          ? `Đã áp dụng bố cục chia ổ riêng (${formatLayoutBrief(overridePayload)}) cho máy ${clientId}.`
+          : `Đã đưa máy ${clientId} về bố cục chia ổ mặc định toàn cục.`,
+        'ok'
+      );
+      closeClientLayoutModal();
+    } catch (err) {
+      if (els.clLayoutFeedback) {
+        els.clLayoutFeedback.textContent = err.message;
+        els.clLayoutFeedback.className = 'feedback-text error';
+      }
+    } finally {
+      if (els.btnClLayoutSave) els.btnClLayoutSave.disabled = false;
     }
   }
 
@@ -1988,6 +3072,7 @@
     }
     setConfigDirty(false);
     state.lastPostInstallKey = '';
+    state.lastCustomPartsKey = '';
     if (els.cfgSMBPass) els.cfgSMBPass.value = '';
     if (els.cfgSMBClearPass) els.cfgSMBClearPass.checked = false;
     renderConfig(state.snapshot);
@@ -2004,6 +3089,7 @@
       image_name: els.cfgImage.value,
       layout_mode: els.cfgLayout.value,
       c_size_gb: els.cfgCSize.value,
+      custom_partitions: readCustomPartitionRows(els.cfgCustomPartsList),
       allow_scale_down: els.cfgScaleDown.checked,
       max_concurrency: els.cfgConcurrency.value,
       auto_approve: els.cfgAutoApprove.disabled ? false : els.cfgAutoApprove.checked,
@@ -2079,9 +3165,17 @@
   async function handleClientAction(clientId, action, label) {
     try {
       if (action === 'approve') {
+        const c = findClientById(clientId);
+        const selDisk = resolveClientSelectedDisk(c);
+        const allowRem = state.draftAllowRemovable[clientId] !== undefined
+          ? Boolean(state.draftAllowRemovable[clientId])
+          : Boolean(c && c.allow_removable_disk);
         const body = {
-          target_disk: state.draftDisks[clientId] || '',
-          hostname: state.draftHosts[clientId] || '',
+          target_disk: state.draftDisks[clientId] || (selDisk ? selDisk.path : ''),
+          hostname: state.draftHosts[clientId] !== undefined
+            ? state.draftHosts[clientId]
+            : ((c && (c.assigned_hostname || c.default_hostname)) || ''),
+          allow_removable_disk: allowRem,
         };
         await apiRequest(`/api/clients/${encodeURIComponent(clientId)}/approve`, {
           method: 'POST',
@@ -2089,7 +3183,12 @@
         });
         delete state.draftDisks[clientId];
         delete state.draftHosts[clientId];
-        logEvent(`Đã duyệt máy ${clientId} vào hàng đợi.`, 'ok');
+        delete state.draftAllowRemovable[clientId];
+        logEvent(`Đã duyệt máy ${(c && c.display_name) || clientId} vào hàng đợi.`, 'ok');
+      } else if (action === 'detail') {
+        openClientDetailModal(clientId);
+      } else if (action === 'layout') {
+        openClientLayoutModal(clientId);
       } else if (action === 'reject') {
         await apiRequest(`/api/clients/${encodeURIComponent(clientId)}/reject`, { method: 'POST' });
         logEvent(`Đã từ chối máy ${clientId}.`, 'warn');
@@ -2259,6 +3358,9 @@
     els.configForm.addEventListener('input', () => {
       setConfigDirty(true);
       syncSMBInputs();
+      if (els.cfgLayout && els.cfgLayout.value === 'custom') {
+        updateGlobalCustomSummary();
+      }
       els.configFeedback.textContent = '';
     });
     els.configForm.addEventListener('change', () => {
@@ -2463,10 +3565,42 @@
       });
     }
 
+    if (els.btnAddCustomPart && els.cfgCustomPartsList) {
+      els.btnAddCustomPart.addEventListener('click', () => {
+        addCustomPartitionRow(els.cfgCustomPartsList, els.btnAddCustomPart);
+        setConfigDirty(true);
+        updateGlobalCustomSummary();
+      });
+    }
+
+    if (els.cfgCustomPartsList) {
+      els.cfgCustomPartsList.addEventListener('click', (ev) => {
+        const rmBtn = ev.target.closest('.custom-part-remove');
+        if (!rmBtn) return;
+        removeCustomPartitionRow(els.cfgCustomPartsList, parseInt(rmBtn.dataset.partIdx, 10), els.btnAddCustomPart);
+        setConfigDirty(true);
+        updateGlobalCustomSummary();
+      });
+      els.cfgCustomPartsList.addEventListener('change', (ev) => {
+        if (ev.target.classList.contains('custom-part-fill')) {
+          const rows = readCustomPartitionRows(els.cfgCustomPartsList);
+          renderCustomPartitionRows(els.cfgCustomPartsList, rows, els.btnAddCustomPart);
+          setConfigDirty(true);
+          updateGlobalCustomSummary();
+        }
+      });
+    }
+
     els.btnApproveAll.addEventListener('click', async () => {
       try {
         const res = await apiRequest('/api/clients/approve-all', { method: 'POST' });
-        logEvent(`Đã duyệt hàng loạt ${res.approved || 0} máy trạm vào hàng đợi.`, 'ok');
+        const lvl = (res.skipped || 0) > 0 ? 'warn' : 'ok';
+        logEvent(formatApproveAllSummary(res), lvl);
+        if (res.skipped_reasons && typeof res.skipped_reasons === 'object') {
+          for (const [cid, reason] of Object.entries(res.skipped_reasons)) {
+            logEvent(`Bỏ qua ${cid}: ${reason}`, 'warn');
+          }
+        }
       } catch (err) {
         logEvent(`Lỗi duyệt hàng loạt: ${err.message}`, 'err');
       }
@@ -2478,6 +3612,12 @@
       if (!clientId) return;
       if (target.dataset.field === 'disk') {
         state.draftDisks[clientId] = target.value;
+        // Reset USB confirmation whenever admin switches target disk
+        delete state.draftAllowRemovable[clientId];
+        if (state.snapshot) renderClients(state.snapshot);
+      } else if (target.dataset.field === 'allow-removable') {
+        state.draftAllowRemovable[clientId] = Boolean(target.checked);
+        if (state.snapshot) renderClients(state.snapshot);
       }
     });
 
@@ -2559,10 +3699,77 @@
         logModalCtrl.close();
       }
     });
+
+    if (els.btnDetailClose) els.btnDetailClose.addEventListener('click', closeClientDetailModal);
+    if (els.detailModal) {
+      els.detailModal.addEventListener('click', (ev) => {
+        if (ev.target === els.detailModal) closeClientDetailModal();
+      });
+    }
+    if (els.identityForm) {
+      els.identityForm.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        saveClientIdentity(false);
+      });
+    }
+    if (els.btnIdentityClear) {
+      els.btnIdentityClear.addEventListener('click', () => saveClientIdentity(true));
+    }
+
+    if (els.btnLayoutClose) els.btnLayoutClose.addEventListener('click', closeClientLayoutModal);
+    if (els.layoutModal) {
+      els.layoutModal.addEventListener('click', (ev) => {
+        if (ev.target === els.layoutModal) closeClientLayoutModal();
+      });
+    }
+    if (els.clLayoutMode) els.clLayoutMode.addEventListener('change', syncClientLayoutModalUI);
+    if (els.clCSize) els.clCSize.addEventListener('input', syncClientLayoutModalUI);
+    if (els.btnClAddPart && els.clCustomList) {
+      els.btnClAddPart.addEventListener('click', () => {
+        addCustomPartitionRow(els.clCustomList, els.btnClAddPart);
+        syncClientLayoutModalUI();
+      });
+    }
+    if (els.clCustomList) {
+      els.clCustomList.addEventListener('input', syncClientLayoutModalUI);
+      els.clCustomList.addEventListener('click', (ev) => {
+        const rmBtn = ev.target.closest('.custom-part-remove');
+        if (!rmBtn) return;
+        removeCustomPartitionRow(els.clCustomList, parseInt(rmBtn.dataset.partIdx, 10), els.btnClAddPart);
+        syncClientLayoutModalUI();
+      });
+      els.clCustomList.addEventListener('change', (ev) => {
+        if (ev.target.classList.contains('custom-part-fill')) {
+          const rows = readCustomPartitionRows(els.clCustomList);
+          renderCustomPartitionRows(els.clCustomList, rows, els.btnClAddPart);
+          syncClientLayoutModalUI();
+        }
+      });
+    }
+    if (els.clientLayoutForm) {
+      els.clientLayoutForm.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        saveClientLayoutOverride(false);
+      });
+    }
+    if (els.btnClLayoutReset) {
+      els.btnClLayoutReset.addEventListener('click', () => saveClientLayoutOverride(true));
+    }
+
     document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && !els.logModal.classList.contains('hidden')) {
-        logModalCtrl.close();
-        return;
+      if (ev.key === 'Escape') {
+        if (els.detailModal && !els.detailModal.classList.contains('hidden')) {
+          closeClientDetailModal();
+          return;
+        }
+        if (els.layoutModal && !els.layoutModal.classList.contains('hidden')) {
+          closeClientLayoutModal();
+          return;
+        }
+        if (!els.logModal.classList.contains('hidden')) {
+          logModalCtrl.close();
+          return;
+        }
       }
       if ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 's' && state.activeTab === 'config') {
         ev.preventDefault();

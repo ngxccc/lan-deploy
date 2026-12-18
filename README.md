@@ -176,6 +176,7 @@ Script tạo ra `bootassets/initramfs.cpio.gz` (~80–120 MB) dựa trên Alpine
 | `-mask` | `255.255.255.0` | Subnet mask cho chế độ `-mode standalone`. |
 | `-no-pxe` | `false` | Chỉ bật HTTP/Web UI (không mở cổng DHCP 67 / TFTP 69) để test giao diện và dry-run không cần quyền root/Admin. |
 | `-no-firewall` | `false` | Bỏ qua bước tự động thêm rule Windows Firewall khi chạy trên Windows. |
+| `-ui` | `auto` | Chế độ giao diện Desktop: `auto` (bấm đúp `lan-deploy.exe` trên Windows tự mở cửa sổ App `--app` + System Tray & ẩn console), `app` (luôn mở cửa sổ App + System Tray), `browser` (mở trình duyệt mặc định), `none` (chỉ chạy CLI/headless). |
 
 ### Tham số dòng lệnh của Client Agent (`lan-deploy agent`)
 

@@ -35,13 +35,16 @@ func TestMultiCallVersionAndDoctorJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
 		t.Fatalf("decode doctor JSON: %v\nraw: %s", err, out.String())
 	}
-	if rep.GOOS != "linux" || len(rep.Checks) < 4 {
+	if rep.GOOS != "linux" || len(rep.Checks) < 5 {
 		t.Fatalf("unexpected doctor report: %+v", rep)
 	}
 
-	// Windows-only bcdgen subcommand is rejected cleanly on Linux.
+	// Windows-only bcdgen and postinstall subcommands are rejected cleanly on Linux.
 	if err := d.Execute(context.Background(), []string{"lan-deploy", "bcdgen"}, &out, &errBuf); err == nil {
 		t.Fatal("expected bcdgen to be rejected on linux")
+	}
+	if err := d.Execute(context.Background(), []string{"lan-deploy", "postinstall"}, &out, &errBuf); err == nil {
+		t.Fatal("expected postinstall to be rejected on linux")
 	}
 
 	// Linux-only agent subcommand is rejected cleanly on Windows.

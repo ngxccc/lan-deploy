@@ -22,7 +22,7 @@ import (
 )
 
 // RunServer parses Control Server CLI flags and runs the HTTP/WebUI + PXE server until interrupted.
-func RunServer(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func RunServer(ctx context.Context, version string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
 	if stderr != nil {
 		fs.SetOutput(stderr)
@@ -38,6 +38,7 @@ func RunServer(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	maskFlag := fs.String("mask", "255.255.255.0", "Subnet mask (chỉ dùng cho chế độ standalone)")
 	noPXEFlag := fs.Bool("no-pxe", false, "Không khởi chạy dịch vụ PXE/DHCP/TFTP (dùng để test Web UI/HTTP không cần quyền root)")
 	noFirewallFlag := fs.Bool("no-firewall", false, "Bỏ qua bước tự động mở rule firewall")
+	winRunnerFlag := fs.String("win-runner", "", "Đường dẫn binary Windows lan-deploy.exe cho Post-Install (tự tìm nếu để trống)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -145,9 +146,11 @@ func RunServer(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 
 	httpHandler := server.NewHTTPHandler(queueMgr, scanner, server.HTTPOptions{
-		ServerIP:      serverIP.String(),
-		InterfaceName: ifaceName,
-		HTTPPort:      *httpPortFlag,
+		ServerIP:          serverIP.String(),
+		InterfaceName:     ifaceName,
+		HTTPPort:          *httpPortFlag,
+		Version:           version,
+		WindowsRunnerPath: strings.TrimSpace(*winRunnerFlag),
 		IPXEGenerator: func() string {
 			return pxe.GenerateIPXEScript(serverIP.String(), *httpPortFlag, scanner.ScanWinPEISOs())
 		},

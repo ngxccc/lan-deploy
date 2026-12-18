@@ -26,14 +26,14 @@
 - **Đồng bộ RTC & Đặt tên máy tự động:**
   - Tự động đồng bộ thời gian từ Server xuống đồng hồ phần cứng (RTC) của máy trạm (hữu ích khi dàn máy cũ cạn pin CMOS) và tự động thiết lập tên máy (`ComputerName`) trong Windows sau khi bung xong.
 - **Tự động cài đầy đủ Driver & Phần mềm khi vào Windows (Windows Post-Install):**
-  - Khi khởi động lần đầu vào Windows, máy con tự chạy `C:\ProgramData\LanDeploy\postinstall.ps1` (qua `RunOnce` hoặc `SetupComplete.cmd`) để cài đủ driver màn hình/GPU, âm thanh, chipset, LAN/Wi-Fi (`pnputil.exe`), chạy công cụ **BYOB SDIO** và các script `.ps1`/`.cmd`/`.bat` theo thứ tự.
+  - Khi khởi động lần đầu vào Windows, máy con tự chạy thẳng binary native Go `C:\ProgramData\LanDeploy\lan-deploy.exe postinstall` (qua `RunOnce` hoặc `SetupComplete.cmd`, không còn wrapper `.ps1`/`.cmd`) để cài đủ driver màn hình/GPU, âm thanh, chipset, LAN/Wi-Fi (`pnputil.exe`), chạy công cụ **BYOB SDIO** và các script `.ps1`/`.cmd`/`.bat` theo thứ tự.
   - Hỗ trợ chép sẵn gói driver mạng offline (`.zip`) vào `C:` trong pha Linux PXE, ánh xạ tự động **Model máy (DMI) → gói driver** theo từng dòng máy trong phòng thực hành, tự tải `postinstall.log` về máy chủ để xem trực tiếp trên Web UI, tự nhả slot hàng đợi (`post_install`) cho máy kế tiếp bung ngay và báo tiến độ thời gian thực.
 - **Lưu cấu hình tự động (`config.json`):**
   - Mọi thiết lập trên Web UI được lưu nguyên tử vào `config.json` (có thể đổi đường dẫn qua `-config`) và tự khôi phục khi khởi động lại server; chế độ ProxyDHCP luôn ép `auto_approve=false` cả khi nạp lẫn khi lưu.
 - **Menu WinPE cứu hộ tùy chọn:**
   - Chỉ cần thả file `.iso` (NHV Boot / Anhdv Boot) vào `bootassets/winpe/` để mở mục boot cứu hộ thủ công ngay từ menu PXE.
 - **Đóng gói gọn nhẹ, không phụ thuộc bên ngoài:**
-  - Go 1.19 thuần thư viện chuẩn (`zero external dependencies`), biên dịch ra đúng 2 file thực thi tĩnh thống nhất cho Windows (`lan-deploy.exe`) và Linux (`lan-deploy`) với các subcommand `server`, `agent`, `bcdgen`, `doctor`, `version`.
+  - Go 1.19 thuần thư viện chuẩn (`zero external dependencies`), biên dịch ra đúng 2 file thực thi tĩnh thống nhất cho Windows (`lan-deploy.exe`) và Linux (`lan-deploy`) với các subcommand `server`, `agent`, `postinstall`, `bcdgen`, `doctor`, `version`.
 
 ---
 
@@ -42,8 +42,8 @@
 ```text
 lan-deploy/
 ├── cmd/
-│   └── lan-deploy/                 # CLI thống nhất (server, agent, bcdgen, doctor, version)
-├── internal/                       # Các gói lõi (app, cli, contract, hostops, bcdgen, pxe, server, agent, deploy, protocol)
+│   └── lan-deploy/                 # CLI thống nhất (server, agent, postinstall, bcdgen, doctor, version)
+├── internal/                       # Các gói lõi (app, cli, contract, hostops, bcdgen, postinstall, pxe, server, agent, deploy, protocol)
 ├── dist/                           # 2 binary sau khi build (lan-deploy.exe, lan-deploy)
 ├── plugins/
 │   └── terabyte/

@@ -3,6 +3,9 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/protocol"
 )
@@ -838,6 +842,61 @@ func (r *AgentRunner) fetchBCDTemplate(ctx context.Context, rawURL string) ([]by
 	return data, false, nil
 }
 
+func writeDryRunPEStub(destPath string) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return err
+	}
+	pe := make([]byte, 0x48)
+	pe[0], pe[1] = 'M', 'Z'
+	binary.LittleEndian.PutUint32(pe[0x3C:0x40], 0x40)
+	copy(pe[0x40:0x44], []byte{'P', 'E', 0, 0})
+	return os.WriteFile(destPath, pe, 0o755)
+}
+
+func computeFileSHA256AndCheckPE(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	hdr := make([]byte, 512)
+	n, err := io.ReadFull(f, hdr)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return "", err
+	}
+	if n < 2 || !contract.IsValidPEHeader(hdr[:n]) {
+		return "", fmt.Errorf("downloaded file %q is not a valid Windows PE binary", path)
+	}
+	h := sha256.New()
+	_, _ = h.Write(hdr[:n])
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (r *AgentRunner) fetchWindowsRunnerMeta(ctx context.Context, baseURL string) (*contract.RunnerArtifactMeta, error) {
+	metaURL := strings.TrimRight(strings.TrimSpace(baseURL), "/") + contract.RouteWinRunnerMeta
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &HTTPStatusError{URL: metaURL, StatusCode: resp.StatusCode}
+	}
+	var meta contract.RunnerArtifactMeta
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
+		return nil, fmt.Errorf("decode windows runner meta: %w", err)
+	}
+	return &meta, nil
+}
+
 func (r *AgentRunner) applyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (bool, error) {
 	if !req.Config.Enabled || !req.Config.HasItems() {
 		return false, nil
@@ -845,15 +904,94 @@ func (r *AgentRunner) applyPostInstall(ctx context.Context, winMount string, req
 	if err := deploy.ValidatePostInstallConfig(req.Config); err != nil {
 		return false, err
 	}
-	if req.Config.NICDriverPack != "" && req.NICDriverZipPath == "" {
-		programDataDir, _, err := deploy.ResolvePathCaseInsensitive(winMount, "ProgramData")
-		if err != nil {
-			return false, fmt.Errorf("resolve ProgramData for NIC driver staging: %w", err)
+
+	programDataDir, _, err := deploy.ResolvePathCaseInsensitive(winMount, "ProgramData")
+	if err != nil {
+		return false, fmt.Errorf("resolve ProgramData for post-install staging: %w", err)
+	}
+	stageDir := filepath.Join(programDataDir, deploy.PostInstallDirName)
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		return false, fmt.Errorf("create post-install stage dir: %w", err)
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(req.ServerURL), "/")
+
+	if req.RunnerBinaryPath == "" {
+		tmpExePath := filepath.Join(stageDir, ".lan-deploy.exe.tmp")
+		defer func() { _ = os.Remove(tmpExePath) }()
+
+		meta, metaErr := r.fetchWindowsRunnerMeta(ctx, baseURL)
+		downloadPath := contract.RouteWinRunnerBinary
+		expectedSHA := ""
+		needDryStub := false
+
+		if metaErr != nil {
+			var httpErr *HTTPStatusError
+			if r.dryRun && errors.As(metaErr, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+				r.log("[DRY-RUN][WARN] windows runner meta missing (HTTP 404); using synthetic PE stub for staging validation")
+				needDryStub = true
+			} else {
+				return false, fmt.Errorf("fetch windows post-install runner metadata: %w", metaErr)
+			}
+		} else if !meta.Available {
+			if r.dryRun {
+				r.log("[DRY-RUN][WARN] windows runner lan-deploy.exe unavailable on server; using synthetic PE stub for staging validation")
+				needDryStub = true
+			} else {
+				return false, fmt.Errorf("windows post-install runner lan-deploy.exe is unavailable on server (place lan-deploy.exe in dist/ or workspace root)")
+			}
+		} else {
+			if strings.TrimSpace(meta.DownloadPath) != "" {
+				downloadPath = meta.DownloadPath
+			}
+			expectedSHA = strings.ToLower(strings.TrimSpace(meta.SHA256))
 		}
-		tmpZipPath := filepath.Join(programDataDir, deploy.PostInstallDirName, ".nic-pack.zip")
+
+		if needDryStub {
+			if err := writeDryRunPEStub(tmpExePath); err != nil {
+				return false, fmt.Errorf("write dry-run PE stub: %w", err)
+			}
+			req.RunnerBinaryPath = tmpExePath
+		} else {
+			if !strings.HasPrefix(downloadPath, "/") {
+				downloadPath = "/" + downloadPath
+			}
+			runnerURL := baseURL + downloadPath
+			r.log("[AGENT] Downloading native Windows post-install runner %s", runnerURL)
+			if err := r.transport.DownloadFile(ctx, runnerURL, tmpExePath, 0o755, nil); err != nil {
+				var httpErr *HTTPStatusError
+				if r.dryRun && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+					r.log("[DRY-RUN][WARN] windows runner binary missing (HTTP 404 at %s); using synthetic PE stub", runnerURL)
+					if err := writeDryRunPEStub(tmpExePath); err != nil {
+						return false, fmt.Errorf("write dry-run PE stub: %w", err)
+					}
+					expectedSHA = ""
+				} else {
+					return false, fmt.Errorf("download windows post-install runner: %w", err)
+				}
+			} else if _, statErr := os.Stat(tmpExePath); os.IsNotExist(statErr) && r.dryRun {
+				// DryRunTransport logs without writing to disk; materialize valid PE stub so staging validation executes.
+				if err := writeDryRunPEStub(tmpExePath); err != nil {
+					return false, fmt.Errorf("write dry-run PE stub: %w", err)
+				}
+				expectedSHA = ""
+			}
+
+			actualSHA, err := computeFileSHA256AndCheckPE(tmpExePath)
+			if err != nil {
+				return false, fmt.Errorf("verify windows post-install runner: %w", err)
+			}
+			if expectedSHA != "" && actualSHA != expectedSHA {
+				return false, fmt.Errorf("windows post-install runner SHA-256 mismatch: got %s, want %s", actualSHA, expectedSHA)
+			}
+			req.RunnerBinaryPath = tmpExePath
+			req.RunnerSHA256 = actualSHA
+		}
+	}
+
+	if req.Config.NICDriverPack != "" && req.NICDriverZipPath == "" {
+		tmpZipPath := filepath.Join(stageDir, ".nic-pack.zip")
 		defer func() { _ = os.Remove(tmpZipPath) }()
-		nicURL := strings.TrimRight(strings.TrimSpace(req.ServerURL), "/") +
-			protocol.RoutePostInstallPrefix + "drivers/" + url.PathEscape(req.Config.NICDriverPack)
+		nicURL := baseURL + protocol.RoutePostInstallPrefix + "drivers/" + url.PathEscape(req.Config.NICDriverPack)
 		r.log("[AGENT] Downloading offline NIC driver pack %s onto Windows partition", nicURL)
 		if err := r.transport.DownloadFile(ctx, nicURL, tmpZipPath, 0o644, nil); err != nil {
 			var httpErr *HTTPStatusError

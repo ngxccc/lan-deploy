@@ -13,6 +13,7 @@ import (
 	"lan-deploy/internal/bcdgen"
 	"lan-deploy/internal/cli"
 	"lan-deploy/internal/hostops"
+	"lan-deploy/internal/postinstall"
 )
 
 // Version may be overridden at build time via -ldflags "-X main.Version=...".
@@ -31,7 +32,7 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 		Name:    "server",
 		Summary: "Run LAN Deploy PXE/HTTP/WebUI Control Server (default)",
 		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return app.RunServer(ctx, args, stdout, stderr)
+			return app.RunServer(ctx, Version, args, stdout, stderr)
 		},
 	})
 
@@ -41,6 +42,15 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 		AllowedOS: []string{"linux"},
 		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return app.RunAgent(ctx, args, stdout, stderr)
+		},
+	})
+
+	mustRegister(cli.CommandSpec{
+		Name:      "postinstall",
+		Summary:   "Run native Windows first-boot Post-Install driver & script runner (Windows Admin)",
+		AllowedOS: []string{"windows"},
+		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+			return postinstall.Run(ctx, args, stdout, stderr)
 		},
 	})
 

@@ -2,6 +2,7 @@ package hostops
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -87,6 +88,17 @@ func TestRunDoctorChecksWorkspaceAssets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	distDir := filepath.Join(root, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pe := make([]byte, 0x48)
+	pe[0], pe[1] = 'M', 'Z'
+	binary.LittleEndian.PutUint32(pe[0x3C:0x40], 0x40)
+	copy(pe[0x40:0x44], []byte{'P', 'E', 0, 0})
+	if err := os.WriteFile(filepath.Join(distDir, "lan-deploy.exe"), pe, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	rep := RunDoctor(DoctorOptions{
 		RootDir:    root,
@@ -97,7 +109,7 @@ func TestRunDoctorChecksWorkspaceAssets(t *testing.T) {
 	for _, c := range rep.Checks {
 		statusByName[c.Name] = c.Status
 	}
-	for _, wantOK := range []string{"images_dir", "bcd_templates", "firewall_contract"} {
+	for _, wantOK := range []string{"images_dir", "bcd_templates", "windows_runner", "firewall_contract"} {
 		if statusByName[wantOK] != "ok" {
 			t.Fatalf("check %q status = %q, want ok (all checks: %+v)", wantOK, statusByName[wantOK], rep.Checks)
 		}

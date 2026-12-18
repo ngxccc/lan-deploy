@@ -11,18 +11,21 @@ import (
 	"sync"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/protocol"
 	"lan-deploy/internal/server/webui"
 )
 
 // HTTPOptions configures callbacks and metadata for the HTTP API & Web UI server.
 type HTTPOptions struct {
-	ServerIP      string
-	InterfaceName string
-	HTTPPort      int
-	IPXEGenerator func() string
-	GRUBGenerator func() string
-	PXEActive     func() bool
+	ServerIP          string
+	InterfaceName     string
+	HTTPPort          int
+	Version           string
+	WindowsRunnerPath string
+	IPXEGenerator     func() string
+	GRUBGenerator     func() string
+	PXEActive         func() bool
 }
 
 // HTTPHandler serves the embedded Web UI, REST/SSE control API, and PXE boot/image files.
@@ -38,6 +41,7 @@ type HTTPHandler struct {
 
 	mux              *http.ServeMux
 	smbProvisioner   *AutoSMBProvisioner
+	winRunner        *WindowsRunnerResolver
 	sseMu            sync.Mutex
 	sseClients       map[chan []byte]struct{}
 	unsubscribeQueue func()
@@ -46,6 +50,10 @@ type HTTPHandler struct {
 
 // NewHTTPHandler constructs an HTTPHandler decoupled from internal/pxe via callbacks.
 func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HTTPHandler {
+	rootDir := ""
+	if scanner != nil {
+		rootDir = scanner.RootDir()
+	}
 	h := &HTTPHandler{
 		queue:          queue,
 		scanner:        scanner,
@@ -57,6 +65,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		pxeActive:      opts.PXEActive,
 		mux:            http.NewServeMux(),
 		smbProvisioner: NewAutoSMBProvisioner(),
+		winRunner:      NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
 		sseClients:     make(map[chan []byte]struct{}),
 	}
 
@@ -84,6 +93,8 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/api/config", h.handleConfig)
 	h.mux.HandleFunc("/api/smb/auto-share", h.handleSMBAutoShare)
 	h.mux.HandleFunc(protocol.RoutePostInstallFiles, h.handlePostInstallFiles)
+	h.mux.HandleFunc(contract.RouteWinRunnerMeta, h.handleWindowsRunnerMeta)
+	h.mux.HandleFunc(contract.RouteWinRunnerBinary, h.handleWindowsRunnerBinary)
 	h.mux.HandleFunc(protocol.RouteClientsRegister, h.handleClientRegister)
 	h.mux.HandleFunc("/api/clients/approve-all", h.handleApproveAll)
 	h.mux.HandleFunc(protocol.RouteMulticastStart, h.handleMulticastStart)
@@ -608,6 +619,33 @@ func (h *HTTPHandler) handleBootGRUB(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		_, _ = io.WriteString(w, content)
 	}
+}
+
+func (h *HTTPHandler) handleWindowsRunnerMeta(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	_, meta := h.winRunner.Resolve()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, meta)
+}
+
+func (h *HTTPHandler) handleWindowsRunnerBinary(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodHead)
+		return
+	}
+	path, meta := h.winRunner.Resolve()
+	if !meta.Available || path == "" {
+		writeJSONError(w, http.StatusNotFound, "chưa tìm thấy binary Windows lan-deploy.exe cho Post-Install (hãy build hoặc đặt lan-deploy.exe vào dist/ hoặc thư mục gốc)")
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.microsoft.portable-executable")
+	w.Header().Set(contract.HeaderRunnerSHA256, meta.SHA256)
+	w.Header().Set(contract.HeaderRunnerVersion, meta.Version)
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, path)
 }
 
 func (h *HTTPHandler) handleBootBCD(w http.ResponseWriter, r *http.Request) {

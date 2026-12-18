@@ -1,0 +1,167 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"lan-deploy/internal/contract"
+	"lan-deploy/internal/protocol"
+)
+
+func buildValidTestPE(payload []byte) []byte {
+	pe := make([]byte, 0x44+len(payload))
+	pe[0] = 'M'
+	pe[1] = 'Z'
+	binary.LittleEndian.PutUint32(pe[0x3C:0x40], 0x40)
+	copy(pe[0x40:0x44], []byte{'P', 'E', 0, 0})
+	copy(pe[0x44:], payload)
+	return pe
+}
+
+func TestWindowsRunnerResolverOrderAndPEValidation(t *testing.T) {
+	root := t.TempDir()
+	distDir := filepath.Join(root, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Place invalid non-PE file in dist/ and valid PE in workspace root -> must skip invalid and select workspace.
+	if err := os.WriteFile(filepath.Join(distDir, "lan-deploy.exe"), []byte("not-a-pe-binary-at-all-padding-to-exceed-64-bytes-01234567890123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rootPE := buildValidTestPE([]byte("workspace-runner"))
+	rootPath := filepath.Join(root, "lan-deploy.exe")
+	if err := os.WriteFile(rootPath, rootPE, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := NewWindowsRunnerResolver("", root, "v2.0.0")
+	res.goos = "linux"
+	res.selfExe = func() (string, error) { return filepath.Join(t.TempDir(), "lan-deploy"), nil }
+
+	gotPath, meta := res.Resolve()
+	if !meta.Available || gotPath != rootPath || meta.Source != "workspace" {
+		t.Fatalf("expected workspace PE fallback over invalid dist file, got path=%q meta=%+v", gotPath, meta)
+	}
+	wantSum := sha256.Sum256(rootPE)
+	if meta.SHA256 != hex.EncodeToString(wantSum[:]) || meta.Version != "v2.0.0" || meta.SizeBytes != int64(len(rootPE)) {
+		t.Fatalf("unexpected meta: %+v", meta)
+	}
+
+	// Explicit path takes precedence over dist and workspace.
+	expPath := filepath.Join(t.TempDir(), "custom.exe")
+	expPE := buildValidTestPE([]byte("explicit-runner"))
+	if err := os.WriteFile(expPath, expPE, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resExp := NewWindowsRunnerResolver(expPath, root, "v2.1.0")
+	gotPath, meta = resExp.Resolve()
+	if !meta.Available || gotPath != expPath || meta.Source != "explicit" {
+		t.Fatalf("expected explicit path, got path=%q meta=%+v", gotPath, meta)
+	}
+
+	// On Windows, running lan-deploy.exe resolves itself first (after explicit).
+	selfDir := t.TempDir()
+	selfPath := filepath.Join(selfDir, "lan-deploy.exe")
+	if err := os.WriteFile(selfPath, buildValidTestPE([]byte("self-win")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resWin := NewWindowsRunnerResolver("", root, "v2.2.0")
+	resWin.goos = "windows"
+	resWin.selfExe = func() (string, error) { return selfPath, nil }
+	gotPath, meta = resWin.Resolve()
+	if !meta.Available || gotPath != selfPath || meta.Source != "self" {
+		t.Fatalf("expected self exe on windows, got path=%q meta=%+v", gotPath, meta)
+	}
+}
+
+func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
+	root := t.TempDir()
+	scanner := NewScanner(root)
+	q := NewQueueManager(QueueOptions{
+		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		Scanner:     scanner,
+	})
+
+	// 1. Missing binary -> /api/runner/windows/meta returns 200 available=false, /runner/windows/lan-deploy.exe returns 404.
+	hMissing := NewHTTPHandler(q, scanner, HTTPOptions{
+		ServerIP: "127.0.0.1",
+		HTTPPort: 8080,
+		Version:  "test-ver",
+	})
+	defer hMissing.Close()
+	// Prevent accidental pick-up from test binary directory.
+	hMissing.winRunner.selfExe = func() (string, error) { return filepath.Join(t.TempDir(), "lan-deploy"), nil }
+
+	rec := httptest.NewRecorder()
+	hMissing.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, contract.RouteWinRunnerMeta, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("meta status=%d, want 200", rec.Code)
+	}
+	var meta contract.RunnerArtifactMeta
+	if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
+		t.Fatalf("decode meta: %v", err)
+	}
+	if meta.Available || meta.Version != "test-ver" || meta.DownloadPath != contract.RouteWinRunnerBinary {
+		t.Fatalf("unexpected unavailable meta: %+v", meta)
+	}
+
+	recBin := httptest.NewRecorder()
+	hMissing.ServeHTTP(recBin, httptest.NewRequest(http.MethodGet, contract.RouteWinRunnerBinary, nil))
+	if recBin.Code != http.StatusNotFound {
+		t.Fatalf("missing runner binary status=%d, want 404", recBin.Code)
+	}
+
+	// 2. Available binary -> /api/runner/windows/meta available=true, GET & HEAD return PE + SHA-256 header.
+	peBytes := buildValidTestPE([]byte("real-runner-payload-bytes"))
+	pePath := filepath.Join(root, "dist", "lan-deploy.exe")
+	if err := os.MkdirAll(filepath.Dir(pePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pePath, peBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantSum := sha256.Sum256(peBytes)
+	wantHex := hex.EncodeToString(wantSum[:])
+
+	rec = httptest.NewRecorder()
+	hMissing.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, contract.RouteWinRunnerMeta, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("meta available status=%d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
+		t.Fatalf("decode meta: %v", err)
+	}
+	if !meta.Available || meta.SHA256 != wantHex || meta.SizeBytes != int64(len(peBytes)) {
+		t.Fatalf("unexpected available meta: %+v", meta)
+	}
+
+	recHead := httptest.NewRecorder()
+	hMissing.ServeHTTP(recHead, httptest.NewRequest(http.MethodHead, contract.RouteWinRunnerBinary, nil))
+	if recHead.Code != http.StatusOK || recHead.Header().Get(contract.HeaderRunnerSHA256) != wantHex || recHead.Header().Get(contract.HeaderRunnerVersion) != "test-ver" {
+		t.Fatalf("unexpected HEAD response: code=%d headers=%v", recHead.Code, recHead.Header())
+	}
+
+	recGet := httptest.NewRecorder()
+	hMissing.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, contract.RouteWinRunnerBinary, nil))
+	if recGet.Code != http.StatusOK || recGet.Header().Get(contract.HeaderRunnerSHA256) != wantHex {
+		t.Fatalf("unexpected GET response: code=%d headers=%v", recGet.Code, recGet.Header())
+	}
+	gotSum := sha256.Sum256(recGet.Body.Bytes())
+	if hex.EncodeToString(gotSum[:]) != wantHex {
+		t.Fatalf("downloaded body SHA-256 mismatch")
+	}
+
+	recPost := httptest.NewRecorder()
+	hMissing.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, contract.RouteWinRunnerMeta, nil))
+	if recPost.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on POST meta, got %d", recPost.Code)
+	}
+}

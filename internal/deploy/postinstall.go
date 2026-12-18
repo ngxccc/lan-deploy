@@ -1,9 +1,9 @@
 package deploy
 
 import (
-	"archive/zip"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
@@ -21,7 +21,8 @@ const (
 	PostInstallSetupCompleteMarker   = contract.PostInstallSetupCompleteMarker
 	PostInstallSetupCompleteOrigName = contract.PostInstallSetupCompleteOrigName
 	PostInstallWindowsBaseDir        = contract.PostInstallWindowsBaseDir
-	PostInstallWindowsCmdPath        = PostInstallWindowsBaseDir + `\postinstall.cmd`
+	PostInstallWindowsExeName        = contract.PostInstallWindowsExeName
+	PostInstallWindowsExePath        = contract.PostInstallWindowsExePath
 	PostInstallWindowsNICDriversDir  = contract.PostInstallWindowsNICDriversDir
 
 	DefaultMaxZipFiles           = contract.DefaultMaxZipFiles
@@ -29,80 +30,32 @@ const (
 	maxPostInstallScripts        = contract.MaxPostInstallScripts
 	maxDriverModelRules          = 64
 	maxModelPatternLen           = 128
-	maxAssetNameLen              = contract.MaxAssetNameLen
 	MaxPostInstallLogBytes       = contract.MaxPostInstallLogBytes
 )
 
-var windowsReservedDeviceNames = map[string]struct{}{
-	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
-	"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
-	"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
-}
+// PostInstallManifest aliases the canonical schema v2 contract written to
+// C:\ProgramData\LanDeploy\manifest.json and consumed by `lan-deploy.exe postinstall`.
+type PostInstallManifest = contract.PostInstallManifest
 
-// PostInstallManifest is written to C:\ProgramData\LanDeploy\manifest.json and read by postinstall.ps1.
-type PostInstallManifest struct {
-	SchemaVersion   int      `json:"schema_version"`
-	ClientID        string   `json:"client_id"`
-	ServerURL       string   `json:"server_url"`
-	Hook            string   `json:"hook"`
-	NICDriversDir   string   `json:"nic_drivers_dir,omitempty"`
-	DriverPack      string   `json:"driver_pack,omitempty"`
-	DriverTool      string   `json:"driver_tool,omitempty"`
-	Scripts         []string `json:"scripts,omitempty"`
-	RebootAfter     bool     `json:"reboot_after"`
-	KeepStagedFiles bool     `json:"keep_staged_files"`
-}
-
-// PostInstallStageRequest holds inputs for staging Windows post-install artifacts onto a mounted NTFS volume.
+// PostInstallStageRequest holds inputs for staging native Windows post-install artifacts onto a mounted NTFS volume.
 type PostInstallStageRequest struct {
 	ClientID         string
 	ServerURL        string
 	Config           protocol.PostInstallConfig
 	NICDriverZipPath string
+	RunnerBinaryPath string
+	RunnerSHA256     string
 }
 
-// ValidateSafeAssetName ensures a single-segment filename/folder name is safe across Linux, Windows, HTTP, and batch/PowerShell.
-func ValidateSafeAssetName(name string) error {
-	if name == "" {
-		return fmt.Errorf("asset name is empty")
-	}
-	if len(name) > maxAssetNameLen {
-		return fmt.Errorf("asset name %q exceeds %d bytes", name, maxAssetNameLen)
-	}
-	if strings.TrimSpace(name) != name {
-		return fmt.Errorf("asset name %q cannot have leading or trailing whitespace", name)
-	}
-	if strings.HasPrefix(name, ".") {
-		return fmt.Errorf("asset name %q cannot be a dotfile or traversal segment", name)
-	}
-	if strings.HasSuffix(name, ".") {
-		return fmt.Errorf("asset name %q cannot end with a dot", name)
-	}
-	if strings.Contains(name, "..") {
-		return fmt.Errorf("asset name %q cannot contain '..'", name)
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if c < 0x20 || c == 0x7f {
-			return fmt.Errorf("asset name %q contains control character", name)
-		}
-		isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-		isDigit := c >= '0' && c <= '9'
-		isAllowedPunct := c == '.' || c == '-' || c == '_' || c == ' ' || c == '(' || c == ')'
-		if !isAlpha && !isDigit && !isAllowedPunct {
-			return fmt.Errorf("asset name %q contains illegal character %q", name, c)
-		}
-	}
+// PostInstallWindowsDirectCommand returns the canonical Windows invocation for the native Go runner:
+// `"C:\ProgramData\LanDeploy\lan-deploy.exe" postinstall -base-dir "C:\ProgramData\LanDeploy"`.
+func PostInstallWindowsDirectCommand() string {
+	return contract.BuildDirectRunOnceCommand(PostInstallWindowsExePath, PostInstallWindowsBaseDir)
+}
 
-	base := strings.ToUpper(name)
-	if dot := strings.IndexByte(base, '.'); dot >= 0 {
-		base = base[:dot]
-	}
-	base = strings.TrimRight(base, " ")
-	if _, reserved := windowsReservedDeviceNames[base]; reserved {
-		return fmt.Errorf("asset name %q uses reserved Windows device name", name)
-	}
-	return nil
+// ValidateSafeAssetName ensures a single-segment filename/folder name is safe across Linux, Windows, and HTTP.
+func ValidateSafeAssetName(name string) error {
+	return contract.ValidateSafeAssetName(name)
 }
 
 // ValidatePostInstallConfig checks that all configured hook, driver packs, tools, and scripts are valid and safe.
@@ -278,140 +231,14 @@ func ResolvePathCaseInsensitive(root string, segments ...string) (string, bool, 
 
 // ExtractZipSafely extracts zipPath into destDir using default Zip-Slip and size bounds.
 func ExtractZipSafely(zipPath, destDir string) (int, int64, error) {
-	return extractZipSafelyWithLimits(zipPath, destDir, DefaultMaxZipFiles, DefaultMaxZipBytes)
+	return contract.ExtractZipSafely(zipPath, destDir, DefaultMaxZipFiles, DefaultMaxZipBytes)
 }
 
 func extractZipSafelyWithLimits(zipPath, destDir string, maxFiles int, maxBytes int64) (int, int64, error) {
-	if strings.TrimSpace(zipPath) == "" || strings.TrimSpace(destDir) == "" {
-		return 0, 0, fmt.Errorf("extract zip: zipPath and destDir are required")
-	}
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return 0, 0, fmt.Errorf("extract zip: create destDir: %w", err)
-	}
-	destAbs, err := filepath.Abs(destDir)
-	if err != nil {
-		return 0, 0, fmt.Errorf("extract zip: abs destDir: %w", err)
-	}
-	destReal, err := filepath.EvalSymlinks(destAbs)
-	if err != nil {
-		return 0, 0, fmt.Errorf("extract zip: eval destDir symlinks: %w", err)
-	}
-	destPrefix := destReal + string(os.PathSeparator)
-
-	r, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return 0, 0, fmt.Errorf("extract zip: open archive: %w", err)
-	}
-	defer r.Close()
-
-	fileCount := 0
-	var totalBytes int64
-
-	for _, f := range r.File {
-		if f.Mode()&os.ModeSymlink != 0 {
-			continue
-		}
-		rel, err := sanitizeArchiveEntryPath(f.Name)
-		if err != nil {
-			return fileCount, totalBytes, fmt.Errorf("extract zip: unsafe entry %q: %w", f.Name, err)
-		}
-		if rel == "" {
-			continue
-		}
-		targetPath := filepath.Clean(filepath.Join(destReal, rel))
-		if targetPath != destReal && !strings.HasPrefix(targetPath, destPrefix) {
-			return fileCount, totalBytes, fmt.Errorf("extract zip: entry %q escapes destination", f.Name)
-		}
-
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(targetPath, 0o755); err != nil {
-				return fileCount, totalBytes, fmt.Errorf("extract zip: mkdir %q: %w", rel, err)
-			}
-			continue
-		}
-
-		fileCount++
-		if fileCount > maxFiles {
-			return fileCount, totalBytes, fmt.Errorf("extract zip: file count exceeds limit of %d", maxFiles)
-		}
-
-		parentDir := filepath.Dir(targetPath)
-		if err := os.MkdirAll(parentDir, 0o755); err != nil {
-			return fileCount, totalBytes, fmt.Errorf("extract zip: mkdir parent %q: %w", rel, err)
-		}
-		parentReal, err := filepath.EvalSymlinks(parentDir)
-		if err != nil {
-			return fileCount, totalBytes, fmt.Errorf("extract zip: eval parent %q: %w", rel, err)
-		}
-		if parentReal != destReal && !strings.HasPrefix(parentReal, destPrefix) {
-			return fileCount, totalBytes, fmt.Errorf("extract zip: parent for %q escapes destination", f.Name)
-		}
-
-		n, err := extractSingleZipFile(f, targetPath, maxBytes-totalBytes)
-		totalBytes += n
-		if err != nil {
-			return fileCount, totalBytes, err
-		}
-	}
-
-	return fileCount, totalBytes, nil
+	return contract.ExtractZipSafely(zipPath, destDir, maxFiles, maxBytes)
 }
 
-func sanitizeArchiveEntryPath(raw string) (string, error) {
-	norm := strings.ReplaceAll(raw, `\`, "/")
-	if strings.HasPrefix(norm, "/") {
-		return "", fmt.Errorf("absolute path not allowed")
-	}
-	parts := strings.Split(norm, "/")
-	cleanParts := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p == "" || p == "." {
-			continue
-		}
-		if p == ".." {
-			return "", fmt.Errorf("path traversal '..' not allowed")
-		}
-		if strings.ContainsRune(p, ':') || strings.ContainsRune(p, 0) {
-			return "", fmt.Errorf("illegal character in path segment %q", p)
-		}
-		cleanParts = append(cleanParts, p)
-	}
-	return filepath.Join(cleanParts...), nil
-}
-
-func extractSingleZipFile(f *zip.File, targetPath string, remainingBytes int64) (int64, error) {
-	if remainingBytes < 0 {
-		return 0, fmt.Errorf("extract zip: total size exceeds byte limit")
-	}
-	rc, err := f.Open()
-	if err != nil {
-		return 0, fmt.Errorf("extract zip: open entry %q: %w", f.Name, err)
-	}
-	defer rc.Close()
-
-	out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return 0, fmt.Errorf("extract zip: create %q: %w", f.Name, err)
-	}
-	defer out.Close()
-
-	limited := io.LimitReader(rc, remainingBytes+1)
-	n, err := io.Copy(out, limited)
-	if err != nil {
-		return n, fmt.Errorf("extract zip: write %q: %w", f.Name, err)
-	}
-	if n > remainingBytes {
-		_ = out.Close()
-		_ = os.Remove(targetPath)
-		return n, fmt.Errorf("extract zip: total extracted size exceeds limit")
-	}
-	if err := out.Close(); err != nil {
-		return n, fmt.Errorf("extract zip: close %q: %w", f.Name, err)
-	}
-	return n, nil
-}
-
-// BuildPostInstallManifest builds the UTF-8 JSON manifest written to C:\ProgramData\LanDeploy\manifest.json.
+// BuildPostInstallManifest builds the schema v2 UTF-8 JSON manifest written to C:\ProgramData\LanDeploy\manifest.json.
 func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 	if err := ValidatePostInstallConfig(req.Config); err != nil {
 		return nil, err
@@ -430,10 +257,11 @@ func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 		hook = protocol.PostInstallHookRunOnce
 	}
 	manifest := PostInstallManifest{
-		SchemaVersion:   1,
+		SchemaVersion:   contract.ManifestSchemaVersion,
 		ClientID:        clientID,
 		ServerURL:       serverURL,
 		Hook:            string(hook),
+		RunnerSHA256:    strings.ToLower(strings.TrimSpace(req.RunnerSHA256)),
 		DriverPack:      req.Config.DriverPack,
 		DriverTool:      req.Config.DriverTool,
 		Scripts:         append([]string(nil), req.Config.Scripts...),
@@ -443,414 +271,7 @@ func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 	if req.Config.NICDriverPack != "" || req.NICDriverZipPath != "" {
 		manifest.NICDriversDir = PostInstallWindowsNICDriversDir
 	}
-	data, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("marshal post_install manifest: %w", err)
-	}
-	return append(data, '\r', '\n'), nil
-}
-
-// RenderPostInstallCmd returns the CRLF Windows batch launcher for C:\ProgramData\LanDeploy\postinstall.cmd.
-// Passing "%~dp0." avoids the trailing-backslash quote-escape bug in CommandLineToArgvW.
-func RenderPostInstallCmd() string {
-	lines := []string{
-		`@echo off`,
-		`setlocal`,
-		`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0postinstall.ps1" -BaseDir "%~dp0."`,
-		`set "RC=%ERRORLEVEL%"`,
-		`endlocal & exit /b %RC%`,
-		``,
-	}
-	return strings.Join(lines, "\r\n")
-}
-
-// RenderPostInstallPS1 returns the PowerShell 5.1-compatible, ASCII-clean, CRLF Windows post-install runner.
-func RenderPostInstallPS1() string {
-	lines := []string{
-		`param([string]$BaseDir = 'C:\ProgramData\LanDeploy')`,
-		`$ErrorActionPreference = 'Stop'`,
-		`$BaseDir = [System.IO.Path]::GetFullPath($BaseDir)`,
-		`$LogFile = Join-Path $BaseDir 'postinstall.log'`,
-		`$ManifestPath = Join-Path $BaseDir 'manifest.json'`,
-		`$script:RebootNeeded = $false`,
-		`$script:Errors = New-Object System.Collections.Generic.List[string]`,
-		``,
-		`function Write-Log {`,
-		`    param([string]$Message)`,
-		`    $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')`,
-		`    $line = "[$ts] $Message"`,
-		`    try {`,
-		`        Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8`,
-		`    } catch {}`,
-		`}`,
-		``,
-		`function Send-Progress {`,
-		`    param(`,
-		`        [object]$Manifest,`,
-		`        [string]$State,`,
-		`        [double]$Percent,`,
-		`        [string]$Step,`,
-		`        [string]$ErrMsg = ''`,
-		`    )`,
-		`    if ($null -eq $Manifest -or [string]::IsNullOrWhiteSpace($Manifest.server_url) -or [string]::IsNullOrWhiteSpace($Manifest.client_id)) {`,
-		`        return`,
-		`    }`,
-		`    $payload = @{`,
-		`        client_id        = [string]$Manifest.client_id`,
-		`        state            = $State`,
-		`        progress_percent = $Percent`,
-		`        speed_mbps       = 0`,
-		`        current_step     = $Step`,
-		`        error_message    = $ErrMsg`,
-		`    }`,
-		`    try {`,
-		`        $json = $payload | ConvertTo-Json -Compress`,
-		`        $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($json)`,
-		`        $uri = "$($Manifest.server_url.TrimEnd('/'))/api/clients/$([System.Uri]::EscapeDataString([string]$Manifest.client_id))/progress"`,
-		`        Invoke-RestMethod -UseBasicParsing -Method Post -Uri $uri -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 15 | Out-Null`,
-		`    } catch {`,
-		`        Write-Log "Progress report failed ($State / $Step): $($_.Exception.Message)"`,
-		`    }`,
-		`}`,
-		``,
-		`function Send-PostInstallLog {`,
-		`    param([object]$Manifest)`,
-		`    if ($null -eq $Manifest -or [string]::IsNullOrWhiteSpace($Manifest.server_url) -or [string]::IsNullOrWhiteSpace($Manifest.client_id)) {`,
-		`        return`,
-		`    }`,
-		`    if (-not (Test-Path -LiteralPath $LogFile)) {`,
-		`        return`,
-		`    }`,
-		`    try {`,
-		`        $rawBytes = [System.IO.File]::ReadAllBytes($LogFile)`,
-		`        if ($null -eq $rawBytes -or $rawBytes.Length -eq 0) {`,
-		`            return`,
-		`        }`,
-		`        $maxBytes = 200000`,
-		`        if ($rawBytes.Length -gt $maxBytes) {`,
-		`            $start = $rawBytes.Length - $maxBytes`,
-		`            while ($start -lt $rawBytes.Length -and (($rawBytes[$start] -band 0xC0) -eq 0x80)) {`,
-		`                $start++`,
-		`            }`,
-		`            $len = $rawBytes.Length - $start`,
-		`            $slice = New-Object byte[] $len`,
-		`            [System.Array]::Copy($rawBytes, $start, $slice, 0, $len)`,
-		`            $rawBytes = $slice`,
-		`        }`,
-		`        $uri = "$($Manifest.server_url.TrimEnd('/'))/api/clients/$([System.Uri]::EscapeDataString([string]$Manifest.client_id))/logs"`,
-		`        Invoke-RestMethod -UseBasicParsing -Method Post -Uri $uri -ContentType 'text/plain; charset=utf-8' -Body $rawBytes -TimeoutSec 15 | Out-Null`,
-		`    } catch {`,
-		`        Write-Log "Log upload failed: $($_.Exception.Message)"`,
-		`    }`,
-		`}`,
-		``,
-		`function Test-IsAdministrator {`,
-		`    $id = [Security.Principal.WindowsIdentity]::GetCurrent()`,
-		`    $principal = New-Object Security.Principal.WindowsPrincipal($id)`,
-		`    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`,
-		`}`,
-		``,
-		`function Test-SafeRelPath {`,
-		`    param([string]$RelPath, [string]$RootDir)`,
-		`    if ([string]::IsNullOrWhiteSpace($RelPath)) { return $false }`,
-		`    $norm = $RelPath.Replace('\', '/')`,
-		`    if ($norm.StartsWith('/') -or $norm.Contains(':')) { return $false }`,
-		`    foreach ($seg in ($norm -split '/')) {`,
-		`        if ($seg -eq '..') { return $false }`,
-		`    }`,
-		`    $rootFull = [System.IO.Path]::GetFullPath($RootDir)`,
-		`    if (-not $rootFull.EndsWith('\')) { $rootFull += '\' }`,
-		`    $targetFull = [System.IO.Path]::GetFullPath((Join-Path $rootFull ($norm.Replace('/', '\'))))`,
-		`    return $targetFull.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)`,
-		`}`,
-		``,
-		`function Expand-ZipSafe {`,
-		`    param([string]$ZipPath, [string]$DestDir)`,
-		`    Add-Type -AssemblyName System.IO.Compression.FileSystem`,
-		`    if (-not (Test-Path -LiteralPath $DestDir)) {`,
-		`        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null`,
-		`    }`,
-		`    $destFull = [System.IO.Path]::GetFullPath($DestDir)`,
-		`    if (-not $destFull.EndsWith('\')) { $destFull += '\' }`,
-		`    $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)`,
-		`    try {`,
-		`        foreach ($entry in $archive.Entries) {`,
-		`            $entryName = $entry.FullName.Replace('\', '/')`,
-		`            if ($entryName.EndsWith('/')) { continue }`,
-		`            if (-not (Test-SafeRelPath -RelPath $entryName -RootDir $DestDir)) {`,
-		`                throw "Unsafe zip entry rejected: $entryName"`,
-		`            }`,
-		`            $targetPath = [System.IO.Path]::GetFullPath((Join-Path $destFull ($entryName.Replace('/', '\'))))`,
-		`            $parent = Split-Path -Path $targetPath -Parent`,
-		`            if (-not (Test-Path -LiteralPath $parent)) {`,
-		`                New-Item -ItemType Directory -Path $parent -Force | Out-Null`,
-		`            }`,
-		`            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $targetPath, $true)`,
-		`        }`,
-		`    } finally {`,
-		`        $archive.Dispose()`,
-		`    }`,
-		`}`,
-		``,
-		`function Invoke-PnpUtilDir {`,
-		`    param([string]$DriverDir, [string]$Label)`,
-		`    if (-not (Test-Path -LiteralPath $DriverDir)) {`,
-		`        Write-Log "Driver directory not found for ${Label}: $DriverDir"`,
-		`        return $true`,
-		`    }`,
-		`    $infs = Get-ChildItem -LiteralPath $DriverDir -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue`,
-		`    if ($null -eq $infs -or $infs.Count -eq 0) {`,
-		`        Write-Log "No .inf files found in $DriverDir for $Label"`,
-		`        return $true`,
-		`    }`,
-		`    Write-Log "Running pnputil for $Label ($($infs.Count) .inf files)"`,
-		`    $pnp = Join-Path $env:SystemRoot 'System32\pnputil.exe'`,
-		`    $pattern = Join-Path $DriverDir '*.inf'`,
-		`    $prevErrPref = $ErrorActionPreference`,
-		`    $ErrorActionPreference = 'Continue'`,
-		`    try {`,
-		`        $out = & $pnp /add-driver $pattern /subdirs /install 2>&1`,
-		`        $rc = $LASTEXITCODE`,
-		`    } finally {`,
-		`        $ErrorActionPreference = $prevErrPref`,
-		`    }`,
-		`    if ($out) {`,
-		`        foreach ($line in $out) { Write-Log "pnputil: $line" }`,
-		`    }`,
-		`    if ($rc -eq 0) {`,
-		`        Write-Log "pnputil ($Label) succeeded (exit 0)"`,
-		`        return $true`,
-		`    }`,
-		`    if ($rc -eq 259) {`,
-		`        Write-Log "pnputil ($Label) completed with no additional drivers needed (exit 259)"`,
-		`        return $true`,
-		`    }`,
-		`    if ($rc -eq 3010) {`,
-		`        Write-Log "pnputil ($Label) succeeded and requested reboot (exit 3010)"`,
-		`        $script:RebootNeeded = $true`,
-		`        return $true`,
-		`    }`,
-		`    Write-Log "pnputil ($Label) exited with code $rc"`,
-		`    return $false`,
-		`}`,
-		``,
-		`function Wait-ServerReachable {`,
-		`    param([string]$ServerUrl, [int]$MaxAttempts = 30, [int]$DelaySec = 3)`,
-		`    $probe = "$($ServerUrl.TrimEnd('/'))/api/snapshot"`,
-		`    for ($i = 1; $i -le $MaxAttempts; $i++) {`,
-		`        try {`,
-		`            $resp = Invoke-WebRequest -UseBasicParsing -Uri $probe -TimeoutSec 5`,
-		`            if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 500) {`,
-		`                Write-Log "LAN server reachable on attempt $i ($probe)"`,
-		`                return $true`,
-		`            }`,
-		`        } catch {`,
-		`            Write-Log "Waiting for LAN server ($i/$MaxAttempts): $($_.Exception.Message)"`,
-		`        }`,
-		`        Start-Sleep -Seconds $DelaySec`,
-		`    }`,
-		`    return $false`,
-		`}`,
-		``,
-		`function Fetch-PostInstallAsset {`,
-		`    param([string]$ServerUrl, [string]$Kind, [string]$Name, [string]$DestDir)`,
-		`    if (Test-Path -LiteralPath $DestDir) {`,
-		`        Remove-Item -LiteralPath $DestDir -Recurse -Force -ErrorAction SilentlyContinue`,
-		`    }`,
-		`    New-Item -ItemType Directory -Path $DestDir -Force | Out-Null`,
-		`    $base = $ServerUrl.TrimEnd('/')`,
-		`    $encName = [System.Uri]::EscapeDataString($Name)`,
-		`    if ($Name -match '\.zip$') {`,
-		`        $tmpZip = Join-Path $BaseDir ("download-$Kind.zip")`,
-		`        $url = "$base/postinstall/$Kind/$encName"`,
-		`        Write-Log "Downloading archive $url"`,
-		`        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmpZip -TimeoutSec 600`,
-		`        try {`,
-		`            Expand-ZipSafe -ZipPath $tmpZip -DestDir $DestDir`,
-		`        } finally {`,
-		`            Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue`,
-		`        }`,
-		`        return`,
-		`    }`,
-		`    $listUrl = "$base/api/postinstall/files?kind=$([System.Uri]::EscapeDataString($Kind))&name=$encName"`,
-		`    Write-Log "Listing folder pack $listUrl"`,
-		`    $listing = Invoke-RestMethod -UseBasicParsing -Uri $listUrl -TimeoutSec 30`,
-		`    if ($null -eq $listing -or $null -eq $listing.files) {`,
-		`        throw "Empty file list returned for $Kind/$Name"`,
-		`    }`,
-		`    foreach ($rel in $listing.files) {`,
-		`        if (-not (Test-SafeRelPath -RelPath $rel -RootDir $DestDir)) {`,
-		`            throw "Unsafe relative file path from server: $rel"`,
-		`        }`,
-		`        $encSegs = ($rel.Replace('\', '/') -split '/') | ForEach-Object { [System.Uri]::EscapeDataString($_) }`,
-		`        $fileUrl = "$base/postinstall/$Kind/$encName/" + ($encSegs -join '/')`,
-		`        $localPath = Join-Path $DestDir ($rel.Replace('/', '\'))`,
-		`        $parent = Split-Path -Path $localPath -Parent`,
-		`        if (-not (Test-Path -LiteralPath $parent)) {`,
-		`            New-Item -ItemType Directory -Path $parent -Force | Out-Null`,
-		`        }`,
-		`        Invoke-WebRequest -UseBasicParsing -Uri $fileUrl -OutFile $localPath -TimeoutSec 300`,
-		`    }`,
-		`}`,
-		``,
-		`if (-not (Test-Path -LiteralPath $BaseDir)) {`,
-		`    New-Item -ItemType Directory -Path $BaseDir -Force | Out-Null`,
-		`}`,
-		`Write-Log '=== LAN Deploy Windows Post-Install started ==='`,
-		``,
-		`if (-not (Test-Path -LiteralPath $ManifestPath)) {`,
-		`    Write-Log "Manifest not found at $ManifestPath"`,
-		`    exit 1`,
-		`}`,
-		`$manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json`,
-		``,
-		`if (-not (Test-IsAdministrator)) {`,
-		`    $msg = 'Post-install runner requires Administrator privileges'`,
-		`    Write-Log $msg`,
-		`    Send-PostInstallLog -Manifest $manifest`,
-		`    Send-Progress -Manifest $manifest -State 'failed' -Percent 99 -Step 'Windows Post-Install: privilege check failed' -ErrMsg $msg`,
-		`    exit 1`,
-		`}`,
-		``,
-		`$offlineNicFailed = $false`,
-		`if (-not [string]::IsNullOrWhiteSpace($manifest.nic_drivers_dir)) {`,
-		`    Write-Log "Installing offline NIC drivers from $($manifest.nic_drivers_dir)"`,
-		`    if (-not (Invoke-PnpUtilDir -DriverDir $manifest.nic_drivers_dir -Label 'offline-nic')) {`,
-		`        $offlineNicFailed = $true`,
-		`        Write-Log 'Offline NIC driver install reported non-standard exit code; continuing to network check'`,
-		`    }`,
-		`}`,
-		``,
-		`$needsServer = (-not [string]::IsNullOrWhiteSpace($manifest.driver_pack)) -or (-not [string]::IsNullOrWhiteSpace($manifest.driver_tool)) -or ($null -ne $manifest.scripts -and $manifest.scripts.Count -gt 0)`,
-		`$reachable = Wait-ServerReachable -ServerUrl $manifest.server_url -MaxAttempts 30 -DelaySec 3`,
-		`if ($reachable) {`,
-		`    Send-Progress -Manifest $manifest -State 'post_install' -Percent 99 -Step 'Windows Post-Install: connected to server'`,
-		`} elseif ($needsServer) {`,
-		`    $script:Errors.Add('LAN server unreachable from Windows')`,
-		`}`,
-		`if ($offlineNicFailed -and (-not $needsServer -or -not $reachable)) {`,
-		`    $script:Errors.Add('pnputil failed for offline NIC driver pack')`,
-		`}`,
-		``,
-		`if ($reachable -and -not [string]::IsNullOrWhiteSpace($manifest.driver_pack)) {`,
-		`    $driverDir = Join-Path $BaseDir 'drivers'`,
-		`    try {`,
-		`        Send-Progress -Manifest $manifest -State 'post_install' -Percent 99 -Step "Windows Post-Install: downloading driver pack $($manifest.driver_pack)"`,
-		`        Fetch-PostInstallAsset -ServerUrl $manifest.server_url -Kind 'drivers' -Name $manifest.driver_pack -DestDir $driverDir`,
-		`        Send-Progress -Manifest $manifest -State 'post_install' -Percent 99 -Step "Windows Post-Install: installing drivers $($manifest.driver_pack)"`,
-		`        if (-not (Invoke-PnpUtilDir -DriverDir $driverDir -Label $manifest.driver_pack)) {`,
-		`            $script:Errors.Add("pnputil failed for driver pack $($manifest.driver_pack)")`,
-		`        }`,
-		`    } catch {`,
-		`        Write-Log "Driver pack error: $($_.Exception.Message)"`,
-		`        $script:Errors.Add("driver pack $($manifest.driver_pack): $($_.Exception.Message)")`,
-		`    }`,
-		`}`,
-		``,
-		`if ($reachable -and -not [string]::IsNullOrWhiteSpace($manifest.driver_tool)) {`,
-		`    $toolDir = Join-Path $BaseDir 'tools'`,
-		`    try {`,
-		`        Send-Progress -Manifest $manifest -State 'post_install' -Percent 99 -Step "Windows Post-Install: downloading tool $($manifest.driver_tool)"`,
-		`        Fetch-PostInstallAsset -ServerUrl $manifest.server_url -Kind 'tools' -Name $manifest.driver_tool -DestDir $toolDir`,
-		`        $sdio = Get-ChildItem -LiteralPath $toolDir -Filter 'SDIO_x64*.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1`,
-		`        if ($null -eq $sdio) {`,
-		`            $sdio = Get-ChildItem -LiteralPath $toolDir -Filter 'SDIO*.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1`,
-		`        }`,
-		`        if ($null -eq $sdio) {`,
-		`            throw "No SDIO executable found in $($manifest.driver_tool)"`,
-		`        }`,
-		`        Send-Progress -Manifest $manifest -State 'post_install' -Percent 99 -Step "Windows Post-Install: running $($sdio.Name)"`,
-		`        Write-Log "Launching SDIO: $($sdio.FullName)"`,
-		`        $proc = Start-Process -FilePath $sdio.FullName -ArgumentList '-autoinstall','-autoclose','-nologfile','-license' -WorkingDirectory $sdio.DirectoryName -Wait -PassThru`,
-		`        Write-Log "SDIO exited with code $($proc.ExitCode)"`,
-		`        if ($proc.ExitCode -eq 3010) {`,
-		`            $script:RebootNeeded = $true`,
-		`        } elseif ($proc.ExitCode -ne 0) {`,
-		`            $script:Errors.Add("driver tool $($sdio.Name) exited with code $($proc.ExitCode)")`,
-		`        }`,
-		`    } catch {`,
-		`        Write-Log "Driver tool error: $($_.Exception.Message)"`,
-		`        $script:Errors.Add("driver tool $($manifest.driver_tool): $($_.Exception.Message)")`,
-		`    }`,
-		`}`,
-		``,
-		`if ($reachable -and $null -ne $manifest.scripts -and $manifest.scripts.Count -gt 0) {`,
-		`    $scriptsDir = Join-Path $BaseDir 'scripts'`,
-		`    New-Item -ItemType Directory -Path $scriptsDir -Force | Out-Null`,
-		`    foreach ($scriptName in $manifest.scripts) {`,
-		`        try {`,
-		`            if (-not (Test-SafeRelPath -RelPath $scriptName -RootDir $scriptsDir)) {`,
-		`                throw "Unsafe script name rejected: $scriptName"`,
-		`            }`,
-		`            Send-Progress -Manifest $manifest -State 'post_install' -Percent 99 -Step "Windows Post-Install: running $scriptName"`,
-		`            $scriptUrl = "$($manifest.server_url.TrimEnd('/'))/postinstall/scripts/$([System.Uri]::EscapeDataString($scriptName))"`,
-		`            $localScript = Join-Path $scriptsDir $scriptName`,
-		`            Write-Log "Downloading script $scriptUrl"`,
-		`            Invoke-WebRequest -UseBasicParsing -Uri $scriptUrl -OutFile $localScript -TimeoutSec 120`,
-		`            $ext = [System.IO.Path]::GetExtension($scriptName).ToLowerInvariant()`,
-		`            $prevErrPref = $ErrorActionPreference`,
-		`            $ErrorActionPreference = 'Continue'`,
-		`            try {`,
-		`                if ($ext -eq '.ps1') {`,
-		`                    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'`,
-		`                    $out = & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $localScript 2>&1`,
-		`                    $rc = $LASTEXITCODE`,
-		`                } else {`,
-		`                    $cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'`,
-		`                    $out = & $cmdExe /d /c call $localScript 2>&1`,
-		`                    $rc = $LASTEXITCODE`,
-		`                }`,
-		`            } finally {`,
-		`                $ErrorActionPreference = $prevErrPref`,
-		`            }`,
-		`            if ($out) {`,
-		`                foreach ($line in $out) { Write-Log "${scriptName}: $line" }`,
-		`            }`,
-		`            Write-Log "Script $scriptName exited with code $rc"`,
-		`            if ($rc -eq 3010) {`,
-		`                $script:RebootNeeded = $true`,
-		`            } elseif ($rc -ne 0) {`,
-		`                $script:Errors.Add("script $scriptName exited with code $rc")`,
-		`            }`,
-		`        } catch {`,
-		`            Write-Log "Script $scriptName error: $($_.Exception.Message)"`,
-		`            $script:Errors.Add("script ${scriptName}: $($_.Exception.Message)")`,
-		`        }`,
-		`    }`,
-		`}`,
-		``,
-		`if ($script:Errors.Count -eq 0) {`,
-		`    if (-not $manifest.keep_staged_files) {`,
-		`        Write-Log 'Cleaning up staged post-install payloads (preserving postinstall.log)'`,
-		`        foreach ($item in @('nic-drivers', 'drivers', 'tools', 'scripts', 'manifest.json', 'postinstall.ps1')) {`,
-		`            $p = Join-Path $BaseDir $item`,
-		`            if (Test-Path -LiteralPath $p) {`,
-		`                try { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue } catch {}`,
-		`            }`,
-		`        }`,
-		`    }`,
-		`    $doneMsg = 'Windows Post-Install completed'`,
-		`    if ($script:RebootNeeded -and -not $manifest.reboot_after) {`,
-		`        $doneMsg = 'Windows Post-Install completed (reboot recommended)'`,
-		`    }`,
-		`    Write-Log $doneMsg`,
-		`    Send-PostInstallLog -Manifest $manifest`,
-		`    Send-Progress -Manifest $manifest -State 'completed' -Percent 100 -Step $doneMsg`,
-		`    if ($manifest.reboot_after) {`,
-		`        Write-Log 'Scheduling Windows reboot in 15 seconds'`,
-		`        & (Join-Path $env:SystemRoot 'System32\shutdown.exe') /r /t 15 /c 'LAN Deploy Post-Install complete' | Out-Null`,
-		`    }`,
-		`    exit 0`,
-		`}`,
-		``,
-		`$errSummary = ($script:Errors -join '; ')`,
-		`Write-Log "Post-install finished with errors: $errSummary"`,
-		`Send-PostInstallLog -Manifest $manifest`,
-		`Send-Progress -Manifest $manifest -State 'failed' -Percent 99 -Step 'Windows Post-Install failed' -ErrMsg $errSummary`,
-		`exit 1`,
-		``,
-	}
-	return strings.Join(lines, "\r\n")
+	return contract.MarshalManifest(manifest)
 }
 
 // GenerateRunOnceRegFile produces a Windows Registry Editor 5.00 .reg snippet for an offline SOFTWARE hive.
@@ -875,16 +296,17 @@ func PatchOfflineRunOnce(ctx context.Context, runner CommandRunner, softwareHive
 	return mergeOfflineRegHive(ctx, runner, "patch offline runonce", "SOFTWARE", softwareHivePath, "lan-deploy-runonce-*.reg", GenerateRunOnceRegFile(valueName, command))
 }
 
-// InstallSetupCompleteHook installs an idempotent Windows\Setup\Scripts\SetupComplete.cmd hook,
-// preserving any pre-existing SetupComplete.cmd in SetupComplete.landeploy.orig.cmd and calling it in a child cmd /c process.
+// InstallSetupCompleteHook installs an idempotent Windows\Setup\Scripts\SetupComplete.cmd hook
+// invoking `lan-deploy.exe postinstall` directly while isolating any pre-existing OEM SetupComplete.cmd.
 func InstallSetupCompleteHook(winMount string) error {
-	return InstallSetupCompleteHookWithTarget(winMount, PostInstallWindowsCmdPath)
+	return InstallSetupCompleteHookWithCommand(winMount, PostInstallWindowsDirectCommand())
 }
 
-// InstallSetupCompleteHookWithTarget installs the idempotent SetupComplete.cmd hook pointing to cmdPath.
-func InstallSetupCompleteHookWithTarget(winMount, cmdPath string) error {
-	if strings.TrimSpace(cmdPath) == "" || strings.ContainsAny(cmdPath, "\"\r\n") {
-		return fmt.Errorf("install setupcomplete hook: invalid command path %q", cmdPath)
+// InstallSetupCompleteHookWithCommand installs the idempotent SetupComplete.cmd hook executing command.
+func InstallSetupCompleteHookWithCommand(winMount, command string) error {
+	command = strings.TrimSpace(command)
+	if command == "" || strings.ContainsAny(command, "\r\n") {
+		return fmt.Errorf("install setupcomplete hook: invalid command %q", command)
 	}
 	scriptsDir, _, err := ResolvePathCaseInsensitive(winMount, "Windows", "Setup", "Scripts")
 	if err != nil {
@@ -932,7 +354,7 @@ func InstallSetupCompleteHookWithTarget(winMount, cmdPath string) error {
 		)
 	}
 	lines = append(lines,
-		`call "`+cmdPath+`"`,
+		command,
 		``,
 	)
 
@@ -946,14 +368,71 @@ func InstallSetupCompleteHookWithTarget(winMount, cmdPath string) error {
 	return nil
 }
 
-// StagePostInstallOnWindows writes manifest.json, postinstall.ps1, postinstall.cmd, optional offline NIC drivers,
-// and installs the configured first-boot Windows hook (RunOnce or SetupComplete.cmd) onto the mounted Windows partition.
+// copyAndVerifyWindowsRunner validates the PE header of srcPath, streams it to dstPath,
+// computes its SHA-256 hex digest, and enforces expectedSHA256 when provided.
+func copyAndVerifyWindowsRunner(srcPath, dstPath, expectedSHA256 string) (string, error) {
+	srcPath = strings.TrimSpace(srcPath)
+	if srcPath == "" {
+		return "", fmt.Errorf("windows post-install runner binary path is required")
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return "", fmt.Errorf("open windows runner binary %q: %w", srcPath, err)
+	}
+	defer src.Close()
+
+	hdr := make([]byte, 512)
+	n, err := io.ReadFull(src, hdr)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return "", fmt.Errorf("read windows runner header %q: %w", srcPath, err)
+	}
+	if n < 2 || !contract.IsValidPEHeader(hdr[:n]) {
+		return "", fmt.Errorf("windows runner %q is not a valid PE executable", srcPath)
+	}
+
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return "", fmt.Errorf("create staged runner %q: %w", dstPath, err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(dstPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	mw := io.MultiWriter(dst, hasher)
+	if _, err := mw.Write(hdr[:n]); err != nil {
+		_ = dst.Close()
+		return "", fmt.Errorf("write staged runner header: %w", err)
+	}
+	if _, err := io.Copy(mw, src); err != nil {
+		_ = dst.Close()
+		return "", fmt.Errorf("copy staged runner: %w", err)
+	}
+	if err := dst.Close(); err != nil {
+		return "", fmt.Errorf("close staged runner: %w", err)
+	}
+
+	actualSHA := hex.EncodeToString(hasher.Sum(nil))
+	wantSHA := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if wantSHA != "" && actualSHA != wantSHA {
+		return "", fmt.Errorf("windows runner SHA-256 mismatch: got %s, want %s", actualSHA, wantSHA)
+	}
+
+	cleanup = false
+	return actualSHA, nil
+}
+
+// StagePostInstallOnWindows copies the native `lan-deploy.exe` runner, writes schema v2 manifest.json,
+// extracts optional offline NIC drivers, and installs the configured direct first-boot Windows hook
+// (RunOnce or SetupComplete.cmd) onto the mounted Windows partition.
 func StagePostInstallOnWindows(ctx context.Context, runner CommandRunner, winMount string, req PostInstallStageRequest) error {
 	if !req.Config.Enabled || !req.Config.HasItems() {
 		return nil
 	}
-	manifestBytes, err := BuildPostInstallManifest(req)
-	if err != nil {
+	if err := ValidatePostInstallConfig(req.Config); err != nil {
 		return err
 	}
 
@@ -964,6 +443,18 @@ func StagePostInstallOnWindows(ctx context.Context, runner CommandRunner, winMou
 	stageDir := filepath.Join(programDataDir, PostInstallDirName)
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
 		return fmt.Errorf("stage post-install: create %q: %w", stageDir, err)
+	}
+
+	stagedExe := filepath.Join(stageDir, PostInstallWindowsExeName)
+	actualSHA, err := copyAndVerifyWindowsRunner(req.RunnerBinaryPath, stagedExe, req.RunnerSHA256)
+	if err != nil {
+		return fmt.Errorf("stage post-install: %w", err)
+	}
+	req.RunnerSHA256 = actualSHA
+
+	manifestBytes, err := BuildPostInstallManifest(req)
+	if err != nil {
+		return err
 	}
 
 	if req.NICDriverZipPath != "" {
@@ -978,12 +469,6 @@ func StagePostInstallOnWindows(ctx context.Context, runner CommandRunner, winMou
 
 	if err := os.WriteFile(filepath.Join(stageDir, "manifest.json"), manifestBytes, 0o644); err != nil {
 		return fmt.Errorf("stage post-install: write manifest.json: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(stageDir, "postinstall.ps1"), []byte(RenderPostInstallPS1()), 0o644); err != nil {
-		return fmt.Errorf("stage post-install: write postinstall.ps1: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(stageDir, "postinstall.cmd"), []byte(RenderPostInstallCmd()), 0o644); err != nil {
-		return fmt.Errorf("stage post-install: write postinstall.cmd: %w", err)
 	}
 
 	hook := req.Config.Hook
@@ -1001,7 +486,7 @@ func StagePostInstallOnWindows(ctx context.Context, runner CommandRunner, winMou
 		if !found {
 			return fmt.Errorf("stage post-install: SOFTWARE hive not found at %s", softwarePath)
 		}
-		return PatchOfflineRunOnce(ctx, runner, softwarePath, PostInstallRunOnceValueName, PostInstallWindowsCmdPath)
+		return PatchOfflineRunOnce(ctx, runner, softwarePath, PostInstallRunOnceValueName, PostInstallWindowsDirectCommand())
 	default:
 		return fmt.Errorf("stage post-install: unsupported hook %q", hook)
 	}

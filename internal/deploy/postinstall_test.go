@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/protocol"
 )
 
@@ -52,6 +54,21 @@ func createTestZip(t *testing.T, zipPath string, entries []testZipEntry) {
 	if err := zw.Close(); err != nil {
 		t.Fatalf("close zip writer: %v", err)
 	}
+}
+
+func writeValidTestPEFile(t *testing.T, path string, payload []byte) string {
+	t.Helper()
+	pe := make([]byte, 0x44+len(payload))
+	pe[0] = 'M'
+	pe[1] = 'Z'
+	binary.LittleEndian.PutUint32(pe[0x3C:0x40], 0x40)
+	copy(pe[0x40:0x44], []byte{'P', 'E', 0, 0})
+	copy(pe[0x44:], payload)
+	if err := os.WriteFile(path, pe, 0o644); err != nil {
+		t.Fatalf("write test PE %q: %v", path, err)
+	}
+	sum := sha256.Sum256(pe)
+	return hex.EncodeToString(sum[:])
 }
 
 func TestValidateSafeAssetNameAndConfig(t *testing.T) {
@@ -265,10 +282,11 @@ func TestExtractZipSafely(t *testing.T) {
 	})
 }
 
-func TestBuildPostInstallManifestAndRenderers(t *testing.T) {
+func TestBuildPostInstallManifestSchemaV2(t *testing.T) {
 	req := PostInstallStageRequest{
-		ClientID:  "client-01",
-		ServerURL: "http://192.168.1.10:8080/",
+		ClientID:     "client-01",
+		ServerURL:    "http://192.168.1.10:8080/",
+		RunnerSHA256: "ABCDEF0123456789",
 		Config: protocol.PostInstallConfig{
 			Enabled:         true,
 			Hook:            protocol.PostInstallHookRunOnce,
@@ -284,9 +302,15 @@ func TestBuildPostInstallManifestAndRenderers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildPostInstallManifest failed: %v", err)
 	}
-	var m PostInstallManifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatalf("unmarshal manifest: %v", err)
+	m, err := contract.ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	if m.SchemaVersion != contract.ManifestSchemaVersion {
+		t.Fatalf("schema_version=%d, want %d", m.SchemaVersion, contract.ManifestSchemaVersion)
+	}
+	if m.RunnerSHA256 != "abcdef0123456789" {
+		t.Fatalf("runner_sha256=%q, want lowercase", m.RunnerSHA256)
 	}
 	if m.ServerURL != "http://192.168.1.10:8080" {
 		t.Fatalf("expected trimmed server_url, got %q", m.ServerURL)
@@ -297,58 +321,11 @@ func TestBuildPostInstallManifestAndRenderers(t *testing.T) {
 	if len(m.Scripts) != 2 || m.Scripts[0] != "01-apps.ps1" {
 		t.Fatalf("unexpected scripts: %+v", m.Scripts)
 	}
-
-	ps1 := RenderPostInstallPS1()
-	assertCRLFOnly(t, "postinstall.ps1", ps1)
-	for i := 0; i < len(ps1); i++ {
-		if ps1[i] > 0x7f {
-			t.Fatalf("postinstall.ps1 must be pure ASCII for PowerShell 5.1 safety (found byte 0x%x at %d)", ps1[i], i)
-		}
-	}
-	for _, mustContain := range []string{
-		"ConvertFrom-Json",
-		"-UseBasicParsing",
-		"[System.Text.Encoding]::UTF8.GetBytes",
-		"pnputil.exe",
-		"$rc -eq 0",
-		"$rc -eq 259",
-		"$rc -eq 3010",
-		"Expand-ZipSafe",
-		"Test-SafeRelPath",
-		"SDIO_x64*.exe",
-		"-autoinstall",
-		"postinstall.log",
-		"/api/postinstall/files",
-		"& $cmdExe /d /c call $localScript 2>&1",
-		"Unsafe script name rejected",
-		"pnputil failed for offline NIC driver pack",
-		"param([string]$BaseDir = 'C:\\ProgramData\\LanDeploy')",
-		"Send-PostInstallLog",
-		"/api/clients/$([System.Uri]::EscapeDataString([string]$Manifest.client_id))/logs",
-	} {
-		if !strings.Contains(ps1, mustContain) {
-			t.Errorf("postinstall.ps1 missing expected token %q", mustContain)
-		}
-	}
-	if strings.Contains(ps1, "'postinstall.cmd'") {
-		t.Errorf("postinstall.ps1 must not delete postinstall.cmd while cmd.exe is running")
-	}
-
-	if !strings.HasPrefix(ps1, "param([string]$BaseDir = 'C:\\ProgramData\\LanDeploy')\r\n") {
-		t.Errorf("postinstall.ps1 must declare param(...) on line 1 for PS 5.1 compatibility")
-	}
-	cmd := RenderPostInstallCmd()
-	assertCRLFOnly(t, "postinstall.cmd", cmd)
-	if !strings.Contains(cmd, `"%~dp0postinstall.ps1" -BaseDir "%~dp0."`) {
-		t.Errorf("postinstall.cmd must invoke relative ps1 with %%~dp0. BaseDir: %s", cmd)
-	}
-	if !strings.Contains(cmd, "exit /b %RC%") {
-		t.Errorf("postinstall.cmd should exit with exit /b")
-	}
 }
 
-func TestGenerateRunOnceRegFile(t *testing.T) {
-	reg := GenerateRunOnceRegFile(PostInstallRunOnceValueName, PostInstallWindowsCmdPath)
+func TestGenerateRunOnceRegFileDirectNativeCommand(t *testing.T) {
+	wantCmd := PostInstallWindowsDirectCommand()
+	reg := GenerateRunOnceRegFile(PostInstallRunOnceValueName, wantCmd)
 	assertCRLFOnly(t, "runonce.reg", reg)
 	if !strings.HasPrefix(reg, "Windows Registry Editor Version 5.00\r\n\r\n") {
 		t.Fatalf("missing Registry Editor 5.00 header")
@@ -375,8 +352,8 @@ func TestGenerateRunOnceRegFile(t *testing.T) {
 		u16[i] = binary.LittleEndian.Uint16(rawBytes[i*2 : i*2+2])
 	}
 	decoded := string(utf16.Decode(u16))
-	if decoded != PostInstallWindowsCmdPath {
-		t.Fatalf("expected decoded command %q, got %q", PostInstallWindowsCmdPath, decoded)
+	if decoded != wantCmd {
+		t.Fatalf("expected decoded command %q, got %q", wantCmd, decoded)
 	}
 }
 
@@ -417,8 +394,8 @@ func TestInstallSetupCompleteHookIdempotentAndPreservesOrig(t *testing.T) {
 	if !strings.Contains(wrapper, `cmd /c "%~dp0`+PostInstallSetupCompleteOrigName+`"`) {
 		t.Fatalf("wrapper must isolate original script with cmd /c: %s", wrapper)
 	}
-	if !strings.Contains(wrapper, `call "`+PostInstallWindowsCmdPath+`"`) {
-		t.Fatalf("wrapper missing call to postinstall.cmd")
+	if !strings.Contains(wrapper, PostInstallWindowsDirectCommand()) {
+		t.Fatalf("wrapper missing direct native runner invocation %q:\n%s", PostInstallWindowsDirectCommand(), wrapper)
 	}
 
 	if err := InstallSetupCompleteHook(winMount); err != nil {
@@ -430,7 +407,7 @@ func TestInstallSetupCompleteHookIdempotentAndPreservesOrig(t *testing.T) {
 	}
 }
 
-func TestStagePostInstallOnWindows(t *testing.T) {
+func TestStagePostInstallOnWindowsNativeRunner(t *testing.T) {
 	winMount := t.TempDir()
 	hiveDir := filepath.Join(winMount, "WINDOWS", "System32", "config")
 	if err := os.MkdirAll(hiveDir, 0o755); err != nil {
@@ -448,6 +425,8 @@ func TestStagePostInstallOnWindows(t *testing.T) {
 	createTestZip(t, nicZip, []testZipEntry{
 		{name: "realtek/rt640x64.inf", content: "[Version]\r\n"},
 	})
+	runnerExe := filepath.Join(t.TempDir(), "lan-deploy.exe")
+	runnerSHA := writeValidTestPEFile(t, runnerExe, []byte("native-win-runner"))
 
 	var patchedHive, regPayload string
 	runner := &stubCommandRunner{
@@ -468,6 +447,8 @@ func TestStagePostInstallOnWindows(t *testing.T) {
 		ClientID:         "c-123",
 		ServerURL:        "http://192.168.1.50:8080",
 		NICDriverZipPath: nicZip,
+		RunnerBinaryPath: runnerExe,
+		RunnerSHA256:     runnerSHA,
 		Config: protocol.PostInstallConfig{
 			Enabled:       true,
 			Hook:          protocol.PostInstallHookRunOnce,
@@ -481,16 +462,52 @@ func TestStagePostInstallOnWindows(t *testing.T) {
 		t.Fatalf("StagePostInstallOnWindows failed: %v", err)
 	}
 
-	wantReg := GenerateRunOnceRegFile(PostInstallRunOnceValueName, PostInstallWindowsCmdPath)
+	wantReg := GenerateRunOnceRegFile(PostInstallRunOnceValueName, PostInstallWindowsDirectCommand())
 	if patchedHive != softwareHive || regPayload != wantReg {
 		t.Fatalf("unexpected RunOnce merge: hive=%q wantHive=%q regMatch=%v", patchedHive, softwareHive, regPayload == wantReg)
 	}
 
 	stageDir := filepath.Join(winMount, "programdata", PostInstallDirName)
-	for _, rel := range []string{"manifest.json", "postinstall.ps1", "postinstall.cmd", filepath.Join("nic-drivers", "realtek", "rt640x64.inf")} {
+	for _, rel := range []string{"manifest.json", PostInstallWindowsExeName, filepath.Join("nic-drivers", "realtek", "rt640x64.inf")} {
 		if _, err := os.Stat(filepath.Join(stageDir, rel)); err != nil {
 			t.Errorf("expected staged file %q: %v", rel, err)
 		}
+	}
+	// Verify legacy PS1/CMD wrapper files are NOT staged.
+	for _, legacy := range []string{"postinstall.ps1", "postinstall.cmd"} {
+		if _, err := os.Stat(filepath.Join(stageDir, legacy)); !os.IsNotExist(err) {
+			t.Errorf("legacy file %q must not be staged", legacy)
+		}
+	}
+	rawManifest, err := os.ReadFile(filepath.Join(stageDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m PostInstallManifest
+	if err := json.Unmarshal(rawManifest, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.SchemaVersion != contract.ManifestSchemaVersion || m.RunnerSHA256 != runnerSHA {
+		t.Fatalf("manifest mismatch: %+v", m)
+	}
+
+	// Rejects missing or non-PE runner binary.
+	badExe := filepath.Join(t.TempDir(), "bad.exe")
+	if err := os.WriteFile(badExe, []byte("not-a-pe-executable"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badReq := req
+	badReq.RunnerBinaryPath = badExe
+	badReq.RunnerSHA256 = ""
+	if err := StagePostInstallOnWindows(context.Background(), runner, winMount, badReq); err == nil {
+		t.Fatalf("expected non-PE runner binary to be rejected")
+	}
+
+	// Rejects SHA-256 mismatch.
+	mismatchReq := req
+	mismatchReq.RunnerSHA256 = strings.Repeat("0", 64)
+	if err := StagePostInstallOnWindows(context.Background(), runner, winMount, mismatchReq); err == nil {
+		t.Fatalf("expected SHA-256 mismatch to be rejected")
 	}
 }
 
@@ -645,12 +662,13 @@ func TestHivexRealMerge(t *testing.T) {
 		t.Fatalf("hivexsh prep failed: %v (%s)", err, string(out))
 	}
 
+	wantRunOnceCmd := PostInstallWindowsDirectCommand()
 	// Run both PatchOfflineHostname and PatchOfflineRunOnce twice to verify idempotency.
 	for attempt := 1; attempt <= 2; attempt++ {
 		if err := PatchOfflineHostname(context.Background(), nil, hivePath, "LAB-PC-09"); err != nil {
 			t.Fatalf("PatchOfflineHostname attempt %d failed: %v", attempt, err)
 		}
-		if err := PatchOfflineRunOnce(context.Background(), nil, hivePath, PostInstallRunOnceValueName, PostInstallWindowsCmdPath); err != nil {
+		if err := PatchOfflineRunOnce(context.Background(), nil, hivePath, PostInstallRunOnceValueName, wantRunOnceCmd); err != nil {
 			t.Fatalf("PatchOfflineRunOnce attempt %d failed: %v", attempt, err)
 		}
 	}
@@ -664,7 +682,7 @@ func TestHivexRealMerge(t *testing.T) {
 		{`ControlSet001\Control\ComputerName\ActiveComputerName`, "ComputerName", "LAB-PC-09"},
 		{`ControlSet001\Services\Tcpip\Parameters`, "Hostname", "LAB-PC-09"},
 		{`ControlSet001\Services\Tcpip\Parameters`, "NV Hostname", "LAB-PC-09"},
-		{`Microsoft\Windows\CurrentVersion\RunOnce`, PostInstallRunOnceValueName, PostInstallWindowsCmdPath},
+		{`Microsoft\Windows\CurrentVersion\RunOnce`, PostInstallRunOnceValueName, wantRunOnceCmd},
 	}
 	for _, chk := range checks {
 		out, err := exec.Command("hivexget", hivePath, chk.keyPath, chk.valName).CombinedOutput()

@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/protocol"
 )
@@ -109,6 +112,32 @@ func newTestControlServer(t *testing.T, task *protocol.DeployTask, unixTime int6
 			return
 		}
 		http.NotFound(w, r)
+	})
+	peStub := make([]byte, 0x48)
+	peStub[0], peStub[1] = 'M', 'Z'
+	binary.LittleEndian.PutUint32(peStub[0x3C:0x40], 0x40)
+	copy(peStub[0x40:0x44], []byte{'P', 'E', 0, 0})
+	copy(peStub[0x44:], []byte("TEST"))
+	peSum := sha256.Sum256(peStub)
+	peHex := hex.EncodeToString(peSum[:])
+
+	mux.HandleFunc(contract.RouteWinRunnerMeta, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(contract.RunnerArtifactMeta{
+			OS:           "windows",
+			Arch:         "amd64",
+			Version:      "test",
+			Available:    true,
+			SizeBytes:    int64(len(peStub)),
+			SHA256:       peHex,
+			DownloadPath: contract.RouteWinRunnerBinary,
+			Source:       "test",
+		})
+	})
+	mux.HandleFunc(contract.RouteWinRunnerBinary, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(contract.HeaderRunnerSHA256, peHex)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(peStub)
 	})
 	mux.HandleFunc(protocol.RouteBootBCDPrefix, func(w http.ResponseWriter, r *http.Request) {
 		if ts.bcdCode != http.StatusOK {
@@ -644,7 +673,7 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 		}
 	}
 
-	t.Run("dry-run stages real manifest/scripts/hook in temp winMount and completes at 100%", func(t *testing.T) {
+	t.Run("dry-run stages real manifest/lan-deploy.exe/hook in temp winMount and completes at 100%", func(t *testing.T) {
 		ctrl := newTestControlServer(t, baseTask(), 1734300000, http.StatusNotFound, nil)
 		var stagedManifest deploy.PostInstallManifest
 		var stagedFilesOK bool
@@ -659,10 +688,13 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 				if err := json.Unmarshal(raw, &stagedManifest); err != nil {
 					return
 				}
-				if _, err := os.Stat(filepath.Join(stageDir, "postinstall.ps1")); err != nil {
+				if _, err := os.Stat(filepath.Join(stageDir, deploy.PostInstallWindowsExeName)); err != nil {
 					return
 				}
-				if _, err := os.Stat(filepath.Join(stageDir, "postinstall.cmd")); err != nil {
+				if _, err := os.Stat(filepath.Join(stageDir, "postinstall.ps1")); !os.IsNotExist(err) {
+					return
+				}
+				if _, err := os.Stat(filepath.Join(stageDir, "postinstall.cmd")); !os.IsNotExist(err) {
 					return
 				}
 				stagedFilesOK = true
@@ -704,13 +736,18 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 	t.Run("live mode handoff finishes at StatePostInstall 99%", func(t *testing.T) {
 		ctrl := newTestControlServer(t, baseTask(), 1734300000, http.StatusNotFound, nil)
 		rec := &recordingHost{DryRunHost: &DryRunHost{}}
+		// Download the real PE runner over HTTP while keeping the dummy image restore dry-run.
+		transport := &liveRunnerHybridTransport{
+			dry:  &DryRunTransport{HTTPClient: ctrl.srv.Client()},
+			live: &HTTPArtifactTransport{HTTPClient: ctrl.srv.Client()},
+		}
 		runner, err := NewRunner(RunnerConfig{
 			ServerURL:    ctrl.srv.URL,
 			WorkDir:      t.TempDir(),
 			MockFirmware: "uefi",
 			DryRun:       false, // live Post-Install handoff policy exercised directly via host seam
 			HTTPClient:   ctrl.srv.Client(),
-		}, rec, &DryRunTransport{HTTPClient: ctrl.srv.Client()})
+		}, rec, transport)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -751,6 +788,26 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 	})
 }
 
+type liveRunnerHybridTransport struct {
+	dry  *DryRunTransport
+	live *HTTPArtifactTransport
+}
+
+func (t *liveRunnerHybridTransport) FetchBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	return t.dry.FetchBytes(ctx, rawURL)
+}
+
+func (t *liveRunnerHybridTransport) OpenStream(ctx context.Context, rawURL string) (io.ReadCloser, int64, error) {
+	return t.dry.OpenStream(ctx, rawURL)
+}
+
+func (t *liveRunnerHybridTransport) DownloadFile(ctx context.Context, rawURL, destPath string, mode os.FileMode, onProgress func(written, total int64, mbps float64)) error {
+	if strings.Contains(rawURL, contract.RouteWinRunnerBinary) {
+		return t.live.DownloadFile(ctx, rawURL, destPath, mode, onProgress)
+	}
+	return t.dry.DownloadFile(ctx, rawURL, destPath, mode, onProgress)
+}
+
 func TestLiveApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
@@ -763,7 +820,32 @@ func TestLiveApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	peStub := make([]byte, 0x48)
+	peStub[0], peStub[1] = 'M', 'Z'
+	binary.LittleEndian.PutUint32(peStub[0x3C:0x40], 0x40)
+	copy(peStub[0x40:0x44], []byte{'P', 'E', 0, 0})
+	copy(peStub[0x44:], []byte("LIVE"))
+	peSum := sha256.Sum256(peStub)
+	peHex := hex.EncodeToString(peSum[:])
+
 	mux := http.NewServeMux()
+	mux.HandleFunc(contract.RouteWinRunnerMeta, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(contract.RunnerArtifactMeta{
+			OS:           "windows",
+			Arch:         "amd64",
+			Version:      "test",
+			Available:    true,
+			SizeBytes:    int64(len(peStub)),
+			SHA256:       peHex,
+			DownloadPath: contract.RouteWinRunnerBinary,
+		})
+	})
+	mux.HandleFunc(contract.RouteWinRunnerBinary, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(contract.HeaderRunnerSHA256, peHex)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(peStub)
+	})
 	mux.HandleFunc(protocol.RoutePostInstallPrefix+"drivers/nic-intel.zip", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(zipBuf.Bytes())
@@ -806,6 +888,17 @@ func TestLiveApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
 	}
 
 	stageDir := filepath.Join(winMount, "ProgramData", deploy.PostInstallDirName)
+	if _, err := os.Stat(filepath.Join(stageDir, deploy.PostInstallWindowsExeName)); err != nil {
+		t.Fatalf("expected staged lan-deploy.exe: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, ".lan-deploy.exe.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("expected temporary .lan-deploy.exe.tmp to be removed")
+	}
+	for _, legacy := range []string{"postinstall.ps1", "postinstall.cmd"} {
+		if _, err := os.Stat(filepath.Join(stageDir, legacy)); !os.IsNotExist(err) {
+			t.Fatalf("legacy file %q must not be staged", legacy)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(stageDir, "nic-drivers", "intel", "e1d68x64.inf")); err != nil {
 		t.Fatalf("expected extracted NIC driver inf: %v", err)
 	}
@@ -815,6 +908,70 @@ func TestLiveApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(winMount, "Windows", "Setup", "Scripts", "SetupComplete.cmd")); err != nil {
 		t.Fatalf("expected SetupComplete.cmd hook: %v", err)
 	}
+}
+
+func TestLiveApplyPostInstallFailsStrictlyWhenRunnerMissingOrCorrupt(t *testing.T) {
+	t.Run("fails when server reports runner unavailable", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc(contract.RouteWinRunnerMeta, func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(contract.RunnerArtifactMeta{
+				OS: "windows", Arch: "amd64", Available: false, DownloadPath: contract.RouteWinRunnerBinary,
+			})
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+
+		winMount := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(winMount, "ProgramData"), 0o755)
+		runner, err := NewRunner(RunnerConfig{ServerURL: srv.URL, DryRun: false, HTTPClient: srv.Client()}, &LiveHost{}, &HTTPArtifactTransport{HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = runner.applyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
+			ClientID:  "c-missing",
+			ServerURL: srv.URL,
+			Config:    protocol.PostInstallConfig{Enabled: true, Hook: protocol.PostInstallHookSetupComplete, DriverPack: "all.zip"},
+		})
+		if err == nil || !strings.Contains(err.Error(), "unavailable") {
+			t.Fatalf("expected strict unavailable error, got %v", err)
+		}
+	})
+
+	t.Run("fails when runner SHA-256 mismatches metadata", func(t *testing.T) {
+		peStub := make([]byte, 0x48)
+		peStub[0], peStub[1] = 'M', 'Z'
+		binary.LittleEndian.PutUint32(peStub[0x3C:0x40], 0x40)
+		copy(peStub[0x40:0x44], []byte{'P', 'E', 0, 0})
+
+		mux := http.NewServeMux()
+		mux.HandleFunc(contract.RouteWinRunnerMeta, func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(contract.RunnerArtifactMeta{
+				OS: "windows", Arch: "amd64", Available: true, SizeBytes: int64(len(peStub)),
+				SHA256: strings.Repeat("a", 64), DownloadPath: contract.RouteWinRunnerBinary,
+			})
+		})
+		mux.HandleFunc(contract.RouteWinRunnerBinary, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(peStub)
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+
+		winMount := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(winMount, "ProgramData"), 0o755)
+		runner, err := NewRunner(RunnerConfig{ServerURL: srv.URL, DryRun: false, HTTPClient: srv.Client()}, &LiveHost{}, &HTTPArtifactTransport{HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = runner.applyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
+			ClientID:  "c-corrupt",
+			ServerURL: srv.URL,
+			Config:    protocol.PostInstallConfig{Enabled: true, Hook: protocol.PostInstallHookSetupComplete, DriverPack: "all.zip"},
+		})
+		if err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+			t.Fatalf("expected SHA-256 mismatch error, got %v", err)
+		}
+	})
 }
 
 func TestPollForTaskStopsCleanlyOnStatePostInstall(t *testing.T) {
@@ -843,7 +1000,25 @@ func TestPollForTaskStopsCleanlyOnStatePostInstall(t *testing.T) {
 }
 
 func TestLiveApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	peStub := make([]byte, 0x48)
+	peStub[0], peStub[1] = 'M', 'Z'
+	binary.LittleEndian.PutUint32(peStub[0x3C:0x40], 0x40)
+	copy(peStub[0x40:0x44], []byte{'P', 'E', 0, 0})
+	peSum := sha256.Sum256(peStub)
+	peHex := hex.EncodeToString(peSum[:])
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(contract.RouteWinRunnerMeta, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(contract.RunnerArtifactMeta{
+			OS: "windows", Arch: "amd64", Version: "test", Available: true,
+			SizeBytes: int64(len(peStub)), SHA256: peHex, DownloadPath: contract.RouteWinRunnerBinary,
+		})
+	})
+	mux.HandleFunc(contract.RouteWinRunnerBinary, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(peStub)
+	})
+	mux.HandleFunc(protocol.RoutePostInstallPrefix, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "10000")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("partial-zip-bytes"))
@@ -856,7 +1031,8 @@ func TestLiveApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T) {
 				_ = conn.Close()
 			}
 		}
-	}))
+	})
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
 	winMount := t.TempDir()

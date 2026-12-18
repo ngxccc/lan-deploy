@@ -1,0 +1,466 @@
+package postinstall
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"lan-deploy/internal/contract"
+)
+
+type recordedProgress struct {
+	ClientID        string  `json:"client_id"`
+	State           string  `json:"state"`
+	ProgressPercent float64 `json:"progress_percent"`
+	CurrentStep     string  `json:"current_step"`
+	ErrorMessage    string  `json:"error_message"`
+}
+
+type recordedCommand struct {
+	WorkDir string
+	Name    string
+	Args    []string
+}
+
+type mockPostInstallServer struct {
+	srv      *httptest.Server
+	mu       sync.Mutex
+	progress []recordedProgress
+	logBody  string
+	failSnap bool
+}
+
+func makeZipBytes(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %q: %v", name, err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatalf("zip write %q: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func newMockServer(t *testing.T, zipFiles map[string][]byte, folderFiles map[string]map[string]string, scripts map[string]string) *mockPostInstallServer {
+	t.Helper()
+	ms := &mockPostInstallServer{}
+	mux := http.NewServeMux()
+	mux.HandleFunc(contract.RouteSnapshot, func(w http.ResponseWriter, r *http.Request) {
+		ms.mu.Lock()
+		fail := ms.failSnap
+		ms.mu.Unlock()
+		if fail {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc(contract.RouteClientsPrefix+"/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/progress") {
+			var p recordedProgress
+			if err := json.NewDecoder(r.Body).Decode(&p); err == nil {
+				ms.mu.Lock()
+				ms.progress = append(ms.progress, p)
+				ms.mu.Unlock()
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/logs") {
+			raw, _ := io.ReadAll(r.Body)
+			ms.mu.Lock()
+			ms.logBody = string(raw)
+			ms.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc(contract.RoutePostInstallFiles, func(w http.ResponseWriter, r *http.Request) {
+		key := r.URL.Query().Get("kind") + "/" + r.URL.Query().Get("name")
+		files, ok := folderFiles[key]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		list := make([]string, 0, len(files))
+		for rel := range files {
+			list = append(list, rel)
+		}
+		_ = json.NewEncoder(w).Encode(contract.PostInstallFileList{
+			Kind:  r.URL.Query().Get("kind"),
+			Name:  r.URL.Query().Get("name"),
+			Files: list,
+		})
+	})
+	mux.HandleFunc(contract.RoutePostInstallPrefix, func(w http.ResponseWriter, r *http.Request) {
+		rel := strings.TrimPrefix(r.URL.Path, contract.RoutePostInstallPrefix)
+		if data, ok := zipFiles[rel]; ok {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+			return
+		}
+		if strings.HasPrefix(rel, "scripts/") {
+			name := strings.TrimPrefix(rel, "scripts/")
+			if body, ok := scripts[name]; ok {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(body))
+				return
+			}
+		}
+		// folder file: <kind>/<pack>/<subpath>
+		parts := strings.SplitN(rel, "/", 3)
+		if len(parts) == 3 {
+			key := parts[0] + "/" + parts[1]
+			if files, ok := folderFiles[key]; ok {
+				if body, exists := files[parts[2]]; exists {
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(body))
+					return
+				}
+			}
+		}
+		http.NotFound(w, r)
+	})
+	ms.srv = httptest.NewServer(mux)
+	t.Cleanup(ms.srv.Close)
+	return ms
+}
+
+func writeManifest(t *testing.T, baseDir string, m contract.PostInstallManifest) {
+	t.Helper()
+	raw, err := contract.MarshalManifest(m)
+	if err != nil {
+		t.Fatalf("MarshalManifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, "manifest.json"), raw, 0o644); err != nil {
+		t.Fatalf("write manifest.json: %v", err)
+	}
+}
+
+func TestRunWithDepsSuccessFullPipelineAndCleanup(t *testing.T) {
+	driverZip := makeZipBytes(t, map[string]string{
+		"gpu/nv.inf": "[Version]\r\n",
+	})
+	toolZip := makeZipBytes(t, map[string]string{
+		"SDIO_R752/SDIO_x86.exe": "stub",
+		"SDIO_R752/SDIO_x64.exe": "stub",
+	})
+	ms := newMockServer(t,
+		map[string][]byte{
+			"drivers/all-drivers.zip": driverZip,
+			"tools/sdio.zip":          toolZip,
+		},
+		nil,
+		map[string]string{
+			"01-apps.ps1":   "Write-Output 'ok'\r\n",
+			"02-tweaks.cmd": "@echo off\r\n",
+		},
+	)
+
+	baseDir := t.TempDir()
+	nicDir := filepath.Join(baseDir, "nic-drivers")
+	if err := os.MkdirAll(filepath.Join(nicDir, "realtek"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nicDir, "realtek", "rt640.inf"), []byte("[Version]\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate staged lan-deploy.exe that must be preserved on cleanup.
+	if err := os.WriteFile(filepath.Join(baseDir, contract.PostInstallWindowsExeName), []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion:   contract.ManifestSchemaVersion,
+		ClientID:        "client-01",
+		ServerURL:       ms.srv.URL,
+		Hook:            contract.HookRunOnce,
+		NICDriversDir:   nicDir,
+		DriverPack:      "all-drivers.zip",
+		DriverTool:      "sdio.zip",
+		Scripts:         []string{"01-apps.ps1", "02-tweaks.cmd"},
+		RebootAfter:     false,
+		KeepStagedFiles: false,
+	})
+
+	var cmds []recordedCommand
+	deps := RunnerDeps{
+		HTTPClient: ms.srv.Client(),
+		IsAdmin:    func() (bool, error) { return true, nil },
+		SystemRoot: `C:\Windows`,
+		Now:        func() time.Time { return time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC) },
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		RunCommand: func(_ context.Context, workDir, name string, args ...string) CommandResult {
+			cmds = append(cmds, recordedCommand{WorkDir: workDir, Name: name, Args: append([]string(nil), args...)})
+			lower := strings.ToLower(name)
+			switch {
+			case strings.HasSuffix(lower, "pnputil.exe") && len(cmds) == 1:
+				return CommandResult{Output: "No more data is available.\r\n", ExitCode: 259}
+			case strings.HasSuffix(lower, "pnputil.exe"):
+				return CommandResult{Output: "Driver package added.\r\n", ExitCode: 3010}
+			case strings.HasSuffix(lower, "sdio_x64.exe"):
+				return CommandResult{Output: "SDIO OK\r\n", ExitCode: 0}
+			case strings.HasSuffix(lower, "powershell.exe"):
+				return CommandResult{Output: "PS1_OK\r\n", ExitCode: 0}
+			case strings.HasSuffix(lower, "cmd.exe"):
+				return CommandResult{Output: "CMD_OK\r\n", ExitCode: 0}
+			default:
+				return CommandResult{ExitCode: 0}
+			}
+		},
+	}
+
+	if err := RunWithDeps(context.Background(), baseDir, deps); err != nil {
+		t.Fatalf("RunWithDeps failed: %v", err)
+	}
+
+	if len(cmds) != 5 {
+		t.Fatalf("expected 5 commands (2x pnputil, sdio_x64, ps1, cmd), got %d: %+v", len(cmds), cmds)
+	}
+	if !strings.HasSuffix(strings.ToLower(cmds[2].Name), "sdio_x64.exe") {
+		t.Errorf("expected SDIO_x64.exe prioritized over SDIO_x86.exe, got %q", cmds[2].Name)
+	}
+	if strings.Join(cmds[2].Args, " ") != "-autoinstall -autoclose -nologfile -license" {
+		t.Errorf("unexpected SDIO args: %v", cmds[2].Args)
+	}
+	if !strings.HasSuffix(strings.ToLower(cmds[3].Name), "powershell.exe") {
+		t.Errorf("expected powershell.exe for .ps1, got %q", cmds[3].Name)
+	}
+	if !strings.HasSuffix(strings.ToLower(cmds[4].Name), "cmd.exe") || strings.Join(cmds[4].Args[:3], " ") != "/d /c call" {
+		t.Errorf("expected cmd.exe /d /c call for .cmd, got %q %v", cmds[4].Name, cmds[4].Args)
+	}
+
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	if len(ms.progress) == 0 {
+		t.Fatalf("expected progress reports")
+	}
+	last := ms.progress[len(ms.progress)-1]
+	if last.State != contract.StateCompleted || last.ProgressPercent != 100 || !strings.Contains(last.CurrentStep, "reboot recommended") {
+		t.Fatalf("unexpected final progress: %+v", last)
+	}
+	for _, tok := range []string{"PS1_OK", "CMD_OK", "SDIO OK", "reboot recommended"} {
+		if !strings.Contains(ms.logBody, tok) {
+			t.Errorf("uploaded log missing %q:\n%s", tok, ms.logBody)
+		}
+	}
+
+	// Verify cleanup removed payloads while preserving postinstall.log and lan-deploy.exe.
+	for _, gone := range []string{"manifest.json", "nic-drivers", "drivers", "tools", "scripts"} {
+		if _, err := os.Stat(filepath.Join(baseDir, gone)); !os.IsNotExist(err) {
+			t.Errorf("expected %q to be removed on cleanup", gone)
+		}
+	}
+	for _, kept := range []string{"postinstall.log", contract.PostInstallWindowsExeName} {
+		if _, err := os.Stat(filepath.Join(baseDir, kept)); err != nil {
+			t.Errorf("expected %q to be preserved: %v", kept, err)
+		}
+	}
+}
+
+func TestRunWithDepsFolderPackAndRebootAfter(t *testing.T) {
+	ms := newMockServer(t,
+		nil,
+		map[string]map[string]string{
+			"drivers/dell-7010": {
+				"chipset/intel.inf": "[Version]\r\n",
+				"readme.txt":        "ok",
+			},
+		},
+		nil,
+	)
+
+	baseDir := t.TempDir()
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion:   contract.ManifestSchemaVersion,
+		ClientID:        "client-02",
+		ServerURL:       ms.srv.URL,
+		Hook:            contract.HookSetupComplete,
+		DriverPack:      "dell-7010",
+		RebootAfter:     true,
+		KeepStagedFiles: true,
+	})
+
+	var shutdownCalled bool
+	deps := RunnerDeps{
+		HTTPClient: ms.srv.Client(),
+		IsAdmin:    func() (bool, error) { return true, nil },
+		SystemRoot: `C:\Windows`,
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		RunCommand: func(_ context.Context, _ string, name string, args ...string) CommandResult {
+			if strings.HasSuffix(strings.ToLower(name), "shutdown.exe") {
+				shutdownCalled = true
+			}
+			return CommandResult{ExitCode: 0}
+		},
+	}
+
+	if err := RunWithDeps(context.Background(), baseDir, deps); err != nil {
+		t.Fatalf("RunWithDeps failed: %v", err)
+	}
+	if !shutdownCalled {
+		t.Fatalf("expected shutdown.exe to be invoked when reboot_after=true")
+	}
+	if _, err := os.Stat(filepath.Join(baseDir, "drivers", "chipset", "intel.inf")); err != nil {
+		t.Fatalf("expected KeepStagedFiles=true to keep extracted folder driver pack: %v", err)
+	}
+}
+
+func TestRunWithDepsNonAdminFailsAndReports(t *testing.T) {
+	ms := newMockServer(t, nil, nil, nil)
+	baseDir := t.TempDir()
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion: contract.ManifestSchemaVersion,
+		ClientID:      "client-nonadmin",
+		ServerURL:     ms.srv.URL,
+		Hook:          contract.HookRunOnce,
+		Scripts:       []string{"01.cmd"},
+	})
+
+	err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+		HTTPClient: ms.srv.Client(),
+		IsAdmin:    func() (bool, error) { return false, nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "Administrator") {
+		t.Fatalf("expected Administrator error, got %v", err)
+	}
+
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	if len(ms.progress) != 1 || ms.progress[0].State != contract.StateFailed {
+		t.Fatalf("expected single StateFailed progress, got %+v", ms.progress)
+	}
+	if !strings.Contains(ms.logBody, "Administrator") {
+		t.Fatalf("expected uploaded log to mention Administrator, got %q", ms.logBody)
+	}
+}
+
+func TestRunWithDepsScriptFailureAndServerUnreachable(t *testing.T) {
+	t.Run("script non-zero exit uploads log and reports StateFailed", func(t *testing.T) {
+		ms := newMockServer(t, nil, nil, map[string]string{
+			"99-fail.cmd": "@echo off\r\nexit /b 7\r\n",
+		})
+		baseDir := t.TempDir()
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion:   contract.ManifestSchemaVersion,
+			ClientID:        "client-fail",
+			ServerURL:       ms.srv.URL,
+			Hook:            contract.HookRunOnce,
+			Scripts:         []string{"99-fail.cmd"},
+			KeepStagedFiles: false,
+		})
+
+		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+			HTTPClient: ms.srv.Client(),
+			IsAdmin:    func() (bool, error) { return true, nil },
+			Sleep:      func(context.Context, time.Duration) error { return nil },
+			RunCommand: func(_ context.Context, _, _ string, _ ...string) CommandResult {
+				return CommandResult{Output: "BOOM_STEP\r\n", ExitCode: 7}
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "99-fail.cmd exited with code 7") {
+			t.Fatalf("expected script failure error, got %v", err)
+		}
+		ms.mu.Lock()
+		last := ms.progress[len(ms.progress)-1]
+		logBody := ms.logBody
+		ms.mu.Unlock()
+		if last.State != contract.StateFailed || !strings.Contains(last.ErrorMessage, "99-fail.cmd") {
+			t.Fatalf("unexpected failed progress: %+v", last)
+		}
+		if !strings.Contains(logBody, "BOOM_STEP") {
+			t.Fatalf("expected uploaded log to include script output, got %q", logBody)
+		}
+		// Failed runs must NOT delete manifest.json so operator can inspect or retry.
+		if _, err := os.Stat(filepath.Join(baseDir, "manifest.json")); err != nil {
+			t.Errorf("manifest.json should remain on failure for debugging")
+		}
+	})
+
+	t.Run("unreachable server with offline NIC failure records both errors", func(t *testing.T) {
+		ms := newMockServer(t, nil, nil, nil)
+		ms.mu.Lock()
+		ms.failSnap = true
+		ms.mu.Unlock()
+
+		baseDir := t.TempDir()
+		nicDir := filepath.Join(baseDir, "nic-drivers")
+		if err := os.MkdirAll(nicDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nicDir, "nic.inf"), []byte("[Version]"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion: contract.ManifestSchemaVersion,
+			ClientID:      "client-offline",
+			ServerURL:     ms.srv.URL,
+			Hook:          contract.HookRunOnce,
+			NICDriversDir: nicDir,
+			DriverPack:    "all.zip",
+		})
+
+		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+			HTTPClient:    ms.srv.Client(),
+			IsAdmin:       func() (bool, error) { return true, nil },
+			ProbeAttempts: 2,
+			ProbeDelay:    0,
+			Sleep:         func(context.Context, time.Duration) error { return nil },
+			RunCommand: func(_ context.Context, _, _ string, _ ...string) CommandResult {
+				return CommandResult{Output: "pnp error", ExitCode: 5}
+			},
+		})
+		if err == nil {
+			t.Fatalf("expected error when server unreachable and offline NIC failed")
+		}
+		if !strings.Contains(err.Error(), "LAN server unreachable") || !strings.Contains(err.Error(), "offline NIC") {
+			t.Fatalf("expected both errors in summary, got %v", err)
+		}
+	})
+
+	t.Run("rejects folder pack path traversal from malicious server", func(t *testing.T) {
+		ms := newMockServer(t, nil, map[string]map[string]string{
+			"drivers/evil": {
+				"../../escape.inf": "pwn",
+			},
+		}, nil)
+		baseDir := t.TempDir()
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion: contract.ManifestSchemaVersion,
+			ClientID:      "client-evil",
+			ServerURL:     ms.srv.URL,
+			Hook:          contract.HookRunOnce,
+			DriverPack:    "evil",
+		})
+
+		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+			HTTPClient:    ms.srv.Client(),
+			IsAdmin:       func() (bool, error) { return true, nil },
+			ProbeAttempts: 1,
+			Sleep:         func(context.Context, time.Duration) error { return nil },
+		})
+		if err == nil || !strings.Contains(err.Error(), "unsafe relative file path") {
+			t.Fatalf("expected path traversal rejection, got %v", err)
+		}
+	})
+}

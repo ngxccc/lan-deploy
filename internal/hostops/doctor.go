@@ -2,10 +2,13 @@ package hostops
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"lan-deploy/internal/contract"
 )
 
 // DoctorCheck captures a single read-only preflight diagnostic item for `lan-deploy doctor`.
@@ -121,7 +124,10 @@ func RunDoctor(opts DoctorOptions) DoctorReport {
 		})
 	}
 
-	// 4. Unified firewall contract check.
+	// 4. Hosted Windows Post-Install native runner check.
+	rep.Checks = append(rep.Checks, checkWindowsRunnerBinary(root, goos))
+
+	// 5. Unified firewall contract check.
 	rules := StandardFirewallRules(opts.HTTPPort, opts.IncludeSMB)
 	httpPort := opts.HTTPPort
 	if httpPort <= 0 {
@@ -134,4 +140,48 @@ func RunDoctor(opts DoctorOptions) DoctorReport {
 	})
 
 	return rep
+}
+
+func checkWindowsRunnerBinary(root, goos string) DoctorCheck {
+	candidates := []string{
+		filepath.Join(root, "dist", contract.PostInstallWindowsExeName),
+		filepath.Join(root, contract.PostInstallWindowsExeName),
+	}
+	if goos == "windows" {
+		if exe, err := os.Executable(); err == nil && strings.EqualFold(filepath.Base(exe), contract.PostInstallWindowsExeName) {
+			candidates = append([]string{exe}, candidates...)
+		}
+	}
+	for _, p := range candidates {
+		if hasValidPE(p) {
+			return DoctorCheck{
+				Name:   "windows_runner",
+				Status: "ok",
+				Detail: fmt.Sprintf("valid Windows PE runner ready at %s", p),
+			}
+		}
+	}
+	return DoctorCheck{
+		Name:   "windows_runner",
+		Status: "warn",
+		Detail: "lan-deploy.exe not found under dist/ or workspace root (needed for Windows Post-Install staging)",
+	}
+}
+
+func hasValidPE(path string) bool {
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() || fi.Size() < 64 {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	hdr := make([]byte, 512)
+	n, err := io.ReadFull(f, hdr)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return false
+	}
+	return contract.IsValidPEHeader(hdr[:n])
 }

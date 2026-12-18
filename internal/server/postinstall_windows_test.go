@@ -4,7 +4,10 @@ package server
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,21 +16,11 @@ import (
 	"strings"
 	"testing"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
+	"lan-deploy/internal/hostops"
 	"lan-deploy/internal/protocol"
 )
-
-func isWindowsAdmin(t *testing.T) bool {
-	t.Helper()
-	psExe := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-	cmd := exec.Command(psExe, "-NoProfile", "-NonInteractive", "-Command",
-		`([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("check Windows admin role: %v (%s)", err, string(out))
-	}
-	return strings.EqualFold(strings.TrimSpace(string(out)), "True")
-}
 
 func writeTestZipFile(t *testing.T, zipPath string, entries map[string]string) {
 	t.Helper()
@@ -58,38 +51,34 @@ func writeTestZipFile(t *testing.T, zipPath string, entries map[string]string) {
 	}
 }
 
-func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
-	psExe := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-
-	t.Run("PowerShell 5.1 AST parse and ASCII CRLF", func(t *testing.T) {
-		tmp := t.TempDir()
-		ps1Path := filepath.Join(tmp, "postinstall.ps1")
-		ps1 := deploy.RenderPostInstallPS1()
-		for i := 0; i < len(ps1); i++ {
-			if ps1[i] > 127 {
-				t.Fatalf("postinstall.ps1 contains non-ASCII byte 0x%x at offset %d", ps1[i], i)
-			}
-		}
-		if !strings.Contains(ps1, "\r\n") || strings.Contains(strings.ReplaceAll(ps1, "\r\n", ""), "\n") {
-			t.Fatalf("postinstall.ps1 must use CRLF line endings")
-		}
-		if err := os.WriteFile(ps1Path, []byte(ps1), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		parseCmd := exec.Command(psExe, "-NoProfile", "-NonInteractive", "-Command",
-			`$tokens=$null; $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:LAN_DEPLOY_PS1, [ref]$tokens, [ref]$errs); if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.ToString() }; exit 1 }`)
-		parseCmd.Env = append(os.Environ(), "LAN_DEPLOY_PS1="+ps1Path)
-		if out, err := parseCmd.CombinedOutput(); err != nil {
-			t.Fatalf("PowerShell 5.1 AST parse failed: %v\n%s", err, string(out))
-		}
-	})
-
-	if !isWindowsAdmin(t) {
-		if os.Getenv("CI") == "true" {
-			t.Fatalf("CI windows-latest runner must run elevated for TestWindowsPostInstallPS51ASTAndSandboxedE2E")
-		}
-		t.Skip("skipping sandboxed postinstall.ps1 execution when not running as Administrator locally")
+func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
+	isAdmin, err := hostops.IsAdministrator()
+	if err != nil {
+		t.Fatalf("hostops.IsAdministrator: %v", err)
 	}
+	if !isAdmin {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("CI windows-latest runner must run elevated for TestWindowsPostInstallNativeRunnerSandboxedE2E")
+		}
+		t.Skip("skipping sandboxed native postinstall E2E when not running as Administrator locally")
+	}
+
+	// Build the real unified Windows binary `lan-deploy.exe`.
+	buildDir := t.TempDir()
+	builtExe := filepath.Join(buildDir, contract.PostInstallWindowsExeName)
+	buildCmd := exec.Command("go", "build", "-ldflags", "-X main.Version=e2e-test", "-o", builtExe, "../../cmd/lan-deploy")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build lan-deploy.exe failed: %v\n%s", err, string(out))
+	}
+	builtBytes, err := os.ReadFile(builtExe)
+	if err != nil {
+		t.Fatalf("read built lan-deploy.exe: %v", err)
+	}
+	if !contract.IsValidPEHeader(builtBytes) {
+		t.Fatalf("built lan-deploy.exe failed PE header check")
+	}
+	builtSum := sha256.Sum256(builtBytes)
+	builtSHA := hex.EncodeToString(builtSum[:])
 
 	// Setup local server with real postinstall directory containing a zip driver pack (non-.inf),
 	// a folder driver pack (non-.inf), a passing .ps1 + .cmd, and a failing .cmd.
@@ -123,10 +112,50 @@ func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
 		ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, protocol.DefaultDeployConfig(), nil),
 		Scanner:     scanner,
 	})
-	h := NewHTTPHandler(q, scanner, HTTPOptions{ServerIP: "127.0.0.1", HTTPPort: 8080})
+	h := NewHTTPHandler(q, scanner, HTTPOptions{
+		ServerIP:          "127.0.0.1",
+		HTTPPort:          8080,
+		Version:           "e2e-test",
+		WindowsRunnerPath: builtExe,
+	})
 	defer h.Close()
 	ts := httptest.NewServer(h)
 	defer ts.Close()
+
+	t.Run("hosted runner meta and binary endpoints match built PE", func(t *testing.T) {
+		resp, err := http.Get(ts.URL + contract.RouteWinRunnerMeta)
+		if err != nil {
+			t.Fatalf("GET meta: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET meta status=%d", resp.StatusCode)
+		}
+		var meta contract.RunnerArtifactMeta
+		if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
+			t.Fatalf("decode meta: %v", err)
+		}
+		if !meta.Available || meta.SHA256 != builtSHA || meta.Version != "e2e-test" || meta.SizeBytes != int64(len(builtBytes)) {
+			t.Fatalf("unexpected runner meta: %+v (want sha=%s size=%d)", meta, builtSHA, len(builtBytes))
+		}
+
+		binResp, err := http.Get(ts.URL + meta.DownloadPath)
+		if err != nil {
+			t.Fatalf("GET runner binary: %v", err)
+		}
+		defer binResp.Body.Close()
+		if binResp.StatusCode != http.StatusOK || binResp.Header.Get(contract.HeaderRunnerSHA256) != builtSHA {
+			t.Fatalf("GET runner binary status=%d shaHeader=%q", binResp.StatusCode, binResp.Header.Get(contract.HeaderRunnerSHA256))
+		}
+		dlBytes, err := io.ReadAll(binResp.Body)
+		if err != nil {
+			t.Fatalf("read runner binary: %v", err)
+		}
+		dlSum := sha256.Sum256(dlBytes)
+		if hex.EncodeToString(dlSum[:]) != builtSHA {
+			t.Fatalf("downloaded runner SHA-256 mismatch")
+		}
+	})
 
 	runSandboxed := func(t *testing.T, mac string, piCfg protocol.PostInstallConfig) (protocol.ClientStatus, protocol.ClientLogResponse, bool, string, error) {
 		t.Helper()
@@ -152,15 +181,20 @@ func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
 			t.Fatalf("advance to StatePostInstall: %v", err)
 		}
 
-		// Deliberately include a space in baseDir to exercise "%~dp0." quoting.
+		// Deliberately include a space in baseDir to exercise path quoting for user scripts and flags.
 		baseDir := filepath.Join(t.TempDir(), "Lan Deploy Stage")
 		if err := os.MkdirAll(baseDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		stagedExe := filepath.Join(baseDir, contract.PostInstallWindowsExeName)
+		if err := os.WriteFile(stagedExe, builtBytes, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		manifestBytes, err := deploy.BuildPostInstallManifest(deploy.PostInstallStageRequest{
-			ClientID:  st.ID,
-			ServerURL: ts.URL,
-			Config:    piCfg,
+			ClientID:     st.ID,
+			ServerURL:    ts.URL,
+			RunnerSHA256: builtSHA,
+			Config:       piCfg,
 		})
 		if err != nil {
 			t.Fatalf("BuildPostInstallManifest: %v", err)
@@ -168,18 +202,11 @@ func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(baseDir, "manifest.json"), manifestBytes, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(baseDir, "postinstall.ps1"), []byte(deploy.RenderPostInstallPS1()), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cmdPath := filepath.Join(baseDir, "postinstall.cmd")
-		if err := os.WriteFile(cmdPath, []byte(deploy.RenderPostInstallCmd()), 0o644); err != nil {
-			t.Fatal(err)
-		}
 
-		cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/c", cmdPath)
+		cmd := exec.Command(stagedExe, "postinstall", "-base-dir", baseDir)
 		out, runErr := cmd.CombinedOutput()
 		if len(out) > 0 {
-			t.Logf("cmd output: %s", string(out))
+			t.Logf("lan-deploy.exe postinstall output: %s", string(out))
 		}
 
 		after, ok := q.GetClient(st.ID)
@@ -200,7 +227,7 @@ func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
 			KeepStagedFiles: false,
 		})
 		if runErr != nil {
-			t.Fatalf("expected postinstall.cmd exit 0, got %v (log=%q)", runErr, logResp.Log)
+			t.Fatalf("expected lan-deploy.exe postinstall exit 0, got %v (log=%q)", runErr, logResp.Log)
 		}
 		if after.State != protocol.StateCompleted || after.ProgressPercent != 100 {
 			t.Fatalf("expected completed/100%%, got %s/%.1f%% err=%q", after.State, after.ProgressPercent, after.ErrorMessage)
@@ -213,15 +240,15 @@ func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
 				t.Errorf("uploaded log missing %q:\n%s", tok, logResp.Log)
 			}
 		}
-		// Verify staged payloads were cleaned up while postinstall.log and postinstall.cmd remain.
+		// Verify staged payloads were cleaned up while postinstall.log and lan-deploy.exe remain.
 		if _, err := os.Stat(filepath.Join(baseDir, "manifest.json")); !os.IsNotExist(err) {
 			t.Errorf("expected manifest.json to be cleaned up")
 		}
 		if _, err := os.Stat(filepath.Join(baseDir, "postinstall.log")); err != nil {
 			t.Errorf("expected postinstall.log to be preserved: %v", err)
 		}
-		if _, err := os.Stat(filepath.Join(baseDir, "postinstall.cmd")); err != nil {
-			t.Errorf("expected postinstall.cmd to be preserved while cmd runs: %v", err)
+		if _, err := os.Stat(filepath.Join(baseDir, contract.PostInstallWindowsExeName)); err != nil {
+			t.Errorf("expected lan-deploy.exe to be preserved: %v", err)
 		}
 		// Verify GET /api/clients/{id}/logs HTTP endpoint returns valid JSON.
 		resp, err := http.Get(ts.URL + "/api/clients/" + after.ID + "/logs")
@@ -284,12 +311,10 @@ func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(scriptsDir, "SetupComplete.cmd"), []byte(origCmd), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				fakePostCmd := filepath.Join(winRoot, "fake-postinstall.cmd")
-				if err := os.WriteFile(fakePostCmd, []byte("@echo off\r\necho POST>"+`"`+postMarker+`"`+"\r\nexit /b 0\r\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				if err := deploy.InstallSetupCompleteHookWithTarget(winRoot, fakePostCmd); err != nil {
-					t.Fatalf("InstallSetupCompleteHookWithTarget: %v", err)
+				// Execute the built native binary (`lan-deploy.exe version`) redirected to postMarker.
+				directCmd := `"` + builtExe + `" version > "` + postMarker + `"`
+				if err := deploy.InstallSetupCompleteHookWithCommand(winRoot, directCmd); err != nil {
+					t.Fatalf("InstallSetupCompleteHookWithCommand: %v", err)
 				}
 				cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/c", filepath.Join(scriptsDir, "SetupComplete.cmd"))
 				if out, err := cmd.CombinedOutput(); err != nil {
@@ -298,8 +323,11 @@ func TestWindowsPostInstallPS51ASTAndSandboxedE2E(t *testing.T) {
 				if _, err := os.Stat(origMarker); err != nil {
 					t.Errorf("expected original SetupComplete script to run: %v", err)
 				}
-				if _, err := os.Stat(postMarker); err != nil {
-					t.Errorf("expected chained postinstall.cmd to run after %s: %v", tc.exitStmt, err)
+				postOut, err := os.ReadFile(postMarker)
+				if err != nil {
+					t.Errorf("expected chained native lan-deploy.exe to run after %s: %v", tc.exitStmt, err)
+				} else if !strings.Contains(string(postOut), "lan-deploy e2e-test") {
+					t.Errorf("unexpected native command output: %q", string(postOut))
 				}
 			})
 		}

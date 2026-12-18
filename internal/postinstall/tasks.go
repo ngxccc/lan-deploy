@@ -41,6 +41,22 @@ func (r *runnerState) executeBuiltinTask(ctx context.Context, taskID string) err
 		return r.taskEnableRDP(ctx)
 	case contract.BuiltinTaskCleanupTemp:
 		return r.taskCleanupTemp()
+	case contract.BuiltinTaskExplorerShowFileExt:
+		return r.taskExplorerShowFileExt()
+	case contract.BuiltinTaskExplorerDisableGroupByDate:
+		return r.taskExplorerDisableGroupByDate(ctx)
+	case contract.BuiltinTaskExplorerShowHiddenFiles:
+		return r.taskExplorerShowHiddenFiles()
+	case contract.BuiltinTaskExplorerOpenThisPC:
+		return r.taskExplorerOpenThisPC()
+	case contract.BuiltinTaskExplorerClassicContextMenu:
+		return r.taskExplorerClassicContextMenu()
+	case contract.BuiltinTaskExplorerShowDesktopIcons:
+		return r.taskExplorerShowDesktopIcons()
+	case contract.BuiltinTaskExplorerCompactView:
+		return r.taskExplorerCompactView()
+	case contract.BuiltinTaskDisableStickyKeys:
+		return r.taskDisableStickyKeys()
 	default:
 		return fmt.Errorf("unsupported builtin task %q", taskID)
 	}
@@ -165,6 +181,116 @@ func (r *runnerState) taskCleanupTemp() error {
 		}
 	}
 	r.writeLog(fmt.Sprintf("Temp cleanup finished: removed=%d skipped=%d", removed, skipped))
+	return nil
+}
+
+const explorerAdvancedSubKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+
+func (r *runnerState) taskExplorerShowFileExt() error {
+	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "HideFileExt", 0); err != nil {
+		return fmt.Errorf("show file extensions registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\HideFileExt = 0`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerDisableGroupByDate(ctx context.Context) error {
+	const downloadsTopViewKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\FolderTypes\{885a186e-a440-4ada-812b-db871b942259}\TopViews\{00000000-0000-0000-0000-000000000000}`
+	strVals := []struct{ name, val string }{
+		{"Name", "NoName"},
+		{"PrimaryProperty", "System.ItemNameDisplay"},
+		{"SortByList", "prop:-System.DateModified"},
+		{"GroupBy", ""},
+	}
+	for _, kv := range strVals {
+		if err := r.deps.SetRegistryString("HKCU", downloadsTopViewKey, kv.name, kv.val); err != nil {
+			return fmt.Errorf("disable Downloads group-by-date (%s): %w", kv.name, err)
+		}
+	}
+	dwordVals := []struct {
+		name string
+		val  uint32
+	}{
+		{"LogicalViewMode", 1},
+		{"GroupAscending", 0},
+	}
+	for _, kv := range dwordVals {
+		if err := r.deps.SetRegistryDWORD("HKCU", downloadsTopViewKey, kv.name, kv.val); err != nil {
+			return fmt.Errorf("disable Downloads group-by-date (%s): %w", kv.name, err)
+		}
+	}
+
+	// Best-effort reset of cached per-folder view bags so the Downloads FolderType template takes effect immediately.
+	regExe := filepath.Join(r.deps.SystemRoot, "System32", "reg.exe")
+	for _, bagKey := range []string{
+		`HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags`,
+		`HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU`,
+	} {
+		res := r.deps.RunCommand(ctx, "", regExe, "delete", bagKey, "/f")
+		if res.Err != nil {
+			r.writeLog(fmt.Sprintf("reg delete %s launch error (continuing): %v", bagKey, res.Err))
+		}
+	}
+	r.writeLog("Disabled Group by Date in Downloads folder and cleared cached Explorer folder views")
+	return nil
+}
+
+func (r *runnerState) taskExplorerShowHiddenFiles() error {
+	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "Hidden", 1); err != nil {
+		return fmt.Errorf("show hidden files registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\Hidden = 1`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerOpenThisPC() error {
+	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "LaunchTo", 1); err != nil {
+		return fmt.Errorf("open File Explorer to This PC registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\LaunchTo = 1`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerClassicContextMenu() error {
+	const subKey = `Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32`
+	if err := r.deps.SetRegistryString("HKCU", subKey, "", ""); err != nil {
+		return fmt.Errorf("classic context menu registry write: %w", err)
+	}
+	r.writeLog(`Enabled Windows 11 classic context menu (HKCU\` + subKey + `)`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerShowDesktopIcons() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel`
+	icons := []string{
+		"{20D04FE0-3AEA-1069-A2D8-08002B30309D}", // This PC
+		"{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", // Network
+		"{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", // Control Panel
+		"{59031a47-3f72-44a7-89c5-5595fe6b30ee}", // User Files
+	}
+	for _, clsid := range icons {
+		if err := r.deps.SetRegistryDWORD("HKCU", subKey, clsid, 0); err != nil {
+			return fmt.Errorf("show desktop icon %s registry write: %w", clsid, err)
+		}
+	}
+	r.writeLog("Enabled Desktop icons (This PC, Network, Control Panel, User Files)")
+	return nil
+}
+
+func (r *runnerState) taskExplorerCompactView() error {
+	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "UseCompactMode", 1); err != nil {
+		return fmt.Errorf("compact view registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\UseCompactMode = 1`)
+	return nil
+}
+
+func (r *runnerState) taskDisableStickyKeys() error {
+	const subKey = `Control Panel\Accessibility\StickyKeys`
+	if err := r.deps.SetRegistryString("HKCU", subKey, "Flags", "506"); err != nil {
+		return fmt.Errorf("disable sticky keys registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\Flags = "506"`)
 	return nil
 }
 

@@ -44,6 +44,7 @@ type RunnerDeps struct {
 	RunCommand        func(ctx context.Context, workDir, name string, args ...string) CommandResult
 	GetRegistryDWORD  func(rootKey, subKey, valueName string) (uint32, bool, error)
 	SetRegistryDWORD  func(rootKey, subKey, valueName string, value uint32) error
+	SetRegistryString func(rootKey, subKey, valueName, value string) error
 	FindWinget        func() (string, error)
 	EnsureRDPFirewall func(ctx context.Context) error
 	TempDirs          func() []string
@@ -69,6 +70,7 @@ func DefaultDeps(stdout, stderr io.Writer) RunnerDeps {
 		RunCommand:        defaultRunCommand,
 		GetRegistryDWORD:  hostops.GetRegistryDWORD,
 		SetRegistryDWORD:  hostops.SetRegistryDWORD,
+		SetRegistryString: hostops.SetRegistryString,
 		FindWinget:        defaultFindWinget,
 		EnsureRDPFirewall: hostops.EnsureRDPFirewallRule,
 		TempDirs:          func() []string { return defaultTempDirs(sysRoot) },
@@ -323,6 +325,9 @@ func fillDefaultDeps(d RunnerDeps) RunnerDeps {
 	}
 	if d.SetRegistryDWORD == nil {
 		d.SetRegistryDWORD = def.SetRegistryDWORD
+	}
+	if d.SetRegistryString == nil {
+		d.SetRegistryString = def.SetRegistryString
 	}
 	if d.FindWinget == nil {
 		d.FindWinget = def.FindWinget

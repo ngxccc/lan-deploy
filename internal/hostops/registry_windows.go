@@ -24,6 +24,7 @@ const (
 	regKeyCreateSub  = 0x0004
 	regKeyWow6464Key = 0x0100
 	regOptionNonVol  = 0
+	regTypeSZ        = 1
 	regTypeDWORD     = 4
 )
 
@@ -128,6 +129,62 @@ func SetRegistryDWORD(rootKey, subKey, valueName string, value uint32) error {
 		regTypeDWORD,
 		uintptr(unsafe.Pointer(&v)),
 		4,
+	)
+	if r0 != 0 {
+		return fmt.Errorf("RegSetValueExW(%s\\%s\\%s): %w", rootKey, subKey, valueName, syscall.Errno(r0))
+	}
+	return nil
+}
+
+// SetRegistryString creates or opens rootKey\subKey in the 64-bit Windows registry view
+// and writes a REG_SZ string value natively via advapi32.dll (empty valueName sets the key's default value).
+func SetRegistryString(rootKey, subKey, valueName, value string) error {
+	_, hRootPtr, err := resolveRegistryRoot(rootKey)
+	if err != nil {
+		return err
+	}
+	subKey = strings.TrimSpace(subKey)
+	if subKey == "" {
+		return fmt.Errorf("registry subkey is required")
+	}
+
+	subPtr, err := syscall.UTF16PtrFromString(subKey)
+	if err != nil {
+		return fmt.Errorf("encode registry subkey %q: %w", subKey, err)
+	}
+	valPtr, err := syscall.UTF16PtrFromString(valueName)
+	if err != nil {
+		return fmt.Errorf("encode registry value name %q: %w", valueName, err)
+	}
+	dataUTF16, err := syscall.UTF16FromString(value)
+	if err != nil {
+		return fmt.Errorf("encode registry string value %q: %w", value, err)
+	}
+
+	var hKey syscall.Handle
+	r0, _, _ := procRegCreateKeyExW.Call(
+		hRootPtr,
+		uintptr(unsafe.Pointer(subPtr)),
+		0,
+		0,
+		regOptionNonVol,
+		regKeySetValue|regKeyCreateSub|regKeyWow6464Key,
+		0,
+		uintptr(unsafe.Pointer(&hKey)),
+		0,
+	)
+	if r0 != 0 {
+		return fmt.Errorf("RegCreateKeyExW(%s\\%s): %w", rootKey, subKey, syscall.Errno(r0))
+	}
+	defer syscall.RegCloseKey(hKey)
+
+	r0, _, _ = procRegSetValueExW.Call(
+		uintptr(hKey),
+		uintptr(unsafe.Pointer(valPtr)),
+		0,
+		regTypeSZ,
+		uintptr(unsafe.Pointer(&dataUTF16[0])),
+		uintptr(len(dataUTF16)*2),
 	)
 	if r0 != 0 {
 		return fmt.Errorf("RegSetValueExW(%s\\%s\\%s): %w", rootKey, subKey, valueName, syscall.Errno(r0))

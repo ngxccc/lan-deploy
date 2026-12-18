@@ -262,6 +262,28 @@
     return { installers, error: '' };
   }
 
+  function groupBuiltinTasks(tasks) {
+    const list = Array.isArray(tasks) ? tasks : [];
+    const systemTasks = [];
+    const explorerTasks = [];
+    for (const task of list) {
+      if (!task || !task.id) continue;
+      if (String(task.category || '').toLowerCase() === 'explorer') {
+        explorerTasks.push(task);
+      } else {
+        systemTasks.push(task);
+      }
+    }
+    const groups = [];
+    if (systemTasks.length > 0) {
+      groups.push({ key: 'system', label: 'Hệ thống & Mạng (Phòng máy)', tasks: systemTasks });
+    }
+    if (explorerTasks.length > 0) {
+      groups.push({ key: 'explorer', label: 'File Explorer & Tiện ích Windows', tasks: explorerTasks });
+    }
+    return groups;
+  }
+
   function hasPostInstallItems(pi) {
     if (!pi || typeof pi !== 'object') return false;
     if (Boolean(pi.online_drivers)) return true;
@@ -580,6 +602,7 @@
     normalizeModelDriverRules,
     parseWingetPackages,
     normalizeOnlineInstallers,
+    groupBuiltinTasks,
     hasPostInstallItems,
     formatSaveConfigFeedback,
     formatWindowsRunnerBadge,
@@ -937,8 +960,8 @@
       }
     }
     if (els.cfgPiBuiltinTasks) {
-      for (const cb of els.cfgPiBuiltinTasks.querySelectorAll('input[type="checkbox"]')) {
-        cb.disabled = !enabled;
+      for (const ctrl of els.cfgPiBuiltinTasks.querySelectorAll('input[type="checkbox"], button')) {
+        ctrl.disabled = !enabled;
       }
     }
     for (const cb of els.cfgPiScripts.querySelectorAll('input[type="checkbox"]')) {
@@ -1188,17 +1211,32 @@
 
       if (els.cfgPiBuiltinTasks) {
         const selectedTasks = new Set(selBuiltinTasks);
-        if (builtinTasks.length === 0) {
+        const groups = groupBuiltinTasks(builtinTasks);
+        if (groups.length === 0) {
           els.cfgPiBuiltinTasks.innerHTML = `<span class="muted">${escapeHTML(EMPTY_MESSAGES.builtinTasksText)}</span>`;
         } else {
-          els.cfgPiBuiltinTasks.innerHTML = builtinTasks.map((t) => {
-            const checked = selectedTasks.has(t.id) ? 'checked' : '';
-            const titleAttr = t.description ? ` title="${escapeHTML(t.description)}"` : '';
+          els.cfgPiBuiltinTasks.innerHTML = groups.map((g) => {
+            const itemsHTML = g.tasks.map((t) => {
+              const checked = selectedTasks.has(t.id) ? 'checked' : '';
+              const titleAttr = t.description ? ` title="${escapeHTML(t.description)}"` : '';
+              return `
+                <label class="checkbox-row"${titleAttr}>
+                  <input type="checkbox" value="${escapeHTML(t.id)}" ${checked}>
+                  <span>${escapeHTML(t.title)}</span>
+                </label>
+              `;
+            }).join('');
             return `
-              <label class="checkbox-row"${titleAttr}>
-                <input type="checkbox" value="${escapeHTML(t.id)}" ${checked}>
-                <span>${escapeHTML(t.title)}</span>
-              </label>
+              <div class="pi-task-group" data-task-group="${escapeHTML(g.key)}">
+                <div class="pi-task-group-head">
+                  <span class="pi-task-group-title">${escapeHTML(g.label)}</span>
+                  <div class="pi-task-group-actions">
+                    <button type="button" class="btn btn-ghost btn-sm pi-group-select-all">Chọn nhóm</button>
+                    <button type="button" class="btn btn-ghost btn-sm pi-group-clear">Bỏ nhóm</button>
+                  </div>
+                </div>
+                ${itemsHTML}
+              </div>
             `;
           }).join('');
         }
@@ -1850,6 +1888,22 @@
         if (row) row.remove();
         if (els.cfgPiOnlineInstallers.querySelectorAll('.pi-installer-row').length === 0) {
           renderOnlineInstallers([]);
+        }
+        setConfigDirty(true);
+      });
+    }
+
+    if (els.cfgPiBuiltinTasks) {
+      els.cfgPiBuiltinTasks.addEventListener('click', (ev) => {
+        const selectAllBtn = ev.target.closest('.pi-group-select-all');
+        const clearBtn = ev.target.closest('.pi-group-clear');
+        if (!selectAllBtn && !clearBtn) return;
+        if (!els.cfgPiEnabled.checked) return;
+        const groupEl = ev.target.closest('.pi-task-group');
+        if (!groupEl) return;
+        const checkState = Boolean(selectAllBtn);
+        for (const cb of groupEl.querySelectorAll('input[type="checkbox"]')) {
+          cb.checked = checkState;
         }
         setConfigDirty(true);
       });

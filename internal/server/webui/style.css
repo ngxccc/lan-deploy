@@ -849,6 +849,58 @@ input:disabled, select:disabled {
   overflow-y: auto;
 }
 
+.pi-task-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--input);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--background);
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.pi-task-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pi-task-group:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.pi-task-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pi-task-group-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted-foreground);
+}
+
+.pi-task-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pi-task-group-actions .btn-sm {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
 /* Plugins & WinPE */
 .status-block h3 {
   font-size: 12px;

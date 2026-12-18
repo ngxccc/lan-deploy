@@ -40,7 +40,7 @@ const (
 	DefaultMaxZipBytes       int64 = 256 << 20
 	MaxPostInstallLogBytes         = 64 * 1024
 	MaxPostInstallScripts          = 32
-	MaxPostInstallBuiltinTasks     = 16
+	MaxPostInstallBuiltinTasks     = 32
 	MaxPostInstallWingetPackages   = 32
 	MaxPostInstallOnlineInstallers = 16
 	MaxAssetNameLen                = 128
@@ -55,11 +55,19 @@ const (
 	HookRunOnce       = "runonce"
 	HookSetupComplete = "setupcomplete"
 
-	BuiltinTaskPowerLabNoSleep    = "power_lab_no_sleep"
-	BuiltinTaskDisableFastStartup = "disable_fast_startup"
-	BuiltinTaskTimezoneVNNTP      = "timezone_vn_ntp"
-	BuiltinTaskEnableRDP          = "enable_rdp"
-	BuiltinTaskCleanupTemp        = "cleanup_temp"
+	BuiltinTaskPowerLabNoSleep            = "power_lab_no_sleep"
+	BuiltinTaskDisableFastStartup         = "disable_fast_startup"
+	BuiltinTaskTimezoneVNNTP              = "timezone_vn_ntp"
+	BuiltinTaskEnableRDP                  = "enable_rdp"
+	BuiltinTaskCleanupTemp                = "cleanup_temp"
+	BuiltinTaskExplorerShowFileExt        = "explorer_show_file_ext"
+	BuiltinTaskExplorerDisableGroupByDate = "explorer_disable_group_by_date"
+	BuiltinTaskExplorerShowHiddenFiles    = "explorer_show_hidden_files"
+	BuiltinTaskExplorerOpenThisPC         = "explorer_open_this_pc"
+	BuiltinTaskExplorerClassicContextMenu = "explorer_classic_context_menu"
+	BuiltinTaskExplorerShowDesktopIcons   = "explorer_show_desktop_icons"
+	BuiltinTaskExplorerCompactView        = "explorer_compact_view"
+	BuiltinTaskDisableStickyKeys          = "disable_sticky_keys"
 )
 
 // BuiltinTaskSpec describes a native Go post-install task built into `lan-deploy.exe postinstall`
@@ -117,6 +125,54 @@ var builtinTaskCatalog = []BuiltinTaskSpec{
 		Title:       "Dọn tệp tạm Windows (%TEMP%)",
 		Description: "Xóa tệp tạm trong C:\\Windows\\Temp và %TEMP% sau khi cài xong driver/phần mềm (bỏ qua tệp đang khóa).",
 		Category:    "cleanup",
+	},
+	{
+		ID:          BuiltinTaskExplorerShowFileExt,
+		Title:       "Bật hiện đuôi file (.exe, .txt, .docx...)",
+		Description: "Đặt HideFileExt=0 trong File Explorer để hiển thị đầy đủ phần mở rộng tên tệp.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerDisableGroupByDate,
+		Title:       "Bỏ nhóm theo ngày (Group by Date) trong Downloads",
+		Description: "Tắt tự động gom nhóm theo ngày (Today/Last week) trong thư mục Downloads và xóa cache giao diện thư mục cũ.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerShowHiddenFiles,
+		Title:       "Bật hiện file & thư mục ẩn",
+		Description: "Đặt Hidden=1 trong File Explorer để nhìn thấy tệp/thư mục ẩn như AppData, .git, .env.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerOpenThisPC,
+		Title:       "Mở File Explorer vào thẳng This PC",
+		Description: "Đặt LaunchTo=1 để mở File Explorer vào This PC thay vì Home / Quick Access.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerClassicContextMenu,
+		Title:       "Bật menu chuột phải đầy đủ (Windows 11 Classic)",
+		Description: "Khôi phục menu chuột phải đầy đủ như Windows 10 trên Windows 11 (không cần bấm Show more options).",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerShowDesktopIcons,
+		Title:       "Hiện icon This PC, Network, Control Panel trên Desktop",
+		Description: "Bật sẵn các biểu tượng hệ thống quen thuộc trên màn hình Desktop cho người dùng mới.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerCompactView,
+		Title:       "Bật chế độ thu gọn Compact View (Explorer Win 11)",
+		Description: "Giảm khoảng cách thừa giữa các dòng tệp/thư mục trong File Explorer Windows 11.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskDisableStickyKeys,
+		Title:       "Tắt cảnh báo phím dính (Sticky Keys khi nhấn Shift 5 lần)",
+		Description: "Tắt hộp thoại Sticky Keys gây phiền khi gõ phím hoặc chơi/thực hành bấm Shift liên tiếp.",
+		Category:    "explorer",
 	},
 }
 

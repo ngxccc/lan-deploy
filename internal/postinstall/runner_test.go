@@ -903,3 +903,107 @@ func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
 		}
 	})
 }
+
+
+func TestRunWithDepsSelectableExplorerUtilityTasks(t *testing.T) {
+	ms := newMockServer(t, nil, nil, nil)
+	baseDir := t.TempDir()
+	// Select ONLY a subset of Explorer/UX utilities to ensure unselected tasks do NOT run.
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion: contract.ManifestSchemaVersion,
+		ClientID:      "client-explorer-subset",
+		ServerURL:     ms.srv.URL,
+		Hook:          contract.HookRunOnce,
+		BuiltinTasks: []string{
+			contract.BuiltinTaskExplorerShowFileExt,
+			contract.BuiltinTaskExplorerDisableGroupByDate,
+			contract.BuiltinTaskExplorerClassicContextMenu,
+			contract.BuiltinTaskExplorerShowDesktopIcons,
+			contract.BuiltinTaskDisableStickyKeys,
+		},
+	})
+
+	type dwordRec struct {
+		root, sub, name string
+		val             uint32
+	}
+	type strRec struct {
+		root, sub, name, val string
+	}
+	var dwords []dwordRec
+	var strs []strRec
+	var cmds []recordedCommand
+
+	err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+		HTTPClient: ms.srv.Client(),
+		IsAdmin:    func() (bool, error) { return true, nil },
+		SystemRoot: `C:\Windows`,
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		SetRegistryDWORD: func(rootKey, subKey, valueName string, value uint32) error {
+			dwords = append(dwords, dwordRec{root: rootKey, sub: subKey, name: valueName, val: value})
+			return nil
+		},
+		SetRegistryString: func(rootKey, subKey, valueName, value string) error {
+			strs = append(strs, strRec{root: rootKey, sub: subKey, name: valueName, val: value})
+			return nil
+		},
+		RunCommand: func(_ context.Context, workDir, name string, args ...string) CommandResult {
+			cmds = append(cmds, recordedCommand{WorkDir: workDir, Name: name, Args: append([]string(nil), args...)})
+			return CommandResult{ExitCode: 0}
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunWithDeps failed: %v", err)
+	}
+
+	hasDWORD := func(name string, want uint32) bool {
+		for _, r := range dwords {
+			if r.root == "HKCU" && r.name == name && r.val == want {
+				return true
+			}
+		}
+		return false
+	}
+	hasStr := func(subContains, name, want string) bool {
+		for _, r := range strs {
+			if r.root == "HKCU" && strings.Contains(r.sub, subContains) && r.name == name && r.val == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Selected tasks must write their exact registry settings.
+	if !hasDWORD("HideFileExt", 0) {
+		t.Errorf("expected HideFileExt=0, got %+v", dwords)
+	}
+	if !hasDWORD("LogicalViewMode", 1) || !hasDWORD("GroupAscending", 0) {
+		t.Errorf("expected Downloads TopView DWORD settings, got %+v", dwords)
+	}
+	if !hasStr("885a186e-a440-4ada-812b-db871b942259", "GroupBy", "") || !hasStr("885a186e-a440-4ada-812b-db871b942259", "SortByList", "prop:-System.DateModified") {
+		t.Errorf("expected Downloads TopView string settings, got %+v", strs)
+	}
+	if !hasStr("86ca1aa0-34aa-4e8b-a509-50c905bae2a2", "", "") {
+		t.Errorf("expected Windows 11 classic context menu default empty string, got %+v", strs)
+	}
+	if !hasDWORD("{20D04FE0-3AEA-1069-A2D8-08002B30309D}", 0) || !hasDWORD("{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", 0) {
+		t.Errorf("expected Desktop icon CLSIDs enabled, got %+v", dwords)
+	}
+	if !hasStr("StickyKeys", "Flags", "506") {
+		t.Errorf("expected StickyKeys Flags=506, got %+v", strs)
+	}
+
+	// Unselected tasks MUST NOT be written.
+	for _, forbidden := range []string{"Hidden", "LaunchTo", "UseCompactMode"} {
+		for _, r := range dwords {
+			if r.name == forbidden {
+				t.Errorf("unselected explorer tweak %q was unexpectedly written", forbidden)
+			}
+		}
+	}
+
+	// Downloads group-by-date must clear Explorer folder view bags via reg.exe delete.
+	if len(cmds) != 2 || !strings.HasSuffix(strings.ToLower(cmds[0].Name), "reg.exe") || !strings.HasSuffix(strings.ToLower(cmds[1].Name), "reg.exe") {
+		t.Errorf("expected 2 reg.exe delete calls for Explorer Bags/BagMRU, got %+v", cmds)
+	}
+}

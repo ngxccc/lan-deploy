@@ -7,11 +7,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"lan-deploy/internal/contract"
+	"lan-deploy/internal/netdiag"
 	"lan-deploy/internal/protocol"
 	"lan-deploy/internal/server/webui"
 	"lan-deploy/internal/wingetpkg"
@@ -112,6 +114,9 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/api/clients/approve-all", h.handleApproveAll)
 	h.mux.HandleFunc(protocol.RouteMulticastStart, h.handleMulticastStart)
 	h.mux.HandleFunc(protocol.RouteMulticastCancel, h.handleMulticastCancel)
+	h.mux.HandleFunc(protocol.RouteMulticastProbe, h.handleMulticastProbe)
+	h.mux.HandleFunc(protocol.RouteNetProbe, h.handleNetProbe)
+	h.mux.HandleFunc(protocol.RouteNetworkProbeAll, h.handleNetworkProbeAll)
 	h.mux.HandleFunc(protocol.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
@@ -483,6 +488,65 @@ func (h *HTTPHandler) handleMulticastCancel(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+var netProbeZeroBuf = make([]byte, 64*1024)
+
+func (h *HTTPHandler) handleNetProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	bytesToSend := netdiag.DefaultHTTPProbeBytes
+	if raw := strings.TrimSpace(r.URL.Query().Get("bytes")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			writeJSONError(w, http.StatusBadRequest, "tham số bytes không hợp lệ")
+			return
+		}
+		if n > netdiag.MaxHTTPProbeBytes {
+			n = netdiag.MaxHTTPProbeBytes
+		}
+		bytesToSend = n
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.FormatInt(bytesToSend, 10))
+	w.WriteHeader(http.StatusOK)
+	remaining := bytesToSend
+	for remaining > 0 {
+		chunk := int64(len(netProbeZeroBuf))
+		if remaining < chunk {
+			chunk = remaining
+		}
+		n, err := w.Write(netProbeZeroBuf[:chunk])
+		if err != nil || n == 0 {
+			return
+		}
+		remaining -= int64(n)
+	}
+}
+
+func (h *HTTPHandler) handleNetworkProbeAll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	queued := h.queue.TriggerAllNetProbes()
+	writeJSON(w, http.StatusOK, map[string]int{"queued": queued})
+}
+
+func (h *HTTPHandler) handleMulticastProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	report, err := h.queue.StartMulticastProbe()
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
 func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Request) {
 	trimmed := strings.TrimPrefix(r.URL.Path, protocol.RouteClientsPrefix+"/")
 	parts := strings.Split(trimmed, "/")
@@ -614,6 +678,61 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 
 	case "logs":
 		h.handleClientLogs(w, r, clientID)
+
+	case "netprobe":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		var probe protocol.ClientNetworkProbe
+		if err := decodeJSONBody(r, &probe); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "dữ liệu đo mạng không hợp lệ: "+err.Error())
+			return
+		}
+		if err := h.queue.ReportClientNetProbe(clientID, probe); err != nil {
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+
+	case "multicast-probe":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		var res protocol.MulticastProbeClientResult
+		if err := decodeJSONBody(r, &res); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "dữ liệu kiểm tra Multicast không hợp lệ: "+err.Error())
+			return
+		}
+		if err := h.queue.ReportClientMulticastProbe(clientID, res); err != nil {
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+
+	case "probe":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		if err := h.queue.TriggerClientNetProbe(clientID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "queued"})
+
+	case "multicast-kick":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		if err := h.queue.KickMulticastClient(clientID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		status, _ := h.queue.GetClient(clientID)
+		writeJSON(w, http.StatusOK, status)
 
 	default:
 		writeJSONError(w, http.StatusNotFound, "hành động không hỗ trợ")

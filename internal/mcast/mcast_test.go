@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -606,4 +607,188 @@ func TestMulticastCancelBroadcastsAbortAndTriggerStart(t *testing.T) {
 			t.Fatalf("payload mismatch: got %q want %q", out.String(), string(payload))
 		}
 	})
+}
+
+func TestAIMDAdaptiveBitrateAndTopNackAndReceiverStats(t *testing.T) {
+	portBase := allocateEvenPortPair(t)
+	serverIP, groupAddr, iface, _ := resolveTestTransport(t, portBase)
+	payload := make([]byte, 512*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+
+	var dropCounter int32
+	var lastStats SenderStats
+	var statsMu sync.Mutex
+
+	sender, err := NewSender(SenderConfig{
+		SessionID:                 "test-aimd-nack",
+		GroupAddr:                 groupAddr,
+		ServerIP:                  serverIP,
+		InterfaceName:             iface,
+		PortBase:                  portBase,
+		MinReceivers:              1,
+		MinWait:                   100 * time.Millisecond,
+		MaxWait:                   4 * time.Second,
+		InitialBitrateBytesPerSec: 80 * 1024 * 1024,
+		MinBitrateBytesPerSec:     10 * 1024 * 1024,
+		AdaptiveBitrate:           true,
+		AckTimeout:                120 * time.Millisecond,
+		OnProgress: func(st SenderStats) {
+			statsMu.Lock()
+			lastStats = st
+			statsMu.Unlock()
+		},
+		DataHook: func(pkt Packet, raw []byte) bool {
+			if pkt.Type == PacketData && pkt.BlockID < 2 {
+				n := atomic.AddInt32(&dropCounter, 1)
+				if n%7 == 0 {
+					return false
+				}
+			}
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var recvStats ReceiverStats
+	var recvBuf bytes.Buffer
+	recvErrCh := make(chan error, 1)
+	go func() {
+		recvErrCh <- ReceiveToWriter(ctx, ReceiverConfig{
+			SessionID:      "test-aimd-nack",
+			ClientID:       "pc-noisy-01",
+			ServerIP:       serverIP,
+			GroupAddr:      groupAddr,
+			InterfaceName:  iface,
+			PortBase:       portBase,
+			StartTimeout:   5 * time.Second,
+			ReceiveTimeout: 5 * time.Second,
+			OnStats: func(st ReceiverStats) {
+				recvStats = st
+			},
+		}, &recvBuf)
+	}()
+
+	if err := sender.SendReader(ctx, bytes.NewReader(payload), int64(len(payload))); err != nil {
+		t.Fatalf("SendReader: %v", err)
+	}
+	if err := <-recvErrCh; err != nil {
+		t.Fatalf("ReceiveToWriter: %v", err)
+	}
+	if !bytes.Equal(recvBuf.Bytes(), payload) {
+		t.Fatalf("payload mismatch")
+	}
+
+	statsMu.Lock()
+	st := lastStats
+	statsMu.Unlock()
+	if !st.AdaptiveEnabled {
+		t.Fatalf("expected AdaptiveEnabled=true")
+	}
+	if st.TargetBitrateMbps >= st.CeilingBitrateMbps {
+		t.Fatalf("expected AIMD to step down below ceiling %.1f Mbps, got %.1f Mbps", st.CeilingBitrateMbps, st.TargetBitrateMbps)
+	}
+	if st.TopNackPeerID != "pc-noisy-01" || st.TopNackCount == 0 {
+		t.Fatalf("expected TopNackPeerID=pc-noisy-01 with count>0, got %q (%d)", st.TopNackPeerID, st.TopNackCount)
+	}
+	if recvStats.BytesReceived != int64(len(payload)) || recvStats.NackChunks == 0 || recvStats.DataPacketsReceived == 0 {
+		t.Fatalf("unexpected receiver stats: %+v", recvStats)
+	}
+}
+
+func TestKickReceiverAbortsOnlyTargetPeer(t *testing.T) {
+	portBase := allocateEvenPortPair(t)
+	serverIP, groupAddr, iface, _ := resolveTestTransport(t, portBase)
+	payload := make([]byte, 1024*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+
+	var kickedOnce sync.Once
+	var sender *Sender
+	var err error
+	sender, err = NewSender(SenderConfig{
+		SessionID:     "test-kick",
+		GroupAddr:     groupAddr,
+		ServerIP:      serverIP,
+		InterfaceName: iface,
+		PortBase:      portBase,
+		MinReceivers:  2,
+		MinWait:       150 * time.Millisecond,
+		MaxWait:       5 * time.Second,
+		MaxBitrate:    "40m",
+		AckTimeout:    120 * time.Millisecond,
+		DataHook: func(pkt Packet, raw []byte) bool {
+			if pkt.Type == PacketBlockEnd && pkt.BlockID == 1 {
+				kickedOnce.Do(func() {
+					sender.KickReceiver("peer-bad", "too slow")
+				})
+			}
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var goodBuf, badBuf bytes.Buffer
+	goodErrCh := make(chan error, 1)
+	badErrCh := make(chan error, 1)
+
+	go func() {
+		goodErrCh <- ReceiveToWriter(ctx, ReceiverConfig{
+			SessionID:      "test-kick",
+			ClientID:       "peer-good",
+			ServerIP:       serverIP,
+			GroupAddr:      groupAddr,
+			InterfaceName:  iface,
+			PortBase:       portBase,
+			StartTimeout:   5 * time.Second,
+			ReceiveTimeout: 5 * time.Second,
+		}, &goodBuf)
+	}()
+	go func() {
+		badErrCh <- ReceiveToWriter(ctx, ReceiverConfig{
+			SessionID:      "test-kick",
+			ClientID:       "peer-bad",
+			ServerIP:       serverIP,
+			GroupAddr:      groupAddr,
+			InterfaceName:  iface,
+			PortBase:       portBase,
+			StartTimeout:   5 * time.Second,
+			ReceiveTimeout: 5 * time.Second,
+		}, &badBuf)
+	}()
+
+	if err := sender.SendReader(ctx, bytes.NewReader(payload), int64(len(payload))); err != nil {
+		t.Fatalf("SendReader should succeed for healthy peer: %v", err)
+	}
+	if err := <-goodErrCh; err != nil {
+		t.Fatalf("peer-good should complete cleanly, got: %v", err)
+	}
+	if !bytes.Equal(goodBuf.Bytes(), payload) {
+		t.Fatalf("peer-good payload mismatch")
+	}
+	badErr := <-badErrCh
+	if badErr == nil || !strings.Contains(badErr.Error(), "too slow") {
+		t.Fatalf("expected peer-bad to receive unicast ABORT with 'too slow', got: %v", badErr)
+	}
+}
+
+func TestCheckMulticastSocket(t *testing.T) {
+	if err := CheckMulticastSocket("", "", DefaultPortBase); err != nil {
+		t.Fatalf("CheckMulticastSocket default failed: %v", err)
+	}
+	if err := CheckMulticastSocket("192.168.1.10", "", DefaultPortBase); err == nil {
+		t.Fatalf("expected non-multicast IP to fail CheckMulticastSocket")
+	}
 }

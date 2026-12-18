@@ -300,6 +300,18 @@ func anyBitSet(mask []byte) bool {
 	return false
 }
 
+// countBits returns the total number of set bits in mask.
+func countBits(mask []byte) int {
+	total := 0
+	for _, b := range mask {
+		for b != 0 {
+			b &= b - 1
+			total++
+		}
+	}
+	return total
+}
+
 // resolveInterfaceByNameOrIP locates a multicast-capable network interface matching
 // name or localIP. Returns nil if no explicit multicast-capable interface matches
 // (allowing OS default routing on platforms such as Windows loopback).

@@ -15,6 +15,7 @@ import (
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/hostops"
 	"lan-deploy/internal/mcast"
+	"lan-deploy/internal/netdiag"
 	"lan-deploy/internal/protocol"
 )
 
@@ -50,6 +51,7 @@ type activeMulticastWave struct {
 	portBase  int
 	clients   map[string]bool
 	cancel    context.CancelFunc
+	stats     mcast.SenderStats
 }
 
 type pendingWaveLaunch struct {
@@ -84,6 +86,19 @@ type QueueManager struct {
 	nextHostSeq     int
 	taskSeq         uint64
 	anonClientID    uint64
+
+	serverNICCache            protocol.ServerNetworkInfo
+	serverNICCacheAt          time.Time
+	serverNICOverride         *protocol.ServerNetworkInfo
+	netProbeQueue             []string
+	activeHTTPProbeID         string
+	activeHTTPProbeClient     string
+	activeHTTPProbeSentAt     time.Time
+	netProbeSeq               uint64
+	mcProbeReport             protocol.MulticastProbeReport
+	activeMCProbe             *activeMulticastProbe
+	concurrencyThrottled      bool
+	concurrencyThrottleReason string
 
 	observerSeq uint64
 	observers   map[uint64]func()
@@ -262,6 +277,7 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		}
 		q.applyIdentityLocked(existing)
 		evaluateClientDiskAndWarnings(existing, cfg, imgSize)
+		evaluateClientNetworkLocked(existing)
 		out := cloneClientStatus(existing)
 		obs := q.snapshotObserversLocked()
 		q.mu.Unlock()
@@ -309,6 +325,7 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		status.AssignedHostname = status.DefaultHostname
 	}
 	evaluateClientDiskAndWarnings(status, cfg, imgSize)
+	evaluateClientNetworkLocked(status)
 
 	var pending *pendingWaveLaunch
 	// Safety Gate: ONLY auto-approve when Standalone DHCP + AutoApprove enabled + internal disk found + no capacity error + selected image ready.
@@ -319,6 +336,8 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		q.isSelectedImageReadyLocked(cfg) {
 		q.enqueueApprovedLocked(status, status.TargetDisk, "", cfg)
 		pending = q.scheduleLocked()
+	} else if status.State == protocol.StatePendingApproval && status.NetworkProbe == nil {
+		q.enqueueNetProbeLocked(status.ID)
 	}
 
 	out := cloneClientStatus(status)
@@ -473,10 +492,14 @@ func (q *QueueManager) ApproveClient(clientID string, req protocol.ApproveClient
 
 	c.TargetDisk = diskPath
 	c.AllowRemovableDisk = req.AllowRemovableDisk
+	c.ForceUnicast = req.ForceUnicast
+	c.MulticastKicked = false
 	if req.LayoutOverride != nil {
 		c.LayoutOverride = effectiveOverride
 	}
 	evaluateClientDiskAndWarnings(c, cfg, imgSize)
+	evaluateClientNetworkLocked(c)
+	q.removeFromNetProbeQueueLocked(c.ID)
 
 	q.enqueueApprovedLocked(c, diskPath, req.Hostname, cfg)
 	pending := q.scheduleLocked()
@@ -746,6 +769,10 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (protoc
 		ServerUnixTime: now.Unix(),
 	}
 
+	if c.State == protocol.StatePendingApproval {
+		resp.ProbeRequest = q.nextProbeDirectiveLocked(c, serverBaseURL, now)
+	}
+
 	if c.State == protocol.StateDeploying {
 		cfg := q.configStore.Get()
 		var img protocol.ImageFile
@@ -858,6 +885,27 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 	if upd.ErrorMessage != "" {
 		c.ErrorMessage = upd.ErrorMessage
 	}
+	if upd.NIC != nil {
+		if c.Registration.NIC == nil {
+			nc := *upd.NIC
+			c.Registration.NIC = &nc
+		} else {
+			if upd.NIC.SpeedMbps > 0 {
+				c.Registration.NIC.SpeedMbps = upd.NIC.SpeedMbps
+			}
+			if upd.NIC.Duplex != "" {
+				c.Registration.NIC.Duplex = upd.NIC.Duplex
+			}
+			if upd.NIC.MTU > 0 {
+				c.Registration.NIC.MTU = upd.NIC.MTU
+			}
+			c.Registration.NIC.LinkUp = upd.NIC.LinkUp
+			c.Registration.NIC.RXErrors = upd.NIC.RXErrors
+			c.Registration.NIC.TXErrors = upd.NIC.TXErrors
+			c.Registration.NIC.RXDropped = upd.NIC.RXDropped
+			c.Registration.NIC.TXDropped = upd.NIC.TXDropped
+		}
+	}
 
 	var pending *pendingWaveLaunch
 	if upd.State != "" {
@@ -893,6 +941,10 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 			q.removeFromWaitQueueLocked(c.ID)
 			pending = q.scheduleLocked()
 		}
+	}
+	evaluateClientNetworkLocked(c)
+	if pending == nil && q.concurrencyThrottled && len(q.waitQueue) > 0 {
+		pending = q.scheduleLocked()
 	}
 
 	obs := q.snapshotObserversLocked()
@@ -1071,16 +1123,61 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 		mcStatus.SessionID = q.activeWave.id
 		mcStatus.ImageName = q.activeWave.imageName
 		mcStatus.PortBase = q.activeWave.portBase
+		st := q.activeWave.stats
+		mcStatus.SpeedMBps = st.SpeedMBps
+		mcStatus.TargetBitrateMbps = st.TargetBitrateMbps
+		mcStatus.CeilingBitrateMbps = st.CeilingBitrateMbps
+		mcStatus.AdaptiveEnabled = st.AdaptiveEnabled
+		mcStatus.RetransmitRatePct = st.RetransmitRatePct
+		mcStatus.Retransmissions = st.Retransmissions
+		mcStatus.BytesSent = st.BytesSent
+		mcStatus.TotalBytes = st.TotalBytes
+		mcStatus.EvictedClients = st.EvictedReceivers
+		mcStatus.TopNackClientID = st.TopNackPeerID
+		mcStatus.TopNackCount = st.TopNackCount
+		if st.TopNackPeerID != "" {
+			if offender, ok := q.clients[st.TopNackPeerID]; ok {
+				mcStatus.TopNackClientName = resolveClientDisplayName(offender)
+			} else {
+				mcStatus.TopNackClientName = st.TopNackPeerID
+			}
+		}
 		for id := range q.activeWave.clients {
 			if c, ok := q.clients[id]; ok && (c.State == protocol.StateDeploying || c.State == protocol.StatePostDeploy) {
 				mcStatus.ActiveClients++
 			}
 		}
 	}
+
+	// Compute live network health telemetry.
+	var totalSpeedMBps float64
+	if q.activeWave != nil && q.activeWave.stats.SpeedMBps > 0 {
+		totalSpeedMBps += q.activeWave.stats.SpeedMBps
+	}
+	for _, c := range q.clients {
+		if c.State == protocol.StateDeploying && c.SpeedMBps > 0 {
+			// Avoid double-counting multicast receivers when wave sender already reports aggregate speed.
+			if q.activeWave != nil && q.activeWave.clients[c.ID] && q.activeWave.stats.SpeedMBps > 0 {
+				continue
+			}
+			totalSpeedMBps += c.SpeedMBps
+		}
+	}
+	throttled := q.concurrencyThrottled
+	throttleReason := q.concurrencyThrottleReason
+	activeProbeID := q.activeHTTPProbeClient
+	mcProbeCopy := cloneMulticastProbeReport(q.mcProbeReport)
 	scanner := q.scanner
 	smbDet := q.smbDetector
 	mcAdapter := q.multicast
 	q.mu.RUnlock()
+
+	// Refresh server NIC & static multicast check under write lock if cache expired.
+	q.mu.Lock()
+	srvNIC := q.getServerNICLocked(false, serverIP, ifaceName)
+	q.refreshStaticMulticastLocked(srvNIC, cfg)
+	mcProbeCopy = cloneMulticastProbeReport(q.mcProbeReport)
+	q.mu.Unlock()
 
 	images := []protocol.ImageFile{}
 	winpeISOs := []string{}
@@ -1129,6 +1226,27 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 		MaxSlots:        maxSlots,
 		SMBDetection:    smbInfo,
 		Multicast:       mcStatus,
+		Network: func() protocol.NetworkHealthSnapshot {
+			var utilPct float64
+			if srvNIC.SpeedMbps > 0 && totalSpeedMBps > 0 {
+				utilPct = (totalSpeedMBps * 8.0 / float64(srvNIC.SpeedMbps)) * 100.0
+				if utilPct > 100 {
+					utilPct = 100
+				}
+			}
+			alerts := netdiag.EvaluateServerAlerts(srvNIC, mcProbeCopy, mcStatus, clients, throttled, throttleReason)
+			return protocol.NetworkHealthSnapshot{
+				Server:                    srvNIC,
+				AutoTuneEnabled:           cfg.NetworkAutoTune,
+				TotalThroughputMBps:       totalSpeedMBps,
+				LinkUtilizationPct:        utilPct,
+				ConcurrencyThrottled:      throttled,
+				ConcurrencyThrottleReason: throttleReason,
+				ActiveProbeClientID:       activeProbeID,
+				MulticastProbe:            mcProbeCopy,
+				Alerts:                    alerts,
+			}
+		}(),
 		ConfigPersisted: configPersisted,
 		ConfigRestored:  configRestored,
 		ServerTime:      time.Now(),
@@ -1193,20 +1311,80 @@ func (q *QueueManager) compactWaitQueueLocked() {
 	q.waitQueue = compacted
 }
 
+func (q *QueueManager) shouldThrottleUnicastLocked(cfg protocol.DeployConfig, active int) (bool, string) {
+	if !cfg.NetworkAutoTune || active < 1 {
+		return false, ""
+	}
+	srvNIC := q.getServerNICLocked(false, "", "")
+	if srvNIC.SpeedMbps <= 0 {
+		return false, ""
+	}
+	var totalMBps float64
+	for _, c := range q.clients {
+		if c.State == protocol.StateDeploying && c.SpeedMBps > 0 {
+			totalMBps += c.SpeedMBps
+		}
+	}
+	linkMBps := float64(srvNIC.SpeedMbps) / 8.0
+	utilPct := (totalMBps / linkMBps) * 100.0
+	if utilPct >= netdiag.UnicastThrottleHighUtilPct || (q.concurrencyThrottled && utilPct >= netdiag.UnicastThrottleLowUtilPct) {
+		return true, fmt.Sprintf("Tạm giữ slot mới: đường truyền máy chủ đang tải %.0f%% (%.1f / %.0f MB/s)", utilPct, totalMBps, linkMBps)
+	}
+	return false, ""
+}
+
 func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 	cfg := q.configStore.Get()
-	if cfg.MulticastEnabled {
-		return q.scheduleMulticastLocked(cfg)
-	}
-
 	active := q.countActiveLocked()
 	maxSlots := cfg.MaxConcurrency
 	if maxSlots < 1 {
 		maxSlots = 1
 	}
 
+	// Dispatch any ForceUnicast queued clients even when global MulticastEnabled is true.
+	if cfg.MulticastEnabled {
+		now := time.Now()
+		remaining := make([]string, 0, len(q.waitQueue))
+		for _, id := range q.waitQueue {
+			c, ok := q.clients[id]
+			if !ok || c.State != protocol.StateQueued {
+				continue
+			}
+			if c.ForceUnicast && active < maxSlots {
+				c.State = protocol.StateDeploying
+				c.QueuePosition = 0
+				c.CurrentStep = "Đã cấp slot Unicast — đang gửi lệnh bung ảnh"
+				started := now
+				c.StartedAt = &started
+				c.FinishedAt = nil
+				delete(q.clientMulticast, c.ID)
+				q.taskSeq++
+				q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
+				active++
+				continue
+			}
+			remaining = append(remaining, id)
+		}
+		q.waitQueue = remaining
+		q.concurrencyThrottled = false
+		q.concurrencyThrottleReason = ""
+		return q.scheduleMulticastLocked(cfg)
+	}
+
 	now := time.Now()
+	throttled, throttleReason := q.shouldThrottleUnicastLocked(cfg, active)
+	q.concurrencyThrottled = throttled
+	q.concurrencyThrottleReason = throttleReason
+
 	for active < maxSlots && len(q.waitQueue) > 0 {
+		if throttled {
+			for _, id := range q.waitQueue {
+				if c, ok := q.clients[id]; ok && c.State == protocol.StateQueued {
+					c.CurrentStep = "Tạm giữ slot — đường truyền máy chủ đang bão hòa"
+				}
+			}
+			break
+		}
 		nextID := q.waitQueue[0]
 		q.waitQueue = q.waitQueue[1:]
 
@@ -1226,8 +1404,15 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 		q.taskSeq++
 		q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
 		active++
+		throttled, throttleReason = q.shouldThrottleUnicastLocked(cfg, active)
+		q.concurrencyThrottled = throttled
+		q.concurrencyThrottleReason = throttleReason
 	}
 
+	if len(q.waitQueue) == 0 {
+		q.concurrencyThrottled = false
+		q.concurrencyThrottleReason = ""
+	}
 	q.compactWaitQueueLocked()
 	return nil
 }
@@ -1316,17 +1501,33 @@ func (q *QueueManager) planMulticastWaveLocked(cfg protocol.DeployConfig, forced
 
 	ctx, cancel := context.WithCancel(context.Background())
 	groupAddr := mcast.GroupAddrForPort(portBase)
+	srvNIC := q.getServerNICLocked(false, "", "")
+	clientSpeeds := make([]int, 0, len(batch))
+	for _, c := range batch {
+		if c.Registration.NIC != nil && c.Registration.NIC.SpeedMbps > 0 {
+			clientSpeeds = append(clientSpeeds, c.Registration.NIC.SpeedMbps)
+		}
+	}
+	var initialCeilingBps int64
+	if cfg.NetworkAutoTune && strings.TrimSpace(cfg.MulticastMaxBitrate) == "" {
+		initialCeilingBps, _ = netdiag.ComputeAutoMulticastCeilingBps(srvNIC.SpeedMbps, clientSpeeds, "")
+	}
 	req := MulticastRequest{
-		SessionID:    sessionID,
-		ImagePath:    filepath.Join(q.scanner.ImagesDir(), img.Name),
-		ImageName:    img.Name,
-		ServerIP:     q.serverIP,
-		GroupAddr:    groupAddr,
-		PortBase:     portBase,
-		MinReceivers: minRecv,
-		WaitSec:      cfg.MulticastWaitSec,
-		Interface:    q.ifaceName,
-		MaxBitrate:   cfg.MulticastMaxBitrate,
+		SessionID:                 sessionID,
+		ImagePath:                 filepath.Join(q.scanner.ImagesDir(), img.Name),
+		ImageName:                 img.Name,
+		ServerIP:                  q.serverIP,
+		GroupAddr:                 groupAddr,
+		PortBase:                  portBase,
+		MinReceivers:              minRecv,
+		WaitSec:                   cfg.MulticastWaitSec,
+		Interface:                 q.ifaceName,
+		MaxBitrate:                cfg.MulticastMaxBitrate,
+		InitialBitrateBytesPerSec: initialCeilingBps,
+		AdaptiveBitrate:           cfg.NetworkAutoTune,
+		OnProgress: func(st mcast.SenderStats) {
+			q.updateMulticastWaveStats(sessionID, st)
+		},
 	}
 
 	now := time.Now()
@@ -1612,6 +1813,14 @@ func cloneClientStatus(c *protocol.ClientStatus) protocol.ClientStatus {
 	if c.Warnings != nil {
 		out.Warnings = make([]string, len(c.Warnings))
 		copy(out.Warnings, c.Warnings)
+	}
+	if c.NetworkProbe != nil {
+		np := *c.NetworkProbe
+		out.NetworkProbe = &np
+	}
+	if c.NetworkWarnings != nil {
+		out.NetworkWarnings = make([]string, len(c.NetworkWarnings))
+		copy(out.NetworkWarnings, c.NetworkWarnings)
 	}
 	if c.StartedAt != nil {
 		t := *c.StartedAt

@@ -193,6 +193,24 @@
           </div>
         </section>
 
+        <!-- Section: Network Health Bar (Overview & Clients) -->
+        <section id="section-network-health" class="workspace-section network-health-bar" data-section="network-health">
+          <div class="net-health-row">
+            <div class="net-pills">
+              <span id="net-server-pill" class="net-pill net-pill-info" title="Card mạng máy chủ">NIC máy chủ: Đang đo...</span>
+              <span id="net-load-pill" class="net-pill net-pill-info mono" title="Tổng băng thông đang bung">0.0 MB/s</span>
+              <span id="net-autotune-pill" class="net-pill net-pill-ok" title="Tự động điều chỉnh tốc độ &amp; luồng mạng">Auto-Tune: Bật</span>
+              <span id="net-mc-probe-pill" class="net-pill net-pill-info" title="Trạng thái kiểm tra hỗ trợ Multicast">Multicast: Chưa đo</span>
+              <span id="net-alert-pill" class="net-pill net-pill-warn hidden">0 cảnh báo</span>
+            </div>
+            <div class="net-health-actions">
+              <button id="btn-net-mc-probe" class="btn btn-outline btn-sm" type="button">Kiểm tra Multicast</button>
+              <button id="btn-net-diag-open" class="btn btn-outline btn-sm" type="button">Chẩn đoán mạng</button>
+            </div>
+          </div>
+          <div id="net-alert-strip" class="net-alert-strip hidden"></div>
+        </section>
+
         <!-- Section: Clients -->
         <section id="section-clients" class="workspace-section" data-section="clients">
           <div class="section-head">
@@ -213,11 +231,15 @@
 
           <div id="multicast-banner" class="multicast-banner hidden">
             <div class="multicast-banner-info">
-              <span id="multicast-banner-badge" class="badge badge-standalone">Multicast</span>
-              <span id="multicast-banner-text">Đang chờ máy trạm vào đợt phát Multicast...</span>
+              <div class="multicast-banner-main">
+                <span id="multicast-banner-badge" class="badge badge-standalone">Multicast</span>
+                <span id="multicast-banner-text">Đang chờ máy trạm vào đợt phát Multicast...</span>
+              </div>
+              <div id="multicast-banner-meta" class="multicast-banner-meta mono hidden"></div>
             </div>
             <div class="multicast-banner-actions">
               <button id="btn-multicast-start" class="btn btn-primary btn-sm" type="button">Phát Multicast ngay</button>
+              <button id="btn-multicast-kick-top" class="btn btn-warn btn-sm hidden" type="button">Loại máy nghẽn nhất</button>
               <button id="btn-multicast-cancel" class="btn btn-danger btn-sm hidden" type="button">Hủy đợt</button>
             </div>
           </div>
@@ -415,7 +437,10 @@
                     <input id="cfg-mc-enabled" type="checkbox">
                     <span>Phát đồng loạt Multicast (Native Go tích hợp)</span>
                   </label>
-                  <span id="mc-status-badge" class="badge badge-proxy">Kiểm tra...</span>
+                  <div class="action-btns">
+                    <button id="btn-cfg-mc-probe" class="btn btn-outline btn-sm" type="button">Kiểm tra Multicast</button>
+                    <span id="mc-status-badge" class="badge badge-proxy">Kiểm tra...</span>
+                  </div>
                 </div>
                 <p id="mc-notes" class="help-text">
                   Phát 1 luồng mạng cho nhiều máy cùng lúc: Partclone (<code>.img.zst</code>) stream thẳng ra ổ cứng; <code>.tbi/.wim/.esd</code> nhận cùng đợt rồi tự bung.
@@ -442,6 +467,19 @@
                     </div>
                   </div>
                 </div>
+              </div>
+
+              <div class="subpanel">
+                <div class="subpanel-head">
+                  <label class="checkbox-row">
+                    <input id="cfg-net-autotune" type="checkbox" checked>
+                    <span>Tự động điều chỉnh băng thông &amp; luồng mạng (Auto-Tune Level 2)</span>
+                  </label>
+                  <span class="badge badge-standalone">Khuyên dùng</span>
+                </div>
+                <p class="help-text">
+                  Tự động giới hạn trần Multicast theo NIC chậm nhất (80%), giảm tốc độ -25% khi tỉ lệ NACK &gt; 3% và tăng dần +5% khi ổn định; tự giữ slot Unicast khi tổng tốc độ chạm &ge; 85% đường truyền máy chủ (&lt; 70% mở lại). Không bao giờ tự đổi giao thức.
+                </p>
               </div>
             </div>
 
@@ -796,6 +834,49 @@
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Network Diagnostics Modal -->
+  <div id="network-diag-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="netdiag-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="netdiag-title">Chẩn đoán đường truyền mạng &amp; Multicast</h2>
+          <div id="netdiag-subtitle" class="client-meta">Đo tốc độ NIC, phát hiện nghẽn mạng/ổ đĩa và kiểm tra hỗ trợ Multicast trên LAN.</div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-netdiag-probe-all" class="btn btn-outline btn-sm" type="button">Đo lại tất cả máy</button>
+          <button id="btn-netdiag-mc-probe" class="btn btn-primary btn-sm" type="button">Kiểm tra Multicast</button>
+          <button id="btn-netdiag-close" class="btn btn-ghost btn-sm" type="button">Đóng</button>
+        </div>
+      </div>
+      <div class="modal-scroll-body">
+        <div class="netdiag-section">
+          <h4 class="detail-section-title">Card mạng máy chủ &amp; Auto-Tune</h4>
+          <div id="netdiag-server-grid" class="hw-spec-grid"></div>
+        </div>
+
+        <div class="netdiag-section mt-12">
+          <div class="netdiag-section-head">
+            <h4 class="detail-section-title">Đánh giá hỗ trợ Multicast</h4>
+            <span id="netdiag-mc-badge" class="badge badge-proxy">Chưa đo</span>
+          </div>
+          <p id="netdiag-mc-summary" class="help-text">Bấm "Kiểm tra Multicast" để kiểm tra socket máy chủ và gửi gói thử nghiệm ~1.5 MiB tới các máy trạm đang chờ.</p>
+          <p id="netdiag-mc-rec" class="help-text hidden"></p>
+          <div id="netdiag-mc-table" class="netdiag-table-wrap"></div>
+        </div>
+
+        <div class="netdiag-section mt-12">
+          <h4 class="detail-section-title">Cảnh báo đường truyền</h4>
+          <div id="netdiag-alerts-list" class="netdiag-alerts-list"></div>
+        </div>
+
+        <div class="netdiag-section mt-12">
+          <h4 class="detail-section-title">Thông số mạng từng máy trạm</h4>
+          <div id="netdiag-clients-table" class="netdiag-table-wrap"></div>
+        </div>
+      </div>
     </div>
   </div>
 

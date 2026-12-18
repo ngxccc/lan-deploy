@@ -24,8 +24,11 @@ type SenderConfig struct {
 	MinReceivers    int    // minimum receivers before starting after MinWait (default 1)
 	MinWait         time.Duration
 	MaxWait         time.Duration
-	MaxBitrate      string // optional bitrate cap e.g. "80m", "800m"
-	ChunkSize       int
+	MaxBitrate                string // optional user bitrate cap e.g. "80m", "800m"
+	InitialBitrateBytesPerSec int64  // optional auto-computed ceiling when MaxBitrate is empty
+	MinBitrateBytesPerSec     int64  // optional AIMD floor in bytes/sec
+	AdaptiveBitrate           bool   // enable AIMD dynamic bitrate control
+	ChunkSize                 int
 	BlockChunks     int
 	AckTimeout      time.Duration
 	MaxBlockRetries int
@@ -40,14 +43,26 @@ type SenderConfig struct {
 
 // SenderStats reports live multicast wave transmission metrics.
 type SenderStats struct {
-	SessionID        string
-	BytesSent        int64
-	TotalBytes       int64
-	BlocksSent       uint32
-	Retransmissions  int64
-	ActiveReceivers  int
-	EvictedReceivers int
-	SpeedMBps        float64
+	SessionID          string
+	BytesSent          int64
+	TotalBytes         int64
+	BlocksSent         uint32
+	TotalChunksSent    int64
+	Retransmissions    int64
+	RetransmitRatePct  float64
+	ActiveReceivers    int
+	EvictedReceivers   int
+	SpeedMBps          float64
+	TargetBitrateMbps  float64
+	CeilingBitrateMbps float64
+	AdaptiveEnabled    bool
+	TopNackPeerID      string
+	TopNackCount       int64
+}
+
+type kickRequest struct {
+	peerID string
+	reason string
 }
 
 // Sender streams an image over reliable UDP multicast to one or more receivers.
@@ -55,6 +70,7 @@ type Sender struct {
 	cfg       SenderConfig
 	startNow  chan struct{}
 	startOnce sync.Once
+	kickCh    chan kickRequest
 }
 
 // NewSender validates cfg and constructs a Sender.
@@ -115,6 +131,7 @@ func NewSender(cfg SenderConfig) (*Sender, error) {
 	return &Sender{
 		cfg:      cfg,
 		startNow: make(chan struct{}),
+		kickCh:   make(chan kickRequest, 32),
 	}, nil
 }
 
@@ -126,6 +143,53 @@ func (s *Sender) TriggerStart() {
 	s.startOnce.Do(func() {
 		close(s.startNow)
 	})
+}
+
+// KickReceiver removes peerID from an in-flight wave and sends it a unicast ABORT
+// so healthy receivers continue uninterrupted.
+func (s *Sender) KickReceiver(peerID, reason string) bool {
+	if s == nil || s.kickCh == nil {
+		return false
+	}
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" {
+		return false
+	}
+	select {
+	case s.kickCh <- kickRequest{peerID: peerID, reason: strings.TrimSpace(reason)}:
+		return true
+	default:
+		return false
+	}
+}
+
+// CheckMulticastSocket verifies the host can open an outbound IPv4 UDP multicast socket
+// on the configured server IP and multicast group/port.
+func CheckMulticastSocket(groupAddr, serverIP string, portBase int) error {
+	if portBase == 0 {
+		portBase = DefaultPortBase
+	}
+	if err := ValidatePortBase(portBase); err != nil {
+		return err
+	}
+	groupAddr = strings.TrimSpace(groupAddr)
+	if groupAddr == "" {
+		groupAddr = GroupAddrForPort(portBase)
+	}
+	groupIP := net.ParseIP(groupAddr).To4()
+	if groupIP == nil || !groupIP.IsMulticast() {
+		return fmt.Errorf("địa chỉ nhóm Multicast IPv4 không hợp lệ: %q", groupAddr)
+	}
+	var localAddr *net.UDPAddr
+	if sip := net.ParseIP(strings.TrimSpace(serverIP)).To4(); sip != nil {
+		localAddr = &net.UDPAddr{IP: sip, Port: 0}
+	}
+	conn, err := net.DialUDP("udp4", localAddr, &net.UDPAddr{IP: groupIP, Port: portBase})
+	if err != nil {
+		return fmt.Errorf("mở socket kiểm tra Multicast (%s:%d): %w", groupAddr, portBase, err)
+	}
+	_ = conn.Close()
+	return nil
 }
 
 func (s *Sender) log(format string, args ...interface{}) {
@@ -158,6 +222,7 @@ type receiverPeer struct {
 	id           string
 	addr         *net.UDPAddr
 	silentRounds int
+	nackCount    int64
 	done         bool
 }
 
@@ -170,14 +235,32 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 		return errors.New("multicast source reader is required")
 	}
 
-	rateBytes, err := ParseBitrate(s.cfg.MaxBitrate)
+	ceilingBytes, err := ParseBitrate(s.cfg.MaxBitrate)
 	if err != nil {
 		return err
 	}
-	if rateBytes == 0 {
-		rateBytes = DefaultMaxBitrateBytesPerSec
+	if ceilingBytes == 0 {
+		if s.cfg.InitialBitrateBytesPerSec > 0 {
+			ceilingBytes = s.cfg.InitialBitrateBytesPerSec
+		} else {
+			ceilingBytes = DefaultMaxBitrateBytesPerSec
+		}
 	}
-	limiter := NewRateLimiter(rateBytes)
+	minRateBytes := s.cfg.MinBitrateBytesPerSec
+	if minRateBytes <= 0 {
+		minRateBytes = ceilingBytes / 8
+		if minRateBytes < 1*1024*1024 {
+			minRateBytes = 1 * 1024 * 1024
+		}
+		if minRateBytes > 10*1024*1024 {
+			minRateBytes = 10 * 1024 * 1024
+		}
+	}
+	if minRateBytes > ceilingBytes {
+		minRateBytes = ceilingBytes
+	}
+	curRateBytes := ceilingBytes
+	limiter := NewRateLimiter(curRateBytes)
 
 	groupIP := net.ParseIP(s.cfg.GroupAddr).To4()
 	dataDst := &net.UDPAddr{IP: groupIP, Port: s.cfg.PortBase}
@@ -330,8 +413,8 @@ rendezvousLoop:
 	}
 	announceTicker.Stop()
 
-	s.log("[Multicast] Bắt đầu phát đợt %s cho %d máy trạm (tốc độ tối đa %.1f MB/s)",
-		s.cfg.SessionID, len(receivers), float64(rateBytes)/(1024*1024))
+	s.log("[Multicast] Bắt đầu phát đợt %s cho %d máy trạm (trần %.1f MB/s, AIMD=%v)",
+		s.cfg.SessionID, len(receivers), float64(ceilingBytes)/(1024*1024), s.cfg.AdaptiveBitrate)
 
 	// Broadcast START 3 times for UDP reliability.
 	for i := 0; i < 3; i++ {
@@ -347,19 +430,101 @@ rendezvousLoop:
 	blockBuf := make([]byte, blockCapacity)
 	streamHash := sha256.New()
 	var (
-		blockID       uint32
-		bytesSent     int64
-		retransmits   int64
-		evictedCount  int
-		transferStart = time.Now()
-		lastProgress  = transferStart
+		blockID        uint32
+		bytesSent      int64
+		totalChunks    int64
+		retransmits    int64
+		evictedCount   int
+		cleanBlocks    int
+		transferStart  = time.Now()
+		lastProgress   = transferStart
 	)
+
+	kickedByAddr := make(map[string]string)
+	applyKick := func(kr kickRequest) {
+		peer, ok := receivers[kr.peerID]
+		if !ok {
+			return
+		}
+		reason := kr.reason
+		if reason == "" {
+			reason = "kicked by administrator"
+		}
+		if len(reason) > 256 {
+			reason = reason[:256]
+		}
+		if peer.addr != nil {
+			kickedByAddr[peer.addr.String()] = reason
+		}
+		for i := 0; i < 3; i++ {
+			sendUnicast(peer.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
+			if i < 2 {
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		delete(receivers, kr.peerID)
+		evictedCount++
+		s.log("[Multicast] Đã loại máy trạm %s (%s) khỏi đợt %s: %s", peer.id, peer.addr.String(), s.cfg.SessionID, reason)
+	}
+
+	drainKicks := func() {
+		for {
+			select {
+			case kr := <-s.kickCh:
+				applyKick(kr)
+			default:
+				return
+			}
+		}
+	}
+
+	buildStats := func(finalBytes int64) SenderStats {
+		elapsed := time.Since(transferStart).Seconds()
+		var mbps float64
+		if elapsed > 0 {
+			mbps = (float64(bytesSent) / (1024 * 1024)) / elapsed
+		}
+		var retPct float64
+		if totalChunks > 0 {
+			retPct = (float64(retransmits) * 100.0) / float64(totalChunks)
+		}
+		var topID string
+		var topCount int64
+		for _, p := range receivers {
+			if p.nackCount > topCount || (p.nackCount == topCount && p.nackCount > 0 && p.id < topID) {
+				topID = p.id
+				topCount = p.nackCount
+			}
+		}
+		tot := totalBytes
+		if finalBytes > 0 {
+			tot = finalBytes
+		}
+		return SenderStats{
+			SessionID:          s.cfg.SessionID,
+			BytesSent:          bytesSent,
+			TotalBytes:         tot,
+			BlocksSent:         blockID,
+			TotalChunksSent:    totalChunks,
+			Retransmissions:    retransmits,
+			RetransmitRatePct:  retPct,
+			ActiveReceivers:    len(receivers),
+			EvictedReceivers:   evictedCount,
+			SpeedMBps:          mbps,
+			TargetBitrateMbps:  (float64(curRateBytes) * 8.0) / 1000000.0,
+			CeilingBitrateMbps: (float64(ceilingBytes) * 8.0) / 1000000.0,
+			AdaptiveEnabled:    s.cfg.AdaptiveBitrate,
+			TopNackPeerID:      topID,
+			TopNackCount:       topCount,
+		}
+	}
 
 	for {
 		if err := ctx.Err(); err != nil {
 			broadcastAbort("cancelled by server")
 			return err
 		}
+		drainKicks()
 		if len(receivers) == 0 {
 			return fmt.Errorf("tất cả máy trạm trong đợt Multicast %s đã ngắt kết nối", s.cfg.SessionID)
 		}
@@ -416,11 +581,24 @@ rendezvousLoop:
 			return fmt.Errorf("phát gói BLOCK_END block %d: %w", blockID, err)
 		}
 
+		totalChunks += int64(numChunks)
+
 		// Collect ACKs and NACKs for this block until all active receivers ACK.
 		acked := make(map[string]bool, len(receivers))
 		missingMask := make([]byte, bitmaskLen(numChunks))
+		var blockRetrans int64
+		hadTimeoutRound := false
 
 		for round := 0; round < s.cfg.MaxBlockRetries; round++ {
+			drainKicks()
+			for id := range acked {
+				if _, still := receivers[id]; !still {
+					delete(acked, id)
+				}
+			}
+			if len(receivers) == 0 {
+				return fmt.Errorf("tất cả máy trạm trong đợt Multicast %s đã ngắt kết nối hoặc bị loại", s.cfg.SessionID)
+			}
 			if len(acked) >= len(receivers) {
 				break
 			}
@@ -437,7 +615,14 @@ rendezvousLoop:
 					deadline.Stop()
 					broadcastAbort("cancelled by server")
 					return ctx.Err()
+				case kr := <-s.kickCh:
+					applyKick(kr)
+					delete(acked, kr.peerID)
+					if len(receivers) == 0 || len(acked) >= len(receivers) {
+						break collectLoop
+					}
 				case <-deadline.C:
+					hadTimeoutRound = true
 					break collectLoop
 				case msg := <-ctrlCh:
 					switch msg.pkt.Type {
@@ -454,6 +639,10 @@ rendezvousLoop:
 							}
 						}
 					case PacketAck:
+						if reason, wasKicked := kickedByAddr[msg.addr.String()]; wasKicked {
+							sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
+							continue
+						}
 						if msg.pkt.BlockID != blockID {
 							continue
 						}
@@ -463,12 +652,17 @@ rendezvousLoop:
 							peer.silentRounds = 0
 						}
 					case PacketNack:
+						if reason, wasKicked := kickedByAddr[msg.addr.String()]; wasKicked {
+							sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
+							continue
+						}
 						if msg.pkt.BlockID != blockID {
 							continue
 						}
 						if peer := findPeerByAddrOrID(receivers, msg.addr, ""); peer != nil {
 							respondedThisRound[peer.id] = true
 							peer.silentRounds = 0
+							peer.nackCount += int64(countBits(msg.pkt.Payload))
 							mergeBitmask(missingMask, msg.pkt.Payload)
 						}
 					}
@@ -523,6 +717,7 @@ rendezvousLoop:
 						Payload:  chunk,
 					})
 					retransmits++
+					blockRetrans++
 				}
 			}
 
@@ -550,26 +745,44 @@ rendezvousLoop:
 			}
 		}
 
+		// AIMD congestion control on block boundary when AdaptiveBitrate is enabled.
+		if s.cfg.AdaptiveBitrate && numChunks > 0 {
+			blockRetPct := (float64(blockRetrans) * 100.0) / float64(numChunks)
+			if blockRetPct > 3.0 || hadTimeoutRound {
+				cleanBlocks = 0
+				nextRate := (curRateBytes * 3) / 4
+				if nextRate < minRateBytes {
+					nextRate = minRateBytes
+				}
+				if nextRate != curRateBytes {
+					curRateBytes = nextRate
+					limiter.SetRate(curRateBytes)
+					s.log("[Multicast][AIMD] Giảm tốc độ phát đợt %s xuống %.0f Mbps (NACK block %d: %.1f%%)",
+						s.cfg.SessionID, (float64(curRateBytes)*8.0)/1000000.0, blockID, blockRetPct)
+				}
+			} else if blockRetrans == 0 {
+				cleanBlocks++
+				if cleanBlocks >= 8 && curRateBytes < ceilingBytes {
+					cleanBlocks = 0
+					nextRate := (curRateBytes * 105) / 100
+					if nextRate <= curRateBytes {
+						nextRate = curRateBytes + 256*1024
+					}
+					if nextRate > ceilingBytes {
+						nextRate = ceilingBytes
+					}
+					curRateBytes = nextRate
+					limiter.SetRate(curRateBytes)
+				}
+			}
+		}
+
 		bytesSent += int64(n)
 		blockID++
 
 		if s.cfg.OnProgress != nil && time.Since(lastProgress) >= 500*time.Millisecond {
 			lastProgress = time.Now()
-			elapsed := lastProgress.Sub(transferStart).Seconds()
-			var mbps float64
-			if elapsed > 0 {
-				mbps = (float64(bytesSent) / (1024 * 1024)) / elapsed
-			}
-			s.cfg.OnProgress(SenderStats{
-				SessionID:        s.cfg.SessionID,
-				BytesSent:        bytesSent,
-				TotalBytes:       totalBytes,
-				BlocksSent:       blockID,
-				Retransmissions:  retransmits,
-				ActiveReceivers:  len(receivers),
-				EvictedReceivers: evictedCount,
-				SpeedMBps:        mbps,
-			})
+			s.cfg.OnProgress(buildStats(0))
 		}
 
 		if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
@@ -618,16 +831,7 @@ rendezvousLoop:
 		avgMBps = (float64(bytesSent) / (1024 * 1024)) / elapsed
 	}
 	if s.cfg.OnProgress != nil {
-		s.cfg.OnProgress(SenderStats{
-			SessionID:        s.cfg.SessionID,
-			BytesSent:        bytesSent,
-			TotalBytes:       bytesSent,
-			BlocksSent:       blockID,
-			Retransmissions:  retransmits,
-			ActiveReceivers:  len(receivers),
-			EvictedReceivers: evictedCount,
-			SpeedMBps:        avgMBps,
-		})
+		s.cfg.OnProgress(buildStats(bytesSent))
 	}
 	s.log("[Multicast] Hoàn tất đợt %s: %d bytes (%d blocks, %d gói phát lại, %.1f MB/s, %d/%d máy xác nhận SHA-256)",
 		s.cfg.SessionID, bytesSent, blockID, retransmits, avgMBps, len(donePeers), len(receivers))

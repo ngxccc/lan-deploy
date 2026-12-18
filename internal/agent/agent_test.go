@@ -23,6 +23,7 @@ import (
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
+	"lan-deploy/internal/mcast"
 	"lan-deploy/internal/protocol"
 )
 
@@ -798,6 +799,10 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 type liveRunnerHybridTransport struct {
 	dry  *DryRunTransport
 	live *HTTPArtifactTransport
+}
+
+func (t *liveRunnerHybridTransport) ReceiveMulticastProbe(ctx context.Context, clientID string, task *protocol.MulticastTask) (mcast.ReceiverStats, error) {
+	return t.dry.ReceiveMulticastProbe(ctx, clientID, task)
 }
 
 func (t *liveRunnerHybridTransport) FetchBytes(ctx context.Context, rawURL string) ([]byte, error) {

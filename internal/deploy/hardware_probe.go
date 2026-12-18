@@ -154,6 +154,18 @@ func readCPUInfo(procCPUInfoPath string) (string, int, int) {
 	return parseCPUInfo(string(b))
 }
 
+func readUint64File(path string) uint64 {
+	s := readTrimmedFile(path)
+	if s == "" {
+		return 0
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
 func detectNICInfo(sysClassNetDir, ifaceName string) *protocol.NICInfo {
 	ifaceName = strings.TrimSpace(ifaceName)
 	if ifaceName == "" {
@@ -167,10 +179,36 @@ func detectNICInfo(sysClassNetDir, ifaceName string) *protocol.NICInfo {
 			info.SpeedMbps = spd
 		}
 	}
+	if dup := strings.ToLower(readTrimmedFile(filepath.Join(nicDir, "duplex"))); dup == "full" || dup == "half" {
+		info.Duplex = dup
+	}
+	if mtuStr := readTrimmedFile(filepath.Join(nicDir, "mtu")); mtuStr != "" {
+		if mtu, err := strconv.Atoi(mtuStr); err == nil && mtu > 0 {
+			info.MTU = mtu
+		}
+	}
+	if oper := strings.ToLower(readTrimmedFile(filepath.Join(nicDir, "operstate"))); oper != "" {
+		info.LinkUp = oper == "up" || oper == "unknown"
+	} else if info.SpeedMbps > 0 {
+		info.LinkUp = true
+	}
+	if st, err := os.Stat(filepath.Join(nicDir, "wireless")); err == nil && st.IsDir() {
+		info.IsWireless = true
+	}
 	if driverLink, err := filepath.EvalSymlinks(filepath.Join(nicDir, "device", "driver")); err == nil && driverLink != "" {
 		info.Driver = filepath.Base(driverLink)
 	}
+	statsDir := filepath.Join(nicDir, "statistics")
+	info.RXErrors = readUint64File(filepath.Join(statsDir, "rx_errors"))
+	info.TXErrors = readUint64File(filepath.Join(statsDir, "tx_errors"))
+	info.RXDropped = readUint64File(filepath.Join(statsDir, "rx_dropped"))
+	info.TXDropped = readUint64File(filepath.Join(statsDir, "tx_dropped"))
 	return info
+}
+
+// ProbeNICStats reads fresh sysfs link and error counters for ifaceName on Linux.
+func ProbeNICStats(ifaceName string) *protocol.NICInfo {
+	return detectNICInfo("/sys/class/net", ifaceName)
 }
 
 // scanPCIGPUs reads PCI VGA/3D/Display controllers directly from /sys/bus/pci/devices without lspci/pci.ids.

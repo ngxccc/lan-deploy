@@ -36,6 +36,7 @@ type ArtifactTransport interface {
 	OpenStream(ctx context.Context, rawURL string) (body io.ReadCloser, contentLength int64, err error)
 	OpenMulticastStream(ctx context.Context, clientID string, task *protocol.MulticastTask) (io.ReadCloser, error)
 	ReceiveMulticastFile(ctx context.Context, clientID string, task *protocol.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error
+	ReceiveMulticastProbe(ctx context.Context, clientID string, task *protocol.MulticastTask) (mcast.ReceiverStats, error)
 	FetchBytes(ctx context.Context, rawURL string) ([]byte, error)
 }
 
@@ -100,6 +101,26 @@ func (t *HTTPArtifactTransport) ReceiveMulticastFile(
 	}, destPath)
 }
 
+func (t *HTTPArtifactTransport) ReceiveMulticastProbe(ctx context.Context, clientID string, task *protocol.MulticastTask) (mcast.ReceiverStats, error) {
+	if task == nil {
+		return mcast.ReceiverStats{}, fmt.Errorf("multicast probe task is required")
+	}
+	var stats mcast.ReceiverStats
+	err := mcast.ReceiveToWriter(ctx, mcast.ReceiverConfig{
+		SessionID:      task.SessionID,
+		ClientID:       clientID,
+		ServerIP:       task.ServerIP,
+		GroupAddr:      task.GroupAddr,
+		PortBase:       task.PortBase,
+		StartTimeout:   8 * time.Second,
+		ReceiveTimeout: 6 * time.Second,
+		OnStats: func(st mcast.ReceiverStats) {
+			stats = st
+		},
+	}, io.Discard)
+	return stats, err
+}
+
 func (t *HTTPArtifactTransport) FetchBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	return fetchHTTPBytes(ctx, t.HTTPClient, rawURL)
 }
@@ -159,6 +180,21 @@ func (d *DryRunTransport) ReceiveMulticastFile(
 		onProgress(100, 100, 110.0)
 	}
 	return nil
+}
+
+func (d *DryRunTransport) ReceiveMulticastProbe(_ context.Context, _ string, task *protocol.MulticastTask) (mcast.ReceiverStats, error) {
+	if task == nil {
+		return mcast.ReceiverStats{}, fmt.Errorf("multicast probe task is required")
+	}
+	d.log("[DRY-RUN] receive native Multicast probe session=%s (%s:%d)", task.SessionID, task.GroupAddr, task.PortBase)
+	return mcast.ReceiverStats{
+		BytesReceived:       1536 * 1024,
+		DataPacketsReceived: 1124,
+		NackChunks:          0,
+		Duration:            20 * time.Millisecond,
+		ThroughputMbps:      614.4,
+		RTTMs:               0.5,
+	}, nil
 }
 
 func (d *DryRunTransport) FetchBytes(ctx context.Context, rawURL string) ([]byte, error) {

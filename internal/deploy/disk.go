@@ -307,8 +307,9 @@ func scanBlockDevicesWithBlkid(sysBlockDir, devDir string, blkidMap map[string]b
 		}
 
 		transport := detectDiskTransport(name, blockDir)
-		devPath := filepath.Join(devDir, name)
-		partTable := detectPartitionTable(devPath)
+		devFSPath := filepath.Join(devDir, name)
+		devPath := filepath.ToSlash(devFSPath)
+		partTable := detectPartitionTable(devFSPath)
 
 		disks = append(disks, protocol.DiskInfo{
 			Path:       devPath,

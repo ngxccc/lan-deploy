@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
+	"lan-deploy/internal/desktop"
 	"lan-deploy/internal/hostops"
 	"lan-deploy/internal/protocol"
 	"lan-deploy/internal/pxe"
@@ -39,6 +41,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	noPXEFlag := fs.Bool("no-pxe", false, "Không khởi chạy dịch vụ PXE/DHCP/TFTP (dùng để test Web UI/HTTP không cần quyền root)")
 	noFirewallFlag := fs.Bool("no-firewall", false, "Bỏ qua bước tự động mở rule firewall")
 	winRunnerFlag := fs.String("win-runner", "", "Đường dẫn binary Windows lan-deploy.exe cho Post-Install (tự tìm nếu để trống)")
+	uiFlag := fs.String("ui", string(desktop.UIModeAuto), "Chế độ Desktop UI: auto (tự mở App + System Tray khi bấm đúp trên Windows), app, browser hoặc none")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -46,6 +49,11 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	dhcpMode := protocol.DHCPMode(strings.ToLower(strings.TrimSpace(*modeFlag)))
 	if dhcpMode != protocol.DHCPModeProxy && dhcpMode != protocol.DHCPModeStandalone {
 		return fmt.Errorf("chế độ -mode không hợp lệ (%q): chỉ hỗ trợ 'proxy' hoặc 'standalone'", *modeFlag)
+	}
+
+	uiPlan, err := desktop.ResolveUIPlan(*uiFlag, runtime.GOOS, desktop.LaunchedByDoubleClick(), desktop.IsCIEnv())
+	if err != nil {
+		return err
 	}
 
 	serverIPStr, ifaceName, err := resolveServerNetwork(*ipFlag, *ifaceFlag)
@@ -109,7 +117,9 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	runCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	baseCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	runCtx, stopSignals := signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
 	go queueMgr.StartStaleReaper(runCtx, server.DefaultClientReapInterval, server.DefaultClientStaleTimeout)
@@ -169,18 +179,84 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	ln, err := net.Listen("tcp", httpSrv.Addr)
+	if err != nil {
+		if pxeSvc != nil {
+			_ = pxeSvc.Stop()
+		}
+		if firewallApplied {
+			_ = hostops.RemoveAllFirewallRules(context.Background(), *httpPortFlag)
+		}
+		return fmt.Errorf("không thể mở cổng HTTP :%d: %w", *httpPortFlag, err)
+	}
+
 	if stdout == nil {
 		stdout = os.Stdout
 	}
-	printBanner(stdout, serverIP.String(), ifaceName, *httpPortFlag, dhcpMode, rootDir, pxeSvc != nil && pxeSvc.IsRunning(), scanner)
+	pxeRunning := pxeSvc != nil && pxeSvc.IsRunning()
+	printBanner(stdout, serverIP.String(), ifaceName, *httpPortFlag, dhcpMode, rootDir, pxeRunning, uiPlan, scanner)
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
 		close(errCh)
 	}()
+
+	localURL := fmt.Sprintf("http://127.0.0.1:%d", *httpPortFlag)
+	lanURL := fmt.Sprintf("http://%s:%d", serverIP.String(), *httpPortFlag)
+	modeShort := "ProxyDHCP"
+	if dhcpMode == protocol.DHCPModeStandalone {
+		modeShort = "Standalone DHCP"
+	}
+
+	var trayDone <-chan struct{}
+	if uiPlan.StartTray {
+		doneCh, trayErr := desktop.StartTray(runCtx, desktop.TrayConfig{
+			LocalURL:    localURL,
+			LANURL:      lanURL,
+			ServerAddr:  fmt.Sprintf("%s:%d", serverIP.String(), *httpPortFlag),
+			ModeLabel:   modeShort,
+			PXEActive:   pxeRunning,
+			HideConsole: uiPlan.HideConsole,
+			OnOpenApp: func() {
+				if _, err := desktop.OpenAppWindow(localURL); err != nil {
+					log.Printf("[Desktop] Không thể mở cửa sổ App: %v", err)
+				}
+			},
+			OnOpenWeb: func() {
+				if err := desktop.OpenDefaultBrowser(localURL); err != nil {
+					log.Printf("[Desktop] Không thể mở trình duyệt mặc định: %v", err)
+				}
+			},
+			OnQuit: func() {
+				log.Println("[Tray] Người dùng chọn dừng máy chủ từ System Tray.")
+				cancelRun()
+			},
+			Logf: log.Printf,
+		})
+		if trayErr != nil {
+			log.Printf("[Tray] Bỏ qua biểu tượng khay hệ thống: %v", trayErr)
+		} else {
+			trayDone = doneCh
+			log.Println("[Tray] Đã gắn biểu tượng LAN Deploy trên khay hệ thống Windows.")
+		}
+	}
+
+	if uiPlan.OpenAppWindow {
+		if via, err := desktop.OpenAppWindow(localURL); err != nil {
+			log.Printf("[Desktop] Không thể mở cửa sổ App (%s): %v", localURL, err)
+		} else {
+			log.Printf("[Desktop] Đã mở giao diện qua %s (%s).", via, localURL)
+		}
+	} else if uiPlan.OpenBrowser {
+		if err := desktop.OpenDefaultBrowser(localURL); err != nil {
+			log.Printf("[Desktop] Không thể mở trình duyệt (%s): %v", localURL, err)
+		} else {
+			log.Printf("[Desktop] Đã mở trình duyệt mặc định (%s).", localURL)
+		}
+	}
 
 	select {
 	case <-runCtx.Done():
@@ -188,6 +264,14 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	case err := <-errCh:
 		if err != nil {
 			log.Printf("Lỗi máy chủ HTTP: %v", err)
+		}
+	}
+
+	cancelRun()
+	if trayDone != nil {
+		select {
+		case <-trayDone:
+		case <-time.After(2 * time.Second):
 		}
 	}
 
@@ -271,7 +355,7 @@ func resolveStandalonePool(serverIP net.IP, startFlag, endFlag string) (net.IP, 
 	return startIP, endIP
 }
 
-func printBanner(w io.Writer, ip, iface string, port int, mode protocol.DHCPMode, rootDir string, pxeRunning bool, scanner *server.Scanner) {
+func printBanner(w io.Writer, ip, iface string, port int, mode protocol.DHCPMode, rootDir string, pxeRunning bool, uiPlan desktop.UIPlan, scanner *server.Scanner) {
 	modeLabel := "ProxyDHCP (An toàn mạng LAN trường học — Bắt buộc duyệt tay)"
 	if mode == protocol.DHCPModeStandalone {
 		modeLabel = "Standalone DHCP (Mạng phòng máy cô lập — Hỗ trợ Auto-Approve)"
@@ -280,6 +364,18 @@ func printBanner(w io.Writer, ip, iface string, port int, mode protocol.DHCPMode
 	pxeLabel := "ĐANG CHẠY"
 	if !pxeRunning {
 		pxeLabel = "TẮT (-no-pxe)"
+	}
+
+	uiLabel := "CLI / Web UI (thêm -ui app hoặc bấm đúp lan-deploy.exe để mở App + Tray)"
+	switch {
+	case uiPlan.OpenAppWindow && uiPlan.StartTray:
+		uiLabel = "Cửa sổ App (--app) + Biểu tượng System Tray Windows"
+	case uiPlan.OpenAppWindow:
+		uiLabel = "Cửa sổ App (--app)"
+	case uiPlan.OpenBrowser:
+		uiLabel = "Tự mở trình duyệt mặc định"
+	case uiPlan.Mode == desktop.UIModeNone:
+		uiLabel = "Tắt (-ui none)"
 	}
 
 	imgs := scanner.ScanImages()
@@ -297,6 +393,7 @@ func printBanner(w io.Writer, ip, iface string, port int, mode protocol.DHCPMode
 	_, _ = fmt.Fprintln(w, "   LAN DEPLOY — GHOST PXE 1-CLICK CONTROL SERVER")
 	_, _ = fmt.Fprintln(w, "==================================================================")
 	_, _ = fmt.Fprintf(w, "  Bảng điều khiển (Web UI) : http://%s:%d\n", ip, port)
+	_, _ = fmt.Fprintf(w, "  Giao diện Desktop        : %s\n", uiLabel)
 	_, _ = fmt.Fprintf(w, "  Card mạng / IP           : %s (%s)\n", iface, ip)
 	_, _ = fmt.Fprintf(w, "  Chế độ DHCP              : %s\n", modeLabel)
 	_, _ = fmt.Fprintf(w, "  Dịch vụ PXE/DHCP/TFTP    : %s\n", pxeLabel)
@@ -305,6 +402,6 @@ func printBanner(w io.Writer, ip, iface string, port int, mode protocol.DHCPMode
 	_, _ = fmt.Fprintf(w, "  Plugin TeraByte (imagel) : %s\n", tbStatus)
 	_, _ = fmt.Fprintf(w, "  WinPE Rescue ISO         : %d file trong bootassets/winpe/\n", len(isos))
 	_, _ = fmt.Fprintln(w, "------------------------------------------------------------------")
-	_, _ = fmt.Fprintln(w, "  Nhấn Ctrl+C để dừng máy chủ an toàn.")
+	_, _ = fmt.Fprintln(w, "  Nhấn Ctrl+C (hoặc chọn Thoát ở System Tray) để dừng an toàn.")
 	_, _ = fmt.Fprintln(w, "==================================================================")
 }

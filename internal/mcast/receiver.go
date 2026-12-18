@@ -26,7 +26,18 @@ type ReceiverConfig struct {
 	StartTimeout   time.Duration
 	ReceiveTimeout time.Duration
 	OnProgress     func(written, total int64, mbps float64)
+	OnStats        func(ReceiverStats)
 	Logf           func(string, ...interface{})
+}
+
+// ReceiverStats summarizes multicast link quality metrics observed by a receiver.
+type ReceiverStats struct {
+	BytesReceived       int64
+	DataPacketsReceived int
+	NackChunks          int
+	Duration            time.Duration
+	ThroughputMbps      float64
+	RTTMs               float64
 }
 
 func normalizeReceiverConfig(cfg ReceiverConfig) (ReceiverConfig, error) {
@@ -206,6 +217,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	}
 
 	pktCh := make(chan Packet, 512)
+	abortCh := make(chan string, 4)
 	readerDone := make(chan struct{})
 	startReader := func(conn *net.UDPConn, doneCh chan struct{}) {
 		defer close(doneCh)
@@ -224,6 +236,13 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 				payloadCopy = append([]byte(nil), pkt.Payload...)
 			}
 			pkt.Payload = payloadCopy
+			if pkt.Type == PacketAbort {
+				reason := strings.TrimSpace(string(payloadCopy))
+				select {
+				case abortCh <- reason:
+				default:
+				}
+			}
 			select {
 			case pktCh <- pkt:
 			case <-ctx.Done():
@@ -248,6 +267,8 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 
 	// Phase 1: Send JOIN periodically until JOIN_ACK, START, or block 0 DATA arrives.
 	joinPayload := []byte(cfg.ClientID)
+	joinSentAt := time.Now()
+	var rttMs float64
 	sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
 
 	joined := false
@@ -261,6 +282,8 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 
 	for !started {
 		select {
+		case reason := <-abortCh:
+			return fmt.Errorf("đợt Multicast %s bị hủy: %s", cfg.SessionID, reason)
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-startDeadline.C:
@@ -289,6 +312,9 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 					sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
 				}
 			case PacketJoinAck:
+				if !joined {
+					rttMs = float64(time.Since(joinSentAt).Microseconds()) / 1000.0
+				}
 				joined = true
 				if tb, cs, bc, derr := decodeMetaPayload(pkt.Payload); derr == nil {
 					if tb > 0 {
@@ -334,12 +360,32 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	chunkReceived := make([]bool, blockChunks)
 	chunkLens := make([]int, blockChunks)
 	var (
-		expectedBlock uint32
-		bytesWritten  int64
-		streamHash    = sha256.New()
-		transferStart = time.Now()
-		lastProgress  = transferStart
+		expectedBlock       uint32
+		bytesWritten        int64
+		dataPacketsReceived int
+		nackChunks          int
+		streamHash          = sha256.New()
+		transferStart       = time.Now()
+		lastProgress        = transferStart
 	)
+	emitStats := func() {
+		if cfg.OnStats == nil {
+			return
+		}
+		dur := time.Since(transferStart)
+		var thrMbps float64
+		if dur > 0 && bytesWritten > 0 {
+			thrMbps = (float64(bytesWritten) * 8.0) / (dur.Seconds() * 1000000.0)
+		}
+		cfg.OnStats(ReceiverStats{
+			BytesReceived:       bytesWritten,
+			DataPacketsReceived: dataPacketsReceived,
+			NackChunks:          nackChunks,
+			Duration:            dur,
+			ThroughputMbps:      thrMbps,
+			RTTMs:               rttMs,
+		})
+	}
 
 	resetBlock := func() {
 		for i := range chunkReceived {
@@ -369,6 +415,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 				copy(blockData[off:off+len(pkt.Payload)], pkt.Payload)
 				chunkLens[ci] = len(pkt.Payload)
 				chunkReceived[ci] = true
+				dataPacketsReceived++
 			}
 			return false, nil
 
@@ -406,6 +453,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 				}
 			}
 			if missing {
+				nackChunks += countBits(nackMask)
 				sendCtrl(Packet{Type: PacketNack, BlockID: expectedBlock, Payload: nackMask})
 				return false, nil
 			}
@@ -417,6 +465,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 				for ci := 0; ci < numChunks; ci++ {
 					setBit(nackMask, ci)
 				}
+				nackChunks += numChunks
 				sendCtrl(Packet{Type: PacketNack, BlockID: expectedBlock, Payload: nackMask})
 				return false, nil
 			}
@@ -469,6 +518,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 				}
 				cfg.OnProgress(bytesWritten, int64(wantBytes), mbps)
 			}
+			emitStats()
 			return true, nil
 		}
 		return false, nil
@@ -489,11 +539,23 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 
 	for {
 		select {
+		case reason := <-abortCh:
+			return fmt.Errorf("đợt Multicast %s bị hủy: %s", cfg.SessionID, reason)
+		default:
+		}
+		select {
+		case reason := <-abortCh:
+			return fmt.Errorf("đợt Multicast %s bị hủy: %s", cfg.SessionID, reason)
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-idleTimer.C:
 			return fmt.Errorf("hết thời gian chờ gói dữ liệu Multicast (%v) tại block %d", cfg.ReceiveTimeout, expectedBlock)
 		case pkt := <-pktCh:
+			select {
+			case reason := <-abortCh:
+				return fmt.Errorf("đợt Multicast %s bị hủy: %s", cfg.SessionID, reason)
+			default:
+			}
 			if !idleTimer.Stop() {
 				select {
 				case <-idleTimer.C:

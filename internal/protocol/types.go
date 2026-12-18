@@ -21,6 +21,9 @@ const (
 	RouteClientsPrefix     = "/api/clients"
 	RouteMulticastStart    = "/api/multicast/start"
 	RouteMulticastCancel   = "/api/multicast/cancel"
+	RouteMulticastProbe    = "/api/multicast/probe"
+	RouteNetProbe          = "/api/netprobe"
+	RouteNetworkProbeAll   = "/api/network/probe"
 	TeraBytePluginRelPath  = "plugins/terabyte/imagel"
 	TeraBytePluginRoute    = "/plugins/terabyte/imagel"
 )
@@ -184,9 +187,104 @@ type GPUInfo struct {
 
 // NICInfo describes the client's active boot network interface.
 type NICInfo struct {
-	Name      string `json:"name,omitempty"`       // e.g. eth0, enp3s0
-	SpeedMbps int    `json:"speed_mbps,omitempty"` // negotiated link speed in Mbps (e.g. 1000)
-	Driver    string `json:"driver,omitempty"`     // kernel driver name (e.g. r8169, e1000e)
+	Name       string `json:"name,omitempty"`        // e.g. eth0, enp3s0
+	SpeedMbps  int    `json:"speed_mbps,omitempty"`  // negotiated link speed in Mbps (e.g. 1000)
+	Duplex     string `json:"duplex,omitempty"`      // full, half, or empty if unknown
+	MTU        int    `json:"mtu,omitempty"`         // interface MTU (typically 1500)
+	LinkUp     bool   `json:"link_up,omitempty"`     // carrier / operstate up
+	IsWireless bool   `json:"is_wireless,omitempty"` // true for Wi-Fi adapters
+	Driver     string `json:"driver,omitempty"`      // kernel driver name (e.g. r8169, e1000e)
+	RXErrors   uint64 `json:"rx_errors,omitempty"`
+	TXErrors   uint64 `json:"tx_errors,omitempty"`
+	RXDropped  uint64 `json:"rx_dropped,omitempty"`
+	TXDropped  uint64 `json:"tx_dropped,omitempty"`
+}
+
+// ClientNetworkProbe stores active RTT and HTTP burst throughput measurements for a client.
+type ClientNetworkProbe struct {
+	MeasuredAt     time.Time `json:"measured_at,omitempty"`
+	RTTMs          float64   `json:"rtt_ms,omitempty"`
+	ThroughputMbps float64   `json:"throughput_mbps,omitempty"`
+	ProbeBytes     int64     `json:"probe_bytes,omitempty"`
+	Error          string    `json:"error,omitempty"`
+}
+
+// NetworkProbeDirective instructs an idle pending client to run a lightweight active network probe.
+type NetworkProbeDirective struct {
+	Type      string         `json:"type"` // "http" or "multicast"
+	ProbeID   string         `json:"probe_id"`
+	URL       string         `json:"url,omitempty"`
+	Bytes     int64          `json:"bytes,omitempty"`
+	Multicast *MulticastTask `json:"multicast,omitempty"`
+}
+
+// ServerNetworkInfo reports the server's active deployment NIC health and link attributes.
+type ServerNetworkInfo struct {
+	InterfaceName string `json:"interface_name,omitempty"`
+	IP            string `json:"ip,omitempty"`
+	SpeedMbps     int    `json:"speed_mbps,omitempty"`
+	Duplex        string `json:"duplex,omitempty"`
+	MTU           int    `json:"mtu,omitempty"`
+	LinkUp        bool   `json:"link_up,omitempty"`
+	IsWireless    bool   `json:"is_wireless,omitempty"`
+	Driver        string `json:"driver,omitempty"`
+	RXErrors      uint64 `json:"rx_errors,omitempty"`
+	TXErrors      uint64 `json:"tx_errors,omitempty"`
+	RXDropped     uint64 `json:"rx_dropped,omitempty"`
+	TXDropped     uint64 `json:"tx_dropped,omitempty"`
+}
+
+// MulticastProbeClientResult records one client's outcome in a multicast mini-burst readiness check.
+type MulticastProbeClientResult struct {
+	ProbeID         string  `json:"probe_id,omitempty"`
+	ClientID        string  `json:"client_id"`
+	DisplayName     string  `json:"display_name,omitempty"`
+	LinkSpeedMbps   int     `json:"link_speed_mbps,omitempty"`
+	PacketsSent     int     `json:"packets_sent,omitempty"`
+	PacketsReceived int     `json:"packets_received,omitempty"`
+	NackChunks      int     `json:"nack_chunks,omitempty"`
+	LossPercent     float64 `json:"loss_percent"`
+	ThroughputMbps  float64 `json:"throughput_mbps,omitempty"`
+	RTTMs           float64 `json:"rtt_ms,omitempty"`
+	Status          string  `json:"status,omitempty"` // good, degraded, unsupported
+	Error           string  `json:"error,omitempty"`
+}
+
+// MulticastProbeReport summarizes server static socket readiness and the latest mini-burst test.
+type MulticastProbeReport struct {
+	Status            string                       `json:"status"` // unknown, running, good, degraded, unsupported
+	SocketOK          bool                         `json:"socket_ok"`
+	SocketError       string                       `json:"socket_error,omitempty"`
+	CheckedAt         *time.Time                   `json:"checked_at,omitempty"`
+	Summary           string                       `json:"summary,omitempty"`
+	Recommendation    string                       `json:"recommendation,omitempty"`
+	TotalClients      int                          `json:"total_clients,omitempty"`
+	ReachableClients  int                          `json:"reachable_clients,omitempty"`
+	AvgLossPercent    float64                      `json:"avg_loss_percent,omitempty"`
+	MinThroughputMbps float64                      `json:"min_throughput_mbps,omitempty"`
+	Clients           []MulticastProbeClientResult `json:"clients,omitempty"`
+}
+
+// NetworkAlert represents a prioritized, actionable network health warning for operators.
+type NetworkAlert struct {
+	Severity   string `json:"severity"` // error, warn, info
+	Code       string `json:"code"`
+	ClientID   string `json:"client_id,omitempty"`
+	Message    string `json:"message"`
+	Suggestion string `json:"suggestion,omitempty"`
+}
+
+// NetworkHealthSnapshot carries live server/LAN telemetry, auto-tune status, multicast readiness, and alerts.
+type NetworkHealthSnapshot struct {
+	Server                    ServerNetworkInfo    `json:"server"`
+	AutoTuneEnabled           bool                 `json:"auto_tune_enabled"`
+	TotalThroughputMBps       float64              `json:"total_throughput_mbps"`
+	LinkUtilizationPct        float64              `json:"link_utilization_pct"`
+	ConcurrencyThrottled      bool                 `json:"concurrency_throttled,omitempty"`
+	ConcurrencyThrottleReason string               `json:"concurrency_throttle_reason,omitempty"`
+	ActiveProbeClientID       string               `json:"active_probe_client_id,omitempty"`
+	MulticastProbe            MulticastProbeReport `json:"multicast_probe"`
+	Alerts                    []NetworkAlert       `json:"alerts"`
 }
 
 // MachineIdentity is a persistent, human-readable server-side record keyed by canonical MAC.
@@ -257,6 +355,7 @@ type DeployConfig struct {
 	MulticastWaitSec    int                 `json:"multicast_wait_sec"`              // max seconds sender waits for late joiners (default 30)
 	MulticastPortBase   int                 `json:"multicast_port_base"`             // even UDP port base for native multicast (default 9000)
 	MulticastMaxBitrate string              `json:"multicast_max_bitrate,omitempty"` // optional rate cap e.g. "80m" or "800m"
+	NetworkAutoTune     bool                `json:"network_auto_tune"`               // enable AIMD multicast pacing & smart unicast concurrency throttle (default true)
 	PostInstall         PostInstallConfig   `json:"post_install"`                    // optional Windows first-boot driver/tool/script runner
 }
 
@@ -278,6 +377,7 @@ func DefaultDeployConfig() DeployConfig {
 		MulticastMinClients: 2,
 		MulticastWaitSec:    30,
 		MulticastPortBase:   9000,
+		NetworkAutoTune:     true,
 		PostInstall: PostInstallConfig{
 			Enabled:         false,
 			Hook:            PostInstallHookRunOnce,
@@ -345,6 +445,11 @@ type ClientStatus struct {
 	CurrentStep             string                `json:"current_step"`
 	ErrorMessage            string                `json:"error_message,omitempty"`
 	Warnings                []string              `json:"warnings,omitempty"`
+	NetworkProbe            *ClientNetworkProbe   `json:"network_probe,omitempty"`
+	NetworkWarnings         []string              `json:"network_warnings,omitempty"`
+	Bottleneck              string                `json:"bottleneck,omitempty"` // "", "network", "disk"
+	ForceUnicast            bool                  `json:"force_unicast,omitempty"`
+	MulticastKicked         bool                  `json:"multicast_kicked,omitempty"`
 	FirstSeen               time.Time             `json:"first_seen"`
 	LastSeen                time.Time             `json:"last_seen"`
 	StartedAt               *time.Time            `json:"started_at,omitempty"`
@@ -359,6 +464,7 @@ type ApproveClientRequest struct {
 	Hostname           string                `json:"hostname,omitempty"`
 	AllowRemovableDisk bool                  `json:"allow_removable_disk,omitempty"`
 	LayoutOverride     *ClientLayoutOverride `json:"layout_override,omitempty"`
+	ForceUnicast       bool                  `json:"force_unicast,omitempty"`
 }
 
 // ApproveAllResult reports partial-approve outcomes when approving all pending clients.
@@ -385,6 +491,7 @@ type ProgressUpdate struct {
 	SpeedMBps       float64     `json:"speed_mbps"`
 	CurrentStep     string      `json:"current_step"`
 	ErrorMessage    string      `json:"error_message,omitempty"`
+	NIC             *NICInfo    `json:"nic,omitempty"`
 }
 
 // PollResponse is returned to the client agent when polling for approval and queue slot.
@@ -392,7 +499,8 @@ type PollResponse struct {
 	State          ClientState `json:"state"`
 	QueuePosition  int         `json:"queue_position"`
 	ServerUnixTime int64       `json:"server_unix_time"`
-	Task           *DeployTask `json:"task,omitempty"`
+	Task           *DeployTask            `json:"task,omitempty"`
+	ProbeRequest   *NetworkProbeDirective `json:"probe_request,omitempty"`
 }
 
 // PluginStatus reports whether an external plugin binary is installed on the server.
@@ -422,6 +530,7 @@ type ServerSnapshot struct {
 	MaxSlots        int                         `json:"max_slots"`
 	SMBDetection    SMBDetectionInfo            `json:"smb_detection"`
 	Multicast       MulticastStatus             `json:"multicast"`
+	Network         NetworkHealthSnapshot       `json:"network"`
 	ConfigPersisted bool                        `json:"config_persisted,omitempty"`
 	ConfigRestored  bool                        `json:"config_restored,omitempty"`
 	ServerTime      time.Time                   `json:"server_time"`
@@ -447,5 +556,17 @@ type MulticastStatus struct {
 	WaitingClients int    `json:"waiting_clients"`
 	ActiveClients  int    `json:"active_clients"`
 	PortBase       int    `json:"port_base,omitempty"`
-	LastError      string `json:"last_error,omitempty"`
+	LastError          string  `json:"last_error,omitempty"`
+	SpeedMBps          float64 `json:"speed_mbps,omitempty"`
+	TargetBitrateMbps  float64 `json:"target_bitrate_mbps,omitempty"`
+	CeilingBitrateMbps float64 `json:"ceiling_bitrate_mbps,omitempty"`
+	AdaptiveEnabled    bool    `json:"adaptive_enabled,omitempty"`
+	RetransmitRatePct  float64 `json:"retransmit_rate_pct,omitempty"`
+	Retransmissions    int64   `json:"retransmissions,omitempty"`
+	BytesSent          int64   `json:"bytes_sent,omitempty"`
+	TotalBytes         int64   `json:"total_bytes,omitempty"`
+	EvictedClients     int     `json:"evicted_clients,omitempty"`
+	TopNackClientID    string  `json:"top_nack_client_id,omitempty"`
+	TopNackClientName  string  `json:"top_nack_client_name,omitempty"`
+	TopNackCount       int64   `json:"top_nack_count,omitempty"`
 }

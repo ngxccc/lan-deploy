@@ -962,3 +962,106 @@ test('Custom partition editor, Hardware Detail modal, and Per-Client Layout moda
   assert.doesNotMatch(js, /detailDisksList\.innerHTML/);
   assert.doesNotMatch(js, /clCapacityBar\.innerHTML/);
 });
+
+
+test('Network health, multicast readiness probe, AIMD banner, auto-tune payload, and client network badges', () => {
+  const health = app.formatNetworkHealthSummary(
+    {
+      server: { interface_name: 'enp2s0', speed_mbps: 1000, duplex: 'full' },
+      auto_tune_enabled: true,
+      total_throughput_mbps: 106.5,
+      link_utilization_pct: 89.2,
+      concurrency_throttled: true,
+      concurrency_throttle_reason: 'Tổng băng thông 106.5 MB/s đạt 89% NIC',
+      multicast_probe: { status: 'degraded', avg_loss_percent: 2.4 },
+      alerts: [
+        { severity: 'warn', code: 'high_link_util', message: 'Đang giữ slot', suggestion: 'Chờ giảm dưới 70%' },
+        { severity: 'error', code: 'client_100m', message: 'PC-03 chỉ đạt 100 Mbps', suggestion: 'Kiểm tra dây LAN' },
+      ],
+    },
+    { network_auto_tune: true }
+  );
+  assert.match(health.serverText, /1 Gbps/);
+  assert.equal(health.serverTone, 'ok');
+  assert.equal(health.loadTone, 'warn');
+  assert.match(health.autoTuneText, /Đang giữ slot/);
+  assert.equal(health.autoTuneTone, 'warn');
+  assert.equal(health.multicastProbe.tone, 'warn');
+  assert.equal(health.alertCount, 2);
+  assert.equal(health.errorCount, 1);
+  assert.equal(health.topAlert.code, 'client_100m');
+
+  assert.equal(app.formatMulticastProbeBadge({ status: 'good', avg_loss_percent: 0.2 }).tone, 'ok');
+  assert.equal(app.formatMulticastProbeBadge({ status: 'unsupported' }).tone, 'err');
+  assert.equal(app.formatMulticastProbeBadge({ status: 'running' }).tone, 'info');
+
+  const banner = app.formatMulticastBanner(
+    { multicast_enabled: true, multicast_min_clients: 2 },
+    {
+      available: true,
+      active: true,
+      session_id: 'mc-7',
+      image_name: 'win11.img.zst',
+      port_base: 9000,
+      active_clients: 5,
+      speed_mbps: 74.5,
+      target_bitrate_mbps: 600,
+      ceiling_bitrate_mbps: 800,
+      adaptive_enabled: true,
+      retransmit_rate_pct: 4.2,
+      retransmissions: 18,
+      evicted_clients: 1,
+      top_nack_client_id: 'aa-bb-cc-00-00-02',
+      top_nack_client_name: 'May-02',
+      top_nack_count: 14,
+    }
+  );
+  assert.equal(banner.visible, true);
+  assert.equal(banner.active, true);
+  assert.match(banner.metaText, /74\.5 MB\/s/);
+  assert.match(banner.metaText, /AIMD: 600 Mbps \/ trần 800 Mbps/);
+  assert.match(banner.metaText, /4\.2%/);
+  assert.match(banner.metaText, /May-02 \(14 NACK\)/);
+  assert.equal(banner.topNackClientId, 'aa-bb-cc-00-00-02');
+  assert.equal(banner.topNackCount, 14);
+
+  const clientNet = app.formatClientNetworkSummary({
+    registration: {
+      nic: { name: 'eth0', speed_mbps: 100, duplex: 'half', rx_errors: 12, tx_dropped: 4 },
+    },
+    network_probe: { rtt_ms: 0.8, throughput_mbps: 92 },
+    bottleneck: 'network',
+    multicast_kicked: true,
+  });
+  const texts = clientNet.badges.map((b) => b.text);
+  assert.ok(texts.some((t) => t.includes('100 Mbps Half')));
+  assert.ok(texts.some((t) => t.includes('16 lỗi/drop gói')));
+  assert.ok(texts.some((t) => t.includes('92 Mbps')));
+  assert.ok(texts.includes('Nghẽn mạng'));
+  assert.ok(texts.includes('Đã loại Multicast'));
+
+  const cfgDefault = app.buildConfigPayload({ image_name: 'win.tbi' }, { dhcp_mode: 'proxy', config: {} });
+  assert.equal(cfgDefault.error, '');
+  assert.equal(cfgDefault.payload.network_auto_tune, true);
+
+  const cfgDisabled = app.buildConfigPayload(
+    { image_name: 'win.tbi', network_auto_tune: false },
+    { dhcp_mode: 'proxy', config: { network_auto_tune: true } }
+  );
+  assert.equal(cfgDisabled.payload.network_auto_tune, false);
+
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  assert.match(html, /id="section-network-health"/);
+  assert.match(html, /id="network-diag-modal"/);
+  assert.match(html, /id="cfg-net-autotune"/);
+  assert.match(html, /id="btn-multicast-kick-top"/);
+  assert.match(css, /\.network-health-bar\b/);
+  assert.match(css, /\.net-pill-err\b/);
+  assert.match(css, /\.netdiag-table\b/);
+  assert.doesNotMatch(js, /netDiagServerGrid\.innerHTML/);
+  assert.doesNotMatch(js, /netDiagMCTable\.innerHTML/);
+  assert.doesNotMatch(js, /netDiagAlertsList\.innerHTML/);
+  assert.doesNotMatch(js, /netDiagClientsTable\.innerHTML/);
+});

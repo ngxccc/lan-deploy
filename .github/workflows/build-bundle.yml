@@ -172,7 +172,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           go vet ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -count=1 ./cmd/lan-deploy ./internal/cli ./internal/contract ./internal/hostops ./internal/bcdgen ./internal/postinstall ./internal/pxe ./internal/protocol ./internal/deploy ./internal/mcast
+          go test -count=1 ./cmd/lan-deploy ./internal/cli ./internal/contract ./internal/hostops ./internal/bcdgen ./internal/postinstall ./internal/pxe ./internal/protocol ./internal/deploy ./internal/mcast ./internal/netdiag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Windows E2E

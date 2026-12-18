@@ -863,18 +863,53 @@
     const available = Boolean(mc.available);
 
     if (!enabled && !active) {
-      return { visible: false, active: false, text: '', canStart: false, canCancel: false, errorText: '' };
+      return {
+        visible: false,
+        active: false,
+        text: '',
+        metaText: '',
+        canStart: false,
+        canCancel: false,
+        errorText: '',
+        topNackClientId: '',
+        topNackClientName: '',
+        topNackCount: 0,
+      };
     }
     if (active) {
       const imgLabel = mc.image_name ? ` (${mc.image_name})` : '';
       const portLabel = mc.port_base ? ` • UDP ${mc.port_base}` : '';
+      const metaParts = [];
+      if (Number(mc.speed_mbps) > 0) {
+        metaParts.push(`Tốc độ: ${Number(mc.speed_mbps).toFixed(1)} MB/s`);
+      }
+      if (Number(mc.target_bitrate_mbps) > 0) {
+        const ceilPart = Number(mc.ceiling_bitrate_mbps) > 0 ? ` / trần ${Math.round(Number(mc.ceiling_bitrate_mbps))} Mbps` : '';
+        metaParts.push(`${mc.adaptive_enabled ? 'AIMD' : 'Giới hạn'}: ${Math.round(Number(mc.target_bitrate_mbps))} Mbps${ceilPart}`);
+      }
+      if (Number(mc.retransmit_rate_pct) > 0 || Number(mc.retransmissions) > 0) {
+        metaParts.push(`NACK/Phát lại: ${Number(mc.retransmit_rate_pct || 0).toFixed(1)}% (${Number(mc.retransmissions || 0)})`);
+      }
+      if (Number(mc.evicted_clients) > 0) {
+        metaParts.push(`Đã loại: ${Number(mc.evicted_clients)} máy`);
+      }
+      const topNackClientId = String(mc.top_nack_client_id || '');
+      const topNackClientName = String(mc.top_nack_client_name || topNackClientId || '');
+      const topNackCount = Number(mc.top_nack_count || 0);
+      if (topNackClientId && topNackCount > 0) {
+        metaParts.push(`Nghẽn nhất: ${topNackClientName} (${topNackCount} NACK)`);
+      }
       return {
         visible: true,
         active: true,
         text: `Đang phát đợt ${mc.session_id || ''}${imgLabel}${portLabel} — ${activeClients} máy đang nhận${waiting > 0 ? `, ${waiting} máy chờ đợt kế tiếp` : ''}.`,
+        metaText: metaParts.join(' • '),
         canStart: false,
         canCancel: true,
         errorText: String(mc.last_error || ''),
+        topNackClientId,
+        topNackClientName,
+        topNackCount,
       };
     }
     let text = `Chế độ Multicast đang bật — đã duyệt ${waiting}/${minClients} máy (tự phát khi đủ ${minClients} máy hoặc bấm "Phát Multicast ngay").`;
@@ -887,10 +922,185 @@
       visible: true,
       active: false,
       text,
+      metaText: '',
       canStart: available && waiting > 0,
       canCancel: false,
       errorText: String(mc.last_error || ''),
+      topNackClientId: '',
+      topNackClientName: '',
+      topNackCount: 0,
     };
+  }
+
+  function formatLinkSpeedShort(speedMbps) {
+    const s = Number(speedMbps || 0);
+    if (s <= 0) return 'Chưa rõ tốc độ';
+    if (s >= 1000 && s % 1000 === 0) return `${s / 1000} Gbps`;
+    if (s >= 1000) return `${(s / 1000).toFixed(1)} Gbps`;
+    return `${s} Mbps`;
+  }
+
+  function formatMulticastProbeBadge(probe) {
+    const p = probe || {};
+    const status = String(p.status || 'unknown');
+    if (status === 'running') {
+      return { label: 'Multicast: Đang kiểm tra...', shortLabel: 'Đang kiểm tra...', tone: 'info' };
+    }
+    if (status === 'good') {
+      const loss = Number(p.avg_loss_percent || 0).toFixed(1);
+      return { label: `Multicast: Tốt (${loss}% loss)`, shortLabel: 'Hỗ trợ tốt', tone: 'ok' };
+    }
+    if (status === 'degraded') {
+      const loss = Number(p.avg_loss_percent || 0).toFixed(1);
+      return { label: `Multicast: Giảm hiệu năng (${loss}% loss)`, shortLabel: 'Giảm hiệu năng', tone: 'warn' };
+    }
+    if (status === 'unsupported') {
+      return { label: 'Multicast: Không hỗ trợ / Lỗi', shortLabel: 'Không hỗ trợ', tone: 'err' };
+    }
+    return { label: 'Multicast: Chưa đo', shortLabel: 'Chưa đo', tone: 'info' };
+  }
+
+  function formatNetworkHealthSummary(network, config) {
+    const net = network || {};
+    const srv = net.server || {};
+    const cfg = config || {};
+    const alerts = Array.isArray(net.alerts) ? net.alerts : [];
+
+    const speed = Number(srv.speed_mbps || 0);
+    const duplex = String(srv.duplex || '').toLowerCase();
+    const ifaceName = srv.interface_name || srv.ip || 'NIC';
+    let serverTone = 'info';
+    const srvParts = [`NIC máy chủ (${ifaceName})`];
+    if (speed > 0) {
+      srvParts.push(formatLinkSpeedShort(speed));
+      if (speed <= 100) serverTone = 'err';
+      else serverTone = 'ok';
+    } else {
+      srvParts.push('chưa rõ tốc độ');
+    }
+    if (duplex === 'half') {
+      srvParts.push('Half-Duplex');
+      serverTone = 'err';
+    } else if (duplex === 'full') {
+      srvParts.push('Full');
+    }
+    if (srv.is_wireless) {
+      srvParts.push('Wi-Fi');
+      if (serverTone !== 'err') serverTone = 'warn';
+    }
+
+    const totalMBps = Number(net.total_throughput_mbps || 0);
+    const utilPct = Number(net.link_utilization_pct || 0);
+    const loadText = utilPct > 0
+      ? `Băng thông: ${totalMBps.toFixed(1)} MB/s (${utilPct.toFixed(0)}%)`
+      : `Băng thông: ${totalMBps.toFixed(1)} MB/s`;
+    let loadTone = 'info';
+    if (utilPct >= 85) loadTone = 'warn';
+    else if (totalMBps > 0) loadTone = 'ok';
+
+    const autoTuneOn = net.auto_tune_enabled !== undefined
+      ? Boolean(net.auto_tune_enabled)
+      : (cfg.network_auto_tune !== false);
+    let autoTuneText = autoTuneOn ? 'Auto-Tune: Bật' : 'Auto-Tune: Tắt';
+    let autoTuneTone = autoTuneOn ? 'ok' : 'info';
+    if (net.concurrency_throttled) {
+      autoTuneText = `Auto-Tune: Đang giữ slot (${utilPct.toFixed(0)}% NIC)`;
+      autoTuneTone = 'warn';
+    }
+
+    let errorCount = 0;
+    let warnCount = 0;
+    let topAlert = null;
+    for (const a of alerts) {
+      if (!a) continue;
+      if (a.severity === 'error') {
+        errorCount++;
+        if (!topAlert || topAlert.severity !== 'error') topAlert = a;
+      } else if (a.severity === 'warn') {
+        warnCount++;
+        if (!topAlert) topAlert = a;
+      }
+    }
+
+    return {
+      serverText: srvParts.join(' • '),
+      serverTone,
+      loadText,
+      loadTone,
+      autoTuneText,
+      autoTuneTone,
+      multicastProbe: formatMulticastProbeBadge(net.multicast_probe),
+      alertCount: errorCount + warnCount,
+      errorCount,
+      warnCount,
+      topAlert,
+    };
+  }
+
+  function formatClientNetworkSummary(client) {
+    const c = client || {};
+    const reg = c.registration || {};
+    const nic = reg.nic || null;
+    const probe = c.network_probe || null;
+    const badges = [];
+
+    if (nic) {
+      const speed = Number(nic.speed_mbps || 0);
+      const duplex = String(nic.duplex || '').toLowerCase();
+      if (speed > 0) {
+        const speedLabel = formatLinkSpeedShort(speed);
+        const duplexSuffix = duplex === 'half' ? ' Half' : '';
+        const tone = (speed <= 100 || duplex === 'half') ? 'err' : 'ok';
+        badges.push({
+          text: `${speedLabel}${duplexSuffix}`,
+          tone,
+          title: `NIC ${nic.name || ''}${nic.mtu ? ` • MTU ${nic.mtu}` : ''}${nic.driver ? ` • ${nic.driver}` : ''}`,
+        });
+      } else if (duplex === 'half') {
+        badges.push({ text: 'Half-Duplex', tone: 'err', title: 'Chế độ Half-Duplex làm giảm mạnh tốc độ mạng' });
+      }
+      if (nic.is_wireless) {
+        badges.push({ text: 'Wi-Fi', tone: 'warn', title: 'Kết nối Wi-Fi không ổn định cho bung ảnh LAN' });
+      }
+      const errCount = Number(nic.rx_errors || 0) + Number(nic.tx_errors || 0) + Number(nic.rx_dropped || 0) + Number(nic.tx_dropped || 0);
+      if (errCount > 0) {
+        badges.push({
+          text: `${errCount} lỗi/drop gói`,
+          tone: errCount >= 50 ? 'err' : 'warn',
+          title: `RX err ${nic.rx_errors || 0}, TX err ${nic.tx_errors || 0}, RX drop ${nic.rx_dropped || 0}, TX drop ${nic.tx_dropped || 0}`,
+        });
+      }
+    }
+
+    let probeText = '';
+    if (probe && !probe.error && (Number(probe.throughput_mbps) > 0 || Number(probe.rtt_ms) > 0)) {
+      const parts = [];
+      if (Number(probe.rtt_ms) > 0) parts.push(`RTT ${Number(probe.rtt_ms).toFixed(1)}ms`);
+      if (Number(probe.throughput_mbps) > 0) parts.push(`${Math.round(Number(probe.throughput_mbps))} Mbps`);
+      probeText = parts.join(' • ');
+      const tone = Number(probe.throughput_mbps) > 0 && Number(probe.throughput_mbps) < 120 ? 'warn' : 'info';
+      badges.push({ text: probeText, tone, title: 'Kết quả đo chủ động HTTP từ RAM máy chủ' });
+    }
+
+    let bottleneckText = '';
+    let bottleneckTone = 'info';
+    if (c.bottleneck === 'network') {
+      bottleneckText = 'Nghẽn mạng';
+      bottleneckTone = 'err';
+      badges.push({ text: bottleneckText, tone: bottleneckTone, title: 'Tốc độ bung đang bị giới hạn bởi đường truyền mạng' });
+    } else if (c.bottleneck === 'disk') {
+      bottleneckText = 'Nghẽn ổ đĩa';
+      bottleneckTone = 'warn';
+      badges.push({ text: bottleneckText, tone: bottleneckTone, title: 'Đường truyền mạng tốt nhưng tốc độ ghi ổ cứng đích chậm' });
+    }
+
+    if (c.multicast_kicked) {
+      badges.push({ text: 'Đã loại Multicast', tone: 'err', title: 'Đã tách khỏi đợt Multicast để không làm chậm các máy khác' });
+    } else if (c.force_unicast) {
+      badges.push({ text: 'Unicast riêng', tone: 'info', title: 'Đang bung riêng qua HTTP/SMB bỏ qua Multicast' });
+    }
+
+    return { badges, bottleneckText, bottleneckTone, probeText };
   }
 
   function buildConfigPayload(formState, snapshot) {
@@ -972,6 +1182,9 @@
       multicast_max_bitrate: formState.multicast_max_bitrate !== undefined
         ? String(formState.multicast_max_bitrate || '').trim()
         : (snapCfg.multicast_max_bitrate || ''),
+      network_auto_tune: formState.network_auto_tune !== undefined
+        ? Boolean(formState.network_auto_tune)
+        : (snapCfg.network_auto_tune !== undefined ? Boolean(snapCfg.network_auto_tune) : true),
       post_install: {
         enabled: Boolean(formState.pi_enabled),
         hook: formState.pi_hook || 'runonce',
@@ -1109,6 +1322,10 @@
     formatWindowsRunnerBadge,
     resolveAutoFillSMBURL,
     formatMulticastBanner,
+    formatLinkSpeedShort,
+    formatMulticastProbeBadge,
+    formatNetworkHealthSummary,
+    formatClientNetworkSummary,
     buildConfigPayload,
     formatLogModalContent,
     createLogModalController,
@@ -1168,6 +1385,15 @@
     sseStatus: document.getElementById('sse-status'),
 
     secOverviewSummary: document.getElementById('overview-config-summary'),
+    secNetworkHealth: document.getElementById('section-network-health'),
+    netServerPill: document.getElementById('net-server-pill'),
+    netLoadPill: document.getElementById('net-load-pill'),
+    netAutoTunePill: document.getElementById('net-autotune-pill'),
+    netMCProbePill: document.getElementById('net-mc-probe-pill'),
+    netAlertPill: document.getElementById('net-alert-pill'),
+    netAlertStrip: document.getElementById('net-alert-strip'),
+    btnNetMCProbe: document.getElementById('btn-net-mc-probe'),
+    btnNetDiagOpen: document.getElementById('btn-net-diag-open'),
     overviewDirtyBadge: document.getElementById('overview-dirty-badge'),
     btnOverviewEditConfig: document.getElementById('btn-overview-edit-config'),
     overviewJumpCells: Array.from(document.querySelectorAll('[data-jump-config-tab]')),
@@ -1225,6 +1451,7 @@
     btnSMBCopyCmd: document.getElementById('btn-smb-copy-cmd'),
 
     cfgMCEnabled: document.getElementById('cfg-mc-enabled'),
+    btnCfgMCProbe: document.getElementById('btn-cfg-mc-probe'),
     mcStatusBadge: document.getElementById('mc-status-badge'),
     mcNotes: document.getElementById('mc-notes'),
     mcFields: document.getElementById('mc-fields'),
@@ -1232,12 +1459,28 @@
     cfgMCWait: document.getElementById('cfg-mc-wait'),
     cfgMCPort: document.getElementById('cfg-mc-port'),
     cfgMCBitrate: document.getElementById('cfg-mc-bitrate'),
+    cfgNetAutoTune: document.getElementById('cfg-net-autotune'),
 
     multicastBanner: document.getElementById('multicast-banner'),
     multicastBannerBadge: document.getElementById('multicast-banner-badge'),
     multicastBannerText: document.getElementById('multicast-banner-text'),
+    multicastBannerMeta: document.getElementById('multicast-banner-meta'),
     btnMulticastStart: document.getElementById('btn-multicast-start'),
+    btnMulticastKickTop: document.getElementById('btn-multicast-kick-top'),
     btnMulticastCancel: document.getElementById('btn-multicast-cancel'),
+
+    netDiagModal: document.getElementById('network-diag-modal'),
+    netDiagSubtitle: document.getElementById('netdiag-subtitle'),
+    btnNetDiagProbeAll: document.getElementById('btn-netdiag-probe-all'),
+    btnNetDiagMCProbe: document.getElementById('btn-netdiag-mc-probe'),
+    btnNetDiagClose: document.getElementById('btn-netdiag-close'),
+    netDiagServerGrid: document.getElementById('netdiag-server-grid'),
+    netDiagMCBadge: document.getElementById('netdiag-mc-badge'),
+    netDiagMCSummary: document.getElementById('netdiag-mc-summary'),
+    netDiagMCRec: document.getElementById('netdiag-mc-rec'),
+    netDiagMCTable: document.getElementById('netdiag-mc-table'),
+    netDiagAlertsList: document.getElementById('netdiag-alerts-list'),
+    netDiagClientsTable: document.getElementById('netdiag-clients-table'),
     cfgPiEnabled: document.getElementById('cfg-pi-enabled'),
     piRunnerBadge: document.getElementById('pi-runner-badge'),
     piRunnerWarn: document.getElementById('pi-runner-warn'),
@@ -1693,6 +1936,7 @@
       if (els.cfgMCWait) els.cfgMCWait.value = c.multicast_wait_sec || 30;
       if (els.cfgMCPort) els.cfgMCPort.value = c.multicast_port_base || 9000;
       if (els.cfgMCBitrate) els.cfgMCBitrate.value = c.multicast_max_bitrate || '';
+      if (els.cfgNetAutoTune) els.cfgNetAutoTune.checked = c.network_auto_tune !== false;
     }
 
     if (els.smbPassSavedRow) {
@@ -1741,14 +1985,298 @@
       if (els.multicastBannerText) {
         els.multicastBannerText.textContent = banner.text;
       }
+      if (els.multicastBannerMeta) {
+        els.multicastBannerMeta.textContent = banner.metaText || '';
+        els.multicastBannerMeta.classList.toggle('hidden', !banner.metaText);
+      }
       if (els.btnMulticastStart) {
         els.btnMulticastStart.classList.toggle('hidden', banner.active);
         els.btnMulticastStart.disabled = !banner.canStart;
+      }
+      if (els.btnMulticastKickTop) {
+        const showKickTop = Boolean(banner.active && banner.topNackClientId && banner.topNackCount > 0);
+        els.btnMulticastKickTop.classList.toggle('hidden', !showKickTop);
+        if (showKickTop) {
+          els.btnMulticastKickTop.dataset.clientId = banner.topNackClientId;
+          els.btnMulticastKickTop.textContent = `Loại ${banner.topNackClientName} khỏi đợt`;
+        }
       }
       if (els.btnMulticastCancel) {
         els.btnMulticastCancel.classList.toggle('hidden', !banner.canCancel);
       }
     }
+  }
+
+  function toneToBadgeClass(tone) {
+    if (tone === 'ok') return 'badge-standalone';
+    if (tone === 'err') return 'badge-danger';
+    if (tone === 'warn') return 'badge-warn';
+    return 'badge-proxy';
+  }
+
+  function renderNetworkHealth(snap) {
+    const net = (snap && snap.network) || {};
+    const cfg = (snap && snap.config) || {};
+    const summary = formatNetworkHealthSummary(net, cfg);
+    const probeRunning = Boolean(net.multicast_probe && net.multicast_probe.status === 'running');
+
+    if (els.netServerPill) {
+      els.netServerPill.textContent = summary.serverText;
+      els.netServerPill.className = `net-pill net-pill-${summary.serverTone}`;
+    }
+    if (els.netLoadPill) {
+      els.netLoadPill.textContent = summary.loadText;
+      els.netLoadPill.className = `net-pill net-pill-${summary.loadTone} mono`;
+    }
+    if (els.netAutoTunePill) {
+      els.netAutoTunePill.textContent = summary.autoTuneText;
+      els.netAutoTunePill.className = `net-pill net-pill-${summary.autoTuneTone}`;
+      els.netAutoTunePill.title = net.concurrency_throttle_reason || 'Tự động điều chỉnh tốc độ & luồng mạng';
+    }
+    if (els.netMCProbePill) {
+      els.netMCProbePill.textContent = summary.multicastProbe.label;
+      els.netMCProbePill.className = `net-pill net-pill-${summary.multicastProbe.tone}`;
+    }
+    if (els.netAlertPill) {
+      els.netAlertPill.classList.toggle('hidden', summary.alertCount === 0);
+      els.netAlertPill.textContent = `${summary.alertCount} cảnh báo mạng`;
+      els.netAlertPill.className = `net-pill ${summary.errorCount > 0 ? 'net-pill-err' : 'net-pill-warn'}${summary.alertCount === 0 ? ' hidden' : ''}`;
+    }
+    if (els.netAlertStrip) {
+      if (summary.topAlert) {
+        const msg = summary.topAlert.suggestion
+          ? `${summary.topAlert.message} — ${summary.topAlert.suggestion}`
+          : summary.topAlert.message;
+        els.netAlertStrip.textContent = `${summary.topAlert.severity === 'error' ? '⛔' : '⚠'} ${msg}`;
+        els.netAlertStrip.className = `net-alert-strip${summary.topAlert.severity === 'error' ? ' is-error' : ''}`;
+      } else {
+        els.netAlertStrip.textContent = '';
+        els.netAlertStrip.className = 'net-alert-strip hidden';
+      }
+    }
+    for (const btn of [els.btnNetMCProbe, els.btnCfgMCProbe, els.btnNetDiagMCProbe]) {
+      if (btn) {
+        btn.disabled = probeRunning;
+        btn.textContent = probeRunning ? 'Đang kiểm tra...' : 'Kiểm tra Multicast';
+      }
+    }
+  }
+
+  function renderNetworkDiagModal(snap) {
+    if (!els.netDiagModal || els.netDiagModal.classList.contains('hidden')) return;
+    const net = (snap && snap.network) || {};
+    const srv = net.server || {};
+    const cfg = (snap && snap.config) || {};
+    const probe = net.multicast_probe || {};
+    const alerts = Array.isArray(net.alerts) ? net.alerts : [];
+    const clients = Array.isArray(snap && snap.clients) ? snap.clients : [];
+
+    if (els.netDiagServerGrid) {
+      els.netDiagServerGrid.textContent = '';
+      appendHwSpecItem(els.netDiagServerGrid, 'Card mạng / IP', `${srv.interface_name || '--'} (${srv.ip || '--'})`, true);
+      appendHwSpecItem(
+        els.netDiagServerGrid,
+        'Tốc độ & Duplex',
+        `${formatLinkSpeedShort(srv.speed_mbps)}${srv.duplex ? ` • ${String(srv.duplex).toUpperCase()}` : ''}${srv.is_wireless ? ' • Wi-Fi' : ''}`,
+        true
+      );
+      appendHwSpecItem(els.netDiagServerGrid, 'MTU / Driver', `MTU ${srv.mtu || '--'}${srv.driver ? ` • ${srv.driver}` : ''}`, true);
+      appendHwSpecItem(
+        els.netDiagServerGrid,
+        'Lỗi / Mất gói NIC máy chủ',
+        `RX err ${srv.rx_errors || 0} / TX err ${srv.tx_errors || 0} • RX drop ${srv.rx_dropped || 0} / TX drop ${srv.tx_dropped || 0}`,
+        true
+      );
+      appendHwSpecItem(
+        els.netDiagServerGrid,
+        'Băng thông tổng hiện tại',
+        `${Number(net.total_throughput_mbps || 0).toFixed(1)} MB/s (${Number(net.link_utilization_pct || 0).toFixed(0)}% NIC)`,
+        true
+      );
+      appendHwSpecItem(
+        els.netDiagServerGrid,
+        'Auto-Tune Level 2',
+        net.concurrency_throttled
+          ? `Đang giữ slot — ${net.concurrency_throttle_reason || ''}`
+          : (cfg.network_auto_tune !== false ? 'Đang bật (AIMD Multicast + Unicast Throttle)' : 'Đang tắt')
+      );
+    }
+
+    const probeBadge = formatMulticastProbeBadge(probe);
+    if (els.netDiagMCBadge) {
+      els.netDiagMCBadge.textContent = probeBadge.shortLabel;
+      els.netDiagMCBadge.className = `badge ${toneToBadgeClass(probeBadge.tone)}`;
+    }
+    if (els.netDiagMCSummary) {
+      els.netDiagMCSummary.textContent = probe.summary || 'Bấm "Kiểm tra Multicast" để kiểm tra socket máy chủ và gửi gói thử nghiệm ~1.5 MiB tới các máy trạm đang chờ.';
+    }
+    if (els.netDiagMCRec) {
+      if (probe.recommendation) {
+        els.netDiagMCRec.textContent = `Khuyến nghị: ${probe.recommendation}`;
+        els.netDiagMCRec.classList.remove('hidden');
+      } else {
+        els.netDiagMCRec.textContent = '';
+        els.netDiagMCRec.classList.add('hidden');
+      }
+    }
+    if (els.netDiagMCTable) {
+      els.netDiagMCTable.textContent = '';
+      const mcClients = Array.isArray(probe.clients) ? probe.clients : [];
+      if (mcClients.length > 0) {
+        const table = document.createElement('table');
+        table.className = 'netdiag-table';
+        const thead = document.createElement('thead');
+        const headRow = document.createElement('tr');
+        for (const h of ['Máy trạm', 'Link NIC', 'Gói nhận', 'NACK', 'Mất gói', 'Tốc độ', 'Kết quả']) {
+          const th = document.createElement('th');
+          th.textContent = h;
+          headRow.appendChild(th);
+        }
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        for (const mc of mcClients) {
+          const tr = document.createElement('tr');
+          const cells = [
+            mc.display_name || mc.client_id,
+            mc.link_speed_mbps > 0 ? formatLinkSpeedShort(mc.link_speed_mbps) : '--',
+            `${mc.packets_received || 0} / ${mc.packets_sent || 0}`,
+            String(mc.nack_chunks || 0),
+            `${Number(mc.loss_percent || 0).toFixed(1)}%`,
+            Number(mc.throughput_mbps) > 0 ? `${Math.round(Number(mc.throughput_mbps))} Mbps` : '--',
+            mc.error ? `Lỗi: ${mc.error}` : (mc.status || '--'),
+          ];
+          cells.forEach((val, idx) => {
+            const td = document.createElement('td');
+            if (idx >= 1 && idx <= 5) td.className = 'mono';
+            td.textContent = val;
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        els.netDiagMCTable.appendChild(table);
+      }
+    }
+
+    if (els.netDiagAlertsList) {
+      els.netDiagAlertsList.textContent = '';
+      if (alerts.length === 0) {
+        const okDiv = document.createElement('div');
+        okDiv.className = 'netdiag-alert-item';
+        okDiv.textContent = 'Không có cảnh báo mạng nào. Đường truyền LAN đang ổn định.';
+        els.netDiagAlertsList.appendChild(okDiv);
+      } else {
+        for (const a of alerts) {
+          const item = document.createElement('div');
+          item.className = `netdiag-alert-item sev-${a.severity === 'error' ? 'error' : (a.severity === 'warn' ? 'warn' : 'info')}`;
+          const msgEl = document.createElement('div');
+          msgEl.textContent = `${a.severity === 'error' ? '⛔' : '⚠'} ${a.message || ''}`;
+          item.appendChild(msgEl);
+          if (a.suggestion) {
+            const sugEl = document.createElement('div');
+            sugEl.className = 'netdiag-alert-suggestion';
+            sugEl.textContent = a.suggestion;
+            item.appendChild(sugEl);
+          }
+          els.netDiagAlertsList.appendChild(item);
+        }
+      }
+    }
+
+    if (els.netDiagClientsTable) {
+      els.netDiagClientsTable.textContent = '';
+      if (clients.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'muted';
+        empty.textContent = 'Chưa có máy trạm nào kết nối.';
+        els.netDiagClientsTable.appendChild(empty);
+      } else {
+        const table = document.createElement('table');
+        table.className = 'netdiag-table';
+        const thead = document.createElement('thead');
+        const headRow = document.createElement('tr');
+        for (const h of ['Máy trạm', 'NIC / Link', 'Lỗi/Drop', 'Đo HTTP (RAM)', 'Nghẽn', 'Thao tác']) {
+          const th = document.createElement('th');
+          th.textContent = h;
+          headRow.appendChild(th);
+        }
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        for (const c of clients) {
+          const tr = document.createElement('tr');
+          const reg = c.registration || {};
+          const nic = reg.nic || {};
+          const p = c.network_probe || null;
+
+          const tdName = document.createElement('td');
+          tdName.textContent = c.display_name || reg.mac || c.id;
+          tr.appendChild(tdName);
+
+          const tdNic = document.createElement('td');
+          tdNic.className = 'mono';
+          const nicParts = [];
+          if (nic.speed_mbps > 0) nicParts.push(formatLinkSpeedShort(nic.speed_mbps));
+          if (nic.duplex) nicParts.push(String(nic.duplex).toUpperCase());
+          if (nic.is_wireless) nicParts.push('Wi-Fi');
+          tdNic.textContent = nicParts.join(' • ') || '--';
+          tr.appendChild(tdNic);
+
+          const tdErr = document.createElement('td');
+          tdErr.className = 'mono';
+          const errs = Number(nic.rx_errors || 0) + Number(nic.tx_errors || 0);
+          const drops = Number(nic.rx_dropped || 0) + Number(nic.tx_dropped || 0);
+          tdErr.textContent = `${errs} / ${drops}`;
+          tr.appendChild(tdErr);
+
+          const tdProbe = document.createElement('td');
+          tdProbe.className = 'mono';
+          if (p && p.error) {
+            tdProbe.textContent = `Lỗi: ${p.error}`;
+          } else if (p && (Number(p.throughput_mbps) > 0 || Number(p.rtt_ms) > 0)) {
+            tdProbe.textContent = `${Number(p.rtt_ms || 0).toFixed(1)}ms • ${Math.round(Number(p.throughput_mbps || 0))} Mbps`;
+          } else {
+            tdProbe.textContent = net.active_probe_client_id === c.id ? 'Đang đo...' : '--';
+          }
+          tr.appendChild(tdProbe);
+
+          const tdBn = document.createElement('td');
+          tdBn.textContent = c.bottleneck === 'network' ? 'Mạng' : (c.bottleneck === 'disk' ? 'Ổ đĩa' : '--');
+          tr.appendChild(tdBn);
+
+          const tdAct = document.createElement('td');
+          if (c.state === 'pending_approval') {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-outline btn-sm';
+            btn.textContent = 'Đo lại';
+            btn.addEventListener('click', () => handleClientAction(c.id, 'net-probe', c.display_name || c.id));
+            tdAct.appendChild(btn);
+          } else {
+            tdAct.textContent = STATE_LABELS[c.state] || c.state;
+          }
+          tr.appendChild(tdAct);
+
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        els.netDiagClientsTable.appendChild(table);
+      }
+    }
+  }
+
+  function openNetworkDiagModal() {
+    if (!els.netDiagModal) return;
+    els.netDiagModal.classList.remove('hidden');
+    if (state.snapshot) renderNetworkDiagModal(state.snapshot);
+  }
+
+  function closeNetworkDiagModal() {
+    if (!els.netDiagModal) return;
+    els.netDiagModal.classList.add('hidden');
   }
 
   function getSelectedPostInstallScripts() {
@@ -2528,13 +3056,17 @@
 
       const mergedWarnings = [];
       const seenWarn = new Set();
-      for (const w of [...(assessment.warnings || []), ...(c.warnings || [])]) {
+      for (const w of [...(assessment.warnings || []), ...(c.warnings || []), ...(c.network_warnings || [])]) {
         const trimmed = String(w || '').trim();
         if (trimmed && !seenWarn.has(trimmed)) {
           seenWarn.add(trimmed);
           mergedWarnings.push(trimmed);
         }
       }
+      const netSummary = formatClientNetworkSummary(c);
+      const netBadgesHTML = netSummary.badges.length > 0
+        ? `<div class="client-net-row">${netSummary.badges.map((b) => `<span class="net-badge net-badge-${escapeHTML(b.tone || 'info')}" title="${escapeHTML(b.title || '')}">${escapeHTML(b.text)}</span>`).join('')}</div>`
+        : '';
       const warnHTML = mergedWarnings.length > 0
         ? `<ul class="warning-list">${mergedWarnings.map((w) => `<li class="warning-item">⚠ ${escapeHTML(w)}</li>`).join('')}</ul>`
         : '';
@@ -2558,7 +3090,21 @@
       );
       if (c.state === 'pending_approval') {
         actionButtons.push(
+          `<button class="btn btn-ghost btn-sm" data-action="net-probe" data-client-id="${escapeHTML(c.id)}" title="Đo RTT &amp; tốc độ HTTP từ RAM">Đo mạng</button>`
+        );
+        actionButtons.push(
           `<button class="btn btn-ghost btn-sm" data-action="reject" data-client-id="${escapeHTML(c.id)}">Từ chối</button>`
+        );
+      }
+      if (c.state === 'deploying' && snap.multicast && snap.multicast.active && !c.force_unicast) {
+        actionButtons.push(
+          `<button class="btn btn-warn btn-sm" data-action="multicast-kick" data-client-id="${escapeHTML(c.id)}" title="Loại máy chậm khỏi đợt Multicast để các máy khác tiếp tục nhanh">Loại khỏi đợt</button>`
+        );
+      }
+      if (c.state === 'failed' && (c.multicast_kicked || Boolean(snap.config && snap.config.multicast_enabled))) {
+        const retryDisabled = allDisks.length === 0 || assessment.blocked;
+        actionButtons.push(
+          `<button class="btn btn-primary btn-sm" data-action="retry-unicast" data-client-id="${escapeHTML(c.id)}" ${retryDisabled ? 'disabled' : ''} title="Bung lại riêng máy này qua Unicast (HTTP/SMB), không chờ Multicast">Bung lại qua Unicast</button>`
         );
       }
       if (c.state === 'queued' || c.state === 'deploying' || c.state === 'post_deploy' || c.state === 'post_install') {
@@ -2581,6 +3127,7 @@
             </div>
             <div class="client-meta mono">${escapeHTML(secondaryParts.join(' • ') || '--')}${escapeHTML(modelSub)}</div>
             ${hwSummary ? `<div class="client-hw-line">${escapeHTML(hwSummary)}</div>` : ''}
+            ${netBadgesHTML}
             ${notesHTML}
           </td>
           <td>
@@ -2689,7 +3236,13 @@
         ? [
           reg.nic.name,
           reg.nic.speed_mbps > 0 ? `${reg.nic.speed_mbps} Mbps` : '',
+          reg.nic.duplex ? String(reg.nic.duplex).toUpperCase() : '',
+          reg.nic.mtu > 0 ? `MTU ${reg.nic.mtu}` : '',
+          reg.nic.is_wireless ? 'Wi-Fi' : '',
           reg.nic.driver ? `driver: ${reg.nic.driver}` : '',
+          (reg.nic.rx_errors || reg.nic.tx_errors || reg.nic.rx_dropped || reg.nic.tx_dropped)
+            ? `err:${(reg.nic.rx_errors || 0) + (reg.nic.tx_errors || 0)} drop:${(reg.nic.rx_dropped || 0) + (reg.nic.tx_dropped || 0)}`
+            : '',
         ].filter(Boolean).join(' • ')
         : '--';
       const fwFull = `${String(reg.firmware || 'legacy').toUpperCase()}${reg.firmware === 'uefi' ? (reg.secure_boot ? ' (Secure Boot: Bật)' : ' (Secure Boot: Tắt)') : ''}`;
@@ -2704,6 +3257,14 @@
       appendHwSpecItem(els.detailHwGrid, 'Asset Tag (DMI)', reg.asset_tag || '--', true);
       appendHwSpecItem(els.detailHwGrid, 'Tên Windows hiện tại (tự dò)', reg.existing_hostname || '(Không phát hiện)', true);
       appendHwSpecItem(els.detailHwGrid, 'Card mạng (NIC)', nicFull, true);
+      if (c.network_probe && !c.network_probe.error) {
+        appendHwSpecItem(
+          els.detailHwGrid,
+          'Đo đường truyền HTTP (RAM)',
+          `RTT ${Number(c.network_probe.rtt_ms || 0).toFixed(1)} ms • ${Math.round(Number(c.network_probe.throughput_mbps || 0))} Mbps`,
+          true
+        );
+      }
       appendHwSpecItem(els.detailHwGrid, 'Firmware / Boot', fwFull);
       appendHwSpecItem(els.detailHwGrid, 'Kiến trúc / SMB (CIFS)', `${reg.arch || 'amd64'} • ${reg.cifs_supported ? 'Hỗ trợ CIFS' : 'Chỉ HTTP'}`);
     }
@@ -3027,7 +3588,9 @@
     state.snapshot = snap;
     renderTopBar(snap);
     renderConfig(snap);
+    renderNetworkHealth(snap);
     renderClients(snap);
+    renderNetworkDiagModal(snap);
   }
 
   async function apiRequest(url, options = {}) {
@@ -3107,6 +3670,7 @@
       multicast_wait_sec: els.cfgMCWait ? els.cfgMCWait.value : 30,
       multicast_port_base: els.cfgMCPort ? els.cfgMCPort.value : 9000,
       multicast_max_bitrate: els.cfgMCBitrate ? els.cfgMCBitrate.value : '',
+      network_auto_tune: els.cfgNetAutoTune ? Boolean(els.cfgNetAutoTune.checked) : true,
       pi_enabled: els.cfgPiEnabled.checked,
       pi_hook: els.cfgPiHook.value,
       pi_nic_driver_pack: els.cfgPiNIC.value,
@@ -3195,6 +3759,36 @@
       } else if (action === 'cancel') {
         await apiRequest(`/api/clients/${encodeURIComponent(clientId)}/cancel`, { method: 'POST' });
         logEvent(`Đã hủy tác vụ bung ảnh máy ${clientId}.`, 'warn');
+      } else if (action === 'multicast-kick') {
+        const c = findClientById(clientId);
+        await apiRequest(`/api/clients/${encodeURIComponent(clientId)}/multicast-kick`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: 'Kỹ thuật viên loại máy chậm khỏi đợt Multicast' }),
+        });
+        logEvent(`Đã loại máy ${(c && c.display_name) || clientId} khỏi đợt Multicast.`, 'warn');
+      } else if (action === 'retry-unicast') {
+        const c = findClientById(clientId);
+        const selDisk = resolveClientSelectedDisk(c);
+        const allowRem = state.draftAllowRemovable[clientId] !== undefined
+          ? Boolean(state.draftAllowRemovable[clientId])
+          : Boolean(c && c.allow_removable_disk);
+        const body = {
+          target_disk: state.draftDisks[clientId] || (selDisk ? selDisk.path : ''),
+          hostname: state.draftHosts[clientId] !== undefined
+            ? state.draftHosts[clientId]
+            : ((c && (c.assigned_hostname || c.default_hostname)) || ''),
+          allow_removable_disk: allowRem,
+          force_unicast: true,
+        };
+        await apiRequest(`/api/clients/${encodeURIComponent(clientId)}/approve`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        });
+        logEvent(`Đã duyệt bung lại máy ${(c && c.display_name) || clientId} qua Unicast.`, 'ok');
+      } else if (action === 'net-probe') {
+        const c = findClientById(clientId);
+        await apiRequest(`/api/clients/${encodeURIComponent(clientId)}/probe`, { method: 'POST' });
+        logEvent(`Đã xếp lịch đo tốc độ đường truyền cho ${(c && c.display_name) || clientId}.`, 'info');
       } else if (action === 'view-log') {
         await logModalCtrl.open(clientId, label || clientId);
       }
@@ -3280,6 +3874,7 @@
 
     const visible = resolveVisibleSections(state.activeTab);
     if (els.secOverviewSummary) els.secOverviewSummary.classList.toggle('hidden', !visible.overviewSummary);
+    if (els.secNetworkHealth) els.secNetworkHealth.classList.toggle('hidden', !visible.clients);
     if (els.secClients) els.secClients.classList.toggle('hidden', !visible.clients);
     if (els.secConfig) els.secConfig.classList.toggle('hidden', !visible.config);
     if (els.secPlugins) els.secPlugins.classList.toggle('hidden', !visible.plugins);
@@ -3554,6 +4149,14 @@
       });
     }
 
+    if (els.btnMulticastKickTop) {
+      els.btnMulticastKickTop.addEventListener('click', async () => {
+        const targetId = els.btnMulticastKickTop.dataset.clientId;
+        if (!targetId) return;
+        await handleClientAction(targetId, 'multicast-kick');
+      });
+    }
+
     if (els.btnMulticastCancel) {
       els.btnMulticastCancel.addEventListener('click', async () => {
         try {
@@ -3561,6 +4164,42 @@
           logEvent('Đã gửi lệnh hủy đợt phát Multicast.', 'warn');
         } catch (err) {
           logEvent(`Lỗi hủy đợt Multicast: ${err.message}`, 'err');
+        }
+      });
+    }
+
+    async function triggerMulticastProbe() {
+      try {
+        const report = await apiRequest('/api/multicast/probe', { method: 'POST' });
+        logEvent(`Kiểm tra Multicast: ${report.summary || report.status || 'đã khởi chạy'}.`, report.status === 'unsupported' ? 'err' : 'info');
+        await refreshSnapshot();
+        openNetworkDiagModal();
+      } catch (err) {
+        logEvent(`Không thể kiểm tra Multicast: ${err.message}`, 'err');
+      }
+    }
+
+    for (const btn of [els.btnNetMCProbe, els.btnCfgMCProbe, els.btnNetDiagMCProbe]) {
+      if (btn) btn.addEventListener('click', triggerMulticastProbe);
+    }
+    if (els.btnNetDiagOpen) {
+      els.btnNetDiagOpen.addEventListener('click', openNetworkDiagModal);
+    }
+    if (els.btnNetDiagClose) {
+      els.btnNetDiagClose.addEventListener('click', closeNetworkDiagModal);
+    }
+    if (els.netDiagModal) {
+      els.netDiagModal.addEventListener('click', (ev) => {
+        if (ev.target === els.netDiagModal) closeNetworkDiagModal();
+      });
+    }
+    if (els.btnNetDiagProbeAll) {
+      els.btnNetDiagProbeAll.addEventListener('click', async () => {
+        try {
+          const res = await apiRequest('/api/network/probe', { method: 'POST' });
+          logEvent(`Đã xếp hàng đo đường truyền lần lượt cho ${res.queued || 0} máy trạm.`, 'info');
+        } catch (err) {
+          logEvent(`Lỗi đo lại mạng tất cả máy: ${err.message}`, 'err');
         }
       });
     }
@@ -3758,6 +4397,10 @@
 
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        if (els.netDiagModal && !els.netDiagModal.classList.contains('hidden')) {
+          closeNetworkDiagModal();
+          return;
+        }
         if (els.detailModal && !els.detailModal.classList.contains('hidden')) {
           closeClientDetailModal();
           return;

@@ -20,6 +20,8 @@
     logs: 'Nhật ký hoạt động',
   };
 
+  const CONFIG_SUBTABS = ['general', 'network', 'postinstall', 'utilities'];
+
   const EMPTY_MESSAGES = {
     clientsHTML: 'Chưa có máy trạm nào kết nối PXE. Khởi động máy phòng thực hành và bấm <strong>F12 / Network Boot</strong>.',
     imagesOption: '-- Chưa tìm thấy file ảnh trong images/ --',
@@ -114,8 +116,102 @@
     };
   }
 
+  function resolveVisibleSections(activeTab) {
+    const tab = NAV_TITLES[activeTab] ? activeTab : 'all';
+    return {
+      overviewSummary: tab === 'all',
+      clients: tab === 'all' || tab === 'clients',
+      config: tab === 'config',
+      plugins: tab === 'plugins',
+      logs: tab === 'all' || tab === 'logs',
+    };
+  }
+
+  function resolveConfigSubtab(tab) {
+    return CONFIG_SUBTABS.includes(tab) ? tab : 'general';
+  }
+
   function shouldShowConfigNavDot(dirty, activeTab) {
-    return Boolean(dirty && activeTab !== 'all' && activeTab !== 'config');
+    return Boolean(dirty && activeTab !== 'config');
+  }
+
+  function summarizeActiveConfig(snapshot) {
+    const snap = snapshot || {};
+    const cfg = snap.config || {};
+    const images = Array.isArray(snap.images) ? snap.images : [];
+    const imgName = String(cfg.image_name || '').trim();
+    const matchedImg = images.find((i) => i.name === imgName);
+
+    let imageValue = imgName || 'Chưa chọn ảnh OS';
+    let imageMeta = 'Chép file .tbi/.wim/.esd/.img.zst vào images/';
+    let imageTone = imgName ? 'neutral' : 'warn';
+    if (matchedImg) {
+      imageMeta = `${formatBytes(matchedImg.size_bytes)} • ${matchedImg.engine}${matchedImg.engine_ready ? '' : ' • Thiếu plugin'}`;
+      imageTone = matchedImg.engine_ready ? 'ok' : 'danger';
+    } else if (imgName) {
+      imageMeta = `${cfg.engine || 'unknown'} • Không thấy trong images/`;
+      imageTone = 'warn';
+    }
+
+    const layoutText = cfg.layout_mode === 'full_c'
+      ? 'Gộp Full C:'
+      : `Chia C: ${cfg.c_size_gb || 100} GB + D:`;
+    const postActionMap = { reboot: 'Reboot', shutdown: 'Shutdown', idle: 'Idle' };
+    const postActionText = postActionMap[cfg.post_action] || 'Reboot';
+    const concurrency = Number(cfg.max_concurrency) || 4;
+    const hostText = cfg.assign_hostname
+      ? `${cfg.hostname_prefix || 'PC-'}${cfg.hostname_start_num || 1}+`
+      : 'Giữ tên cũ';
+
+    let transferValue = 'HTTP (LAN)';
+    let transferMeta = `Tối đa ${concurrency} máy song song`;
+    let transferTone = 'neutral';
+    if (cfg.multicast_enabled) {
+      const mcReady = Boolean(snap.multicast && snap.multicast.available);
+      transferValue = 'Multicast (udpcast)';
+      transferMeta = mcReady
+        ? `Tối thiểu ${cfg.multicast_min_clients || 2} máy • UDP ${cfg.multicast_port_base || 9000}`
+        : 'Thiếu binary udp-sender trên server';
+      transferTone = mcReady ? 'ok' : 'warn';
+    } else if (String(cfg.smb_share_url || '').trim()) {
+      transferValue = 'SMB trực tiếp';
+      transferMeta = String(cfg.smb_share_url).trim();
+      transferTone = 'ok';
+    }
+
+    const pi = cfg.post_install || {};
+    let postInstallValue = 'Đang tắt';
+    let postInstallMeta = 'Chỉ bung ảnh hệ điều hành';
+    let postInstallTone = 'neutral';
+    if (pi.enabled) {
+      const parts = [];
+      if (pi.online_drivers) parts.push('Driver online');
+      if (pi.driver_pack) parts.push('Gói driver');
+      if (Array.isArray(pi.driver_model_rules) && pi.driver_model_rules.length > 0) {
+        parts.push(`${pi.driver_model_rules.length} quy tắc model`);
+      }
+      if (pi.driver_tool) parts.push(pi.driver_tool);
+      const wgCount = Array.isArray(pi.winget_packages) ? pi.winget_packages.length : 0;
+      if (wgCount > 0) parts.push(`${wgCount} Winget`);
+      const instCount = Array.isArray(pi.online_installers) ? pi.online_installers.length : 0;
+      if (instCount > 0) parts.push(`${instCount} HTTPS`);
+      const taskCount = Array.isArray(pi.builtin_tasks) ? pi.builtin_tasks.length : 0;
+      if (taskCount > 0) parts.push(`${taskCount} tiện ích`);
+      const scriptCount = Array.isArray(pi.scripts) ? pi.scripts.length : 0;
+      if (scriptCount > 0) parts.push(`${scriptCount} script`);
+
+      const runnerReady = !snap.windows_runner || Boolean(snap.windows_runner.available);
+      postInstallValue = runnerReady ? 'Đang bật' : 'Bật (thiếu runner)';
+      postInstallMeta = parts.length > 0 ? parts.join(' • ') : 'Chưa chọn mục nào';
+      postInstallTone = runnerReady ? 'ok' : 'warn';
+    }
+
+    return {
+      image: { value: imageValue, meta: imageMeta, tone: imageTone },
+      deploy: { value: layoutText, meta: `${concurrency} máy • ${postActionText} • ${hostText}`, tone: 'neutral' },
+      transfer: { value: transferValue, meta: transferMeta, tone: transferTone },
+      postInstall: { value: postInstallValue, meta: postInstallMeta, tone: postInstallTone },
+    };
   }
 
   function getThemeState(theme) {
@@ -416,7 +512,7 @@
     const isProxy = snap.dhcp_mode !== 'standalone';
     const normalizedRules = normalizeModelDriverRules(formState.pi_model_rules);
     if (normalizedRules.error) {
-      return { payload: null, error: normalizedRules.error };
+      return { payload: null, error: normalizedRules.error, errorTab: 'postinstall' };
     }
 
     const wingetRes = parseWingetPackages(
@@ -424,11 +520,11 @@
       formState.pi_winget_custom || ''
     );
     if (wingetRes.error) {
-      return { payload: null, error: wingetRes.error };
+      return { payload: null, error: wingetRes.error, errorTab: 'postinstall' };
     }
     const onlineInstallersRes = normalizeOnlineInstallers(formState.pi_online_installers);
     if (onlineInstallersRes.error) {
-      return { payload: null, error: onlineInstallersRes.error };
+      return { payload: null, error: onlineInstallersRes.error, errorTab: 'postinstall' };
     }
 
     const scripts = Array.isArray(formState.pi_scripts)
@@ -493,7 +589,7 @@
         keep_staged_files: Boolean(formState.pi_keep_staged_files),
       },
     };
-    return { payload, error: '' };
+    return { payload, error: '', errorTab: '' };
   }
 
   function formatLogModalContent(resp) {
@@ -593,13 +689,17 @@
   const exportedHelpers = {
     STATE_LABELS,
     NAV_TITLES,
+    CONFIG_SUBTABS,
     EMPTY_MESSAGES,
     escapeHTML,
     formatBytes,
     formatRAM,
     buildImageWarning,
     computeClientStats,
+    resolveVisibleSections,
+    resolveConfigSubtab,
     shouldShowConfigNavDot,
+    summarizeActiveConfig,
     getThemeState,
     normalizeModelDriverRules,
     parseWingetPackages,
@@ -626,6 +726,7 @@
   const state = {
     snapshot: null,
     activeTab: 'all',
+    activeConfigTab: 'general',
     configDirty: false,
     draftDisks: Object.create(null),
     draftHosts: Object.create(null),
@@ -645,8 +746,35 @@
     sseDot: document.getElementById('sse-dot'),
     sseStatus: document.getElementById('sse-status'),
 
+    secOverviewSummary: document.getElementById('overview-config-summary'),
+    overviewDirtyBadge: document.getElementById('overview-dirty-badge'),
+    btnOverviewEditConfig: document.getElementById('btn-overview-edit-config'),
+    overviewJumpCells: Array.from(document.querySelectorAll('[data-jump-config-tab]')),
+    ovCfgImage: document.getElementById('ov-cfg-image'),
+    ovCfgImageMeta: document.getElementById('ov-cfg-image-meta'),
+    ovCfgDeploy: document.getElementById('ov-cfg-deploy'),
+    ovCfgDeployMeta: document.getElementById('ov-cfg-deploy-meta'),
+    ovCfgTransfer: document.getElementById('ov-cfg-transfer'),
+    ovCfgTransferMeta: document.getElementById('ov-cfg-transfer-meta'),
+    ovCfgPostInstall: document.getElementById('ov-cfg-postinstall'),
+    ovCfgPostInstallMeta: document.getElementById('ov-cfg-postinstall-meta'),
+
     configForm: document.getElementById('config-form'),
     configDirtyBadge: document.getElementById('config-dirty-badge'),
+    configSubtabs: Array.from(document.querySelectorAll('.config-subtab[data-config-tab]')),
+    configTabPanels: Array.from(document.querySelectorAll('.config-tabpanel[data-config-panel]')),
+    cfgPiTabBadge: document.getElementById('cfg-pi-tab-badge'),
+    cfgUtilitiesCount: document.getElementById('cfg-utilities-count'),
+    cfgUtilitiesSummary: document.getElementById('cfg-utilities-summary'),
+    piUtilitiesEnableBanner: document.getElementById('pi-utilities-enable-banner'),
+    btnEnablePiFromUtilities: document.getElementById('btn-enable-pi-from-utilities'),
+    piUtilitiesFields: document.getElementById('pi-utilities-fields'),
+    btnUtilitiesClearAll: document.getElementById('btn-utilities-clear-all'),
+    configActionBar: document.getElementById('config-action-bar'),
+    configBarDot: document.getElementById('config-bar-dot'),
+    configBarLabel: document.getElementById('config-bar-label'),
+    btnDiscardConfig: document.getElementById('btn-discard-config'),
+    btnSaveConfig: document.getElementById('btn-save-config'),
     cfgImage: document.getElementById('cfg-image'),
     imageWarning: document.getElementById('image-warning'),
     cfgLayout: document.getElementById('cfg-layout'),
@@ -742,7 +870,6 @@
     secConfig: document.getElementById('section-config'),
     secPlugins: document.getElementById('section-plugins'),
     secLogs: document.getElementById('section-logs'),
-    workspaceGrid: document.querySelector('.workspace-grid'),
 
     logModal: document.getElementById('log-modal'),
     logModalTitle: document.getElementById('log-modal-title'),
@@ -767,14 +894,37 @@
   }
 
   function syncConfigDirtyIndicators() {
-    els.configDirtyBadge.classList.toggle('hidden', !state.configDirty);
+    if (els.configDirtyBadge) {
+      els.configDirtyBadge.classList.toggle('hidden', !state.configDirty);
+    }
+    if (els.overviewDirtyBadge) {
+      els.overviewDirtyBadge.classList.toggle('hidden', !state.configDirty);
+    }
     if (els.navConfigDot) {
       els.navConfigDot.classList.toggle('hidden', !shouldShowConfigNavDot(state.configDirty, state.activeTab));
+    }
+    if (els.configActionBar) {
+      els.configActionBar.classList.toggle('is-dirty', state.configDirty);
+    }
+    if (els.configBarDot) {
+      els.configBarDot.className = `status-dot ${state.configDirty ? 'dot-warn' : 'dot-on'}`;
+    }
+    if (els.configBarLabel) {
+      els.configBarLabel.textContent = state.configDirty
+        ? 'Có thay đổi chưa lưu (Ctrl+S để lưu)'
+        : 'Đã đồng bộ với máy chủ';
+    }
+    if (els.btnDiscardConfig) {
+      els.btnDiscardConfig.disabled = !state.configDirty;
     }
   }
 
   function setConfigDirty(dirty) {
     state.configDirty = dirty;
+    if (dirty && els.configFeedback) {
+      els.configFeedback.textContent = '';
+      els.configFeedback.className = 'feedback-text';
+    }
     syncConfigDirtyIndicators();
   }
 
@@ -970,6 +1120,12 @@
       cb.disabled = !enabled;
     }
     els.piFields.classList.toggle('is-disabled', !enabled);
+    if (els.piUtilitiesFields) {
+      els.piUtilitiesFields.classList.toggle('is-disabled', !enabled);
+    }
+    if (els.piUtilitiesEnableBanner) {
+      els.piUtilitiesEnableBanner.classList.toggle('hidden', enabled);
+    }
     const warn = enabled && els.cfgPostAction.value !== 'reboot';
     els.piPostActionWarn.classList.toggle('hidden', !warn);
     if (els.piRunnerWarn) {
@@ -977,6 +1133,41 @@
       const showRunnerWarn = enabled && !runnerInfo.available;
       els.piRunnerWarn.textContent = runnerInfo.warningText;
       els.piRunnerWarn.classList.toggle('hidden', !showRunnerWarn);
+    }
+    syncUtilitiesStatus();
+  }
+
+  function syncUtilitiesStatus() {
+    const enabled = Boolean(els.cfgPiEnabled && els.cfgPiEnabled.checked);
+    if (els.cfgPiTabBadge) {
+      els.cfgPiTabBadge.textContent = enabled ? 'Bật' : 'Tắt';
+      els.cfgPiTabBadge.classList.toggle('is-on', enabled);
+    }
+    if (!els.cfgPiBuiltinTasks) return;
+
+    const allCheckboxes = Array.from(els.cfgPiBuiltinTasks.querySelectorAll('input[type="checkbox"]'));
+    const total = allCheckboxes.length;
+    const selected = allCheckboxes.filter((cb) => cb.checked).length;
+
+    if (els.cfgUtilitiesCount) {
+      els.cfgUtilitiesCount.textContent = `${selected}/${total}`;
+      els.cfgUtilitiesCount.classList.toggle('is-on', enabled && selected > 0);
+    }
+    if (els.cfgUtilitiesSummary) {
+      els.cfgUtilitiesSummary.textContent = selected > 0
+        ? `Đã chọn ${selected}/${total} tiện ích Windows. Chỉ chạy đúng các mục bạn tích chọn.`
+        : 'Chưa chọn tiện ích nào. Chỉ chạy đúng các mục bạn tích chọn (không cài đồng loạt).';
+    }
+    if (els.btnUtilitiesClearAll) {
+      els.btnUtilitiesClearAll.disabled = !enabled || selected === 0;
+    }
+    for (const groupEl of els.cfgPiBuiltinTasks.querySelectorAll('.pi-task-group')) {
+      const groupCbs = Array.from(groupEl.querySelectorAll('input[type="checkbox"]'));
+      const gSel = groupCbs.filter((cb) => cb.checked).length;
+      const countEl = groupEl.querySelector('.pi-task-group-count');
+      if (countEl) {
+        countEl.textContent = `(${gSel}/${groupCbs.length})`;
+      }
     }
   }
 
@@ -1231,7 +1422,10 @@
             return `
               <div class="pi-task-group" data-task-group="${escapeHTML(g.key)}">
                 <div class="pi-task-group-head">
-                  <span class="pi-task-group-title">${escapeHTML(g.label)}</span>
+                  <div class="pi-task-group-title-wrap">
+                    <span class="pi-task-group-title">${escapeHTML(g.label)}</span>
+                    <span class="pi-task-group-count tabular-nums"></span>
+                  </div>
                   <div class="pi-task-group-actions">
                     <button type="button" class="btn btn-ghost btn-sm pi-group-select-all">Chọn nhóm</button>
                     <button type="button" class="btn btn-ghost btn-sm pi-group-clear">Bỏ nhóm</button>
@@ -1301,7 +1495,32 @@
     els.pxeStatus.textContent = snap.pxe_active ? 'Đang chạy' : 'Tắt (-no-pxe)';
   }
 
+  function applySummaryCell(valueEl, metaEl, item) {
+    if (valueEl) {
+      valueEl.textContent = item.value;
+      valueEl.title = item.value;
+      valueEl.classList.remove('tone-ok', 'tone-warn', 'tone-danger');
+      if (item.tone && item.tone !== 'neutral') {
+        valueEl.classList.add(`tone-${item.tone}`);
+      }
+    }
+    if (metaEl) {
+      metaEl.textContent = item.meta;
+      metaEl.title = item.meta;
+    }
+  }
+
+  function renderOverviewConfigSummary(snap) {
+    if (!els.secOverviewSummary) return;
+    const summary = summarizeActiveConfig(snap);
+    applySummaryCell(els.ovCfgImage, els.ovCfgImageMeta, summary.image);
+    applySummaryCell(els.ovCfgDeploy, els.ovCfgDeployMeta, summary.deploy);
+    applySummaryCell(els.ovCfgTransfer, els.ovCfgTransferMeta, summary.transfer);
+    applySummaryCell(els.ovCfgPostInstall, els.ovCfgPostInstallMeta, summary.postInstall);
+  }
+
   function renderConfig(snap) {
+    renderOverviewConfigSummary(snap);
     const images = snap.images || [];
     const currentSelected = state.configDirty ? els.cfgImage.value : (snap.config.image_name || '');
     const imagesKey = JSON.stringify(images.map((i) => [i.name, i.size_bytes, i.engine, i.engine_ready]));
@@ -1608,12 +1827,32 @@
     },
   });
 
+  async function refreshSnapshot() {
+    const snap = await apiRequest('/api/snapshot');
+    applySnapshot(snap);
+    return snap;
+  }
+
+  function discardConfigChanges() {
+    if (!state.snapshot) {
+      setConfigDirty(false);
+      return;
+    }
+    setConfigDirty(false);
+    state.lastPostInstallKey = '';
+    if (els.cfgSMBPass) els.cfgSMBPass.value = '';
+    if (els.cfgSMBClearPass) els.cfgSMBClearPass.checked = false;
+    renderConfig(state.snapshot);
+    els.configFeedback.textContent = 'Đã hủy các thay đổi chưa lưu.';
+    els.configFeedback.className = 'feedback-text neutral';
+  }
+
   async function saveConfig(ev) {
     ev.preventDefault();
     els.configFeedback.textContent = 'Đang lưu...';
     els.configFeedback.className = 'feedback-text';
 
-    const { payload, error } = buildConfigPayload({
+    const { payload, error, errorTab } = buildConfigPayload({
       image_name: els.cfgImage.value,
       layout_mode: els.cfgLayout.value,
       c_size_gb: els.cfgCSize.value,
@@ -1651,11 +1890,15 @@
     }, state.snapshot);
 
     if (error) {
+      if (errorTab) {
+        selectConfigSubtab(errorTab);
+      }
       els.configFeedback.textContent = error;
       els.configFeedback.className = 'feedback-text error';
       return;
     }
 
+    if (els.btnSaveConfig) els.btnSaveConfig.disabled = true;
     try {
       const savedConfig = await apiRequest('/api/config', {
         method: 'POST',
@@ -1680,6 +1923,8 @@
       els.configFeedback.textContent = err.message;
       els.configFeedback.className = 'feedback-text error';
       logEvent(`Lỗi lưu cấu hình: ${err.message}`, 'err');
+    } finally {
+      if (els.btnSaveConfig) els.btnSaveConfig.disabled = false;
     }
   }
 
@@ -1756,6 +2001,18 @@
     els.mobileBackdrop.classList.toggle('hidden', !open);
   }
 
+  function selectConfigSubtab(tab) {
+    state.activeConfigTab = resolveConfigSubtab(tab);
+    for (const btn of els.configSubtabs) {
+      const isActive = btn.dataset.configTab === state.activeConfigTab;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    }
+    for (const panel of els.configTabPanels) {
+      panel.classList.toggle('hidden', panel.dataset.configPanel !== state.activeConfigTab);
+    }
+  }
+
   function selectNavTab(tab) {
     state.activeTab = NAV_TITLES[tab] ? tab : 'all';
     if (els.headerViewTitle) els.headerViewTitle.textContent = NAV_TITLES[state.activeTab];
@@ -1764,15 +2021,12 @@
       btn.classList.toggle('active', btn.dataset.nav === state.activeTab);
     }
 
-    const showAll = state.activeTab === 'all';
-    if (els.secClients) els.secClients.classList.toggle('hidden', !showAll && state.activeTab !== 'clients');
-    if (els.secConfig) els.secConfig.classList.toggle('hidden', !showAll && state.activeTab !== 'config');
-    if (els.secPlugins) els.secPlugins.classList.toggle('hidden', !showAll && state.activeTab !== 'plugins');
-    if (els.secLogs) els.secLogs.classList.toggle('hidden', !showAll && state.activeTab !== 'logs');
-    if (els.workspaceGrid) {
-      els.workspaceGrid.classList.toggle('hidden', !showAll && state.activeTab !== 'config' && state.activeTab !== 'plugins');
-      els.workspaceGrid.style.gridTemplateColumns = showAll ? '' : '1fr';
-    }
+    const visible = resolveVisibleSections(state.activeTab);
+    if (els.secOverviewSummary) els.secOverviewSummary.classList.toggle('hidden', !visible.overviewSummary);
+    if (els.secClients) els.secClients.classList.toggle('hidden', !visible.clients);
+    if (els.secConfig) els.secConfig.classList.toggle('hidden', !visible.config);
+    if (els.secPlugins) els.secPlugins.classList.toggle('hidden', !visible.plugins);
+    if (els.secLogs) els.secLogs.classList.toggle('hidden', !visible.logs);
     syncConfigDirtyIndicators();
     setMobileNav(false);
   }
@@ -1816,6 +2070,25 @@
     for (const btn of els.navItems) {
       btn.addEventListener('click', () => selectNavTab(btn.dataset.nav));
     }
+
+    for (const btn of els.configSubtabs) {
+      btn.addEventListener('click', () => selectConfigSubtab(btn.dataset.configTab));
+    }
+
+    if (els.btnOverviewEditConfig) {
+      els.btnOverviewEditConfig.addEventListener('click', () => selectNavTab('config'));
+    }
+    for (const cell of els.overviewJumpCells) {
+      cell.addEventListener('click', () => {
+        if (cell.dataset.jumpConfigTab) {
+          selectConfigSubtab(cell.dataset.jumpConfigTab);
+        }
+        selectNavTab('config');
+      });
+    }
+
+    selectConfigSubtab(state.activeConfigTab);
+    selectNavTab(state.activeTab);
   }
 
   async function bootstrap() {
@@ -1908,6 +2181,33 @@
           cb.checked = checkState;
         }
         setConfigDirty(true);
+        syncUtilitiesStatus();
+      });
+    }
+
+    if (els.btnDiscardConfig) {
+      els.btnDiscardConfig.addEventListener('click', discardConfigChanges);
+    }
+
+    if (els.btnEnablePiFromUtilities) {
+      els.btnEnablePiFromUtilities.addEventListener('click', () => {
+        if (els.cfgPiEnabled) {
+          els.cfgPiEnabled.checked = true;
+          setConfigDirty(true);
+          syncPostInstallInputs();
+          els.configFeedback.textContent = '';
+        }
+      });
+    }
+
+    if (els.btnUtilitiesClearAll && els.cfgPiBuiltinTasks) {
+      els.btnUtilitiesClearAll.addEventListener('click', () => {
+        if (!els.cfgPiEnabled || !els.cfgPiEnabled.checked) return;
+        for (const cb of els.cfgPiBuiltinTasks.querySelectorAll('input[type="checkbox"]')) {
+          cb.checked = false;
+        }
+        setConfigDirty(true);
+        syncUtilitiesStatus();
       });
     }
 
@@ -2048,6 +2348,15 @@
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape' && !els.logModal.classList.contains('hidden')) {
         logModalCtrl.close();
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 's' && state.activeTab === 'config') {
+        ev.preventDefault();
+        if (typeof els.configForm.requestSubmit === 'function') {
+          els.configForm.requestSubmit();
+        } else {
+          els.configForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        }
       }
     });
 

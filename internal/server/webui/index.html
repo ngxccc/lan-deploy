@@ -61,7 +61,7 @@
               <circle cx="12" cy="12" r="3"/>
             </svg>
             <span class="nav-label">Cấu hình bung ảnh</span>
-            <span id="nav-config-dot" class="nav-dirty-dot hidden" title="Chưa lưu"></span>
+            <span id="nav-config-dot" class="nav-dirty-dot hidden" title="Có thay đổi chưa lưu"></span>
           </button>
         </div>
 
@@ -150,6 +150,41 @@
 
       <!-- Workspace Body -->
       <main class="studio-content">
+        <!-- Section: Overview Active Config Summary (Overview only) -->
+        <section id="overview-config-summary" class="workspace-section overview-config-summary" data-section="overview-summary">
+          <div class="section-head overview-summary-head">
+            <div class="section-title-row">
+              <h2>Cấu hình đang áp dụng</h2>
+              <span id="overview-dirty-badge" class="badge badge-warn hidden">Có thay đổi chưa lưu</span>
+            </div>
+            <button id="btn-overview-edit-config" class="btn btn-outline btn-sm" type="button">
+              Chỉnh sửa cấu hình &rarr;
+            </button>
+          </div>
+          <div class="overview-config-grid">
+            <button type="button" class="overview-config-cell" data-jump-config-tab="general">
+              <span class="overview-cell-label">Ảnh hệ điều hành</span>
+              <strong id="ov-cfg-image" class="overview-cell-value mono">--</strong>
+              <span id="ov-cfg-image-meta" class="overview-cell-meta">Đang tải cấu hình...</span>
+            </button>
+            <button type="button" class="overview-config-cell" data-jump-config-tab="general">
+              <span class="overview-cell-label">Phân vùng &amp; Triển khai</span>
+              <strong id="ov-cfg-deploy" class="overview-cell-value">--</strong>
+              <span id="ov-cfg-deploy-meta" class="overview-cell-meta">--</span>
+            </button>
+            <button type="button" class="overview-config-cell" data-jump-config-tab="network">
+              <span class="overview-cell-label">Truyền ảnh mạng</span>
+              <strong id="ov-cfg-transfer" class="overview-cell-value">--</strong>
+              <span id="ov-cfg-transfer-meta" class="overview-cell-meta">--</span>
+            </button>
+            <button type="button" class="overview-config-cell" data-jump-config-tab="postinstall">
+              <span class="overview-cell-label">Post-Install (Windows)</span>
+              <strong id="ov-cfg-postinstall" class="overview-cell-value">--</strong>
+              <span id="ov-cfg-postinstall-meta" class="overview-cell-meta">--</span>
+            </button>
+          </div>
+        </section>
+
         <!-- Section: Clients -->
         <section id="section-clients" class="workspace-section" data-section="clients">
           <div class="section-head">
@@ -202,20 +237,39 @@
           </div>
         </section>
 
-        <!-- Section: Config & Plugins Grid -->
-        <div class="workspace-grid">
-          <section id="section-config" class="workspace-section" data-section="config">
-            <div class="section-head">
-              <div>
-                <div class="section-title-row">
-                  <h2>Cấu hình bung ảnh</h2>
-                  <span id="config-dirty-badge" class="badge badge-warn hidden">Chưa lưu</span>
-                </div>
-                <p class="section-sub">Thiết lập ảnh OS, bố cục phân vùng và quy tắc đặt tên máy.</p>
+        <!-- Section: Config (Dedicated Tab Only) -->
+        <section id="section-config" class="workspace-section hidden" data-section="config">
+          <div class="section-head">
+            <div>
+              <div class="section-title-row">
+                <h2>Cấu hình bung ảnh</h2>
+                <span id="config-dirty-badge" class="badge badge-warn hidden">Chưa lưu</span>
               </div>
+              <p class="section-sub">Thiết lập ảnh OS, truyền ảnh mạng, cài driver/phần mềm và tiện ích Windows.</p>
             </div>
+          </div>
 
-            <form id="config-form" class="config-form">
+          <!-- Config Sub-Tabs -->
+          <div id="config-subtabs" class="config-subtabs" role="tablist" aria-label="Nhóm cấu hình">
+            <button type="button" class="config-subtab active" role="tab" aria-selected="true" data-config-tab="general">
+              <span>Chung &amp; Phân vùng</span>
+            </button>
+            <button type="button" class="config-subtab" role="tab" aria-selected="false" data-config-tab="network">
+              <span>Mạng (SMB &amp; Multicast)</span>
+            </button>
+            <button type="button" class="config-subtab" role="tab" aria-selected="false" data-config-tab="postinstall">
+              <span>Driver &amp; Phần mềm</span>
+              <span id="cfg-pi-tab-badge" class="subtab-pill">Tắt</span>
+            </button>
+            <button type="button" class="config-subtab" role="tab" aria-selected="false" data-config-tab="utilities">
+              <span>Tiện ích Windows</span>
+              <span id="cfg-utilities-count" class="subtab-pill tabular-nums">0/0</span>
+            </button>
+          </div>
+
+          <form id="config-form" class="config-form">
+            <!-- Sub-tab 1: General & Partition -->
+            <div class="config-tabpanel" data-config-panel="general">
               <div class="form-group">
                 <label for="cfg-image">File ảnh hệ điều hành (images/)</label>
                 <select id="cfg-image" name="image_name"></select>
@@ -279,7 +333,20 @@
                 </div>
               </div>
 
-              <div class="subpanel">
+              <div class="subpanel safety-box">
+                <label class="checkbox-row">
+                  <input id="cfg-auto-approve" type="checkbox">
+                  <span>Auto-Approve (tự động duyệt máy mới vào hàng đợi)</span>
+                </label>
+                <p id="auto-approve-hint" class="help-text">
+                  Chỉ khả dụng ở chế độ Standalone DHCP (mạng phòng máy cô lập).
+                </p>
+              </div>
+            </div>
+
+            <!-- Sub-tab 2: Network (SMB & Multicast) -->
+            <div class="config-tabpanel hidden" data-config-panel="network">
+              <div class="subpanel subpanel-first">
                 <div class="subpanel-head">
                   <span class="subpanel-title">Truyền ảnh nhanh qua SMB (không cần tải nháp)</span>
                   <span id="smb-detect-badge" class="badge badge-proxy">Chưa share</span>
@@ -355,8 +422,11 @@
                   </div>
                 </div>
               </div>
+            </div>
 
-              <div class="subpanel">
+            <!-- Sub-tab 3: Post-Install Drivers & Software -->
+            <div class="config-tabpanel hidden" data-config-panel="postinstall">
+              <div class="subpanel subpanel-first">
                 <div class="subpanel-head">
                   <label class="checkbox-row">
                     <input id="cfg-pi-enabled" type="checkbox">
@@ -454,16 +524,6 @@
                   </div>
 
                   <div class="form-group">
-                    <label>Tác vụ hệ thống &amp; Tiện ích Windows / File Explorer (tích chọn từng mục)</label>
-                    <div id="cfg-pi-builtin-tasks" class="pi-task-groups">
-                      <span class="muted">Đang tải danh sách tác vụ tích hợp...</span>
-                    </div>
-                    <p class="help-text">
-                      Chỉ chạy đúng các mục bạn tích chọn (không cài đồng loạt). Các tùy chỉnh File Explorer áp dụng ngay khi mở lại Explorer hoặc sau lần khởi động lại.
-                    </p>
-                  </div>
-
-                  <div class="form-group">
                     <label>Bộ cài tự động (.msi) &amp; Script tùy chỉnh (postinstall/scripts/)</label>
                     <div id="cfg-pi-scripts" class="pi-script-list">
                       <span class="muted">Chưa có file .msi, .ps1, .cmd hoặc .bat trong postinstall/scripts/</span>
@@ -482,45 +542,70 @@
                   </div>
                 </div>
               </div>
+            </div>
 
-              <div class="subpanel safety-box">
-                <label class="checkbox-row">
-                  <input id="cfg-auto-approve" type="checkbox">
-                  <span>Auto-Approve (tự động duyệt máy mới vào hàng đợi)</span>
-                </label>
-                <p id="auto-approve-hint" class="help-text">
-                  Chỉ khả dụng ở chế độ Standalone DHCP (mạng phòng máy cô lập).
+            <!-- Sub-tab 4: Windows Utilities (29 Categorized Tweaks) -->
+            <div class="config-tabpanel hidden" data-config-panel="utilities">
+              <div id="pi-utilities-enable-banner" class="alert alert-warn utilities-enable-banner hidden">
+                <span>Post-Install đang tắt — bật để các tiện ích Windows bên dưới tự áp dụng khi máy vào Windows.</span>
+                <button type="button" id="btn-enable-pi-from-utilities" class="btn btn-primary btn-sm">Bật Post-Install ngay</button>
+              </div>
+
+              <div id="pi-utilities-fields" class="pi-fields">
+                <div class="utilities-toolbar">
+                  <div>
+                    <label>Tác vụ hệ thống &amp; Tiện ích Windows / File Explorer (tích chọn từng mục)</label>
+                    <p id="cfg-utilities-summary" class="help-text">Chỉ chạy đúng các mục bạn tích chọn (không cài đồng loạt).</p>
+                  </div>
+                  <button type="button" id="btn-utilities-clear-all" class="btn btn-ghost btn-sm">Bỏ chọn tất cả</button>
+                </div>
+
+                <div id="cfg-pi-builtin-tasks" class="pi-task-groups">
+                  <span class="muted">Đang tải danh sách tác vụ tích hợp...</span>
+                </div>
+
+                <p class="help-text">
+                  Các tùy chỉnh File Explorer áp dụng ngay khi mở lại Explorer hoặc sau lần khởi động lại.
                 </p>
               </div>
+            </div>
 
-              <div class="form-actions">
-                <button type="submit" id="btn-save-config" class="btn btn-primary">Lưu cấu hình</button>
+            <!-- Sticky Save / Discard Action Bar -->
+            <div id="config-action-bar" class="config-action-bar">
+              <div class="config-action-status">
+                <span id="config-bar-dot" class="status-dot dot-on"></span>
+                <span id="config-bar-label" class="muted">Đã đồng bộ với máy chủ</span>
                 <span id="config-feedback" class="feedback-text"></span>
               </div>
-            </form>
-          </section>
-
-          <section id="section-plugins" class="workspace-section" data-section="plugins">
-            <div class="section-head">
-              <div>
-                <h2>Engine &amp; WinPE</h2>
-                <p class="section-sub">Trạng thái công cụ bung ảnh và ISO cứu hộ sẵn có.</p>
+              <div class="config-action-buttons">
+                <button type="button" id="btn-discard-config" class="btn btn-outline" disabled>Hủy thay đổi</button>
+                <button type="submit" id="btn-save-config" class="btn btn-primary">Lưu cấu hình</button>
               </div>
             </div>
+          </form>
+        </section>
 
-            <div class="status-block">
-              <h3>Imaging Engines &amp; Plugins</h3>
-              <ul id="plugin-list" class="plugin-list"></ul>
+        <!-- Section: Plugins & WinPE (Dedicated Tab Only) -->
+        <section id="section-plugins" class="workspace-section hidden" data-section="plugins">
+          <div class="section-head">
+            <div>
+              <h2>Engine &amp; WinPE</h2>
+              <p class="section-sub">Trạng thái công cụ bung ảnh và ISO cứu hộ sẵn có.</p>
             </div>
+          </div>
 
-            <div class="status-block mt-16">
-              <h3>WinPE Rescue ISO (bootassets/winpe/)</h3>
-              <div id="winpe-list" class="chip-list">
-                <span class="muted">Chưa có file .iso cứu hộ</span>
-              </div>
+          <div class="status-block">
+            <h3>Imaging Engines &amp; Plugins</h3>
+            <ul id="plugin-list" class="plugin-list"></ul>
+          </div>
+
+          <div class="status-block mt-16">
+            <h3>WinPE Rescue ISO (bootassets/winpe/)</h3>
+            <div id="winpe-list" class="chip-list">
+              <span class="muted">Chưa có file .iso cứu hộ</span>
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
 
         <!-- Section: Activity Log -->
         <section id="section-logs" class="workspace-section" data-section="logs">

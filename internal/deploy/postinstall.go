@@ -115,6 +115,12 @@ func ValidatePostInstallConfig(cfg protocol.PostInstallConfig) error {
 		}
 		seenScripts[key] = struct{}{}
 	}
+	if err := contract.ValidateWingetPackages(cfg.WingetPackages); err != nil {
+		return fmt.Errorf("invalid post_install winget_packages: %w", err)
+	}
+	if err := contract.ValidateOnlineInstallers(cfg.OnlineInstallers); err != nil {
+		return fmt.Errorf("invalid post_install online_installers: %w", err)
+	}
 	if err := contract.ValidateBuiltinTasks(cfg.BuiltinTasks); err != nil {
 		return fmt.Errorf("invalid post_install builtin_tasks: %w", err)
 	}
@@ -259,17 +265,20 @@ func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 		hook = protocol.PostInstallHookRunOnce
 	}
 	manifest := PostInstallManifest{
-		SchemaVersion:   contract.ManifestSchemaVersion,
-		ClientID:        clientID,
-		ServerURL:       serverURL,
-		Hook:            string(hook),
-		RunnerSHA256:    strings.ToLower(strings.TrimSpace(req.RunnerSHA256)),
-		DriverPack:      req.Config.DriverPack,
-		DriverTool:      req.Config.DriverTool,
-		Scripts:         append([]string(nil), req.Config.Scripts...),
-		BuiltinTasks:    append([]string(nil), req.Config.BuiltinTasks...),
-		RebootAfter:     req.Config.RebootAfter,
-		KeepStagedFiles: req.Config.KeepStagedFiles,
+		SchemaVersion:    contract.ManifestSchemaVersion,
+		ClientID:         clientID,
+		ServerURL:        serverURL,
+		Hook:             string(hook),
+		RunnerSHA256:     strings.ToLower(strings.TrimSpace(req.RunnerSHA256)),
+		DriverPack:       req.Config.DriverPack,
+		OnlineDrivers:    req.Config.OnlineDrivers,
+		DriverTool:       req.Config.DriverTool,
+		Scripts:          append([]string(nil), req.Config.Scripts...),
+		WingetPackages:   append([]string(nil), req.Config.WingetPackages...),
+		OnlineInstallers: append([]contract.OnlineInstaller(nil), req.Config.OnlineInstallers...),
+		BuiltinTasks:     append([]string(nil), req.Config.BuiltinTasks...),
+		RebootAfter:      req.Config.RebootAfter,
+		KeepStagedFiles:  req.Config.KeepStagedFiles,
 	}
 	if req.Config.NICDriverPack != "" || req.NICDriverZipPath != "" {
 		manifest.NICDriversDir = PostInstallWindowsNICDriversDir

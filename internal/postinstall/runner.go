@@ -42,7 +42,9 @@ type RunnerDeps struct {
 	DownloadClient    *http.Client
 	IsAdmin           func() (bool, error)
 	RunCommand        func(ctx context.Context, workDir, name string, args ...string) CommandResult
+	GetRegistryDWORD  func(rootKey, subKey, valueName string) (uint32, bool, error)
 	SetRegistryDWORD  func(rootKey, subKey, valueName string, value uint32) error
+	FindWinget        func() (string, error)
 	EnsureRDPFirewall func(ctx context.Context) error
 	TempDirs          func() []string
 	Sleep             func(ctx context.Context, d time.Duration) error
@@ -65,7 +67,9 @@ func DefaultDeps(stdout, stderr io.Writer) RunnerDeps {
 		DownloadClient: &http.Client{Timeout: 10 * time.Minute},
 		IsAdmin:           hostops.IsAdministrator,
 		RunCommand:        defaultRunCommand,
+		GetRegistryDWORD:  hostops.GetRegistryDWORD,
 		SetRegistryDWORD:  hostops.SetRegistryDWORD,
+		FindWinget:        defaultFindWinget,
 		EnsureRDPFirewall: hostops.EnsureRDPFirewallRule,
 		TempDirs:          func() []string { return defaultTempDirs(sysRoot) },
 		Sleep:             sleepWithContext,
@@ -232,6 +236,11 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		}
 	}
 
+	if manifest.OnlineDrivers {
+		hasLocalDriverFallback := reachable && (strings.TrimSpace(manifest.DriverPack) != "" || strings.TrimSpace(manifest.DriverTool) != "")
+		r.runOnlineDrivers(ctx, manifest, reachable, hasLocalDriverFallback)
+	}
+
 	if reachable && strings.TrimSpace(manifest.DriverTool) != "" {
 		toolDir := filepath.Join(r.baseDir, "tools")
 		r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: downloading tool "+manifest.DriverTool, "")
@@ -241,6 +250,18 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		} else {
 			r.runDriverTool(ctx, manifest, toolDir)
 		}
+	}
+
+	if manifest.OnlineDrivers {
+		r.auditMissingDrivers(ctx)
+	}
+
+	if len(manifest.WingetPackages) > 0 {
+		r.runWingetPackages(ctx, manifest, reachable)
+	}
+
+	if len(manifest.OnlineInstallers) > 0 {
+		r.runOnlineInstallers(ctx, manifest, reachable)
 	}
 
 	if reachable && len(manifest.Scripts) > 0 {
@@ -254,7 +275,7 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 	if len(r.errs) == 0 {
 		if !manifest.KeepStagedFiles {
 			r.writeLog("Cleaning up staged post-install payloads (preserving postinstall.log and lan-deploy.exe)")
-			for _, item := range []string{"nic-drivers", "drivers", "tools", "scripts", "manifest.json"} {
+			for _, item := range []string{"nic-drivers", "drivers", "tools", "scripts", "online-installers", "manifest.json"} {
 				_ = os.RemoveAll(filepath.Join(r.baseDir, item))
 			}
 		}
@@ -297,8 +318,14 @@ func fillDefaultDeps(d RunnerDeps) RunnerDeps {
 	if d.RunCommand == nil {
 		d.RunCommand = def.RunCommand
 	}
+	if d.GetRegistryDWORD == nil {
+		d.GetRegistryDWORD = def.GetRegistryDWORD
+	}
 	if d.SetRegistryDWORD == nil {
 		d.SetRegistryDWORD = def.SetRegistryDWORD
+	}
+	if d.FindWinget == nil {
+		d.FindWinget = def.FindWinget
 	}
 	if d.EnsureRDPFirewall == nil {
 		d.EnsureRDPFirewall = def.EnsureRDPFirewall
@@ -612,52 +639,7 @@ func (r *runnerState) fetchAsset(ctx context.Context, serverURL, kind, name, des
 }
 
 func (r *runnerState) downloadToFile(ctx context.Context, rawURL, destPath string) error {
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := r.deps.DownloadClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("GET %s returned HTTP %d: %s", rawURL, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	tmpPath := destPath + ".part"
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	written, err := io.Copy(out, resp.Body)
-	if err != nil {
-		_ = out.Close()
-		return err
-	}
-	if resp.ContentLength >= 0 && written != resp.ContentLength {
-		_ = out.Close()
-		return fmt.Errorf("truncated download for %s: wrote %d of %d bytes", rawURL, written, resp.ContentLength)
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return r.downloadToFileWithSHA256(ctx, rawURL, destPath, "")
 }
 
 func (r *runnerState) runDriverTool(ctx context.Context, manifest contract.PostInstallManifest, toolDir string) {

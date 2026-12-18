@@ -3,6 +3,7 @@ package contract
 import (
 	"archive/zip"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,12 +36,17 @@ const (
 	PostInstallWindowsExePath        = PostInstallWindowsBaseDir + `\` + PostInstallWindowsExeName
 	PostInstallWindowsNICDriversDir  = PostInstallWindowsBaseDir + `\nic-drivers`
 
-	DefaultMaxZipFiles           = 2000
-	DefaultMaxZipBytes     int64 = 256 << 20
-	MaxPostInstallLogBytes       = 64 * 1024
-	MaxPostInstallScripts        = 32
-	MaxPostInstallBuiltinTasks   = 16
-	MaxAssetNameLen              = 128
+	DefaultMaxZipFiles             = 2000
+	DefaultMaxZipBytes       int64 = 256 << 20
+	MaxPostInstallLogBytes         = 64 * 1024
+	MaxPostInstallScripts          = 32
+	MaxPostInstallBuiltinTasks     = 16
+	MaxPostInstallWingetPackages   = 32
+	MaxPostInstallOnlineInstallers = 16
+	MaxAssetNameLen                = 128
+	MaxWingetPackageIDLen          = 128
+	MaxOnlineInstallerURLLen       = 2048
+	MaxOnlineInstallerArgsLen      = 256
 
 	StatePostInstall = "post_install"
 	StateCompleted   = "completed"
@@ -63,6 +69,22 @@ type BuiltinTaskSpec struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	Category    string `json:"category"`
+}
+
+// WingetPresetSpec describes a common Windows software package selectable with one click in Web UI.
+type WingetPresetSpec struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
+// OnlineInstaller describes a direct HTTP/HTTPS .msi or .exe installer executed silently
+// without requiring Microsoft Store, winget, or Windows Update (works on stripped Windows Lite images).
+type OnlineInstaller struct {
+	Name       string `json:"name"`
+	URL        string `json:"url"`
+	SilentArgs string `json:"silent_args,omitempty"`
+	SHA256     string `json:"sha256,omitempty"`
 }
 
 var builtinTaskCatalog = []BuiltinTaskSpec{
@@ -98,10 +120,50 @@ var builtinTaskCatalog = []BuiltinTaskSpec{
 	},
 }
 
+var wingetPresetCatalog = []WingetPresetSpec{
+	{
+		ID:          "Google.Chrome",
+		Title:       "Google Chrome",
+		Description: "Trình duyệt web Google Chrome (cài silent qua winget)",
+	},
+	{
+		ID:          "7zip.7zip",
+		Title:       "7-Zip",
+		Description: "Công cụ nén và giải nén nhẹ (7z, zip, rar)",
+	},
+	{
+		ID:          "VideoLAN.VLC",
+		Title:       "VLC Media Player",
+		Description: "Trình phát video/âm thanh đa định dạng",
+	},
+	{
+		ID:          "Microsoft.VisualStudioCode",
+		Title:       "Visual Studio Code",
+		Description: "Trình soạn thảo mã nguồn cho phòng thực hành lập trình",
+	},
+	{
+		ID:          "Notepad++.Notepad++",
+		Title:       "Notepad++",
+		Description: "Trình soạn thảo văn bản/code nhẹ cho Windows",
+	},
+	{
+		ID:          "Git.Git",
+		Title:       "Git for Windows",
+		Description: "Bộ công cụ quản lý mã nguồn Git + Git Bash",
+	},
+}
+
 // BuiltinPostInstallTasks returns a fresh copy of the canonical native post-install tasks catalog.
 func BuiltinPostInstallTasks() []BuiltinTaskSpec {
 	out := make([]BuiltinTaskSpec, len(builtinTaskCatalog))
 	copy(out, builtinTaskCatalog)
+	return out
+}
+
+// BuiltinWingetPresets returns a fresh copy of curated one-click winget presets for the Web UI.
+func BuiltinWingetPresets() []WingetPresetSpec {
+	out := make([]WingetPresetSpec, len(wingetPresetCatalog))
+	copy(out, wingetPresetCatalog)
 	return out
 }
 
@@ -147,18 +209,21 @@ type RunnerArtifactMeta struct {
 // PostInstallManifest is the typed contract written by the Linux PXE agent to
 // C:\ProgramData\LanDeploy\manifest.json and consumed by `lan-deploy.exe postinstall`.
 type PostInstallManifest struct {
-	SchemaVersion   int      `json:"schema_version"`
-	ClientID        string   `json:"client_id"`
-	ServerURL       string   `json:"server_url"`
-	Hook            string   `json:"hook"`
-	RunnerSHA256    string   `json:"runner_sha256,omitempty"`
-	NICDriversDir   string   `json:"nic_drivers_dir,omitempty"`
-	DriverPack      string   `json:"driver_pack,omitempty"`
-	DriverTool      string   `json:"driver_tool,omitempty"`
-	Scripts         []string `json:"scripts,omitempty"`
-	BuiltinTasks    []string `json:"builtin_tasks,omitempty"`
-	RebootAfter     bool     `json:"reboot_after"`
-	KeepStagedFiles bool     `json:"keep_staged_files"`
+	SchemaVersion    int               `json:"schema_version"`
+	ClientID         string            `json:"client_id"`
+	ServerURL        string            `json:"server_url"`
+	Hook             string            `json:"hook"`
+	RunnerSHA256     string            `json:"runner_sha256,omitempty"`
+	NICDriversDir    string            `json:"nic_drivers_dir,omitempty"`
+	DriverPack       string            `json:"driver_pack,omitempty"`
+	OnlineDrivers    bool              `json:"online_drivers,omitempty"`
+	DriverTool       string            `json:"driver_tool,omitempty"`
+	Scripts          []string          `json:"scripts,omitempty"`
+	WingetPackages   []string          `json:"winget_packages,omitempty"`
+	OnlineInstallers []OnlineInstaller `json:"online_installers,omitempty"`
+	BuiltinTasks     []string          `json:"builtin_tasks,omitempty"`
+	RebootAfter      bool              `json:"reboot_after"`
+	KeepStagedFiles  bool              `json:"keep_staged_files"`
 }
 
 // PostInstallFileList is returned by GET /api/postinstall/files for folder packs.
@@ -230,6 +295,142 @@ func ValidateBuiltinTasks(tasks []string) error {
 	return nil
 }
 
+// ValidateWingetPackageID validates a canonical winget package identifier (e.g. "Google.Chrome", "Notepad++.Notepad++").
+func ValidateWingetPackageID(id string) error {
+	if id == "" {
+		return fmt.Errorf("winget package id is empty")
+	}
+	if len(id) > MaxWingetPackageIDLen {
+		return fmt.Errorf("winget package id %q exceeds %d bytes", id, MaxWingetPackageIDLen)
+	}
+	if strings.TrimSpace(id) != id {
+		return fmt.Errorf("winget package id %q cannot have leading or trailing whitespace", id)
+	}
+	if strings.HasPrefix(id, "-") || strings.HasPrefix(id, ".") || strings.HasSuffix(id, ".") || strings.Contains(id, "..") {
+		return fmt.Errorf("winget package id %q has invalid format", id)
+	}
+	if !strings.Contains(id, ".") {
+		return fmt.Errorf("winget package id %q must use Publisher.Package format (e.g. Google.Chrome)", id)
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		isDigit := c >= '0' && c <= '9'
+		isAllowed := c == '.' || c == '-' || c == '_' || c == '+'
+		if !isAlpha && !isDigit && !isAllowed {
+			return fmt.Errorf("winget package id %q contains illegal character %q", id, c)
+		}
+	}
+	return nil
+}
+
+// ValidateWingetPackages enforces bounds, character safety, and case-insensitive uniqueness on winget package IDs.
+func ValidateWingetPackages(pkgs []string) error {
+	if len(pkgs) > MaxPostInstallWingetPackages {
+		return fmt.Errorf("too many winget_packages (%d > %d)", len(pkgs), MaxPostInstallWingetPackages)
+	}
+	seen := make(map[string]struct{}, len(pkgs))
+	for _, id := range pkgs {
+		if err := ValidateWingetPackageID(id); err != nil {
+			return err
+		}
+		k := strings.ToLower(id)
+		if _, dup := seen[k]; dup {
+			return fmt.Errorf("duplicate winget package %q", id)
+		}
+		seen[k] = struct{}{}
+	}
+	return nil
+}
+
+// ValidateOnlineInstallers validates direct HTTP/HTTPS silent installer entries.
+func ValidateOnlineInstallers(items []OnlineInstaller) error {
+	if len(items) > MaxPostInstallOnlineInstallers {
+		return fmt.Errorf("too many online_installers (%d > %d)", len(items), MaxPostInstallOnlineInstallers)
+	}
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if err := ValidateSafeAssetName(item.Name); err != nil {
+			return fmt.Errorf("invalid online_installer name %q: %w", item.Name, err)
+		}
+		k := strings.ToLower(item.Name)
+		if _, dup := seen[k]; dup {
+			return fmt.Errorf("duplicate online_installer name %q", item.Name)
+		}
+		seen[k] = struct{}{}
+
+		rawURL := strings.TrimSpace(item.URL)
+		if rawURL == "" || len(rawURL) > MaxOnlineInstallerURLLen {
+			return fmt.Errorf("invalid online_installer %q URL length", item.Name)
+		}
+		for i := 0; i < len(rawURL); i++ {
+			if rawURL[i] < 0x20 || rawURL[i] == 0x7f {
+				return fmt.Errorf("online_installer %q URL contains control character", item.Name)
+			}
+		}
+		u, err := url.Parse(rawURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("online_installer %q URL %q must be a valid http:// or https:// URL", item.Name, item.URL)
+		}
+
+		if len(item.SilentArgs) > MaxOnlineInstallerArgsLen {
+			return fmt.Errorf("online_installer %q silent_args exceeds %d bytes", item.Name, MaxOnlineInstallerArgsLen)
+		}
+		for i := 0; i < len(item.SilentArgs); i++ {
+			if item.SilentArgs[i] < 0x20 || item.SilentArgs[i] == 0x7f {
+				return fmt.Errorf("online_installer %q silent_args contains control character", item.Name)
+			}
+		}
+		if _, err := SplitCommandArgs(item.SilentArgs); err != nil {
+			return fmt.Errorf("online_installer %q silent_args: %w", item.Name, err)
+		}
+
+		if sha := strings.TrimSpace(item.SHA256); sha != "" {
+			if len(sha) != 64 {
+				return fmt.Errorf("online_installer %q sha256 must be 64 hex characters", item.Name)
+			}
+			if _, err := hex.DecodeString(sha); err != nil {
+				return fmt.Errorf("online_installer %q sha256 is not valid hex", item.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// SplitCommandArgs splits a command-line argument string into tokens, respecting double quotes,
+// without invoking cmd.exe or a shell interpreter.
+func SplitCommandArgs(raw string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inQuote := false
+	tokenStarted := false
+
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case c == '"':
+			inQuote = !inQuote
+			tokenStarted = true
+		case (c == ' ' || c == '\t') && !inQuote:
+			if tokenStarted {
+				args = append(args, cur.String())
+				cur.Reset()
+				tokenStarted = false
+			}
+		default:
+			cur.WriteByte(c)
+			tokenStarted = true
+		}
+	}
+	if inQuote {
+		return nil, fmt.Errorf("unterminated double quote in arguments")
+	}
+	if tokenStarted {
+		args = append(args, cur.String())
+	}
+	return args, nil
+}
+
 // ValidateManifest validates a PostInstallManifest on both the staging agent and Windows runner.
 func ValidateManifest(m PostInstallManifest) error {
 	if m.SchemaVersion < 1 || m.SchemaVersion > ManifestSchemaVersion {
@@ -271,6 +472,12 @@ func ValidateManifest(m PostInstallManifest) error {
 			return fmt.Errorf("duplicate script %q", s)
 		}
 		seen[k] = struct{}{}
+	}
+	if err := ValidateWingetPackages(m.WingetPackages); err != nil {
+		return err
+	}
+	if err := ValidateOnlineInstallers(m.OnlineInstallers); err != nil {
+		return err
 	}
 	if err := ValidateBuiltinTasks(m.BuiltinTasks); err != nil {
 		return err

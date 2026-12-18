@@ -1,0 +1,442 @@
+package postinstall
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"lan-deploy/internal/contract"
+)
+
+const (
+	wuauservRegKey             = `SYSTEM\CurrentControlSet\Services\wuauserv`
+	wuPolicyRegKey             = `SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate`
+	wuPolicyAURegKey           = `SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU`
+	wuServiceStartManual       = 3
+	wuServiceStartDisabled     = 4
+	wuExitCodeUnavailable      = 86
+	wingetExitNoUpdateNeeded   = -1978335189 // 0x8A15002B APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
+	wingetExitAlreadyInstalled = -1978335135 // 0x8A150061 APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED
+)
+
+// wuDriverInstallPS uses Windows' built-in Microsoft.Update.Session COM API (zero external modules)
+// to scan hardware-matched Driver updates only, download, and install them silently.
+// Exit codes:
+//   - 0: completed (0 or more drivers installed, no reboot required)
+//   - 3010: completed, reboot required
+//   - 86: Microsoft.Update.Session COM or wuauserv unavailable (e.g. stripped Windows Lite)
+//   - 1: search/download/install error
+const wuDriverInstallPS = `$ErrorActionPreference = 'Stop'
+try {
+  $session = New-Object -ComObject Microsoft.Update.Session
+  $searcher = $session.CreateUpdateSearcher()
+} catch {
+  Write-Output ("WU_UNAVAILABLE: " + $_.Exception.Message)
+  exit 86
+}
+try {
+  Write-Output "Scanning Windows Update catalog for missing hardware drivers..."
+  $result = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
+  $count = $result.Updates.Count
+  Write-Output ("Found " + $count + " driver update(s).")
+  if ($count -eq 0) { exit 0 }
+
+  $toDownload = New-Object -ComObject Microsoft.Update.UpdateColl
+  foreach ($u in $result.Updates) {
+    Write-Output ("  + " + $u.Title)
+    if (-not $u.EulaAccepted) { $u.AcceptEula() }
+    [void]$toDownload.Add($u)
+  }
+
+  $downloader = $session.CreateUpdateDownloader()
+  $downloader.Updates = $toDownload
+  $dlRes = $downloader.Download()
+  Write-Output ("Download ResultCode=" + $dlRes.ResultCode)
+
+  $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
+  foreach ($u in $toDownload) {
+    if ($u.IsDownloaded) { [void]$toInstall.Add($u) }
+  }
+  if ($toInstall.Count -eq 0) {
+    Write-Output "WU_DOWNLOAD_FAILED: no drivers downloaded successfully."
+    exit 1
+  }
+
+  $installer = $session.CreateUpdateInstaller()
+  $installer.Updates = $toInstall
+  $instRes = $installer.Install()
+  Write-Output ("Install ResultCode=" + $instRes.ResultCode + " RebootRequired=" + $instRes.RebootRequired)
+  if ($instRes.RebootRequired) { exit 3010 }
+  if ($instRes.ResultCode -eq 2 -or $instRes.ResultCode -eq 3) { exit 0 }
+  exit 1
+} catch {
+  $msg = $_.Exception.Message
+  Write-Output ("WU_ERROR: " + $msg)
+  if ($msg -match '0x80070422|0x80070424|0x8024002E|0x800706BA|REGDB_E_CLASSNOTREG|80040154') {
+    exit 86
+  }
+  exit 1
+}`
+
+// runOnlineDrivers scans and installs hardware-matched drivers via Windows Update.
+// Handling of customized Windows builds:
+//   - Disabled Windows Update (wuauserv Start=4): temporarily sets Start=3 (Manual), starts wuauserv,
+//     installs drivers, and ALWAYS stops + restores Start=4 via defer.
+//   - Stripped Windows Lite (wuauserv missing or COM unavailable): cannot reinstall Windows Update;
+//     logs clearly and degrades gracefully without failing if a local fallback (DriverPack/SDIO) is configured.
+func (r *runnerState) runOnlineDrivers(ctx context.Context, manifest contract.PostInstallManifest, reachable, hasLocalFallback bool) {
+	if reachable {
+		r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: scanning hardware drivers online (Windows Update)", "")
+	}
+	r.writeLog("Starting online hardware-matched driver scan (Windows Update)")
+
+	scExe := filepath.Join(r.deps.SystemRoot, "System32", "sc.exe")
+
+	// 1. Probe wuauserv registry state to distinguish standard, disabled, and stripped Windows Lite builds.
+	origStart, exists, regErr := r.deps.GetRegistryDWORD("HKLM", wuauservRegKey, "Start")
+	if regErr != nil {
+		r.writeLog(fmt.Sprintf("Warning: failed to query wuauserv registry Start value: %v", regErr))
+	} else if !exists {
+		r.writeLog("Windows Update service (wuauserv) is missing from Registry — image appears to be a stripped Windows Lite build (cannot reinstall Windows Update automatically).")
+		if hasLocalFallback {
+			r.writeLog("Falling back automatically to configured local driver pack / SDIO without aborting.")
+		} else {
+			r.errs = append(r.errs, "online drivers: Windows Update service (wuauserv) is stripped from this Windows image and no fallback driver_pack/driver_tool (SDIO) is configured")
+		}
+		return
+	}
+
+	// 2. If Windows Update was disabled (Start=4), temporarily set Start=3 and ALWAYS restore Start=4 on exit.
+	if regErr == nil && exists && origStart == wuServiceStartDisabled {
+		r.writeLog("Windows Update service (wuauserv) is disabled (Start=4); temporarily enabling (Start=3) for driver installation and will restore Start=4 afterward.")
+		if err := r.deps.SetRegistryDWORD("HKLM", wuauservRegKey, "Start", wuServiceStartManual); err != nil {
+			r.writeLog(fmt.Sprintf("Failed to temporarily enable wuauserv: %v", err))
+			if hasLocalFallback {
+				r.writeLog("Falling back to local driver pack / SDIO.")
+			} else {
+				r.errs = append(r.errs, fmt.Sprintf("online drivers: failed to temporarily enable wuauserv: %v", err))
+			}
+			return
+		}
+		defer func() {
+			r.writeLog("Restoring Windows Update service (wuauserv) back to disabled state (Start=4)")
+			stopRes := r.deps.RunCommand(ctx, "", scExe, "stop", "wuauserv")
+			if strings.TrimSpace(stopRes.Output) != "" {
+				r.logLines("sc(stop wuauserv): ", stopRes.Output)
+			}
+			if restoreErr := r.deps.SetRegistryDWORD("HKLM", wuauservRegKey, "Start", wuServiceStartDisabled); restoreErr != nil {
+				r.writeLog(fmt.Sprintf("Warning: failed to restore wuauserv Start=4: %v", restoreErr))
+			}
+		}()
+
+		startRes := r.deps.RunCommand(ctx, "", scExe, "start", "wuauserv")
+		if strings.TrimSpace(startRes.Output) != "" {
+			r.logLines("sc(start wuauserv): ", startRes.Output)
+		}
+	}
+
+	// 3. Log diagnostic warnings if Group Policy blocks WU driver delivery.
+	r.logWUPolicyDiagnostics()
+
+	// 4. Execute Driver-only Windows Update scan & install via built-in COM API.
+	psExe := filepath.Join(r.deps.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	res := r.deps.RunCommand(ctx, "", psExe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wuDriverInstallPS)
+	r.logLines("wu-drivers: ", res.Output)
+
+	if res.Err != nil {
+		r.writeLog(fmt.Sprintf("Online driver scan launch error: %v", res.Err))
+		if hasLocalFallback {
+			r.writeLog("Online driver scan unavailable; falling back to local driver pack / SDIO.")
+		} else {
+			r.errs = append(r.errs, fmt.Sprintf("online drivers: %v", res.Err))
+		}
+		return
+	}
+
+	switch res.ExitCode {
+	case 0:
+		r.writeLog("Online Windows Update driver scan completed (exit 0)")
+	case 3010:
+		r.writeLog("Online Windows Update driver install succeeded and requested reboot (exit 3010)")
+		r.rebootNeeded = true
+	case wuExitCodeUnavailable:
+		r.writeLog("Windows Update COM / service is unavailable on this Windows image (stripped Lite build or blocked policy).")
+		if hasLocalFallback {
+			r.writeLog("Falling back automatically to configured local driver pack / SDIO without aborting.")
+		} else {
+			r.errs = append(r.errs, "online drivers: Windows Update is stripped or blocked on this image and no fallback driver_pack/driver_tool (SDIO) is configured")
+		}
+	default:
+		r.writeLog(fmt.Sprintf("Online Windows Update driver scan exited with code %d", res.ExitCode))
+		if hasLocalFallback {
+			r.writeLog("Falling back to configured local driver pack / SDIO without aborting.")
+		} else {
+			r.errs = append(r.errs, fmt.Sprintf("online drivers exited with code %d", res.ExitCode))
+		}
+	}
+}
+
+func (r *runnerState) logWUPolicyDiagnostics() {
+	if val, ok, err := r.deps.GetRegistryDWORD("HKLM", wuPolicyRegKey, "ExcludeWUDriversInQualityUpdate"); err == nil && ok && val == 1 {
+		r.writeLog("Warning: Group Policy ExcludeWUDriversInQualityUpdate=1 is set; Windows Update may skip driver updates.")
+	}
+	if val, ok, err := r.deps.GetRegistryDWORD("HKLM", wuPolicyRegKey, "DoNotConnectToWindowsUpdateInternetLocations"); err == nil && ok && val == 1 {
+		r.writeLog("Warning: Group Policy DoNotConnectToWindowsUpdateInternetLocations=1 is set; online Windows Update may be blocked.")
+	}
+	if val, ok, err := r.deps.GetRegistryDWORD("HKLM", wuPolicyAURegKey, "NoAutoUpdate"); err == nil && ok && val == 1 {
+		r.writeLog("Info: Group Policy NoAutoUpdate=1 detected (on-demand driver scan will still be attempted).")
+	}
+}
+
+// auditMissingDrivers logs any remaining devices with missing/problem drivers via pnputil
+// so operators can inspect exact Hardware IDs in the Web UI log viewer. Best-effort only.
+func (r *runnerState) auditMissingDrivers(ctx context.Context) {
+	pnpExe := filepath.Join(r.deps.SystemRoot, "System32", "pnputil.exe")
+	res := r.deps.RunCommand(ctx, "", pnpExe, "/enum-devices", "/problem")
+	if res.Err != nil {
+		r.writeLog(fmt.Sprintf("Missing-driver audit skipped (%v)", res.Err))
+		return
+	}
+	trimmed := strings.TrimSpace(res.Output)
+	if trimmed == "" {
+		r.writeLog("Missing-driver audit (pnputil /enum-devices /problem): no problem devices reported.")
+		return
+	}
+	r.writeLog("Missing-driver audit (pnputil /enum-devices /problem):")
+	r.logLines("  ", res.Output)
+}
+
+// defaultFindWinget locates winget.exe across PATH, current user's WindowsApps alias,
+// and system-wide Program Files\WindowsApps (for SetupComplete / SYSTEM execution).
+func defaultFindWinget() (string, error) {
+	if found, err := exec.LookPath("winget.exe"); err == nil && strings.TrimSpace(found) != "" {
+		return found, nil
+	}
+	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+		cand := filepath.Join(localAppData, "Microsoft", "WindowsApps", "winget.exe")
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand, nil
+		}
+	}
+	progFiles := strings.TrimSpace(os.Getenv("ProgramFiles"))
+	if progFiles == "" {
+		progFiles = `C:\Program Files`
+	}
+	patterns := []string{
+		filepath.Join(progFiles, "WindowsApps", "Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe", "winget.exe"),
+		filepath.Join(progFiles, "WindowsApps", "Microsoft.DesktopAppInstaller_*_arm64__8wekyb3d8bbwe", "winget.exe"),
+		filepath.Join(progFiles, "WindowsApps", "Microsoft.DesktopAppInstaller_*", "winget.exe"),
+	}
+	for _, pat := range patterns {
+		matches, err := filepath.Glob(pat)
+		if err != nil || len(matches) == 0 {
+			continue
+		}
+		sort.Strings(matches)
+		return matches[len(matches)-1], nil
+	}
+	return "", fmt.Errorf("winget.exe not found")
+}
+
+// runWingetPackages installs configured Windows software packages silently via winget.
+func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.PostInstallManifest, reachable bool) {
+	wingetExe, err := r.deps.FindWinget()
+	if err != nil || strings.TrimSpace(wingetExe) == "" {
+		msg := fmt.Sprintf("winget.exe not installed on this Windows image (skipped %d winget package(s); on stripped Windows Lite use Direct HTTPS OnlineInstallers or .msi files)", len(manifest.WingetPackages))
+		r.writeLog(msg)
+		r.errs = append(r.errs, msg)
+		return
+	}
+	r.writeLog("Using winget executable: " + wingetExe)
+
+	for _, pkgID := range manifest.WingetPackages {
+		if err := contract.ValidateWingetPackageID(pkgID); err != nil {
+			r.writeLog(fmt.Sprintf("Invalid winget package ID %q: %v", pkgID, err))
+			r.errs = append(r.errs, fmt.Sprintf("winget %s: %v", pkgID, err))
+			continue
+		}
+		if reachable {
+			r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: winget install "+pkgID, "")
+		}
+		r.writeLog("Installing winget package: " + pkgID)
+		res := r.deps.RunCommand(ctx, "", wingetExe,
+			"install",
+			"--id", pkgID,
+			"--exact",
+			"--silent",
+			"--accept-package-agreements",
+			"--accept-source-agreements",
+			"--disable-interactivity",
+		)
+		r.logLines("winget("+pkgID+"): ", res.Output)
+		if res.Err != nil {
+			r.writeLog(fmt.Sprintf("winget (%s) launch error: %v", pkgID, res.Err))
+			r.errs = append(r.errs, fmt.Sprintf("winget %s: %v", pkgID, res.Err))
+			continue
+		}
+		switch res.ExitCode {
+		case 0:
+			r.writeLog(fmt.Sprintf("winget (%s) installed successfully (exit 0)", pkgID))
+		case wingetExitNoUpdateNeeded, wingetExitAlreadyInstalled:
+			r.writeLog(fmt.Sprintf("winget (%s) already installed / up to date (exit %d)", pkgID, res.ExitCode))
+		case 3010, 1641:
+			r.writeLog(fmt.Sprintf("winget (%s) installed and requested reboot (exit %d)", pkgID, res.ExitCode))
+			r.rebootNeeded = true
+		default:
+			r.writeLog(fmt.Sprintf("winget (%s) exited with code %d", pkgID, res.ExitCode))
+			r.errs = append(r.errs, fmt.Sprintf("winget %s exited with code %d", pkgID, res.ExitCode))
+		}
+	}
+}
+
+// runOnlineInstallers downloads direct HTTP/HTTPS .msi or .exe installers (with optional SHA-256 check)
+// and executes them silently — works on 100% of stripped Windows Lite images without Windows Update or winget.
+func (r *runnerState) runOnlineInstallers(ctx context.Context, manifest contract.PostInstallManifest, reachable bool) {
+	installersDir := filepath.Join(r.baseDir, "online-installers")
+	if err := os.MkdirAll(installersDir, 0o755); err != nil {
+		r.writeLog(fmt.Sprintf("Create online-installers dir error: %v", err))
+		r.errs = append(r.errs, fmt.Sprintf("online-installers dir: %v", err))
+		return
+	}
+
+	for _, item := range manifest.OnlineInstallers {
+		if err := contract.ValidateOnlineInstallers([]contract.OnlineInstaller{item}); err != nil {
+			r.writeLog(fmt.Sprintf("Invalid online installer %q: %v", item.Name, err))
+			r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, err))
+			continue
+		}
+
+		fileName, isMSI := resolveOnlineInstallerFileName(item.Name, item.URL)
+		localPath := filepath.Join(installersDir, fileName)
+
+		if reachable {
+			r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: downloading "+item.Name, "")
+		}
+		r.writeLog(fmt.Sprintf("Downloading online installer %s from %s", item.Name, item.URL))
+		if err := r.downloadToFileWithSHA256(ctx, item.URL, localPath, item.SHA256); err != nil {
+			r.writeLog(fmt.Sprintf("Online installer %s download error: %v", item.Name, err))
+			r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, err))
+			continue
+		}
+
+		extraArgs, err := contract.SplitCommandArgs(item.SilentArgs)
+		if err != nil {
+			r.writeLog(fmt.Sprintf("Online installer %s invalid silent_args: %v", item.Name, err))
+			r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, err))
+			continue
+		}
+
+		if reachable {
+			r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: installing "+item.Name, "")
+		}
+
+		var res CommandResult
+		if isMSI {
+			msiExe := filepath.Join(r.deps.SystemRoot, "System32", "msiexec.exe")
+			args := append([]string{"/i", localPath, "/qn", "/norestart"}, extraArgs...)
+			r.writeLog(fmt.Sprintf("Running silent MSI %s", fileName))
+			res = r.deps.RunCommand(ctx, installersDir, msiExe, args...)
+		} else {
+			r.writeLog(fmt.Sprintf("Running silent EXE %s (args=%q)", fileName, item.SilentArgs))
+			res = r.deps.RunCommand(ctx, installersDir, localPath, extraArgs...)
+		}
+
+		r.logLines(item.Name+": ", res.Output)
+		if res.Err != nil {
+			r.writeLog(fmt.Sprintf("Online installer %s launch error: %v", item.Name, res.Err))
+			r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", item.Name, res.Err))
+			continue
+		}
+		r.writeLog(fmt.Sprintf("Online installer %s exited with code %d", item.Name, res.ExitCode))
+		if res.ExitCode == 3010 || res.ExitCode == 1641 {
+			r.rebootNeeded = true
+		} else if res.ExitCode != 0 {
+			r.errs = append(r.errs, fmt.Sprintf("online installer %s exited with code %d", item.Name, res.ExitCode))
+		}
+	}
+}
+
+func resolveOnlineInstallerFileName(name, rawURL string) (fileName string, isMSI bool) {
+	ext := strings.ToLower(filepath.Ext(name))
+	if ext == ".msi" {
+		return name, true
+	}
+	if ext == ".exe" {
+		return name, false
+	}
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+		urlExt := strings.ToLower(filepath.Ext(u.Path))
+		if urlExt == ".msi" {
+			return name + ".msi", true
+		}
+	}
+	return name + ".exe", false
+}
+
+func (r *runnerState) downloadToFileWithSHA256(ctx context.Context, rawURL, destPath, expectedSHA256 string) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := r.deps.DownloadClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("GET %s returned HTTP %d: %s", rawURL, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	tmpPath := destPath + ".part"
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	written, err := io.Copy(io.MultiWriter(out, hasher), resp.Body)
+	if err != nil {
+		_ = out.Close()
+		return err
+	}
+	if resp.ContentLength >= 0 && written != resp.ContentLength {
+		_ = out.Close()
+		return fmt.Errorf("truncated download for %s: wrote %d of %d bytes", rawURL, written, resp.ContentLength)
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+
+	wantSHA := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if wantSHA != "" {
+		actualSHA := hex.EncodeToString(hasher.Sum(nil))
+		if actualSHA != wantSHA {
+			return fmt.Errorf("SHA-256 mismatch for %s: got %s, want %s", rawURL, actualSHA, wantSHA)
+		}
+	}
+
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}

@@ -1,17 +1,33 @@
 package protocol
 
-import "strings"
+import (
+	"strings"
 
-// HasItems reports whether at least one driver pack, NIC driver pack, BYOB tool,
-// script/MSI installer, native built-in task, or DMI model rule is configured for Windows Post-Install.
+	"lan-deploy/internal/contract"
+)
+
+// HasItems reports whether at least one driver pack, NIC driver pack, online driver scan,
+// BYOB tool, script/MSI installer, winget package, direct online installer, native built-in task,
+// or DMI model rule is configured for Windows Post-Install.
 func (p PostInstallConfig) HasItems() bool {
-	if strings.TrimSpace(p.NICDriverPack) != "" ||
+	if p.OnlineDrivers ||
+		strings.TrimSpace(p.NICDriverPack) != "" ||
 		strings.TrimSpace(p.DriverPack) != "" ||
 		strings.TrimSpace(p.DriverTool) != "" {
 		return true
 	}
 	for _, s := range p.Scripts {
 		if strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	for _, pkg := range p.WingetPackages {
+		if strings.TrimSpace(pkg) != "" {
+			return true
+		}
+	}
+	for _, inst := range p.OnlineInstallers {
+		if strings.TrimSpace(inst.Name) != "" || strings.TrimSpace(inst.URL) != "" {
 			return true
 		}
 	}
@@ -39,6 +55,21 @@ func (p PostInstallConfig) Normalize() PostInstallConfig {
 	if p.Scripts != nil {
 		out.Scripts = make([]string, len(p.Scripts))
 		copy(out.Scripts, p.Scripts)
+	}
+	if p.WingetPackages != nil {
+		out.WingetPackages = make([]string, len(p.WingetPackages))
+		copy(out.WingetPackages, p.WingetPackages)
+	}
+	if p.OnlineInstallers != nil {
+		out.OnlineInstallers = make([]contract.OnlineInstaller, len(p.OnlineInstallers))
+		for i, inst := range p.OnlineInstallers {
+			out.OnlineInstallers[i] = contract.OnlineInstaller{
+				Name:       strings.TrimSpace(inst.Name),
+				URL:        strings.TrimSpace(inst.URL),
+				SilentArgs: strings.TrimSpace(inst.SilentArgs),
+				SHA256:     strings.ToLower(strings.TrimSpace(inst.SHA256)),
+			}
+		}
 	}
 	if p.BuiltinTasks != nil {
 		out.BuiltinTasks = make([]string, len(p.BuiltinTasks))

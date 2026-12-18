@@ -205,3 +205,76 @@ func TestManifestSupportsMSIAndBuiltinTasks(t *testing.T) {
 		t.Fatal("expected error for duplicate builtin task ID")
 	}
 }
+
+func TestManifestOnlineDriversWingetAndDirectInstallers(t *testing.T) {
+	presets := BuiltinWingetPresets()
+	if len(presets) < 6 {
+		t.Fatalf("expected at least 6 winget presets, got %d", len(presets))
+	}
+	presets[0].ID = "corrupted"
+	if BuiltinWingetPresets()[0].ID == "corrupted" {
+		t.Fatal("BuiltinWingetPresets did not return a defensive copy")
+	}
+
+	m := PostInstallManifest{
+		ClientID:       "client-online",
+		ServerURL:      "http://192.168.1.10:8080",
+		Hook:           HookRunOnce,
+		OnlineDrivers:  true,
+		WingetPackages: []string{"Google.Chrome", "Notepad++.Notepad++"},
+		OnlineInstallers: []OnlineInstaller{
+			{
+				Name:   "7zip.msi",
+				URL:    "https://example.com/downloads/7z2408-x64.msi",
+				SHA256: strings.Repeat("b", 64),
+			},
+			{
+				Name:       "SetupTool",
+				URL:        "https://example.com/tool.exe",
+				SilentArgs: `/S /D="C:\Program Files\Tool"`,
+			},
+		},
+	}
+	raw, err := MarshalManifest(m)
+	if err != nil {
+		t.Fatalf("MarshalManifest online fields failed: %v", err)
+	}
+	parsed, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest failed: %v", err)
+	}
+	if !parsed.OnlineDrivers || len(parsed.WingetPackages) != 2 || len(parsed.OnlineInstallers) != 2 {
+		t.Fatalf("unexpected round-trip manifest: %+v", parsed)
+	}
+
+	// Reject bad winget IDs and duplicates
+	for _, badID := range []string{"", "chrome", "-bad.pkg", "A..B", "Bad;Cmd.Pkg"} {
+		if err := ValidateWingetPackageID(badID); err == nil {
+			t.Errorf("ValidateWingetPackageID(%q) unexpectedly succeeded", badID)
+		}
+	}
+	if err := ValidateWingetPackages([]string{"Google.Chrome", "google.chrome"}); err == nil {
+		t.Error("expected duplicate winget package rejection")
+	}
+
+	// Reject invalid direct installer URLs, SHA-256, or unterminated quotes
+	badInstallers := [][]OnlineInstaller{
+		{{Name: "ok.msi", URL: "ftp://example.com/a.msi"}},
+		{{Name: "ok.msi", URL: "https://example.com/a.msi", SHA256: "short"}},
+		{{Name: "ok.exe", URL: "https://example.com/a.exe", SilentArgs: `/D="unterminated`}},
+		{{Name: "../evil.exe", URL: "https://example.com/a.exe"}},
+	}
+	for _, tc := range badInstallers {
+		if err := ValidateOnlineInstallers(tc); err == nil {
+			t.Errorf("ValidateOnlineInstallers(%+v) unexpectedly succeeded", tc)
+		}
+	}
+
+	args, err := SplitCommandArgs(`/S /DIR="C:\Program Files\My App" --quiet`)
+	if err != nil {
+		t.Fatalf("SplitCommandArgs failed: %v", err)
+	}
+	if len(args) != 3 || args[0] != "/S" || args[1] != `/DIR=C:\Program Files\My App` || args[2] != "--quiet" {
+		t.Fatalf("unexpected SplitCommandArgs output: %#v", args)
+	}
+}

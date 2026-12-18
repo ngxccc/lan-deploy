@@ -928,10 +928,11 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	winpeISOs := []string{}
 	plugins := []protocol.PluginStatus{}
 	postInstall := protocol.PostInstallCatalog{
-		Drivers:      []protocol.PostInstallItem{},
-		Tools:        []protocol.PostInstallItem{},
-		Scripts:      []protocol.PostInstallItem{},
-		BuiltinTasks: contract.BuiltinPostInstallTasks(),
+		Drivers:       []protocol.PostInstallItem{},
+		Tools:         []protocol.PostInstallItem{},
+		Scripts:       []protocol.PostInstallItem{},
+		BuiltinTasks:  contract.BuiltinPostInstallTasks(),
+		WingetPresets: contract.BuiltinWingetPresets(),
 	}
 	imagesDir := ""
 	if scanner != nil {

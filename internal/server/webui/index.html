@@ -365,7 +365,7 @@
                   <span id="pi-runner-badge" class="badge badge-proxy">Kiểm tra...</span>
                 </div>
                 <p class="help-text">
-                  Cài đầy đủ driver màn hình/GPU, âm thanh, chipset, mạng, BYOB SDIO, tác vụ Windows tích hợp sẵn và file <code>.msi</code>/script từ <code>postinstall/</code>.
+                  Tự nhận diện phần cứng cài driver online (Windows Update / SDIO fallback), cài phần mềm online (winget / link HTTPS trực tiếp), tác vụ Windows tích hợp sẵn và file <code>.msi</code>/script từ <code>postinstall/</code>.
                 </p>
 
                 <div id="pi-fields" class="pi-fields mt-8">
@@ -390,6 +390,16 @@
                     </div>
                   </div>
 
+                  <div class="checkbox-stack">
+                    <label class="checkbox-row">
+                      <input id="cfg-pi-online-drivers" type="checkbox">
+                      <span>Tự nhận diện phần cứng &amp; tải driver online qua Windows Update</span>
+                    </label>
+                    <p class="help-text">
+                      Nếu Windows đang tắt Update (<code>wuauserv=Disabled</code>), runner tự bật tạm để kéo driver rồi tắt lại như cũ. Nếu bản Windows Lite đã lược bỏ hẳn Windows Update, runner tự chuyển sang gói driver cục bộ / SDIO (nếu có) và ghi danh sách phần cứng thiếu driver vào log.
+                    </p>
+                  </div>
+
                   <div class="form-row">
                     <div class="form-group">
                       <label for="cfg-pi-driver-pack">Gói driver mặc định (postinstall/drivers/)</label>
@@ -398,7 +408,7 @@
                       </select>
                     </div>
                     <div class="form-group">
-                      <label for="cfg-pi-tool">Công cụ driver BYOB (postinstall/tools/)</label>
+                      <label for="cfg-pi-tool">Công cụ driver BYOB / dự phòng (postinstall/tools/)</label>
                       <select id="cfg-pi-tool" name="pi_driver_tool">
                         <option value="">-- Không chọn (ví dụ: SDIO) --</option>
                       </select>
@@ -416,6 +426,30 @@
                     </div>
                     <p class="help-text">
                       Ưu tiên khớp chính xác model (DMI), sau đó khớp chuỗi con dài nhất; không khớp sẽ dùng gói driver mặc định.
+                    </p>
+                  </div>
+
+                  <div class="form-group">
+                    <label>Cài phần mềm online qua winget (Windows 10/11 chuẩn)</label>
+                    <div id="cfg-pi-winget-presets" class="pi-script-list">
+                      <span class="muted">Đang tải danh sách gói winget...</span>
+                    </div>
+                    <input id="cfg-pi-winget-custom" type="text" placeholder="Thêm winget ID tùy chọn (phân cách dấu phẩy), VD: Mozilla.Firefox, Python.Python.3.12">
+                    <p class="help-text">
+                      Cài tự động im lặng không cần chép file sẵn. Với bản Windows Lite đã lược bỏ Microsoft Store/winget, hãy dùng mục link tải trực tiếp bên dưới hoặc chép file <code>.msi</code> vào <code>postinstall/scripts/</code>.
+                    </p>
+                  </div>
+
+                  <div class="form-group">
+                    <div class="pi-rules-head">
+                      <label>Link tải phần mềm trực tiếp HTTPS (.msi / .exe — chạy cả trên Win Lite)</label>
+                      <button type="button" id="btn-add-online-installer" class="btn btn-outline btn-sm">+ Thêm link tải</button>
+                    </div>
+                    <div id="cfg-pi-online-installers" class="pi-model-rules">
+                      <span class="muted">Chưa có link cài đặt trực tiếp. Không cần Windows Update hay Microsoft Store/winget.</span>
+                    </div>
+                    <p class="help-text">
+                      File <code>.msi</code> tự chạy <code>msiexec /qn /norestart</code>; file <code>.exe</code> chạy kèm tham số silent (VD: <code>/S</code> hoặc <code>/VERYSILENT</code>). Có thể điền SHA-256 (64 ký tự hex) để kiểm tra toàn vẹn tệp.
                     </p>
                   </div>
 

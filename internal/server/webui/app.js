@@ -25,12 +25,16 @@
     imagesOption: '-- Chưa tìm thấy file ảnh trong images/ --',
     scriptsText: 'Chưa có file .msi, .ps1, .cmd hoặc .bat trong postinstall/scripts/',
     builtinTasksText: 'Không có tác vụ tích hợp nào.',
+    wingetPresetsText: 'Không có gói winget gợi ý nào.',
+    onlineInstallersText: 'Chưa có link cài đặt trực tiếp. Không cần Windows Update hay Microsoft Store/winget.',
     modelRulesText: 'Chưa có quy tắc theo model; tất cả máy sẽ dùng gói driver mặc định ở trên.',
     winpeText: 'Chưa có file .iso cứu hộ',
   };
 
   const MAX_DRIVER_MODEL_RULES = 64;
   const MAX_MODEL_PATTERN_BYTES = 128;
+  const MAX_WINGET_PACKAGES = 32;
+  const MAX_ONLINE_INSTALLERS = 16;
 
   function escapeHTML(str) {
     return String(str ?? '')
@@ -181,12 +185,98 @@
     return { rules, error: '' };
   }
 
+  function parseWingetPackages(presetIDs, customRaw) {
+    const rawList = [];
+    if (Array.isArray(presetIDs)) {
+      for (const id of presetIDs) {
+        const t = String(id || '').trim();
+        if (t) rawList.push(t);
+      }
+    }
+    if (typeof customRaw === 'string' && customRaw.trim() !== '') {
+      for (const part of customRaw.split(/[,;\r\n]+/)) {
+        const t = part.trim();
+        if (t) rawList.push(t);
+      }
+    }
+
+    const packages = [];
+    const seen = new Set();
+    for (const id of rawList) {
+      if (id.length > 128) {
+        return { packages: [], error: `Mã winget "${id}" vượt quá 128 ký tự.` };
+      }
+      if (id.startsWith('-') || id.startsWith('.') || id.endsWith('.') || id.includes('..') || !id.includes('.')) {
+        return { packages: [], error: `Mã winget "${id}" phải có định dạng Publisher.Package (VD: Google.Chrome).` };
+      }
+      if (!/^[A-Za-z0-9._+-]+$/.test(id)) {
+        return { packages: [], error: `Mã winget "${id}" chứa ký tự không hợp lệ.` };
+      }
+      const key = id.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      packages.push(id);
+      if (packages.length > MAX_WINGET_PACKAGES) {
+        return { packages: [], error: `Chỉ hỗ trợ tối đa ${MAX_WINGET_PACKAGES} gói winget.` };
+      }
+    }
+    return { packages, error: '' };
+  }
+
+  function normalizeOnlineInstallers(rawItems) {
+    const input = Array.isArray(rawItems) ? rawItems : [];
+    const installers = [];
+    const seen = new Set();
+
+    for (let i = 0; i < input.length; i++) {
+      const row = input[i] || {};
+      const name = String(row.name ?? '').trim();
+      const url = String(row.url ?? '').trim();
+      const silentArgs = String(row.silent_args ?? '').trim();
+      const sha256 = String(row.sha256 ?? '').trim().toLowerCase();
+      if (!name && !url && !silentArgs && !sha256) {
+        continue;
+      }
+      if (!name || !url) {
+        return { installers: [], error: `Link tải trực tiếp #${i + 1} cần điền đủ Tên và URL.` };
+      }
+      if (!/^https?:\/\/\S+$/i.test(url)) {
+        return { installers: [], error: `Link tải "${name}" phải bắt đầu bằng http:// hoặc https://.` };
+      }
+      if (sha256 && !/^[0-9a-f]{64}$/.test(sha256)) {
+        return { installers: [], error: `SHA-256 của "${name}" phải gồm đúng 64 ký tự hex (hoặc để trống).` };
+      }
+      const key = name.toLowerCase();
+      if (seen.has(key)) {
+        return { installers: [], error: `Trùng tên link tải trực tiếp "${name}".` };
+      }
+      seen.add(key);
+      const entry = { name, url };
+      if (silentArgs) entry.silent_args = silentArgs;
+      if (sha256) entry.sha256 = sha256;
+      installers.push(entry);
+      if (installers.length > MAX_ONLINE_INSTALLERS) {
+        return { installers: [], error: `Chỉ hỗ trợ tối đa ${MAX_ONLINE_INSTALLERS} link tải trực tiếp.` };
+      }
+    }
+    return { installers, error: '' };
+  }
+
   function hasPostInstallItems(pi) {
     if (!pi || typeof pi !== 'object') return false;
+    if (Boolean(pi.online_drivers)) return true;
     if (String(pi.nic_driver_pack || '').trim() !== '') return true;
     if (String(pi.driver_pack || '').trim() !== '') return true;
     if (String(pi.driver_tool || '').trim() !== '') return true;
     if (Array.isArray(pi.scripts) && pi.scripts.some((s) => String(s || '').trim() !== '')) {
+      return true;
+    }
+    if (Array.isArray(pi.winget_packages) && pi.winget_packages.some((w) => String(w || '').trim() !== '')) {
+      return true;
+    }
+    if (Array.isArray(pi.online_installers) && pi.online_installers.some((o) => (
+      o && (String(o.name || '').trim() !== '' || String(o.url || '').trim() !== '')
+    ))) {
       return true;
     }
     if (Array.isArray(pi.builtin_tasks) && pi.builtin_tasks.some((t) => String(t || '').trim() !== '')) {
@@ -305,6 +395,18 @@
       return { payload: null, error: normalizedRules.error };
     }
 
+    const wingetRes = parseWingetPackages(
+      formState.pi_winget_packages !== undefined ? formState.pi_winget_packages : formState.pi_winget_presets,
+      formState.pi_winget_custom || ''
+    );
+    if (wingetRes.error) {
+      return { payload: null, error: wingetRes.error };
+    }
+    const onlineInstallersRes = normalizeOnlineInstallers(formState.pi_online_installers);
+    if (onlineInstallersRes.error) {
+      return { payload: null, error: onlineInstallersRes.error };
+    }
+
     const scripts = Array.isArray(formState.pi_scripts)
       ? formState.pi_scripts.map((s) => String(s || '').trim()).filter(Boolean)
       : [];
@@ -357,8 +459,11 @@
         nic_driver_pack: formState.pi_nic_driver_pack || '',
         driver_pack: formState.pi_driver_pack || '',
         driver_model_rules: normalizedRules.rules,
+        online_drivers: Boolean(formState.pi_online_drivers),
         driver_tool: formState.pi_driver_tool || '',
         scripts,
+        winget_packages: wingetRes.packages,
+        online_installers: onlineInstallersRes.installers,
         builtin_tasks: builtinTasks,
         reboot_after: Boolean(formState.pi_reboot_after),
         keep_staged_files: Boolean(formState.pi_keep_staged_files),
@@ -473,6 +578,8 @@
     shouldShowConfigNavDot,
     getThemeState,
     normalizeModelDriverRules,
+    parseWingetPackages,
+    normalizeOnlineInstallers,
     hasPostInstallItems,
     formatSaveConfigFeedback,
     formatWindowsRunnerBadge,
@@ -559,11 +666,16 @@
     piPostActionWarn: document.getElementById('pi-postaction-warn'),
     cfgPiHook: document.getElementById('cfg-pi-hook'),
     cfgPiNIC: document.getElementById('cfg-pi-nic'),
+    cfgPiOnlineDrivers: document.getElementById('cfg-pi-online-drivers'),
     cfgPiDriverPack: document.getElementById('cfg-pi-driver-pack'),
     cfgPiTool: document.getElementById('cfg-pi-tool'),
     btnAddModelRule: document.getElementById('btn-add-model-rule'),
     dmiModelsDatalist: document.getElementById('dmi-models-datalist'),
     cfgPiModelRules: document.getElementById('cfg-pi-model-rules'),
+    cfgPiWingetPresets: document.getElementById('cfg-pi-winget-presets'),
+    cfgPiWingetCustom: document.getElementById('cfg-pi-winget-custom'),
+    btnAddOnlineInstaller: document.getElementById('btn-add-online-installer'),
+    cfgPiOnlineInstallers: document.getElementById('cfg-pi-online-installers'),
     cfgPiBuiltinTasks: document.getElementById('cfg-pi-builtin-tasks'),
     cfgPiScripts: document.getElementById('cfg-pi-scripts'),
     cfgPiReboot: document.getElementById('cfg-pi-reboot'),
@@ -766,6 +878,23 @@
       .filter(Boolean);
   }
 
+  function getSelectedWingetPresets() {
+    if (!els.cfgPiWingetPresets) return [];
+    return Array.from(els.cfgPiWingetPresets.querySelectorAll('input[type="checkbox"]:checked'))
+      .map((cb) => cb.value)
+      .filter(Boolean);
+  }
+
+  function getEditedOnlineInstallers() {
+    if (!els.cfgPiOnlineInstallers) return [];
+    return Array.from(els.cfgPiOnlineInstallers.querySelectorAll('.pi-installer-row')).map((row) => ({
+      name: (row.querySelector('.pi-inst-name') || {}).value || '',
+      url: (row.querySelector('.pi-inst-url') || {}).value || '',
+      silent_args: (row.querySelector('.pi-inst-args') || {}).value || '',
+      sha256: (row.querySelector('.pi-inst-sha256') || {}).value || '',
+    }));
+  }
+
   function getEditedModelDriverRules() {
     return Array.from(els.cfgPiModelRules.querySelectorAll('.pi-rule-row')).map((row) => {
       const patternInput = row.querySelector('.pi-rule-pattern');
@@ -782,9 +911,12 @@
     const controls = [
       els.cfgPiHook,
       els.cfgPiNIC,
+      els.cfgPiOnlineDrivers,
       els.cfgPiDriverPack,
       els.cfgPiTool,
       els.btnAddModelRule,
+      els.cfgPiWingetCustom,
+      els.btnAddOnlineInstaller,
       els.cfgPiReboot,
       els.cfgPiKeep,
     ];
@@ -793,6 +925,16 @@
     }
     for (const el of els.cfgPiModelRules.querySelectorAll('input, select, button')) {
       el.disabled = !enabled;
+    }
+    if (els.cfgPiWingetPresets) {
+      for (const cb of els.cfgPiWingetPresets.querySelectorAll('input[type="checkbox"]')) {
+        cb.disabled = !enabled;
+      }
+    }
+    if (els.cfgPiOnlineInstallers) {
+      for (const el of els.cfgPiOnlineInstallers.querySelectorAll('input, button')) {
+        el.disabled = !enabled;
+      }
     }
     if (els.cfgPiBuiltinTasks) {
       for (const cb of els.cfgPiBuiltinTasks.querySelectorAll('input[type="checkbox"]')) {
@@ -882,6 +1024,77 @@
     }
   }
 
+  function renderOnlineInstallerRow(inst) {
+    const row = document.createElement('div');
+    row.className = 'pi-installer-row';
+
+    const line1 = document.createElement('div');
+    line1.className = 'pi-installer-line';
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'pi-inst-name';
+    nameInput.placeholder = 'Tên (VD: 7zip.msi)';
+    nameInput.maxLength = 128;
+    nameInput.value = (inst && inst.name) || '';
+
+    const urlInput = document.createElement('input');
+    urlInput.type = 'text';
+    urlInput.className = 'pi-inst-url';
+    urlInput.placeholder = 'https://example.com/setup.msi';
+    urlInput.value = (inst && inst.url) || '';
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'btn btn-ghost btn-sm pi-inst-remove';
+    removeBtn.textContent = 'Xóa';
+    removeBtn.title = 'Xóa link tải';
+
+    line1.appendChild(nameInput);
+    line1.appendChild(urlInput);
+    line1.appendChild(removeBtn);
+
+    const line2 = document.createElement('div');
+    line2.className = 'pi-installer-line pi-installer-line-sub';
+
+    const argsInput = document.createElement('input');
+    argsInput.type = 'text';
+    argsInput.className = 'pi-inst-args mono';
+    argsInput.placeholder = 'Silent args cho .exe (VD: /S)';
+    argsInput.maxLength = 256;
+    argsInput.value = (inst && inst.silent_args) || '';
+
+    const shaInput = document.createElement('input');
+    shaInput.type = 'text';
+    shaInput.className = 'pi-inst-sha256 mono';
+    shaInput.placeholder = 'SHA-256 (tùy chọn, 64 hex)';
+    shaInput.maxLength = 64;
+    shaInput.value = (inst && inst.sha256) || '';
+
+    line2.appendChild(argsInput);
+    line2.appendChild(shaInput);
+
+    row.appendChild(line1);
+    row.appendChild(line2);
+    return row;
+  }
+
+  function renderOnlineInstallers(items) {
+    if (!els.cfgPiOnlineInstallers) return;
+    els.cfgPiOnlineInstallers.innerHTML = '';
+    const list = Array.isArray(items) ? items : [];
+    if (list.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = EMPTY_MESSAGES.onlineInstallersText;
+      els.cfgPiOnlineInstallers.appendChild(empty);
+      return;
+    }
+    for (const item of list) {
+      els.cfgPiOnlineInstallers.appendChild(renderOnlineInstallerRow(item));
+    }
+  }
+
   function syncDMIModelsDatalist(clients) {
     const models = [];
     const seen = new Set();
@@ -916,12 +1129,13 @@
         : runnerInfo.warningText;
     }
 
-    const catalog = snap.post_install || { drivers: [], tools: [], scripts: [], builtin_tasks: [] };
+    const catalog = snap.post_install || { drivers: [], tools: [], scripts: [], builtin_tasks: [], winget_presets: [] };
     const drivers = catalog.drivers || [];
     const nicZips = drivers.filter((d) => d.is_archive);
     const tools = catalog.tools || [];
     const scripts = catalog.scripts || [];
     const builtinTasks = catalog.builtin_tasks || [];
+    const wingetPresets = catalog.winget_presets || [];
     const piCfg = (snap.config && snap.config.post_install) || {};
 
     const selNIC = state.configDirty ? els.cfgPiNIC.value : (piCfg.nic_driver_pack || '');
@@ -930,9 +1144,13 @@
     const selScripts = state.configDirty ? getSelectedPostInstallScripts() : (piCfg.scripts || []);
     const selBuiltinTasks = state.configDirty ? getSelectedBuiltinTasks() : (piCfg.builtin_tasks || []);
     const selModelRules = state.configDirty ? getEditedModelDriverRules() : (piCfg.driver_model_rules || []);
+    const selWinget = state.configDirty
+      ? parseWingetPackages(getSelectedWingetPresets(), els.cfgPiWingetCustom ? els.cfgPiWingetCustom.value : '').packages
+      : (piCfg.winget_packages || []);
+    const selOnlineInstallers = state.configDirty ? getEditedOnlineInstallers() : (piCfg.online_installers || []);
 
-    const catalogKey = JSON.stringify({ drivers, tools, scripts, builtinTasks });
-    const renderKey = JSON.stringify({ catalogKey, selNIC, selDriver, selTool, selScripts, selBuiltinTasks, selModelRules });
+    const catalogKey = JSON.stringify({ drivers, tools, scripts, builtinTasks, wingetPresets });
+    const renderKey = JSON.stringify({ catalogKey, selNIC, selDriver, selTool, selScripts, selBuiltinTasks, selModelRules, selWinget, selOnlineInstallers });
     const shouldRebuild = state.configDirty
       ? catalogKey !== state.lastPostInstallCatalogKey
       : renderKey !== state.lastPostInstallKey;
@@ -942,6 +1160,31 @@
       populateSelectOptions(els.cfgPiDriverPack, drivers, '-- Không chọn --', selDriver);
       populateSelectOptions(els.cfgPiTool, tools, '-- Không chọn (ví dụ: SDIO) --', selTool);
       renderModelDriverRules(selModelRules, drivers);
+      renderOnlineInstallers(selOnlineInstallers);
+
+      if (els.cfgPiWingetPresets) {
+        const presetIDSet = new Set(wingetPresets.map((p) => String(p.id || '').toLowerCase()));
+        const selectedWingetSet = new Set(selWinget.map((id) => String(id || '').toLowerCase()));
+        if (wingetPresets.length === 0) {
+          els.cfgPiWingetPresets.innerHTML = `<span class="muted">${escapeHTML(EMPTY_MESSAGES.wingetPresetsText)}</span>`;
+        } else {
+          els.cfgPiWingetPresets.innerHTML = wingetPresets.map((p) => {
+            const checked = selectedWingetSet.has(String(p.id || '').toLowerCase()) ? 'checked' : '';
+            const titleAttr = p.description ? ` title="${escapeHTML(p.description)}"` : '';
+            return `
+              <label class="checkbox-row"${titleAttr}>
+                <input type="checkbox" value="${escapeHTML(p.id)}" ${checked}>
+                <span>${escapeHTML(p.title)}</span>
+                <span class="muted mono">(${escapeHTML(p.id)})</span>
+              </label>
+            `;
+          }).join('');
+        }
+        if (els.cfgPiWingetCustom && !state.configDirty) {
+          const customOnly = selWinget.filter((id) => !presetIDSet.has(String(id || '').toLowerCase()));
+          els.cfgPiWingetCustom.value = customOnly.join(', ');
+        }
+      }
 
       if (els.cfgPiBuiltinTasks) {
         const selectedTasks = new Set(selBuiltinTasks);
@@ -999,6 +1242,7 @@
     if (!state.configDirty) {
       els.cfgPiEnabled.checked = Boolean(piCfg.enabled);
       els.cfgPiHook.value = piCfg.hook || 'runonce';
+      if (els.cfgPiOnlineDrivers) els.cfgPiOnlineDrivers.checked = Boolean(piCfg.online_drivers);
       els.cfgPiReboot.checked = Boolean(piCfg.reboot_after);
       els.cfgPiKeep.checked = Boolean(piCfg.keep_staged_files);
     }
@@ -1353,10 +1597,14 @@
       pi_enabled: els.cfgPiEnabled.checked,
       pi_hook: els.cfgPiHook.value,
       pi_nic_driver_pack: els.cfgPiNIC.value,
+      pi_online_drivers: Boolean(els.cfgPiOnlineDrivers && els.cfgPiOnlineDrivers.checked),
       pi_driver_pack: els.cfgPiDriverPack.value,
       pi_model_rules: getEditedModelDriverRules(),
       pi_driver_tool: els.cfgPiTool.value,
       pi_scripts: getSelectedPostInstallScripts(),
+      pi_winget_presets: getSelectedWingetPresets(),
+      pi_winget_custom: els.cfgPiWingetCustom ? els.cfgPiWingetCustom.value : '',
+      pi_online_installers: getEditedOnlineInstallers(),
       pi_builtin_tasks: getSelectedBuiltinTasks(),
       pi_reboot_after: els.cfgPiReboot.checked,
       pi_keep_staged_files: els.cfgPiKeep.checked,
@@ -1576,6 +1824,36 @@
       }
       setConfigDirty(true);
     });
+
+    if (els.btnAddOnlineInstaller) {
+      els.btnAddOnlineInstaller.addEventListener('click', () => {
+        const current = getEditedOnlineInstallers();
+        if (current.length >= MAX_ONLINE_INSTALLERS) {
+          els.configFeedback.textContent = `Chỉ hỗ trợ tối đa ${MAX_ONLINE_INSTALLERS} link tải trực tiếp.`;
+          els.configFeedback.className = 'feedback-text error';
+          return;
+        }
+        current.push({ name: '', url: '', silent_args: '', sha256: '' });
+        renderOnlineInstallers(current);
+        setConfigDirty(true);
+        syncPostInstallInputs();
+        const inputs = els.cfgPiOnlineInstallers.querySelectorAll('.pi-inst-name');
+        if (inputs.length > 0) inputs[inputs.length - 1].focus();
+      });
+    }
+
+    if (els.cfgPiOnlineInstallers) {
+      els.cfgPiOnlineInstallers.addEventListener('click', (ev) => {
+        const removeBtn = ev.target.closest('.pi-inst-remove');
+        if (!removeBtn) return;
+        const row = removeBtn.closest('.pi-installer-row');
+        if (row) row.remove();
+        if (els.cfgPiOnlineInstallers.querySelectorAll('.pi-installer-row').length === 0) {
+          renderOnlineInstallers([]);
+        }
+        setConfigDirty(true);
+      });
+    }
 
     if (els.btnSMBAutofill) {
       els.btnSMBAutofill.addEventListener('click', () => {

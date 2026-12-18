@@ -219,6 +219,9 @@ func TestSnapshotIncludesWindowsRunnerMSIAndBuiltinTasks(t *testing.T) {
 	if len(snap.PostInstall.BuiltinTasks) < 5 {
 		t.Fatalf("expected snapshot.post_install.builtin_tasks populated, got %+v", snap.PostInstall.BuiltinTasks)
 	}
+	if len(snap.PostInstall.WingetPresets) < 6 {
+		t.Fatalf("expected snapshot.post_install.winget_presets populated, got %+v", snap.PostInstall.WingetPresets)
+	}
 	if len(snap.PostInstall.Scripts) != 2 || snap.PostInstall.Scripts[0].Name != "01-7zip.msi" || snap.PostInstall.Scripts[1].Name != "02-custom.ps1" {
 		t.Fatalf("expected .msi and .ps1 auto-scanned (excluding .exe), got %+v", snap.PostInstall.Scripts)
 	}

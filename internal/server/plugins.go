@@ -245,10 +245,11 @@ func (s *Scanner) ScanWinPEISOs() []string {
 // It never walks subdirectories so Snapshot() stays O(top-level entries).
 func (s *Scanner) ScanPostInstall() protocol.PostInstallCatalog {
 	return protocol.PostInstallCatalog{
-		Drivers:      scanPostInstallPackDir(s.PostInstallDriversDir(), "drivers"),
-		Tools:        scanPostInstallPackDir(s.PostInstallToolsDir(), "tools"),
-		Scripts:      scanPostInstallScriptDir(s.PostInstallScriptsDir()),
-		BuiltinTasks: contract.BuiltinPostInstallTasks(),
+		Drivers:       scanPostInstallPackDir(s.PostInstallDriversDir(), "drivers"),
+		Tools:         scanPostInstallPackDir(s.PostInstallToolsDir(), "tools"),
+		Scripts:       scanPostInstallScriptDir(s.PostInstallScriptsDir()),
+		BuiltinTasks:  contract.BuiltinPostInstallTasks(),
+		WingetPresets: contract.BuiltinWingetPresets(),
 	}
 }
 

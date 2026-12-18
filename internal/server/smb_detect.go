@@ -104,6 +104,30 @@ func resolveShareSymlinks(shares []LocalSMBShare) []LocalSMBShare {
 	return out
 }
 
+
+// DetectDir checks whether targetDir is currently exported by a local SMB share and returns (shareURL, shareName).
+func (d *SMBDetector) DetectDir(serverIP, targetDir string) (string, string) {
+	if d == nil {
+		return "", ""
+	}
+	absDir := strings.TrimSpace(targetDir)
+	ip := strings.TrimSpace(serverIP)
+	if absDir == "" || ip == "" {
+		return "", ""
+	}
+	if resolved, err := filepath.Abs(absDir); err == nil {
+		absDir = resolved
+	}
+	shares := d.getShares()
+	detectedURL, shareName := MatchImagesDirToShares(absDir, ip, shares)
+	if detectedURL == "" {
+		if evalDir, err := filepath.EvalSymlinks(absDir); err == nil && evalDir != "" {
+			detectedURL, shareName = MatchImagesDirToShares(evalDir, ip, resolveShareSymlinks(shares))
+		}
+	}
+	return detectedURL, shareName
+}
+
 // Invalidate clears the cached share list so the next Detect call queries the OS immediately.
 func (d *SMBDetector) Invalidate() {
 	if d == nil {

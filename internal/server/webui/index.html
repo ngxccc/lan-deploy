@@ -589,6 +589,132 @@
                     </div>
                   </div>
 
+
+                  <div class="o365-panel" id="o365-panel">
+                    <div class="o365-header">
+                      <label class="checkbox-row o365-toggle">
+                        <input id="cfg-o365-enabled" type="checkbox">
+                        <span><strong>Cài Microsoft Office 365 / Office Suite qua mạng LAN (ODT)</strong></span>
+                      </label>
+                      <span id="o365-cache-badge" class="badge badge-warn">Chưa có bộ cài</span>
+                    </div>
+
+                    <p id="o365-status-text" class="help-text">
+                      Tải 1 lần về máy chủ (<code>postinstall/office365/</code>), các máy trạm tự cài qua LAN (ưu tiên SMB 0 GB tạm, tự chuyển HTTP nếu chưa bật SMB). Nếu thiếu dung lượng hoặc lỗi, bỏ qua kèm cảnh báo và tiếp tục các bước còn lại.
+                    </p>
+
+                    <div class="o365-actions">
+                      <button type="button" id="btn-o365-download" class="btn btn-primary btn-sm">Tải bộ cài Office về máy chủ (ODT)</button>
+                      <button type="button" id="btn-o365-smb-share" class="btn btn-outline btn-sm">Bật chia sẻ SMB postinstall/</button>
+                      <a id="link-o365-cmd-http" class="btn btn-outline btn-sm" href="/office365/install.cmd?mode=http" download="install-office365-http.cmd">Tải .cmd cài máy có sẵn (HTTP)</a>
+                      <a id="link-o365-cmd-smb" class="btn btn-outline btn-sm hidden" href="/office365/install.cmd?mode=smb" download="install-office365-smb.cmd">Tải .cmd (SMB 0 GB tạm)</a>
+                      <a id="link-o365-xml" class="btn btn-ghost btn-sm" href="/api/office365/config.xml" target="_blank" rel="noopener">Xem configuration.xml</a>
+                    </div>
+
+                    <div id="o365-fields" class="o365-fields">
+                      <div class="form-row-2">
+                        <div class="form-group">
+                          <label for="cfg-o365-product">Gói Microsoft Office chính</label>
+                          <select id="cfg-o365-product">
+                            <option value="O365ProPlusRetail">Microsoft 365 Apps for Enterprise (O365ProPlusRetail)</option>
+                            <option value="O365BusinessRetail">Microsoft 365 Apps for Business (O365BusinessRetail)</option>
+                            <option value="ProPlus2024Volume">Office LTSC 2024 Professional Plus (ProPlus2024Volume)</option>
+                            <option value="Standard2024Volume">Office LTSC 2024 Standard (Standard2024Volume)</option>
+                            <option value="ProPlus2021Volume">Office LTSC 2021 Professional Plus (ProPlus2021Volume)</option>
+                            <option value="Standard2021Volume">Office LTSC 2021 Standard (Standard2021Volume)</option>
+                            <option value="ProPlus2019Volume">Office 2019 Professional Plus (ProPlus2019Volume)</option>
+                          </select>
+                        </div>
+                        <div class="form-group">
+                          <label for="cfg-o365-arch">Kiến trúc</label>
+                          <select id="cfg-o365-arch">
+                            <option value="64">64-bit (Khuyên dùng)</option>
+                            <option value="32">32-bit</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="form-row-2">
+                        <div class="form-group">
+                          <label for="cfg-o365-channel">Kênh cập nhật (Channel)</label>
+                          <select id="cfg-o365-channel">
+                            <option value="Current">Current Channel (M365 mới nhất)</option>
+                            <option value="MonthlyEnterprise">Monthly Enterprise Channel</option>
+                            <option value="SemiAnnual">Semi-Annual Enterprise Channel</option>
+                            <option value="PerpetualVL2024">PerpetualVL2024 (Office LTSC 2024)</option>
+                            <option value="PerpetualVL2021">PerpetualVL2021 (Office LTSC 2021)</option>
+                            <option value="PerpetualVL2019">PerpetualVL2019 (Office 2019 VL)</option>
+                          </select>
+                        </div>
+                        <div class="form-group">
+                          <label for="cfg-o365-pidkey">Product Key / MAK (tùy chọn cho bản Volume/LTSC)</label>
+                          <input id="cfg-o365-pidkey" type="text" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off">
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <label>Ứng dụng cài đặt (bỏ tích để loại trừ trong ExcludeApp)</label>
+                        <div id="cfg-o365-apps" class="o365-check-grid">
+                          <label class="checkbox-row"><input type="checkbox" value="Word" checked><span>Word</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="Excel" checked><span>Excel</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="PowerPoint" checked><span>PowerPoint</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="Outlook"><span>Outlook</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="Access"><span>Access</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="Publisher"><span>Publisher</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="OneNote"><span>OneNote</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="Teams"><span>Teams</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="OneDrive"><span>OneDrive</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="Lync"><span>Skype/Lync</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="Bing"><span>Bing</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="Groove"><span>Groove</span></label>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <label>Sản phẩm cộng thêm (Visio / Project - tùy chọn)</label>
+                        <div id="cfg-o365-extras" class="o365-check-grid">
+                          <label class="checkbox-row"><input type="checkbox" value="VisioProRetail"><span>Visio Pro (365)</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="VisioPro2024Volume"><span>Visio LTSC 2024</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="VisioPro2021Volume"><span>Visio LTSC 2021</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="ProjectProRetail"><span>Project Pro (365)</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="ProjectPro2024Volume"><span>Project LTSC 2024</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="ProjectPro2021Volume"><span>Project LTSC 2021</span></label>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <label>Ngôn ngữ cài đặt (có thể chọn nhiều)</label>
+                        <div id="cfg-o365-langs" class="o365-check-grid">
+                          <label class="checkbox-row"><input type="checkbox" value="en-us" checked><span>English (en-us)</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="vi-vn"><span>Tiếng Việt (vi-vn)</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="ja-jp"><span>日本語 (ja-jp)</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="zh-cn"><span>中文 (zh-cn)</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="ko-kr"><span>한국어 (ko-kr)</span></label>
+                          <label class="checkbox-row"><input type="checkbox" value="fr-fr"><span>Français (fr-fr)</span></label>
+                        </div>
+                      </div>
+
+                      <div class="checkbox-stack">
+                        <label class="checkbox-row">
+                          <input id="cfg-o365-remove-msi" type="checkbox" checked>
+                          <span>Gỡ bản Office MSI cũ trước khi cài (RemoveMSI)</span>
+                        </label>
+                        <label class="checkbox-row">
+                          <input id="cfg-o365-scl" type="checkbox">
+                          <span>Shared Computer Licensing (Phòng máy nhiều tài khoản đăng nhập)</span>
+                        </label>
+                        <label class="checkbox-row">
+                          <input id="cfg-o365-updates" type="checkbox">
+                          <span>Bật tự động cập nhật Office từ Microsoft (Updates Enabled)</span>
+                        </label>
+                        <label class="checkbox-row">
+                          <input id="cfg-o365-pin" type="checkbox">
+                          <span>Ghim biểu tượng Word/Excel/PowerPoint lên Taskbar</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
                   <div class="checkbox-stack">
                     <label class="checkbox-row">
                       <input id="cfg-pi-reboot" type="checkbox">
@@ -603,7 +729,7 @@
               </div>
             </div>
 
-            <!-- Sub-tab 4: Windows Utilities (29 Categorized Tweaks) -->
+            <!-- Sub-tab 4: Windows Utilities (30 Categorized Tweaks) -->
             <div class="config-tabpanel hidden" data-config-panel="utilities">
               <div id="pi-utilities-enable-banner" class="alert alert-warn utilities-enable-banner hidden">
                 <span>Post-Install đang tắt — bật để các tiện ích Windows bên dưới tự áp dụng khi máy vào Windows.</span>

@@ -49,6 +49,8 @@ func (r *runnerState) executeBuiltinTask(ctx context.Context, taskID string) err
 		return r.taskDisableAutoPlay()
 	case contract.BuiltinTaskCleanupTemp:
 		return r.taskCleanupTemp()
+	case contract.BuiltinTaskLANNetworkFix:
+		return r.taskLANNetworkFix(ctx)
 	case contract.BuiltinTaskExplorerShowFileExt:
 		return r.taskExplorerShowFileExt()
 	case contract.BuiltinTaskExplorerDisableGroupByDate:
@@ -521,5 +523,45 @@ func (r *runnerState) taskDisableGameDVR() error {
 		return fmt.Errorf("disable AllowGameDVR policy registry write: %w", err)
 	}
 	r.writeLog("Disabled Xbox Game Bar and Game DVR background capture")
+	return nil
+}
+
+func (r *runnerState) taskLANNetworkFix(ctx context.Context) error {
+	// 1. Switch any Public network profiles to Private so Windows allows LAN discovery/SMB cleanly.
+	psExe := filepath.Join(r.deps.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	psCmd := "Get-NetConnectionProfile | Where-Object {$_.NetworkCategory -eq 'Public'} | Set-NetConnectionProfile -NetworkCategory Private"
+	psRes := r.deps.RunCommand(ctx, "", psExe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psCmd)
+	r.logLines("lan-fix-ps: ", psRes.Output)
+	if psRes.Err != nil || psRes.ExitCode != 0 {
+		r.writeLog(fmt.Sprintf("lan_network_fix: Set-NetConnectionProfile warning (code=%d, err=%v), continuing to firewall rules", psRes.ExitCode, psRes.Err))
+	}
+
+	// 2. Open Inbound Ping (ICMPv4 Echo) and SMB (TCP 445) scoped strictly to LocalSubnet.
+	netshExe := filepath.Join(r.deps.SystemRoot, "System32", "netsh.exe")
+	rules := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "LanDeploy-LAN-ICMPv4-In",
+			args: []string{"advfirewall", "firewall", "add", "rule", "name=LanDeploy-LAN-ICMPv4-In", "dir=in", "action=allow", "protocol=icmpv4:8,any", "remoteip=localsubnet", "profile=any"},
+		},
+		{
+			name: "LanDeploy-LAN-SMB-In",
+			args: []string{"advfirewall", "firewall", "add", "rule", "name=LanDeploy-LAN-SMB-In", "dir=in", "action=allow", "protocol=TCP", "localport=445", "remoteip=localsubnet", "profile=any"},
+		},
+	}
+	for _, rule := range rules {
+		// Remove existing rule of the same name first to keep operation idempotent.
+		_ = r.deps.RunCommand(ctx, "", netshExe, "advfirewall", "firewall", "delete", "rule", "name="+rule.name)
+		res := r.deps.RunCommand(ctx, "", netshExe, rule.args...)
+		r.logLines("lan-fix-netsh: ", res.Output)
+		if res.Err != nil {
+			return fmt.Errorf("launch netsh for %s: %w", rule.name, res.Err)
+		}
+		if res.ExitCode != 0 {
+			return fmt.Errorf("netsh add rule %s exited with code %d", rule.name, res.ExitCode)
+		}
+	}
 	return nil
 }

@@ -345,19 +345,25 @@ func (s *Scanner) ListPostInstallPackFiles(kind, name string) ([]string, error) 
 
 func (s *Scanner) listPostInstallPackFilesWithLimits(kind, name string, maxFiles, maxDepth int) ([]string, error) {
 	var baseDir string
+	var resolvedPack string
+	var info os.FileInfo
+	var err error
 	switch kind {
 	case "drivers":
 		baseDir = s.PostInstallDriversDir()
 	case "tools":
 		baseDir = s.PostInstallToolsDir()
+	case contract.Office365Subdir:
+		baseDir = s.PostInstallDir()
+		name = contract.Office365Subdir
 	default:
-		return nil, fmt.Errorf("loại gói không hợp lệ: %q (chỉ hỗ trợ drivers hoặc tools)", kind)
+		return nil, fmt.Errorf("loại gói không hợp lệ: %q (chỉ hỗ trợ drivers, tools hoặc office365)", kind)
 	}
 	if err := deploy.ValidateSafeAssetName(name); err != nil {
 		return nil, fmt.Errorf("%w: %v", errPathForbidden, err)
 	}
 
-	resolvedPack, info, err := resolveSafePath(baseDir, name)
+	resolvedPack, info, err = resolveSafePath(baseDir, name)
 	if err != nil {
 		return nil, err
 	}

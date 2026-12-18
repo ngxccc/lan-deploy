@@ -127,6 +127,7 @@ type PostInstallConfig struct {
 	WingetPackages   []string                   `json:"winget_packages,omitempty"`    // ordered winget package IDs (e.g. Google.Chrome) installed silently online
 	OnlineInstallers []contract.OnlineInstaller `json:"online_installers,omitempty"`  // direct HTTP/HTTPS .msi/.exe silent installers (works on stripped Win Lite without Store/winget)
 	BuiltinTasks     []string                   `json:"builtin_tasks,omitempty"`      // ordered native Go task IDs executed inside lan-deploy.exe postinstall
+	Office365        *contract.Office365Config  `json:"office365,omitempty"`          // optional Office 365 / Office Suite LAN deployment via ODT
 	RebootAfter      bool                       `json:"reboot_after"`
 	KeepStagedFiles  bool                       `json:"keep_staged_files"`
 }
@@ -524,6 +525,7 @@ type ServerSnapshot struct {
 	WinPEISOs       []string                    `json:"winpe_isos"`
 	Plugins         []PluginStatus              `json:"plugins"`
 	PostInstall     PostInstallCatalog          `json:"post_install"`
+	Office365       *contract.Office365Status   `json:"office365,omitempty"`
 	WindowsRunner   contract.RunnerArtifactMeta `json:"windows_runner"`
 	Clients         []ClientStatus              `json:"clients"`
 	ActiveSlots     int                         `json:"active_slots"`

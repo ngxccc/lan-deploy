@@ -46,6 +46,7 @@ type HTTPHandler struct {
 
 	mux              *http.ServeMux
 	smbProvisioner   *AutoSMBProvisioner
+	office365        *Office365Manager
 	winRunner        *WindowsRunnerResolver
 	wingetResolver   *wingetpkg.Resolver
 	consoleLogs      *ConsoleLogHub
@@ -58,8 +59,10 @@ type HTTPHandler struct {
 // NewHTTPHandler constructs an HTTPHandler decoupled from internal/pxe via callbacks.
 func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HTTPHandler {
 	rootDir := ""
+	postInstallDir := ""
 	if scanner != nil {
 		rootDir = scanner.RootDir()
+		postInstallDir = scanner.PostInstallDir()
 	}
 	h := &HTTPHandler{
 		queue:          queue,
@@ -72,6 +75,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		pxeActive:      opts.PXEActive,
 		mux:            http.NewServeMux(),
 		smbProvisioner: NewAutoSMBProvisioner(),
+		office365:      NewOffice365Manager(postInstallDir),
 		winRunner:      NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
 		wingetResolver: opts.WingetResolver,
 		consoleLogs:    opts.ConsoleLogs,
@@ -106,6 +110,10 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/api/console/clear", h.handleConsoleClear)
 	h.mux.HandleFunc("/api/config", h.handleConfig)
 	h.mux.HandleFunc("/api/smb/auto-share", h.handleSMBAutoShare)
+	h.mux.HandleFunc(contract.RouteSMBAutoSharePostInstall, h.handleSMBAutoSharePostInstall)
+	h.mux.HandleFunc(contract.RouteOffice365Download, h.handleOffice365Download)
+	h.mux.HandleFunc(contract.RouteOffice365ConfigXML, h.handleOffice365ConfigXML)
+	h.mux.HandleFunc(contract.RouteOffice365InstallCmd, h.handleOffice365InstallCmd)
 	h.mux.HandleFunc(protocol.RoutePostInstallFiles, h.handlePostInstallFiles)
 	h.mux.HandleFunc(contract.RouteWingetResolve, h.handleWingetResolve)
 	h.mux.HandleFunc(contract.RouteWinRunnerMeta, h.handleWindowsRunnerMeta)
@@ -192,6 +200,14 @@ func (h *HTTPHandler) buildSnapshot() protocol.ServerSnapshot {
 	snap := h.queue.Snapshot(h.serverIP, h.ifaceName, h.httpPort, h.isPXEActive())
 	if h.winRunner != nil {
 		_, snap.WindowsRunner = h.winRunner.Resolve()
+	}
+	if h.office365 != nil {
+		postSMB := ""
+		if h.queue != nil {
+			postSMB = h.queue.PostInstallSMBShareURL(h.serverIP)
+		}
+		st := h.office365.Status(h.serverIP, h.httpPort, postSMB)
+		snap.Office365 = &st
 	}
 	return snap
 }
@@ -960,4 +976,144 @@ func (h *HTTPHandler) handleWingetResolve(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, resolved)
+}
+
+func (h *HTTPHandler) handleSMBAutoSharePostInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if h.scanner == nil || h.queue == nil {
+		writeJSONError(w, http.StatusInternalServerError, "máy chủ chưa sẵn sàng để chia sẻ SMB postinstall/")
+		return
+	}
+	provisioner := h.smbProvisioner
+	if provisioner == nil {
+		provisioner = NewAutoSMBProvisioner()
+	}
+	cfg := h.queue.Config()
+	res, err := provisioner.ProvisionPostInstall(r.Context(), h.serverIP, h.scanner.PostInstallDir(), cfg.SMBPassword)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, errAutoSMBUnsupportedOS) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	if strings.TrimSpace(cfg.SMBUsername) == "" || cfg.SMBPassword == "" {
+		cfg.SMBUsername = res.Username
+		cfg.SMBPassword = res.Password
+		cfg.ClearSMBPassword = false
+		_ = h.queue.UpdateConfig(cfg)
+	}
+	h.queue.InvalidateSMBDetection()
+	h.BroadcastSnapshot()
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"share_url":  res.ShareURL,
+		"username":   res.Username,
+		"share_name": res.ShareName,
+	})
+}
+
+func (h *HTTPHandler) handleOffice365Download(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if h.office365 == nil {
+		writeJSONError(w, http.StatusInternalServerError, "máy chủ chưa khởi tạo Office365Manager")
+		return
+	}
+	var reqCfg contract.Office365Config
+	if r.Body != nil {
+		_ = decodeJSONBody(r, &reqCfg)
+	}
+	var targetCfg *contract.Office365Config
+	if strings.TrimSpace(reqCfg.ProductID) != "" {
+		reqCfg.Enabled = true
+		targetCfg = &reqCfg
+	} else if h.queue != nil {
+		cfg := h.queue.Config()
+		if cfg.PostInstall.Office365 != nil {
+			cp := *cfg.PostInstall.Office365
+			cp.Enabled = true
+			targetCfg = &cp
+		}
+	}
+	if err := h.office365.StartDownload(targetCfg, h.BroadcastSnapshot); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errOffice365AlreadyDownloading) {
+			status = http.StatusConflict
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	postSMB := ""
+	if h.queue != nil {
+		postSMB = h.queue.PostInstallSMBShareURL(h.serverIP)
+	}
+	writeJSON(w, http.StatusAccepted, h.office365.Status(h.serverIP, h.httpPort, postSMB))
+}
+
+func (h *HTTPHandler) handleOffice365ConfigXML(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	var cfg *contract.Office365Config
+	if h.queue != nil {
+		dc := h.queue.Config()
+		cfg = dc.PostInstall.Office365
+	}
+	sourcePath := strings.TrimSpace(r.URL.Query().Get("source"))
+	xmlStr, err := contract.RenderOffice365ConfigXML(cfg, sourcePath)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, xmlStr)
+}
+
+func (h *HTTPHandler) handleOffice365InstallCmd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode == "" {
+		mode = "http"
+	}
+	var cfg *contract.Office365Config
+	smbUser := ""
+	smbPass := ""
+	postSMB := ""
+	if h.queue != nil {
+		dc := h.queue.Config()
+		cfg = dc.PostInstall.Office365
+		smbUser = strings.TrimSpace(dc.SMBUsername)
+		smbPass = dc.SMBPassword
+		postSMB = h.queue.PostInstallSMBShareURL(h.serverIP)
+	}
+	serverURL := fmt.Sprintf("http://%s:%d", h.serverIP, h.httpPort)
+	if host := strings.TrimSpace(r.Host); host != "" && h.serverIP == "" {
+		serverURL = "http://" + host
+	}
+	script, err := RenderOffice365InstallCmd(mode, serverURL, postSMB, smbUser, smbPass, cfg)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	filename := "install-office365-http.cmd"
+	if mode == "smb" {
+		filename = "install-office365-smb.cmd"
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, script)
 }

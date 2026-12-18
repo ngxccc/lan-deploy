@@ -66,6 +66,7 @@ const (
 	BuiltinTaskEnableNumLockStartup = "enable_numlock_startup"
 	BuiltinTaskDisableAutoPlay      = "disable_autoplay"
 	BuiltinTaskCleanupTemp          = "cleanup_temp"
+	BuiltinTaskLANNetworkFix        = "lan_network_fix"
 
 	// Group 2: explorer (File Explorer & Desktop)
 	BuiltinTaskExplorerShowFileExt         = "explorer_show_file_ext"
@@ -173,6 +174,12 @@ var builtinTaskCatalog = []BuiltinTaskSpec{
 		ID:          BuiltinTaskCleanupTemp,
 		Title:       "Dọn tệp tạm Windows (%TEMP%)",
 		Description: "Xóa tệp tạm trong C:\\Windows\\Temp và %TEMP% sau khi cài xong driver/phần mềm (bỏ qua tệp đang khóa).",
+		Category:    "system",
+	},
+	{
+		ID:          BuiltinTaskLANNetworkFix,
+		Title:       "Tự sửa mạng LAN & Firewall (Private + Ping/SMB nội bộ)",
+		Description: "Chuyển cấu hình mạng Public sang Private và mở Firewall Ping (ICMPv4) + SMB (TCP 445) chỉ trong mạng LAN nội bộ (LocalSubnet).",
 		Category:    "system",
 	},
 
@@ -405,6 +412,7 @@ type PostInstallManifest struct {
 	WingetPackages   []string          `json:"winget_packages,omitempty"`
 	OnlineInstallers []OnlineInstaller `json:"online_installers,omitempty"`
 	BuiltinTasks     []string          `json:"builtin_tasks,omitempty"`
+	Office365        *Office365Config  `json:"office365,omitempty"`
 	RebootAfter      bool              `json:"reboot_after"`
 	KeepStagedFiles  bool              `json:"keep_staged_files"`
 }
@@ -664,6 +672,11 @@ func ValidateManifest(m PostInstallManifest) error {
 	}
 	if err := ValidateBuiltinTasks(m.BuiltinTasks); err != nil {
 		return err
+	}
+	if m.Office365 != nil && m.Office365.Enabled {
+		if err := ValidateOffice365Config(m.Office365); err != nil {
+			return fmt.Errorf("office365: %w", err)
+		}
 	}
 	return nil
 }

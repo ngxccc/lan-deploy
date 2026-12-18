@@ -124,6 +124,11 @@ func ValidatePostInstallConfig(cfg protocol.PostInstallConfig) error {
 	if err := contract.ValidateBuiltinTasks(cfg.BuiltinTasks); err != nil {
 		return fmt.Errorf("invalid post_install builtin_tasks: %w", err)
 	}
+	if cfg.Office365 != nil && cfg.Office365.Enabled {
+		if err := contract.ValidateOffice365Config(cfg.Office365); err != nil {
+			return fmt.Errorf("invalid post_install office365: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -282,6 +287,9 @@ func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 	}
 	if req.Config.NICDriverPack != "" || req.NICDriverZipPath != "" {
 		manifest.NICDriversDir = PostInstallWindowsNICDriversDir
+	}
+	if req.Config.Office365 != nil && req.Config.Office365.Enabled {
+		manifest.Office365 = contract.NormalizeOffice365Config(req.Config.Office365)
 	}
 	return contract.MarshalManifest(manifest)
 }

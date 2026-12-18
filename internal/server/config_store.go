@@ -367,6 +367,9 @@ func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 		out.PostInstall.DriverModelRules = make([]protocol.ModelDriverRule, len(cfg.PostInstall.DriverModelRules))
 		copy(out.PostInstall.DriverModelRules, cfg.PostInstall.DriverModelRules)
 	}
+	if cfg.PostInstall.Office365 != nil {
+		out.PostInstall.Office365 = contract.NormalizeOffice365Config(cfg.PostInstall.Office365)
+	}
 	return out
 }
 
@@ -375,6 +378,9 @@ func maskConfigSecrets(cfg protocol.DeployConfig) protocol.DeployConfig {
 	out.HasSMBPassword = out.SMBPassword != ""
 	out.SMBPassword = ""
 	out.ClearSMBPassword = false
+	if out.PostInstall.Office365 != nil {
+		out.PostInstall.Office365.SMBPassword = ""
+	}
 	return out
 }
 

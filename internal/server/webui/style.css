@@ -2169,3 +2169,51 @@ input:disabled, select:disabled {
   border-radius: var(--radius);
   background: var(--card);
 }
+
+/* Office 365 / Office Suite LAN Deployment Panel */
+.o365-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: var(--surface-alt, rgba(127, 127, 127, 0.04));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.o365-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.o365-toggle {
+  margin: 0;
+}
+
+.o365-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.o365-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.o365-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}

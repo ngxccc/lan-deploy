@@ -44,7 +44,7 @@ export function PXEQueueTab({
 }: PXEQueueTabProps) {
   const clients = snapshot.clients ?? [];
   const mc = snapshot.multicast;
-  const pendingCount = clients.filter((c) => c.state === "pending").length;
+  const pendingCount = clients.filter((c) => c.state === "pending_approval").length;
 
   return (
     <div className="space-y-4">
@@ -154,7 +154,7 @@ export function PXEQueueTab({
                           </div>
                         </td>
                         <td className="py-2.5 pr-3">
-                          {c.state === "pending" && disks.length > 0 ? (
+                          {["pending_approval", "failed", "rejected"].includes(c.state) && disks.length > 0 ? (
                             <select
                               className="h-8 max-w-[220px] rounded-md border border-input bg-background px-2 text-xs"
                               value={curDisk}
@@ -180,7 +180,7 @@ export function PXEQueueTab({
                               </span>
                             )}
                           </div>
-                          {["deploying", "postinstall"].includes(c.state) && (
+                          {["deploying", "post_deploy", "post_install"].includes(c.state) && (
                             <div className="mt-1.5 flex items-center gap-2">
                               <Progress
                                 value={Math.round(c.progress_percent || 0)}
@@ -212,12 +212,21 @@ export function PXEQueueTab({
                             >
                               <Cpu className="size-3.5" />
                             </Button>
-                            {c.state === "pending" && (
+                            {["pending_approval", "failed", "rejected"].includes(c.state) && (
                               <Button size="sm" onClick={() => onApproveClient(c)}>
-                                Duyệt
+                                {c.state === "pending_approval" ? "Duyệt" : "Duyệt lại"}
                               </Button>
                             )}
-                            {["deploying", "queued", "multicast_waiting"].includes(c.state) && (
+                            {c.state === "pending_approval" && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => onClientAction(c, "reject")}
+                              >
+                                Từ chối
+                              </Button>
+                            )}
+                            {["deploying", "queued", "post_deploy", "post_install"].includes(c.state) && (
                               <Button
                                 size="sm"
                                 variant="destructive"

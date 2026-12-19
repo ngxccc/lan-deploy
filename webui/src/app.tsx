@@ -173,7 +173,7 @@ export function App() {
     );
   }
 
-  const pendingPXE = (snapshot?.clients ?? []).filter((c) => c.state === "pending").length;
+  const pendingPXE = (snapshot?.clients ?? []).filter((c) => c.state === "pending_approval").length;
   const onlineWin = (snapshot?.win_agents ?? []).filter((a) => a.state !== "offline").length;
   const activeNav = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
 

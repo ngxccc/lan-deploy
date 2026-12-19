@@ -114,7 +114,7 @@ export function PXEWorkflowView({
   }
 
   function handleApproveAll() {
-    const pendingCount = clients.filter((c) => c.state === "pending").length;
+    const pendingCount = clients.filter((c) => c.state === "pending_approval").length;
     if (pendingCount === 0) {
       toast.info("Không có máy PXE nào đang chờ duyệt");
       return;

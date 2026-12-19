@@ -397,8 +397,16 @@ export function SystemView({
                   <Download className="size-4" />
                   Cập nhật LAN Deploy Server
                 </CardTitle>
-                <Badge variant={upd?.update_available ? "default" : "secondary"}>
-                  {upd?.update_available ? "Có bản cập nhật mới" : "Đang ở bản mới nhất"}
+                <Badge
+                  variant={
+                    upd?.restart_required || upd?.update_available ? "default" : "secondary"
+                  }
+                >
+                  {upd?.restart_required
+                    ? "Cần khởi động lại"
+                    : upd?.update_available
+                      ? "Có bản cập nhật mới"
+                      : "Đang ở bản mới nhất"}
                 </Badge>
               </div>
               <CardDescription>
@@ -407,9 +415,15 @@ export function SystemView({
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              {upd?.error && (
+              {upd?.last_error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{upd.error}</AlertDescription>
+                  <AlertDescription>{upd.last_error}</AlertDescription>
+                </Alert>
+              )}
+
+              {upd?.message && !upd?.last_error && (
+                <Alert>
+                  <AlertDescription>{upd.message}</AlertDescription>
                 </Alert>
               )}
 
@@ -418,8 +432,23 @@ export function SystemView({
                   {upd.components.map((comp) => (
                     <div key={comp.name} className="flex items-center justify-between gap-2">
                       <span className="font-mono">{comp.target_rel_path || comp.name}</span>
-                      <Badge variant={comp.up_to_date ? "outline" : "default"} className="text-[11px]">
-                        {comp.up_to_date ? "Khớp SHA256" : "Cần cập nhật"}
+                      <Badge
+                        variant={
+                          comp.update_available
+                            ? "default"
+                            : comp.updated
+                              ? "secondary"
+                              : "outline"
+                        }
+                        className="text-[11px]"
+                      >
+                        {comp.update_available
+                          ? comp.missing_locally
+                            ? "Thiếu tệp"
+                            : "Cần cập nhật"
+                          : comp.updated
+                            ? "Đã cập nhật"
+                            : "Khớp SHA256"}
                       </Badge>
                     </div>
                   ))}
@@ -436,7 +465,12 @@ export function SystemView({
                     <CheckCircle2 className="mr-1.5 size-4" />
                     {applyingUpd
                       ? "Đang cập nhật..."
-                      : `Cập nhật ngay (${formatBytes(upd.asset_size_bytes)})`}
+                      : `Cập nhật ngay (${formatBytes(
+                          (upd.components ?? [])
+                            .filter((c) => c.update_available)
+                            .reduce((sum, c) => sum + (c.size_bytes ?? 0), 0) ||
+                            upd.asset_size_bytes
+                        )})`}
                   </Button>
                 )}
               </div>

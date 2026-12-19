@@ -375,16 +375,19 @@ export interface WinAgentCustomSelection {
 export interface ServerUpdateComponent {
   name: string;
   target_rel_path?: string;
-  current_sha256?: string;
-  latest_sha256?: string;
-  up_to_date?: boolean;
-  requires_restart?: boolean;
-  status?: string;
+  size_bytes?: number;
+  local_sha256?: string;
+  remote_sha256?: string;
+  update_available: boolean;
+  updated?: boolean;
+  missing_locally?: boolean;
 }
 
 export interface ServerUpdateStatus {
   current_version: string;
+  current_sha256?: string;
   latest_version?: string;
+  latest_sha256?: string;
   release_name?: string;
   release_url?: string;
   published_at?: string;
@@ -392,17 +395,11 @@ export interface ServerUpdateStatus {
   asset_size_bytes?: number;
   components?: ServerUpdateComponent[];
   update_available: boolean;
-  checking?: boolean;
-  updating?: boolean;
-  current_sha256?: string;
-  latest_sha256?: string;
   state?: string;
-  status?: string;
   message?: string;
   last_error?: string;
   last_checked_at?: string;
   restart_required?: boolean;
-  error?: string;
 }
 
 export interface Office365Status {

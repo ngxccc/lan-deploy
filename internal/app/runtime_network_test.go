@@ -1,11 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/pxe"
@@ -183,5 +188,114 @@ func TestRuntimeNetworkGracefulErrorWhenPXEStartFails(t *testing.T) {
 	st := mgr.Status()
 	if st.PXEState != "error" || st.PXEActive || !strings.Contains(st.PXEError, "permission denied") {
 		t.Fatalf("expected PXEState=error with permission denied, got %+v", st)
+	}
+}
+
+func TestRuntimeNetworkApplyWithHTTPHandlerObserverDoesNotDeadlock(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgStore, _, err := server.OpenConfigStore(cfgPath, contract.DHCPModeProxy)
+	if err != nil {
+		t.Fatalf("OpenConfigStore: %v", err)
+	}
+
+	q := server.NewQueueManager(server.QueueOptions{
+		ConfigStore:   cfgStore,
+		ServerIP:      "192.168.50.1",
+		InterfaceName: "Ethernet 9",
+	})
+
+	nics := []pxe.NetworkInterfaceInfo{
+		{Name: "Ethernet 9", IP: "192.168.50.1", CIDR: "192.168.50.1/24", MAC: "00:11:22:33:44:55"},
+	}
+
+	mgr, err := NewRuntimeNetworkManager(CLIStartupNetwork{
+		Mode:    contract.DHCPModeProxy,
+		IP:      "192.168.50.1",
+		SetMode: true,
+		SetIP:   true,
+	}, RuntimeNetworkOptions{
+		HTTPPort:     8080,
+		ConfigStore:  cfgStore,
+		QueueManager: q,
+		ListNICs:     func() ([]pxe.NetworkInterfaceInfo, error) { return nics, nil },
+		NewPXEService: func(cfg pxe.Config, _ func(string)) pxeServiceHandle {
+			return &fakePXEService{cfg: cfg}
+		},
+		Logf: func(string, ...any) {},
+	})
+	if err != nil {
+		t.Fatalf("NewRuntimeNetworkManager: %v", err)
+	}
+	mgr.Start(context.Background())
+
+	// Wire HTTPHandler exactly like app.RunServer: QueueManager.SetServerNetwork triggers
+	// HTTPHandler.BroadcastSnapshot -> mgr.IsPXEActive() + mgr.Status().
+	handler := server.NewHTTPHandler(q, nil, server.HTTPOptions{
+		ServerIP:       mgr.CurrentServerIP(),
+		InterfaceName:  mgr.CurrentInterface(),
+		HTTPPort:       8080,
+		PXEActive:      mgr.IsPXEActive,
+		RuntimeNetwork: mgr,
+	})
+	defer handler.Close()
+
+	payload, err := json.Marshal(contract.RuntimeNetworkUpdateRequest{
+		Mode:       contract.DHCPModeStandalone,
+		Interface:  "Ethernet 9",
+		IP:         "192.168.50.1",
+		PoolStart:  "192.168.50.100",
+		PoolEnd:    "192.168.50.200",
+		Mask:       "255.255.255.0",
+		PXEEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, contract.RouteRuntimeNetwork, bytes.NewReader(payload))
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(rec, req)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("POST /api/runtime/network deadlocked (re-entrant lock via QueueManager observer BroadcastSnapshot)")
+	}
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var st contract.RuntimeNetworkStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if st.Mode != contract.DHCPModeStandalone || !st.PXEActive || st.PXEState != "running" {
+		t.Fatalf("unexpected status after proxy->standalone switch: %+v", st)
+	}
+	if saved := cfgStore.RuntimeNetwork(); saved == nil || saved.Mode != contract.DHCPModeStandalone || saved.PoolStart != "192.168.50.100" || saved.PoolEnd != "192.168.50.200" {
+		t.Fatalf("expected standalone config persisted to config.json, got %+v", saved)
+	}
+
+	// Verify GET /api/snapshot also completes immediately with updated mode.
+	snapReq := httptest.NewRequest(http.MethodGet, contract.RouteSnapshot, nil)
+	snapReq.RemoteAddr = "127.0.0.1:54322"
+	snapRec := httptest.NewRecorder()
+	handler.ServeHTTP(snapRec, snapReq)
+	if snapRec.Code != http.StatusOK {
+		t.Fatalf("expected GET /api/snapshot 200, got %d: %s", snapRec.Code, snapRec.Body.String())
+	}
+	var snap contract.ServerSnapshot
+	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	if snap.DHCPMode != contract.DHCPModeStandalone || snap.RuntimeNetwork == nil || snap.RuntimeNetwork.Mode != contract.DHCPModeStandalone {
+		t.Fatalf("expected snapshot to reflect standalone mode, got mode=%q runtime=%+v", snap.DHCPMode, snap.RuntimeNetwork)
 	}
 }

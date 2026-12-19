@@ -58,6 +58,7 @@ type RuntimeNetworkOptions struct {
 
 // RuntimeNetworkManager owns the live NIC/DHCP/PXE configuration and hot-restarts pxe.Service safely.
 type RuntimeNetworkManager struct {
+	opMu          sync.Mutex // serializes Start/Stop/Apply without blocking read-only Status/IsPXEActive callers
 	mu            sync.Mutex
 	runCtx        context.Context
 	opts          RuntimeNetworkOptions
@@ -245,38 +246,65 @@ func resolveStartupNetwork(cli CLIStartupNetwork, saved *contract.RuntimeNetwork
 // Start launches the PXE service according to the resolved startup state.
 // Startup PXE failures are recorded cleanly (PXEState="error") instead of aborting the HTTP Web UI.
 func (m *RuntimeNetworkManager) Start(ctx context.Context) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.runCtx = ctx
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 
+	m.mu.Lock()
+	m.runCtx = ctx
 	if !m.pxeEnabled {
-		if m.standbyReason != "" {
+		standbyReason := m.standbyReason
+		if standbyReason != "" {
 			m.pxeState = "standby"
-			m.opts.Logf("[PXE] %s", m.standbyReason)
 		} else {
 			m.pxeState = "disabled"
 		}
+		m.mu.Unlock()
+		if standbyReason != "" {
+			m.opts.Logf("[PXE] %s", standbyReason)
+		}
 		return
 	}
+	pxeCfg, runCtx, err := m.buildPXEConfigLocked()
+	m.mu.Unlock()
 
-	if err := m.startPXELocked(); err != nil {
+	if err != nil {
+		m.mu.Lock()
 		m.pxeState = "error"
 		m.pxeError = err.Error()
+		m.mu.Unlock()
 		m.opts.Logf("[Cảnh báo] Không thể khởi chạy dịch vụ PXE: %v (Web UI vẫn mở để bạn kiểm tra hoặc đổi cấu hình trong Mạng & PXE)", err)
 		return
 	}
+
+	svc := m.opts.NewPXEService(pxeCfg, func(msg string) {
+		m.opts.Logf("[PXE] %s", msg)
+	})
+	if err := svc.Start(runCtx); err != nil {
+		m.mu.Lock()
+		m.pxeState = "error"
+		m.pxeError = err.Error()
+		m.mu.Unlock()
+		m.opts.Logf("[Cảnh báo] Không thể khởi chạy dịch vụ PXE: %v (Web UI vẫn mở để bạn kiểm tra hoặc đổi cấu hình trong Mạng & PXE)", err)
+		return
+	}
+
+	m.mu.Lock()
+	m.pxeSvc = svc
 	m.pxeState = "running"
 	m.pxeError = ""
+	m.mu.Unlock()
 }
 
 // Stop stops any active PXE service cleanly.
 func (m *RuntimeNetworkManager) Stop() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.stopPXELocked()
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	return m.stopPXE()
 }
 
-// Apply validates, hot-restarts PXE (or stops it), updates QueueManager and ConfigStore, and returns live status.
+// Apply validates, hot-restarts PXE (or stops it), updates ConfigStore and QueueManager, and returns live status.
+// External calls (PXE Stop/Start, ConfigStore persistence, QueueManager observer notifications) run outside m.mu
+// so synchronous snapshot callbacks (IsPXEActive/Status) never deadlock.
 func (m *RuntimeNetworkManager) Apply(req contract.RuntimeNetworkUpdateRequest) (contract.RuntimeNetworkStatus, error) {
 	mode := contract.DHCPMode(strings.ToLower(strings.TrimSpace(string(req.Mode))))
 	if mode != contract.DHCPModeProxy && mode != contract.DHCPModeStandalone {
@@ -334,13 +362,14 @@ func (m *RuntimeNetworkManager) Apply(req contract.RuntimeNetworkUpdateRequest) 
 		persist = *req.Persist
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 
-	if err := m.stopPXELocked(); err != nil {
+	if err := m.stopPXE(); err != nil {
 		m.opts.Logf("[PXE] Cảnh báo dừng dịch vụ PXE cũ: %v", err)
 	}
 
+	m.mu.Lock()
 	m.mode = mode
 	m.serverIP = resolvedIP
 	m.ifaceName = resolvedIface
@@ -351,41 +380,79 @@ func (m *RuntimeNetworkManager) Apply(req contract.RuntimeNetworkUpdateRequest) 
 	m.standbyReason = ""
 	m.pxeError = ""
 
+	var (
+		pxeCfg  pxe.Config
+		runCtx  context.Context
+		cfgErr  error
+	)
 	if m.pxeEnabled {
-		if err := m.startPXELocked(); err != nil {
-			m.pxeState = "error"
-			m.pxeError = err.Error()
-			m.opts.Logf("[PXE] Lỗi khởi chạy lại PXE sau khi đổi cấu hình: %v", err)
-		} else {
-			m.pxeState = "running"
-		}
+		pxeCfg, runCtx, cfgErr = m.buildPXEConfigLocked()
 	} else {
 		m.pxeState = "disabled"
 	}
+	m.mu.Unlock()
 
-	if m.opts.QueueManager != nil {
-		m.opts.QueueManager.SetServerNetwork(m.serverIP, m.ifaceName, m.mode)
+	if req.PXEEnabled {
+		var startErr error
+		var newSvc pxeServiceHandle
+		if cfgErr != nil {
+			startErr = cfgErr
+		} else {
+			svc := m.opts.NewPXEService(pxeCfg, func(msg string) {
+				m.opts.Logf("[PXE] %s", msg)
+			})
+			if err := svc.Start(runCtx); err != nil {
+				startErr = err
+			} else {
+				newSvc = svc
+			}
+		}
+
+		m.mu.Lock()
+		if startErr != nil {
+			m.pxeState = "error"
+			m.pxeError = startErr.Error()
+		} else {
+			m.pxeSvc = newSvc
+			m.pxeState = "running"
+		}
+		m.mu.Unlock()
+
+		if startErr != nil {
+			m.opts.Logf("[PXE] Lỗi khởi chạy lại PXE sau khi đổi cấu hình: %v", startErr)
+		}
 	}
+
 	if m.opts.ConfigStore != nil {
-		pxeOn := m.pxeEnabled
+		pxeOn := req.PXEEnabled
 		netCfg := &contract.RuntimeNetworkConfig{
-			Mode:       m.mode,
-			Interface:  m.ifaceName,
-			IP:         m.serverIP,
-			PoolStart:  m.poolStart,
-			PoolEnd:    m.poolEnd,
-			Mask:       m.mask,
+			Mode:       mode,
+			Interface:  resolvedIface,
+			IP:         resolvedIP,
+			PoolStart:  poolStartStr,
+			PoolEnd:    poolEndStr,
+			Mask:       maskStr,
 			PXEEnabled: &pxeOn,
 		}
 		if err := m.opts.ConfigStore.SetRuntimeNetwork(netCfg, persist); err != nil {
 			m.opts.Logf("[Config] Cảnh báo không thể lưu cấu hình mạng vào config.json: %v", err)
 		} else if persist {
+			m.mu.Lock()
 			m.cliOverridden = false
+			m.mu.Unlock()
 		}
 	}
 
-	m.opts.Logf("[Network] Đã áp dụng cấu hình: mode=%s, nic=%s (%s), pxe=%s", m.mode, m.ifaceName, m.serverIP, m.pxeState)
-	return m.buildStatusLocked(nics), nil
+	if m.opts.QueueManager != nil {
+		m.opts.QueueManager.SetServerNetwork(resolvedIP, resolvedIface, mode)
+	}
+
+	m.mu.Lock()
+	st := m.buildStatusLocked(nics)
+	m.mu.Unlock()
+
+	m.opts.Logf("[Network] Đã áp dụng cấu hình: mode=%s, nic=%s (%s), pxe=%s", st.Mode, st.Interface, st.IP, st.PXEState)
+	return st, nil
 }
 
 // Status returns a live snapshot of the server's runtime network configuration and selectable NICs.
@@ -461,10 +528,10 @@ func (m *RuntimeNetworkManager) IsPXEActive() bool {
 	return m.pxeSvc != nil && m.pxeSvc.IsRunning()
 }
 
-func (m *RuntimeNetworkManager) startPXELocked() error {
+func (m *RuntimeNetworkManager) buildPXEConfigLocked() (pxe.Config, context.Context, error) {
 	ip4 := net.ParseIP(m.serverIP).To4()
 	if ip4 == nil {
-		return fmt.Errorf("địa chỉ IPv4 máy chủ không hợp lệ: %s", m.serverIP)
+		return pxe.Config{}, nil, fmt.Errorf("địa chỉ IPv4 máy chủ không hợp lệ: %s", m.serverIP)
 	}
 	poolStart, poolEnd := resolveStandalonePool(ip4, m.poolStart, m.poolEnd)
 	subnetMask := net.ParseIP(m.mask).To4()
@@ -476,7 +543,7 @@ func (m *RuntimeNetworkManager) startPXELocked() error {
 		ctx = context.Background()
 	}
 
-	pxeCfg := pxe.Config{
+	return pxe.Config{
 		Mode:          m.mode,
 		ServerIP:      ip4,
 		HTTPPort:      m.opts.HTTPPort,
@@ -487,23 +554,17 @@ func (m *RuntimeNetworkManager) startPXELocked() error {
 		Gateway:       ip4,
 		DNS:           ip4,
 		WinPEISOs:     m.opts.WinPEISOs,
-	}
-	svc := m.opts.NewPXEService(pxeCfg, func(msg string) {
-		m.opts.Logf("[PXE] %s", msg)
-	})
-	if err := svc.Start(ctx); err != nil {
-		return err
-	}
-	m.pxeSvc = svc
-	return nil
+	}, ctx, nil
 }
 
-func (m *RuntimeNetworkManager) stopPXELocked() error {
-	if m.pxeSvc == nil {
-		return nil
-	}
+func (m *RuntimeNetworkManager) stopPXE() error {
+	m.mu.Lock()
 	svc := m.pxeSvc
 	m.pxeSvc = nil
+	m.mu.Unlock()
+	if svc == nil {
+		return nil
+	}
 	return svc.Stop()
 }
 

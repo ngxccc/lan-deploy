@@ -132,7 +132,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	cfg.SMBPassword = "TopSecretPassword!"
 
 	body, _ := json.Marshal(cfg)
-	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
+	req := newAdminTestRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -152,7 +152,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 
 	// 2. Snapshot also masks password and surfaces SMBDetection
 	snapRec := httptest.NewRecorder()
-	handler.ServeHTTP(snapRec, httptest.NewRequest(http.MethodGet, "/api/snapshot", nil))
+	handler.ServeHTTP(snapRec, newAdminTestRequest(http.MethodGet, "/api/snapshot", nil))
 	var snap protocol.ServerSnapshot
 	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	cfg2.CSizeGB = 120
 	body2, _ := json.Marshal(cfg2)
 	rec2 := httptest.NewRecorder()
-	handler.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body2)))
+	handler.ServeHTTP(rec2, newAdminTestRequest(http.MethodPost, "/api/config", bytes.NewReader(body2)))
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("second POST /api/config status=%d body=%s", rec2.Code, rec2.Body.String())
 	}
@@ -197,7 +197,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	cfg3.ClearSMBPassword = true
 	body3, _ := json.Marshal(cfg3)
 	rec3 := httptest.NewRecorder()
-	handler.ServeHTTP(rec3, httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body3)))
+	handler.ServeHTTP(rec3, newAdminTestRequest(http.MethodPost, "/api/config", bytes.NewReader(body3)))
 	if rec3.Code != http.StatusOK {
 		t.Fatalf("clear password POST /api/config status=%d body=%s", rec3.Code, rec3.Body.String())
 	}
@@ -210,7 +210,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	badCfg.SMBShareURL = "not-a-share"
 	badBody, _ := json.Marshal(badCfg)
 	badRec := httptest.NewRecorder()
-	handler.ServeHTTP(badRec, httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(badBody)))
+	handler.ServeHTTP(badRec, newAdminTestRequest(http.MethodPost, "/api/config", bytes.NewReader(badBody)))
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid SMBShareURL, got %d", badRec.Code)
 	}
@@ -332,14 +332,14 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 
 	// Cancel wave-1 via HTTP API
 	cancelRec := httptest.NewRecorder()
-	handler.ServeHTTP(cancelRec, httptest.NewRequest(http.MethodPost, protocol.RouteMulticastCancel, nil))
+	handler.ServeHTTP(cancelRec, newAdminTestRequest(http.MethodPost, protocol.RouteMulticastCancel, nil))
 	if cancelRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/multicast/cancel status=%d body=%s", cancelRec.Code, cancelRec.Body.String())
 	}
 
 	// Force-start wave-2 for the single waiting client (c3) via HTTP API
 	startRec := httptest.NewRecorder()
-	handler.ServeHTTP(startRec, httptest.NewRequest(http.MethodPost, protocol.RouteMulticastStart, nil))
+	handler.ServeHTTP(startRec, newAdminTestRequest(http.MethodPost, protocol.RouteMulticastStart, nil))
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/multicast/start status=%d body=%s", startRec.Code, startRec.Body.String())
 	}

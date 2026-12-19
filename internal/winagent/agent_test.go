@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"lan-deploy/internal/contract"
 )
@@ -93,5 +94,27 @@ func TestCheckAndSelfUpdateRejectsCorruptSHA256(t *testing.T) {
 	got, _ := os.ReadFile(exePath)
 	if string(got) != "original-binary" {
 		t.Fatalf("expected original binary to remain untouched, got %q", string(got))
+	}
+}
+
+func TestShouldAutoUpdateOnIdle(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	if shouldAutoUpdateOnIdle("", "aaa", "bbb", time.Time{}, now) {
+		t.Fatal("expected false when exePath is empty")
+	}
+	if shouldAutoUpdateOnIdle("/bin/agent.exe", "aaa", "", time.Time{}, now) {
+		t.Fatal("expected false when serverSHA is empty (e.g. Linux server without Windows binary)")
+	}
+	if shouldAutoUpdateOnIdle("/bin/agent.exe", "abc123", "ABC123", time.Time{}, now) {
+		t.Fatal("expected false when SHA256 matches case-insensitively")
+	}
+	if !shouldAutoUpdateOnIdle("/bin/agent.exe", "aaa", "bbb", time.Time{}, now) {
+		t.Fatal("expected true when SHA256 differs and no recent failure")
+	}
+	if shouldAutoUpdateOnIdle("/bin/agent.exe", "aaa", "bbb", now.Add(-2*time.Minute), now) {
+		t.Fatal("expected false during 5-minute retry backoff")
+	}
+	if !shouldAutoUpdateOnIdle("/bin/agent.exe", "aaa", "bbb", now.Add(-6*time.Minute), now) {
+		t.Fatal("expected true after 5-minute retry backoff expires")
 	}
 }

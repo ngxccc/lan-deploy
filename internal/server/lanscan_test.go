@@ -46,7 +46,7 @@ func TestLANScanManagerEnrichmentAndHTTPRoutes(t *testing.T) {
 
 	// Trigger POST /api/lan/scan
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, protocol.RouteLANScan, nil)
+	req := newAdminTestRequest(http.MethodPost, protocol.RouteLANScan, nil)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted from POST /api/lan/scan, got %d: %s", rec.Code, rec.Body.String())
@@ -74,7 +74,7 @@ func TestLANScanManagerEnrichmentAndHTTPRoutes(t *testing.T) {
 
 	// Verify GET /lan/fix.cmd
 	recFix := httptest.NewRecorder()
-	h.ServeHTTP(recFix, httptest.NewRequest(http.MethodGet, protocol.RouteLANFixCmd, nil))
+	h.ServeHTTP(recFix, newAdminTestRequest(http.MethodGet, protocol.RouteLANFixCmd, nil))
 	if recFix.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from GET /lan/fix.cmd, got %d", recFix.Code)
 	}

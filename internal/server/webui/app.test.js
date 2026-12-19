@@ -1364,3 +1364,21 @@ test('LAN Scanner supports numeric IP, natural name, ping, port, and status sort
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   assert.match(html, /id="lanscan-status-filter"/);
 });
+
+test('Client Portal and Admin Auth DOM invariants', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  for (const id of [
+    'client-portal',
+    'portal-dl-install-agent',
+    'portal-dl-fix-lan',
+    'portal-dl-run-once',
+    'portal-dl-uninstall-agent',
+    'admin-login-form',
+    'admin-pin-input',
+    'btn-admin-login',
+    'btn-admin-logout',
+    'cfg-admin-pin',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html missing id="${id}"`);
+  }
+});

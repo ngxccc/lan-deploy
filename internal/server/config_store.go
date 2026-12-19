@@ -26,12 +26,13 @@ type ConfigPersistFunc func(protocol.DeployConfig) error
 // ConfigStore owns deployment configuration normalization, validation, ProxyDHCP safety-gate
 // enforcement, secret masking, and atomic persistence.
 type ConfigStore struct {
-	mu        sync.RWMutex
-	mode      protocol.DHCPMode
-	config    protocol.DeployConfig
-	persistFn ConfigPersistFunc
-	persisted bool
-	restored  bool
+	mu              sync.RWMutex
+	mode            protocol.DHCPMode
+	config          protocol.DeployConfig
+	persistFn       ConfigPersistFunc
+	persisted       bool
+	restored        bool
+	initialAdminPIN string
 }
 
 // NewConfigStore constructs an in-memory or custom-persisted ConfigStore with invariants enforced.
@@ -41,11 +42,20 @@ func NewConfigStore(mode protocol.DHCPMode, initial protocol.DeployConfig, persi
 	if mode == protocol.DHCPModeProxy {
 		cfg.AutoApprove = false
 	}
+	initialPIN := ""
+	if strings.TrimSpace(cfg.AdminPIN) != "" {
+		cfg.AdminPINHash = HashAdminPIN(strings.TrimSpace(cfg.AdminPIN))
+		cfg.AdminPIN = ""
+	} else if strings.TrimSpace(cfg.AdminPINHash) == "" {
+		initialPIN = GenerateAdminPIN()
+		cfg.AdminPINHash = HashAdminPIN(initialPIN)
+	}
 	return &ConfigStore{
-		mode:      mode,
-		config:    cfg,
-		persistFn: persistFn,
-		persisted: persistFn != nil,
+		mode:            mode,
+		config:          cfg,
+		persistFn:       persistFn,
+		persisted:       persistFn != nil,
+		initialAdminPIN: initialPIN,
 	}
 }
 
@@ -73,10 +83,23 @@ func OpenConfigStore(path string, mode protocol.DHCPMode) (*ConfigStore, []strin
 		return store, warnings, err
 	}
 
+	initialPIN := ""
+	needsPersist := false
+	if strings.TrimSpace(loaded.AdminPINHash) == "" {
+		initialPIN = GenerateAdminPIN()
+		loaded.AdminPINHash = HashAdminPIN(initialPIN)
+		needsPersist = true
+	}
+
 	store.mu.Lock()
 	store.config = loaded
 	store.restored = restored
+	store.initialAdminPIN = initialPIN
 	store.mu.Unlock()
+
+	if needsPersist && store.persistFn != nil {
+		_ = store.persistFn(cloneConfig(loaded))
+	}
 	return store, warnings, nil
 }
 
@@ -92,6 +115,28 @@ func (s *ConfigStore) AgentToken() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.config.AgentToken
+}
+
+// InitialAdminPIN returns the auto-generated plaintext Admin PIN on first boot (empty if already configured on disk).
+func (s *ConfigStore) InitialAdminPIN() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.initialAdminPIN
+}
+
+// VerifyAdminPIN verifies a candidate Admin PIN against the stored salted hash.
+func (s *ConfigStore) VerifyAdminPIN(pin string) bool {
+	s.mu.RLock()
+	hash := s.config.AdminPINHash
+	s.mu.RUnlock()
+	return VerifyAdminPINHash(strings.TrimSpace(pin), hash)
+}
+
+// HasAdminPIN reports whether an Admin PIN hash is configured.
+func (s *ConfigStore) HasAdminPIN() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return strings.TrimSpace(s.config.AdminPINHash) != ""
 }
 
 // SetMode updates the active DHCP operating mode in-place, enforcing ProxyDHCP's AutoApprove=false gate.
@@ -219,6 +264,16 @@ func (s *ConfigStore) Update(next protocol.DeployConfig, scanner *Scanner) (prev
 	}
 	if strings.TrimSpace(next.AgentToken) == "" && strings.TrimSpace(s.config.AgentToken) != "" {
 		next.AgentToken = s.config.AgentToken
+	}
+	if newPIN := strings.TrimSpace(next.AdminPIN); newPIN != "" {
+		if len(newPIN) < 4 || len(newPIN) > 64 {
+			return protocol.DeployConfig{}, protocol.DeployConfig{}, fmt.Errorf("mã PIN Admin phải dài từ 4 đến 64 ký tự")
+		}
+		next.AdminPINHash = HashAdminPIN(newPIN)
+		next.AdminPIN = ""
+	} else {
+		next.AdminPINHash = s.config.AdminPINHash
+		next.AdminPIN = ""
 	}
 	next = normalizeConfig(next)
 	if s.mode == protocol.DHCPModeProxy {
@@ -460,6 +515,9 @@ func maskConfigSecrets(cfg protocol.DeployConfig) protocol.DeployConfig {
 	out.HasSMBPassword = out.SMBPassword != ""
 	out.SMBPassword = ""
 	out.ClearSMBPassword = false
+	out.HasAdminPIN = strings.TrimSpace(out.AdminPINHash) != ""
+	out.AdminPINHash = ""
+	out.AdminPIN = ""
 	if out.PostInstall.Office365 != nil {
 		out.PostInstall.Office365.SMBPassword = ""
 	}

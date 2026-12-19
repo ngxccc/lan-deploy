@@ -146,7 +146,7 @@ func TestHTTPAutoSMBShareEndpoint(t *testing.T) {
 		},
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/smb/auto-share", bytes.NewReader(nil))
+	req := newAdminTestRequest(http.MethodPost, "/api/smb/auto-share", bytes.NewReader(nil))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

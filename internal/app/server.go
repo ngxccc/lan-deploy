@@ -182,7 +182,22 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	}
 	defer discSvc.Stop()
 
-	httpHandler := server.NewHTTPHandler(queueMgr, scanner, server.HTTPOptions{
+	if exePath, err := os.Executable(); err == nil {
+		server.CleanupStaleOldBinary(exePath)
+	}
+
+	var httpHandler *server.HTTPHandler
+	srvUpdater := server.NewServerUpdater(server.ServerUpdaterOptions{
+		CurrentVersion: version,
+		IsBusy:         queueMgr.ActiveImagingBusyReason,
+		OnChange: func() {
+			if httpHandler != nil {
+				httpHandler.BroadcastSnapshot()
+			}
+		},
+	})
+
+	httpHandler = server.NewHTTPHandler(queueMgr, scanner, server.HTTPOptions{
 		ServerIP:          rtNet.CurrentServerIP(),
 		InterfaceName:     rtNet.CurrentInterface(),
 		HTTPPort:          *httpPortFlag,
@@ -197,9 +212,24 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		PXEActive:      rtNet.IsPXEActive,
 		RuntimeNetwork:  rtNet,
 		DiscoveryActive: discSvc.IsRunning,
+		ServerUpdater:   srvUpdater,
 		ConsoleLogs:     consoleLogs,
 	})
 	defer httpHandler.Close()
+
+	// Non-blocking background update check (fails silently on air-gapped LANs).
+	go func() {
+		select {
+		case <-time.After(3 * time.Second):
+		case <-runCtx.Done():
+			return
+		}
+		checkCtx, cancel := context.WithTimeout(runCtx, 10*time.Second)
+		defer cancel()
+		if st, err := srvUpdater.Check(checkCtx); err == nil && st.UpdateAvailable {
+			log.Printf("[Update] Phát hiện bản cập nhật mới: %s (mở Web UI để cập nhật 1-click).", st.ReleaseName)
+		}
+	}()
 
 	httpSrv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", *httpPortFlag),

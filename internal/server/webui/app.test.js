@@ -1223,3 +1223,54 @@ test('Windows Online Agents tab helpers, dispatch validation, PXE opt-in, and DO
   assert.match(html, /id="btn-wa-dispatch-uninstall"/);
   assert.match(html, /id="cfg-pi-install-winagent"/);
 });
+
+test('formatServerUpdateBadge covers all update lifecycle states and DOM invariants hold', () => {
+  assert.deepEqual(app.formatServerUpdateBadge({ current_version: 'v1.2.0', state: 'idle' }), {
+    label: 'v1.2.0 · Kiểm tra cập nhật',
+    dotClass: 'dot-muted',
+    canApply: false,
+    tone: '',
+  });
+  assert.deepEqual(app.formatServerUpdateBadge({ current_version: 'v1.2.0', state: 'checking' }), {
+    label: 'Đang kiểm tra...',
+    dotClass: 'dot-warn',
+    canApply: false,
+    tone: 'warn',
+  });
+  assert.deepEqual(app.formatServerUpdateBadge({ current_version: 'v1.2.0', state: 'available', update_available: true }), {
+    label: 'Có bản cập nhật mới',
+    dotClass: 'dot-warn',
+    canApply: true,
+    tone: 'warn',
+  });
+  assert.deepEqual(app.formatServerUpdateBadge({ current_version: 'v1.2.0', state: 'updating' }), {
+    label: 'Đang cập nhật...',
+    dotClass: 'dot-warn',
+    canApply: false,
+    tone: 'warn',
+  });
+  assert.deepEqual(app.formatServerUpdateBadge({ current_version: 'v1.2.0', state: 'updated', restart_required: true }), {
+    label: 'Cần khởi động lại',
+    dotClass: 'dot-ok',
+    canApply: false,
+    tone: 'ok',
+  });
+  assert.deepEqual(app.formatServerUpdateBadge({ current_version: 'v1.2.0', state: 'up_to_date' }), {
+    label: 'v1.2.0 · Mới nhất',
+    dotClass: 'dot-ok',
+    canApply: false,
+    tone: 'ok',
+  });
+  assert.deepEqual(app.formatServerUpdateBadge({ current_version: 'v1.2.0', state: 'error' }), {
+    label: 'v1.2.0 · Lỗi kiểm tra',
+    dotClass: 'dot-off',
+    canApply: false,
+    tone: 'error',
+  });
+
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /id="btn-server-update-pill"/);
+  assert.match(html, /id="server-update-modal"/);
+  assert.match(html, /id="btn-upd-check"/);
+  assert.match(html, /id="btn-upd-apply"/);
+});

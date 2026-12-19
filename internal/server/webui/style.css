@@ -2384,3 +2384,40 @@ input:disabled, select:disabled {
   background: var(--accent, #3b82f6);
   transition: width 0.2s ease;
 }
+
+/* Server Self-Update Modal */
+.upd-info-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.upd-info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border, rgba(148, 163, 184, 0.15));
+}
+.upd-status-banner {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-subtle, rgba(148, 163, 184, 0.12));
+  font-size: 0.9rem;
+  margin-bottom: 14px;
+}
+.upd-status-banner.ok {
+  color: var(--ok, #22c55e);
+}
+.upd-status-banner.warn {
+  color: var(--warn, #f59e0b);
+}
+.upd-status-banner.error {
+  color: var(--danger, #ef4444);
+}
+.upd-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

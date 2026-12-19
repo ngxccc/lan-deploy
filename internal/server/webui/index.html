@@ -159,6 +159,10 @@
                 <span id="rt-badge-dot" class="status-dot dot-warn"></span>
                 <span id="rt-badge-text" class="mono">--</span>
               </button>
+              <button id="btn-server-update-pill" class="btn-net-pill" type="button" title="Kiểm tra và cập nhật LAN Deploy Server từ GitHub Releases">
+                <span id="update-pill-dot" class="status-dot dot-muted"></span>
+                <span id="update-pill-text">Kiểm tra cập nhật</span>
+              </button>
             </div>
           </div>
         </div>
@@ -1217,6 +1221,36 @@
           <input id="lanscan-filter" type="search" placeholder="Lọc theo IP, MAC, tên máy hoặc danh bạ..." autocomplete="off">
         </div>
         <div id="lanscan-table" class="netdiag-table-wrap mt-8"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Server Self-Update Modal -->
+  <div id="server-update-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upd-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="upd-modal-title">Cập nhật LAN Deploy Server</h2>
+          <div class="client-meta">Kiểm tra trực tiếp từ GitHub Releases và xác thực SHA256SUMS.txt trước khi thay thế file chạy.</div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-upd-close" class="btn btn-ghost btn-sm" type="button">Đóng</button>
+        </div>
+      </div>
+      <div class="modal-scroll-body">
+        <div class="upd-info-grid">
+          <div class="upd-info-row"><span class="muted">Phiên bản hiện tại</span><strong id="upd-cur-version" class="mono">--</strong></div>
+          <div class="upd-info-row"><span class="muted">SHA256 hiện tại</span><span id="upd-cur-sha" class="mono small">--</span></div>
+          <div class="upd-info-row"><span class="muted">Bản phát hành mới nhất</span><strong id="upd-latest-name">--</strong></div>
+          <div class="upd-info-row"><span class="muted">SHA256 bản mới</span><span id="upd-latest-sha" class="mono small">--</span></div>
+          <div class="upd-info-row"><span class="muted">Tệp nhị phân</span><span id="upd-asset-info" class="mono small">--</span></div>
+          <div class="upd-info-row"><span class="muted">Liên kết Release</span><a id="upd-release-link" class="hidden" href="#" target="_blank" rel="noopener noreferrer">Mở trên GitHub</a><span id="upd-release-none" class="muted">--</span></div>
+        </div>
+        <div id="upd-status-banner" class="upd-status-banner">Nhấn "Kiểm tra cập nhật" để kiểm tra bản mới từ GitHub.</div>
+        <div class="upd-modal-footer">
+          <button id="btn-upd-check" class="btn btn-secondary btn-sm" type="button">Kiểm tra cập nhật</button>
+          <button id="btn-upd-apply" class="btn btn-primary btn-sm" type="button" disabled>Cập nhật ngay</button>
+        </div>
       </div>
     </div>
   </div>

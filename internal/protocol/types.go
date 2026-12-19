@@ -542,9 +542,10 @@ type ServerSnapshot struct {
 	Network         NetworkHealthSnapshot       `json:"network"`
 	LANScan         *LANScanReport              `json:"lan_scan,omitempty"`
 	RuntimeNetwork  *RuntimeNetworkStatus       `json:"runtime_network,omitempty"`
-	WinAgents       []contract.WinAgentStatus   `json:"win_agents,omitempty"`
+	WinAgents       []contract.WinAgentStatus    `json:"win_agents,omitempty"`
 	WinAgent        *contract.WinAgentServerInfo `json:"win_agent,omitempty"`
-	ConfigPersisted bool                        `json:"config_persisted,omitempty"`
+	ServerUpdate    *ServerUpdateStatus          `json:"server_update,omitempty"`
+	ConfigPersisted bool                         `json:"config_persisted,omitempty"`
 	ConfigRestored  bool                        `json:"config_restored,omitempty"`
 	ServerTime      time.Time                   `json:"server_time"`
 }
@@ -665,4 +666,23 @@ type RuntimeNetworkUpdateRequest struct {
 	Mask       string   `json:"mask"`
 	PXEEnabled bool     `json:"pxe_enabled"`
 	Persist    *bool    `json:"persist,omitempty"`
+}
+
+// ServerUpdateStatus reports the server's self-update check and apply state against GitHub Releases.
+type ServerUpdateStatus struct {
+	CurrentVersion  string     `json:"current_version"`
+	CurrentSHA256   string     `json:"current_sha256,omitempty"`
+	LatestVersion   string     `json:"latest_version,omitempty"`
+	LatestSHA256    string     `json:"latest_sha256,omitempty"`
+	ReleaseName     string     `json:"release_name,omitempty"`
+	ReleaseURL      string     `json:"release_url,omitempty"`
+	PublishedAt     *time.Time `json:"published_at,omitempty"`
+	AssetName       string     `json:"asset_name,omitempty"`
+	AssetSizeBytes  int64      `json:"asset_size_bytes,omitempty"`
+	UpdateAvailable bool       `json:"update_available"`
+	State           string     `json:"state"` // idle, checking, available, up_to_date, updating, updated, error
+	Message         string     `json:"message,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+	LastCheckedAt   *time.Time `json:"last_checked_at,omitempty"`
+	RestartRequired bool       `json:"restart_required,omitempty"`
 }

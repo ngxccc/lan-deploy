@@ -32,6 +32,7 @@ import {
 } from "@/index";
 import { ClientPortal } from "@/components/client-portal";
 import { apiRequest } from "@/lib/api";
+import { useAppRoute } from "@/lib/router";
 import type { AuthStatus, ConsoleLogEntry, ServerSnapshot } from "@/types/api";
 import { OverviewView, type NavSection } from "@/views/overview-view";
 import { PXEWorkflowView } from "@/views/pxe-workflow-view";
@@ -158,17 +159,24 @@ export function App() {
   const [snapshot, setSnapshot] = useState<ServerSnapshot | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLogEntry[]>([]);
   const [maxConsoleEntries, setMaxConsoleEntries] = useState(500);
-  const [section, setSection] = useState<NavSection>("overview");
-  const [subtabs, setSubtabs] = useState<Record<NavSection, string>>({
-    overview: "",
-    pxe: "queue",
-    windows: "online",
-    system: "network",
+  const { section, subtab, navigate: handleNavigate } = useAppRoute();
+  const [dark, setDark] = useState(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      const saved = window.localStorage.getItem("lan-deploy:theme");
+      return saved === null ? true : saved === "dark";
+    } catch {
+      return true;
+    }
   });
-  const [dark, setDark] = useState(true);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
+    try {
+      window.localStorage.setItem("lan-deploy:theme", dark ? "dark" : "light");
+    } catch {
+      // ignore storage quota/privacy mode errors
+    }
   }, [dark]);
 
   const loadSnapshot = useCallback(async () => {
@@ -276,12 +284,7 @@ export function App() {
     window.location.reload();
   }
 
-  function handleNavigate(nextSection: NavSection, nextSubtab?: string) {
-    setSection(nextSection);
-    if (nextSubtab) {
-      setSubtabs((prev) => ({ ...prev, [nextSection]: nextSubtab }));
-    }
-  }
+
 
   if (auth === null) {
     return (
@@ -369,22 +372,22 @@ export function App() {
           ) : section === "pxe" ? (
             <PXEWorkflowView
               snapshot={snapshot}
-              activeSubtab={subtabs.pxe}
-              onSubtabChange={(t) => setSubtabs((prev) => ({ ...prev, pxe: t }))}
+              activeSubtab={subtab}
+              onSubtabChange={(t) => handleNavigate("pxe", t)}
               onRefreshSnapshot={loadSnapshot}
             />
           ) : section === "windows" ? (
             <WindowsLabView
               snapshot={snapshot}
-              activeSubtab={subtabs.windows}
-              onSubtabChange={(t) => setSubtabs((prev) => ({ ...prev, windows: t }))}
+              activeSubtab={subtab}
+              onSubtabChange={(t) => handleNavigate("windows", t)}
               onRefreshSnapshot={loadSnapshot}
             />
           ) : (
             <SystemView
               snapshot={snapshot}
-              activeSubtab={subtabs.system}
-              onSubtabChange={(t) => setSubtabs((prev) => ({ ...prev, system: t }))}
+              activeSubtab={subtab}
+              onSubtabChange={(t) => handleNavigate("system", t)}
               consoleLogs={consoleLogs}
               onRefreshConsole={loadConsoleLogs}
               onClearConsole={clearConsoleLogs}

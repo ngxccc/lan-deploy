@@ -20,6 +20,7 @@ import {
   serverClient,
   type PXEClientAction,
 } from "@/lib/server-client";
+import { useBeforeUnload } from "@/lib/router";
 import { useDraftConfig } from "@/lib/use-draft-config";
 import type { ClientStatus, DeployConfig, ServerSnapshot } from "@/types/api";
 import { PXEConfigTab } from "@/views/pxe/config-tab";
@@ -58,6 +59,7 @@ export function PXEWorkflowView({
     resetDraft,
   } = useDraftConfig(snapshot.config);
 
+  useBeforeUnload(dirty);
   const [saving, setSaving] = useState(false);
   const [smbPasswordInput, setSmbPasswordInput] = useState("");
   const [clearSmbPassword, setClearSmbPassword] = useState(false);

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/server/webui"
 	"lan-deploy/internal/wingetpkg"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -190,9 +192,67 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.RouteWinPEPrefix, h.serveAssetDir(contract.RouteWinPEPrefix, "chưa cấu hình thư mục winpe", (*Scanner).WinPEDir))
 	h.mux.HandleFunc(contract.RoutePostInstallPrefix, h.serveAssetDir(contract.RoutePostInstallPrefix, "chưa cấu hình thư mục postinstall", (*Scanner).PostInstallDir))
 
-	// Embedded Offline Web UI
-	fileServer := http.FileServer(http.FS(webui.FS))
-	h.mux.Handle("/", fileServer)
+	// Embedded Offline Web UI with guarded History API SPA fallback
+	h.mux.Handle("/", newSPAHandler(webui.FS))
+}
+
+var spaReservedPrefixes = []string{
+	"/api/",
+	"/boot/",
+	"/images/",
+	"/plugins/",
+	"/winpe/",
+	"/postinstall/",
+	"/win/",
+	"/lan/",
+	"/assets/",
+}
+
+func isSPARoute(cleanedPath string) bool {
+	if cleanedPath == "/api" {
+		return false
+	}
+	for _, prefix := range spaReservedPrefixes {
+		if strings.HasPrefix(cleanedPath, prefix) {
+			return false
+		}
+	}
+	return path.Ext(cleanedPath) == ""
+}
+
+func newSPAHandler(fsys fs.FS) http.Handler {
+	fileServer := http.FileServer(http.FS(fsys))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		cleaned := path.Clean("/" + r.URL.Path)
+		if cleaned == "/" {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		rel := strings.TrimPrefix(cleaned, "/")
+		if info, err := fs.Stat(fsys, rel); err == nil && !info.IsDir() {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		if !isSPARoute(cleaned) {
+			http.NotFound(w, r)
+			return
+		}
+		indexHTML, err := fs.ReadFile(fsys, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(indexHTML)
+		}
+	})
 }
 
 // ServeHTTP enforces raw path traversal rejection on file routes before dispatching to ServeMux.

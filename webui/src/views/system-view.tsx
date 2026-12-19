@@ -31,6 +31,7 @@ import {
 import { NativeSelect } from "@/components/native-select";
 import { SwitchField } from "@/components/switch-field";
 import { formatBytes, suggestStandalonePoolForIP } from "@/lib/api";
+import { useBeforeUnload } from "@/lib/router";
 import { runServerAction, serverClient } from "@/lib/server-client";
 import type {
   ConsoleLogEntry,
@@ -69,6 +70,7 @@ export function SystemView({
   const [netPxeEnabled, setNetPxeEnabled] = useState(rt ? rt.pxe_enabled : snapshot.pxe_active);
   const [netDirty, setNetDirty] = useState(false);
   const [netSaving, setNetSaving] = useState(false);
+  useBeforeUnload(netDirty);
 
   useEffect(() => {
     if (!netDirty && rt) {

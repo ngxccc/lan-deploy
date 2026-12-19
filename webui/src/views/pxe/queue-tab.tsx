@@ -127,7 +127,7 @@ export function PXEQueueTab({
                   <tr className="border-b border-border text-xs text-muted-foreground">
                     <th className="py-2 pr-3">Máy / MAC / IP</th>
                     <th className="py-2 pr-3">Ổ đĩa đích</th>
-                    <th className="py-2 pr-3">Trạng thái &amp; Tiến độ</th>
+                    <th className="py-2 pr-3">Trạng thái</th>
                     <th className="py-2 text-right">Thao tác</th>
                   </tr>
                 </thead>

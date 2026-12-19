@@ -59,7 +59,7 @@ export function PXEImagesTab({
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Engine bung ảnh (Built-in &amp; Plugin)</CardTitle>
+          <CardTitle className="text-base">Engine bung ảnh (Tích hợp, Plugin)</CardTitle>
           <CardDescription>Trạng thái các engine sẵn có trên máy chủ PXE.</CardDescription>
         </CardHeader>
         <CardContent className="divide-y divide-border">

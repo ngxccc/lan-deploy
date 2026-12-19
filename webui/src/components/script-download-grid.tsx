@@ -19,7 +19,7 @@ const BOOTSTRAP_SCRIPTS: BootstrapScriptItem[] = [
     shortLabel: "Cài Agent + Tự sửa LAN (.cmd)",
     title: "Cài Agent + Tự sửa LAN (Khuyên dùng)",
     description:
-      "Chạy 1 lần với quyền Administrator: tự động chuyển mạng Public → Private, mở Ping & SMB 445, tải và cài LAN Deploy Windows Service.",
+      "Chạy 1 lần với quyền Administrator: tự động chuyển mạng Public → Private, mở Ping, SMB 445, tải và cài LAN Deploy Windows Service.",
     primary: true,
     icon: "shield",
   },
@@ -27,7 +27,7 @@ const BOOTSTRAP_SCRIPTS: BootstrapScriptItem[] = [
     href: "/lan/fix.cmd",
     filename: "lan-deploy-fix-lan.cmd",
     shortLabel: "Sửa mạng LAN / Firewall (.cmd)",
-    title: "Chỉ sửa mạng LAN & Firewall",
+    title: "Chỉ sửa mạng LAN, Firewall",
     description:
       "Chẩn đoán 4 bước trước/sau khi sửa, xuất báo cáo chi tiết ra file text mà không cài thêm Service.",
     icon: "wrench",

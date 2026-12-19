@@ -214,11 +214,11 @@ export function WindowsLabView({
           </TabsTrigger>
           <TabsTrigger value="lanscan">
             <Radar className="mr-1.5 size-4" />
-            Quét mạng LAN &amp; Firewall
+            Quét mạng LAN
           </TabsTrigger>
           <TabsTrigger value="scripts">
             <Download className="mr-1.5 size-4" />
-            Bộ cài Agent &amp; Script
+            Bộ cài Agent
           </TabsTrigger>
         </TabsList>
 
@@ -272,7 +272,7 @@ export function WindowsLabView({
             <CardContent>
               {agents.length === 0 ? (
                 <EmptyState>
-                  Chưa có máy Windows nào kết nối. Chuyển sang tab <strong>Bộ cài Agent &amp; Script</strong> để tải file <code>lan-deploy-install-agent.cmd</code> chạy trên máy trạm.
+                  Chưa có máy Windows nào kết nối. Chuyển sang tab <strong>Bộ cài Agent</strong> để tải file <code>lan-deploy-install-agent.cmd</code> chạy trên máy trạm.
                 </EmptyState>
               ) : (
                 <div className="overflow-x-auto">
@@ -289,8 +289,8 @@ export function WindowsLabView({
                           />
                         </th>
                         <th className="py-2 pr-3">Máy tính / IP</th>
-                        <th className="py-2 pr-3">Hệ điều hành &amp; Đóng băng UWF</th>
-                        <th className="py-2 pr-3">Trạng thái &amp; Tiến độ</th>
+                        <th className="py-2 pr-3">Hệ điều hành, UWF</th>
+                        <th className="py-2 pr-3">Trạng thái</th>
                         <th className="py-2 text-right">Thao tác</th>
                       </tr>
                     </thead>
@@ -423,13 +423,13 @@ export function WindowsLabView({
               <Tabs value={pickerTab} onValueChange={setPickerTab} className="space-y-4">
                 <TabsList>
                   <TabsTrigger value="apps">
-                    Ứng dụng, Office &amp; Scripts ({selWinget.length + selScripts.length + (includeOffice365 ? 1 : 0)})
+                    Ứng dụng, Office, Scripts ({selWinget.length + selScripts.length + (includeOffice365 ? 1 : 0)})
                   </TabsTrigger>
                   <TabsTrigger value="utilities">
                     Tiện ích Windows ({selUtilities.length})
                   </TabsTrigger>
                   <TabsTrigger value="drivers">
-                    Drivers &amp; Sửa LAN ({(onlineDrivers ? 1 : 0) + (driverPack ? 1 : 0) + (lanFix ? 1 : 0)})
+                    Drivers, Sửa mạng LAN ({(onlineDrivers ? 1 : 0) + (driverPack ? 1 : 0) + (lanFix ? 1 : 0)})
                   </TabsTrigger>
                 </TabsList>
 
@@ -508,7 +508,7 @@ export function WindowsLabView({
                   )}
 
                   <SwitchField
-                    title="Tự sửa mạng LAN & Firewall (Public → Private, mở Ping & SMB 445)"
+                    title="Tự sửa mạng LAN, Firewall (Public → Private, mở Ping, SMB 445)"
                     description="Khắc phục tình trạng máy trạm bị Windows Firewall chặn Ping/SMB trong phòng máy."
                     checked={lanFix}
                     onCheckedChange={setLanFix}
@@ -535,7 +535,7 @@ export function WindowsLabView({
         open={logModalOpen}
         onOpenChange={setLogModalOpen}
         title={logModalTitle}
-        description="Nhật ký thực thi tác vụ & UWF gần nhất từ Windows Agent."
+        description="Nhật ký thực thi tác vụ, UWF gần nhất từ Windows Agent."
         content={logModalContent}
       />
     </div>

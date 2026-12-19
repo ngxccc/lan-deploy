@@ -43,6 +43,6 @@ describe("webui/lib/api helpers", () => {
       { id: "c", title: "Task C", category: "system" },
     ]);
     expect(groups.map((g) => g.key)).toEqual(["system", "explorer", "ui_input"]);
-    expect(groups[2].label).toBe("Giao diện, Bàn phím & Trải nghiệm");
+    expect(groups[2].label).toBe("Giao diện, Bàn phím, Trải nghiệm");
   });
 });

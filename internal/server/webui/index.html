@@ -145,6 +145,10 @@
             <div class="header-title-row">
               <h1 id="header-view-title">Tổng quan triển khai</h1>
               <span id="dhcp-badge" class="badge badge-proxy">ProxyDHCP</span>
+              <button id="btn-runtime-net-badge" class="btn-net-pill" type="button" title="Mở cấu hình Mạng &amp; PXE (đổi card mạng / chế độ DHCP nóng)">
+                <span id="rt-badge-dot" class="status-dot dot-warn"></span>
+                <span id="rt-badge-text" class="mono">--</span>
+              </button>
             </div>
           </div>
         </div>
@@ -158,6 +162,13 @@
 
       <!-- Workspace Body -->
       <main class="studio-content">
+        <div id="runtime-pxe-banner" class="alert alert-warn runtime-pxe-banner hidden" role="status">
+          <div class="runtime-pxe-banner-body">
+            <strong id="runtime-pxe-banner-title">Dịch vụ PXE đang tạm dừng</strong>
+            <div id="runtime-pxe-banner-msg" class="help-text"></div>
+          </div>
+          <button id="btn-runtime-banner-open" class="btn btn-primary btn-sm" type="button">Mở Mạng &amp; PXE &rarr;</button>
+        </div>
         <!-- Section: Overview Active Config Summary (Overview only) -->
         <section id="overview-config-summary" class="workspace-section overview-config-summary" data-section="overview-summary">
           <div class="section-head overview-summary-head">
@@ -282,6 +293,10 @@
 
           <!-- Config Sub-Tabs -->
           <div id="config-subtabs" class="config-subtabs" role="tablist" aria-label="Nhóm cấu hình">
+            <button type="button" class="config-subtab" role="tab" aria-selected="false" data-config-tab="servernet">
+              <span>Mạng &amp; PXE</span>
+              <span id="cfg-servernet-badge" class="subtab-pill">--</span>
+            </button>
             <button type="button" class="config-subtab active" role="tab" aria-selected="true" data-config-tab="general">
               <span>Chung &amp; Phân vùng</span>
             </button>
@@ -769,6 +784,80 @@
               </div>
             </div>
           </form>
+
+          <!-- Sub-tab: Server Runtime Network & PXE (independent hot-restart controls) -->
+          <div id="cfg-pane-servernet" class="config-tabpanel hidden" data-config-panel="servernet">
+            <div class="rt-net-status-strip">
+              <div class="rt-net-kpi">
+                <span class="muted">Trạng thái PXE</span>
+                <strong id="rt-net-state-label">--</strong>
+              </div>
+              <div class="rt-net-kpi">
+                <span class="muted">Đang lắng nghe</span>
+                <strong id="rt-net-active-bind" class="mono">--</strong>
+              </div>
+              <div class="rt-net-kpi">
+                <span class="muted">Cổng HTTP / Thư mục</span>
+                <strong id="rt-net-bootstrap-info" class="mono">--</strong>
+              </div>
+            </div>
+
+            <div id="rt-net-alert" class="alert alert-warn hidden mt-8"></div>
+            <div id="rt-net-cli-note" class="alert alert-info hidden mt-8">
+              Phiên hiện tại đang dùng tham số ghi đè từ dòng lệnh (CLI). Nhấn <strong>Áp dụng &amp; Khởi động lại PXE</strong> để lưu cấu hình mới vào <code>config.json</code>.
+            </div>
+
+            <div class="form-row mt-12">
+              <div class="form-group">
+                <label for="rt-net-nic">Card mạng &amp; IPv4 máy chủ</label>
+                <div class="input-with-action">
+                  <select id="rt-net-nic"></select>
+                  <button type="button" id="btn-rt-net-refresh" class="btn btn-outline btn-sm">Làm mới NIC</button>
+                </div>
+                <p class="help-text">Chọn đúng card mạng cắm vào switch phòng máy. Đổi NIC sẽ cập nhật IP cho PXE, HTTP, SMB, Multicast và LAN Scanner.</p>
+              </div>
+              <div class="form-group">
+                <label for="rt-net-mode">Chế độ DHCP</label>
+                <select id="rt-net-mode">
+                  <option value="proxy">ProxyDHCP (Mạng LAN có sẵn router — an toàn, bắt buộc duyệt tay)</option>
+                  <option value="standalone">Standalone DHCP (Phòng máy cô lập không router — tự cấp IP)</option>
+                </select>
+                <p class="help-text">Chuyển từ Standalone sang ProxyDHCP sẽ tự động tắt Auto-Approve để bảo vệ máy lạ.</p>
+              </div>
+            </div>
+
+            <div id="rt-net-pool-group" class="subpanel hidden mt-8">
+              <div class="subpanel-head">
+                <span class="subpanel-title">Dải IP cấp phát (Standalone DHCP)</span>
+              </div>
+              <div class="form-row mt-8">
+                <div class="form-group">
+                  <label for="rt-net-pool-start">IP đầu dải (Pool Start)</label>
+                  <input id="rt-net-pool-start" type="text" class="mono" placeholder="192.168.50.100">
+                </div>
+                <div class="form-group">
+                  <label for="rt-net-pool-end">IP cuối dải (Pool End)</label>
+                  <input id="rt-net-pool-end" type="text" class="mono" placeholder="192.168.50.200">
+                </div>
+                <div class="form-group">
+                  <label for="rt-net-mask">Subnet Mask</label>
+                  <input id="rt-net-mask" type="text" class="mono" placeholder="255.255.255.0">
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group mt-12">
+              <label class="checkbox-label">
+                <input id="rt-net-pxe-enabled" type="checkbox" checked>
+                <span>Bật dịch vụ PXE / DHCP / TFTP ngay sau khi áp dụng</span>
+              </label>
+            </div>
+
+            <div class="rt-net-actions mt-12">
+              <button type="button" id="btn-rt-net-apply" class="btn btn-primary">Áp dụng &amp; Khởi động lại PXE</button>
+              <span id="rt-net-feedback" class="feedback-text"></span>
+            </div>
+          </div>
         </section>
 
         <!-- Section: Plugins & WinPE (Dedicated Tab Only) -->

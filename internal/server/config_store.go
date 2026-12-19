@@ -57,14 +57,13 @@ func OpenConfigStore(path string, mode protocol.DHCPMode) (*ConfigStore, []strin
 	mode = canonicalDHCPMode(mode)
 	path = strings.TrimSpace(path)
 
-	var persistFn ConfigPersistFunc
+	store := NewConfigStore(mode, protocol.DefaultDeployConfig(), nil)
 	if path != "" {
-		persistFn = func(next protocol.DeployConfig) error {
-			return writeConfigAtomic(path, mode, next)
+		store.persistFn = func(next protocol.DeployConfig) error {
+			return writeConfigAtomic(path, store.mode, next)
 		}
+		store.persisted = true
 	}
-
-	store := NewConfigStore(mode, protocol.DefaultDeployConfig(), persistFn)
 	if path == "" {
 		return store, nil, nil
 	}
@@ -86,6 +85,53 @@ func (s *ConfigStore) Mode() protocol.DHCPMode {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.mode
+}
+
+// SetMode updates the active DHCP operating mode in-place, enforcing ProxyDHCP's AutoApprove=false gate.
+func (s *ConfigStore) SetMode(mode protocol.DHCPMode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mode = canonicalDHCPMode(mode)
+	if s.mode == protocol.DHCPModeProxy {
+		s.config.AutoApprove = false
+	}
+}
+
+// RuntimeNetwork returns a copy of any saved RuntimeNetworkConfig from config.json.
+func (s *ConfigStore) RuntimeNetwork() *protocol.RuntimeNetworkConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneRuntimeNetwork(s.config.Network)
+}
+
+// SetRuntimeNetwork updates the active mode and optional persisted RuntimeNetworkConfig atomically.
+func (s *ConfigStore) SetRuntimeNetwork(netCfg *protocol.RuntimeNetworkConfig, persist bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := cloneConfig(s.config)
+	nextMode := s.mode
+	if netCfg != nil {
+		if netCfg.Mode != "" {
+			nextMode = canonicalDHCPMode(netCfg.Mode)
+		}
+		next.Network = cloneRuntimeNetwork(netCfg)
+		if next.Network != nil && next.Network.Mode != "" {
+			next.Network.Mode = nextMode
+		}
+	}
+	if nextMode == protocol.DHCPModeProxy {
+		next.AutoApprove = false
+	}
+	prevMode := s.mode
+	s.mode = nextMode
+	if persist && s.persistFn != nil {
+		if err := s.persistFn(cloneConfig(next)); err != nil {
+			s.mode = prevMode
+			return fmt.Errorf("%w: %v", ErrConfigPersist, err)
+		}
+	}
+	s.config = next
+	return nil
 }
 
 // Status reports whether persistence is active and whether startup restored an existing file.
@@ -161,6 +207,9 @@ func (s *ConfigStore) Update(next protocol.DeployConfig, scanner *Scanner) (prev
 		next.SMBPassword = s.config.SMBPassword
 	}
 
+	if next.Network == nil && s.config.Network != nil {
+		next.Network = cloneRuntimeNetwork(s.config.Network)
+	}
 	next = normalizeConfig(next)
 	if s.mode == protocol.DHCPModeProxy {
 		next.AutoApprove = false
@@ -370,7 +419,25 @@ func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	if cfg.PostInstall.Office365 != nil {
 		out.PostInstall.Office365 = contract.NormalizeOffice365Config(cfg.PostInstall.Office365)
 	}
+	out.Network = cloneRuntimeNetwork(cfg.Network)
 	return out
+}
+
+func cloneRuntimeNetwork(in *protocol.RuntimeNetworkConfig) *protocol.RuntimeNetworkConfig {
+	if in == nil {
+		return nil
+	}
+	cpy := *in
+	cpy.Interface = strings.TrimSpace(cpy.Interface)
+	cpy.IP = strings.TrimSpace(cpy.IP)
+	cpy.PoolStart = strings.TrimSpace(cpy.PoolStart)
+	cpy.PoolEnd = strings.TrimSpace(cpy.PoolEnd)
+	cpy.Mask = strings.TrimSpace(cpy.Mask)
+	if in.PXEEnabled != nil {
+		v := *in.PXEEnabled
+		cpy.PXEEnabled = &v
+	}
+	return &cpy
 }
 
 func maskConfigSecrets(cfg protocol.DeployConfig) protocol.DeployConfig {

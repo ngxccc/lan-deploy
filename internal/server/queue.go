@@ -1893,3 +1893,38 @@ func (q *QueueManager) ClientSnapshotByMAC() map[string]protocol.ClientStatus {
 	}
 	return out
 }
+
+// SetServerNetwork updates the live server IP, interface name, and DHCP mode (enforcing ProxyDHCP safety).
+func (q *QueueManager) SetServerNetwork(serverIP, ifaceName string, mode protocol.DHCPMode) {
+	q.mu.Lock()
+	q.serverIP = strings.TrimSpace(serverIP)
+	q.ifaceName = strings.TrimSpace(ifaceName)
+	q.serverNICCacheAt = time.Time{}
+	q.serverNICCache = protocol.ServerNetworkInfo{}
+	if q.configStore != nil {
+		q.configStore.SetMode(mode)
+	}
+	obs := q.snapshotObserversLocked()
+	q.mu.Unlock()
+	notifyObservers(obs)
+}
+
+// ActiveImagingBusyReason returns a non-empty Vietnamese reason when active imaging or multicast
+// prevents changing server network/PXE settings safely.
+func (q *QueueManager) ActiveImagingBusyReason() string {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	if q.activeWave != nil || len(q.clientMulticast) > 0 {
+		return "Đang chạy phiên Multicast — hãy hủy hoặc đợi hoàn tất trước khi đổi cấu hình mạng/PXE."
+	}
+	deploying := 0
+	for _, c := range q.clients {
+		if c.State == protocol.StateDeploying || c.State == protocol.StatePostDeploy {
+			deploying++
+		}
+	}
+	if deploying > 0 {
+		return fmt.Sprintf("Đang có %d máy đang nạp ảnh — hãy đợi hoàn tất trước khi đổi cấu hình mạng/PXE.", deploying)
+	}
+	return ""
+}

@@ -5,7 +5,6 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -107,77 +106,21 @@ func parseBlockDevice(diskPath string) (parsedBlockDev, error) {
 	return parsedBlockDev{}, fmt.Errorf("cannot map Linux disk %q to TeraByte disk ID", diskPath)
 }
 
-// ResolveTeraByteDiskID maps a Linux block device path to a TeraByte Image for Linux (`imagel`)
-// disk index token (e.g. l0, l1).
+// ResolveTeraByteDiskID validates and normalizes a Linux block device path for TeraByte Image
+// for Linux (`imagel` 4.13+).
 //
-// Multi-Bus Guard: When probedDisks contains disks across more than one Linux bus family
-// (including removable USB sd* alongside internal nvme*), `imagel`'s cross-bus l0/l1 numbering
-// cannot be inferred safely without live discovery, so this function fails closed.
-// On a single bus family, all probed disks in that family (including removable USB sd* devices) are
-// ordered deterministically so an internal /dev/sdb behind a USB /dev/sda resolves to l1 rather than l0.
-func ResolveTeraByteDiskID(targetDisk string, probedDisks []contract.DiskInfo) (string, error) {
-	target, err := parseBlockDevice(targetDisk)
-	if err != nil {
+// `imagel` natively accepts `/dev/<device>` paths in `--d:/dev/<device>@0x<part>` and matches
+// them directly against its discovered block device list, avoiding ambiguous `l0`/`l1` index
+// guessing on multi-bus machines (e.g. USB `sd*` alongside internal `nvme*`).
+func ResolveTeraByteDiskID(targetDisk string, _ []contract.DiskInfo) (string, error) {
+	cleaned := filepath.Clean(strings.TrimSpace(targetDisk))
+	if !strings.HasPrefix(cleaned, "/dev/") {
+		return "", fmt.Errorf("target disk %q must be a /dev/ block device path", targetDisk)
+	}
+	if _, err := parseBlockDevice(cleaned); err != nil {
 		return "", err
 	}
-
-	if len(probedDisks) == 0 {
-		if target.family == "nvme" && target.minorIdx > 1 {
-			return "", fmt.Errorf("ambiguous nvme namespace %q without full probed disk list", targetDisk)
-		}
-		return fmt.Sprintf("l%d", target.majorIdx), nil
-	}
-
-	allFamilies := map[string]bool{target.family: true}
-	var sameFamily []parsedBlockDev
-	seenPaths := make(map[string]bool)
-
-	for _, d := range probedDisks {
-		if seenPaths[d.Path] {
-			continue
-		}
-		seenPaths[d.Path] = true
-
-		parsed, pErr := parseBlockDevice(d.Path)
-		if pErr != nil {
-			continue
-		}
-		allFamilies[parsed.family] = true
-		if parsed.family == target.family {
-			sameFamily = append(sameFamily, parsed)
-		}
-	}
-
-	if len(allFamilies) > 1 {
-		fams := make([]string, 0, len(allFamilies))
-		for fam := range allFamilies {
-			fams = append(fams, fam)
-		}
-		sort.Strings(fams)
-		return "", fmt.Errorf("refusing ambiguous TeraByte l<idx> mapping for %s across mixed disk buses (%s): unplug USB/secondary bus or use partclone/wimlib",
-			targetDisk, strings.Join(fams, "+"))
-	}
-
-	if !seenPaths[targetDisk] {
-		sameFamily = append(sameFamily, target)
-	}
-
-	sort.Slice(sameFamily, func(i, j int) bool {
-		if sameFamily[i].majorIdx != sameFamily[j].majorIdx {
-			return sameFamily[i].majorIdx < sameFamily[j].majorIdx
-		}
-		if sameFamily[i].minorIdx != sameFamily[j].minorIdx {
-			return sameFamily[i].minorIdx < sameFamily[j].minorIdx
-		}
-		return sameFamily[i].path < sameFamily[j].path
-	})
-
-	for idx, d := range sameFamily {
-		if d.path == targetDisk {
-			return fmt.Sprintf("l%d", idx), nil
-		}
-	}
-	return "", fmt.Errorf("target disk %q not resolved within bus family %s", targetDisk, target.family)
+	return cleaned, nil
 }
 
 // ParseProgress extracts percentage (0..100) and transfer rate in MB/s from stdout/stderr
@@ -237,12 +180,14 @@ func parsePercent(line string) (float64, bool) {
 }
 
 // TeraByteAdapter drives TeraByte Image for Linux (`imagel`) to restore a single-partition
-// .tbi image directly into either an MBR partition (e.g. --d:l0@0x1) or a GPT partition
-// (e.g. --d:l0@0x3), eliminating manual GPT -> MBR -> GPT conversion.
+// .tbi image directly into either an MBR partition (e.g. --d:/dev/sda@0x1) or a GPT partition
+// (e.g. --d:/dev/nvme0n1@0x3), eliminating manual GPT -> MBR -> GPT conversion.
 //
-// Flags follow the IFL 4.13 manual: --uy (double dash, otherwise only -u is parsed) answers
-// every prompt, -o skips the overwrite confirmation, --rb:0 stops IFL from rebooting before
-// the agent patches BCD, --cd/-x compact or expand the restored NTFS to fit the partition.
+// Flags are verified against IFL 4.13: -r starts restore, --con enables plain console stdout
+// (emitting `%3u%%` progress without ncurses TUI and failing fast on unexpected prompts),
+// --uy answers every prompt, -o skips overwrite confirmation, --rb:0 stops IFL from rebooting
+// before the agent patches BCD, -x expands the restored NTFS to fill larger target partitions,
+// and --cd compacts NTFS data when AllowScaleDown is enabled for smaller target partitions.
 // --rft is deliberately absent: it restores the first track and would overwrite the
 // partition table the agent has just created.
 type TeraByteAdapter struct{}
@@ -279,15 +224,17 @@ func (a *TeraByteAdapter) BuildCommand(binaryPath string, req RestoreRequest) (C
 
 	args := []string{
 		"-r",
+		"--con",
 		"--uy",
 		"-o",
 		"--rb:0",
 		fmt.Sprintf("--f:%s", req.ImagePath),
 		fmt.Sprintf("--d:%s@0x%x", tbDisk, req.TargetPartIndex),
 		fmt.Sprintf("--sp:%s", partID),
+		"-x",
 	}
 	if req.AllowScaleDown {
-		args = append(args, "--cd", "-x")
+		args = append(args, "--cd")
 	}
 	return CommandSpec{Name: bin, Args: args}, nil
 }

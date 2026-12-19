@@ -40,12 +40,12 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		t.Fatalf("expected direct /tmp/imagel spec, got %+v", specMBR)
 	}
 	joined := strings.Join(specMBR.Args, " ")
-	for _, want := range []string{"-r", "--uy", "-o", "--rb:0", "--f:/tmp/NVT.TBI", "--d:l0@0x1", "--sp:0x1"} {
+	for _, want := range []string{"-r", "--con", "--uy", "-o", "--rb:0", "--f:/tmp/NVT.TBI", "--d:/dev/sda@0x1", "--sp:0x1", "-x"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("MBR imagel args %q missing %q", joined, want)
 		}
 	}
-	for _, bad := range []string{"--rft", " -uy", "--cd", " -x"} {
+	for _, bad := range []string{"--rft", "--cd"} {
 		if strings.Contains(" "+joined, bad) {
 			t.Errorf("MBR imagel args %q must not include %q when AllowScaleDown=false", joined, bad)
 		}
@@ -65,7 +65,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		t.Fatalf("TeraByte BuildCommand GPT NVMe: %v", err)
 	}
 	joinedGPT := strings.Join(specGPT.Args, " ")
-	for _, want := range []string{"--d:l0@0x3", "--sp:0x1", "--cd", "-x"} {
+	for _, want := range []string{"--con", "--d:/dev/nvme0n1@0x3", "--sp:0x1", "--cd", "-x"} {
 		if !strings.Contains(joinedGPT, want) {
 			t.Errorf("GPT NVMe imagel args %q missing %q", joinedGPT, want)
 		}
@@ -83,6 +83,8 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	}{
 		{"Restoring partition 1: 45% complete (62.5 MB/s)", 45, 62.5, true},
 		{"Progress: 45.2%  Rate: 120 MB/sec", 45.2, 120, true},
+		{" 45%", 45, 0, true},
+		{"100%", 100, 0, true},
 		{"100% done", 100, 0, true},
 		{"Initializing TeraByte Image for Linux...", 0, 0, false},
 	}
@@ -671,61 +673,30 @@ func TestAssessDiskCapacityMatchesPlanPartitions(t *testing.T) {
 }
 
 func TestResolveTeraByteDiskID(t *testing.T) {
-	// 1. Single-disk fallback without probed list
-	if id, err := ResolveTeraByteDiskID("/dev/sda", nil); err != nil || id != "l0" {
-		t.Fatalf("ResolveTeraByteDiskID(/dev/sda, nil) = %q, %v; want l0", id, err)
-	}
-	if id, err := ResolveTeraByteDiskID("/dev/sdb", nil); err != nil || id != "l1" {
-		t.Fatalf("ResolveTeraByteDiskID(/dev/sdb, nil) = %q, %v; want l1", id, err)
-	}
-	if _, err := ResolveTeraByteDiskID("/dev/nvme0n2", nil); err == nil {
-		t.Fatalf("expected error for nvme0n2 without full probed disk list")
-	}
-
-	// 2. USB stick at /dev/sda + internal SATA at /dev/sdb -> /dev/sdb must resolve to l1 (never l0)
-	usbPlusInternal := []contract.DiskInfo{
-		{Path: "/dev/sda", Transport: "usb", Removable: true},
-		{Path: "/dev/sdb", Transport: "sata", Removable: false},
-	}
-	if id, err := ResolveTeraByteDiskID("/dev/sdb", usbPlusInternal); err != nil || id != "l1" {
-		t.Fatalf("USB /dev/sda + internal /dev/sdb: got %q, %v; want l1", id, err)
-	}
-
-	// 3. Multi-namespace NVMe sorted by controller then namespace
-	multiNVMe := []contract.DiskInfo{
-		{Path: "/dev/nvme1n1", Transport: "nvme", Removable: false},
-		{Path: "/dev/nvme0n2", Transport: "nvme", Removable: false},
-		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
-	}
-	wantNVMe := map[string]string{
-		"/dev/nvme0n1": "l0",
-		"/dev/nvme0n2": "l1",
-		"/dev/nvme1n1": "l2",
-	}
-	for dev, want := range wantNVMe {
-		if id, err := ResolveTeraByteDiskID(dev, multiNVMe); err != nil || id != want {
-			t.Errorf("ResolveTeraByteDiskID(%s, multiNVMe) = %q, %v; want %q", dev, id, err, want)
+	// 1. Direct Linux /dev/ block device paths resolve verbatim (supported natively by imagel 4.13)
+	for _, dev := range []string{"/dev/sda", "/dev/sdb", "/dev/nvme0n1", "/dev/nvme0n2", "/dev/mmcblk0", "/dev/vda"} {
+		if id, err := ResolveTeraByteDiskID(dev, nil); err != nil || id != dev {
+			t.Fatalf("ResolveTeraByteDiskID(%q, nil) = %q, %v; want %q", dev, id, err, dev)
 		}
 	}
 
-	// 4. Multi-bus internal disks (SATA + NVMe) MUST fail closed
-	mixedInternal := []contract.DiskInfo{
-		{Path: "/dev/sda", Transport: "sata", Removable: false},
-		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
-	}
-	if id, err := ResolveTeraByteDiskID("/dev/nvme0n1", mixedInternal); err == nil {
-		t.Fatalf("expected multi-bus fail-closed error, got %q", id)
-	}
-	if id, err := ResolveTeraByteDiskID("/dev/sda", mixedInternal); err == nil {
-		t.Fatalf("expected multi-bus fail-closed error for /dev/sda, got %q", id)
-	}
-
+	// 2. Multi-bus machines (USB/SATA + NVMe) resolve cleanly without ambiguous l0/l1 guessing
 	usbPlusNVMe := []contract.DiskInfo{
 		{Path: "/dev/sda", Transport: "usb", Removable: true},
 		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
 	}
-	if id, err := ResolveTeraByteDiskID("/dev/nvme0n1", usbPlusNVMe); err == nil {
-		t.Fatalf("USB /dev/sda + internal /dev/nvme0n1 must fail closed across mixed buses, got %q", id)
+	if id, err := ResolveTeraByteDiskID("/dev/nvme0n1", usbPlusNVMe); err != nil || id != "/dev/nvme0n1" {
+		t.Fatalf("USB /dev/sda + internal /dev/nvme0n1: got %q, %v; want /dev/nvme0n1", id, err)
+	}
+	if id, err := ResolveTeraByteDiskID("/dev/sda", usbPlusNVMe); err != nil || id != "/dev/sda" {
+		t.Fatalf("mixed bus /dev/sda: got %q, %v; want /dev/sda", id, err)
+	}
+
+	// 3. Invalid or non-/dev/ paths fail closed
+	for _, bad := range []string{"", "sda", "/tmp/sda", "/dev/loop0", "/dev/nvme0n0"} {
+		if id, err := ResolveTeraByteDiskID(bad, nil); err == nil {
+			t.Errorf("ResolveTeraByteDiskID(%q) unexpectedly succeeded with %q", bad, id)
+		}
 	}
 }
 

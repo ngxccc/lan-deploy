@@ -2421,3 +2421,38 @@ input:disabled, select:disabled {
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* LAN Scanner Sort & Filter */
+.lanscan-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.lanscan-toolbar input[type="search"] {
+  flex: 1;
+  min-width: 220px;
+}
+.lanscan-toolbar select {
+  min-width: 200px;
+}
+.th-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+  user-select: none;
+}
+.th-sort-btn:hover {
+  color: var(--accent, #3b82f6);
+}
+.th-sort-ind {
+  font-size: 0.72rem;
+  opacity: 0.8;
+}

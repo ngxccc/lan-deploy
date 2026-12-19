@@ -1225,14 +1225,110 @@
     };
   }
 
-  function filterLANScanHosts(hosts, query) {
+  function ipv4ToSortableNum(ip) {
+    const parts = String(ip || '').trim().split('.');
+    if (parts.length !== 4) return Number.MAX_SAFE_INTEGER;
+    let n = 0;
+    for (let i = 0; i < 4; i += 1) {
+      const oct = Number(parts[i]);
+      if (!Number.isInteger(oct) || oct < 0 || oct > 255) return Number.MAX_SAFE_INTEGER;
+      n = (n * 256) + oct;
+    }
+    return n;
+  }
+
+  function compareIPv4(a, b) {
+    return ipv4ToSortableNum(a) - ipv4ToSortableNum(b);
+  }
+
+  function lanScanHostNameKey(h) {
+    return String((h && (h.known_name || h.hostname)) || '').trim();
+  }
+
+  function lanScanHostStatusRank(h) {
+    if (!h) return 99;
+    if (h.is_server) return 0;
+    if (h.firewall_suspected) return 1;
+    if (h.known_pxe_state) return 2;
+    if (h.ping_ok && h.smb_open) return 3;
+    if (h.ping_ok) return 4;
+    return 5;
+  }
+
+  function filterLANScanHosts(hosts, query, statusFilter = 'all') {
     const list = Array.isArray(hosts) ? hosts : [];
     const q = String(query || '').trim().toLowerCase();
-    if (!q) return list;
+    const sf = String(statusFilter || 'all').trim().toLowerCase();
     return list.filter((h) => {
+      if (sf && sf !== 'all') {
+        if (sf === 'firewall' && !h.firewall_suspected) return false;
+        if (sf === 'ready' && !(h.ping_ok && h.smb_open && !h.is_server && !h.firewall_suspected)) return false;
+        if (sf === 'ping_only' && !(h.ping_ok && !h.smb_open && !h.is_server && !h.firewall_suspected)) return false;
+        if (sf === 'pxe' && !h.known_pxe_state) return false;
+        if (sf === 'unknown' && (h.known_name || h.hostname || h.is_server)) return false;
+      }
+      if (!q) return true;
       const fields = [h.ip, h.mac, h.hostname, h.known_name, h.known_model, h.known_pxe_state];
       return fields.some((v) => String(v || '').toLowerCase().includes(q));
     });
+  }
+
+  function sortLANScanHosts(hosts, sortKey = 'ip', sortDir = 'asc') {
+    const list = Array.isArray(hosts) ? hosts.slice() : [];
+    const key = String(sortKey || 'ip');
+    const mult = sortDir === 'desc' ? -1 : 1;
+    list.sort((a, b) => {
+      let cmp = 0;
+      switch (key) {
+        case 'mac': {
+          const ma = String(a.mac || '').toLowerCase();
+          const mb = String(b.mac || '').toLowerCase();
+          if (!ma && mb) return 1;
+          if (ma && !mb) return -1;
+          cmp = ma.localeCompare(mb);
+          break;
+        }
+        case 'name': {
+          const na = lanScanHostNameKey(a);
+          const nb = lanScanHostNameKey(b);
+          if (!na && nb) return 1;
+          if (na && !nb) return -1;
+          cmp = na.localeCompare(nb, undefined, { numeric: true, sensitivity: 'base' });
+          break;
+        }
+        case 'ping': {
+          const pa = a.ping_ok ? (Number(a.ping_rtt_ms) || 0) : Number.POSITIVE_INFINITY;
+          const pb = b.ping_ok ? (Number(b.ping_rtt_ms) || 0) : Number.POSITIVE_INFINITY;
+          if (pa === pb) {
+            cmp = 0;
+          } else if (!Number.isFinite(pa)) {
+            return 1;
+          } else if (!Number.isFinite(pb)) {
+            return -1;
+          } else {
+            cmp = pa - pb;
+          }
+          break;
+        }
+        case 'ports': {
+          const ca = (a.smb_open ? 2 : 0) + (a.rdp_open ? 1 : 0);
+          const cb = (b.smb_open ? 2 : 0) + (b.rdp_open ? 1 : 0);
+          cmp = ca - cb;
+          break;
+        }
+        case 'status': {
+          cmp = lanScanHostStatusRank(a) - lanScanHostStatusRank(b);
+          break;
+        }
+        case 'ip':
+        default:
+          cmp = compareIPv4(a.ip, b.ip);
+          break;
+      }
+      if (cmp !== 0) return cmp * mult;
+      return compareIPv4(a.ip, b.ip);
+    });
+    return list;
   }
 
   function formatLANScanHostStatus(host) {
@@ -1538,7 +1634,9 @@
     buildConfigPayload,
     normalizeOffice365Config,
     defaultOfficeChannelForProduct,
+    compareIPv4,
     filterLANScanHosts,
+    sortLANScanHosts,
     formatLANScanHostStatus,
     suggestStandalonePoolForIP,
     formatRuntimeNetworkBadge,
@@ -1591,6 +1689,8 @@
     consoleAutoScroll: true,
     eventSource: null,
     selectedWinAgentIds: new Set(),
+    lanScanSortKey: 'ip',
+    lanScanSortDir: 'asc',
   };
 
   const els = {
@@ -1748,6 +1848,7 @@
     lanScanFW: document.getElementById('lanscan-fw'),
     lanScanNote: document.getElementById('lanscan-status-note'),
     lanScanFilter: document.getElementById('lanscan-filter'),
+    lanScanStatusFilter: document.getElementById('lanscan-status-filter'),
     lanScanTable: document.getElementById('lanscan-table'),
     cfgPiEnabled: document.getElementById('cfg-pi-enabled'),
     piRunnerBadge: document.getElementById('pi-runner-badge'),
@@ -3163,13 +3264,67 @@
     }
 
     if (!els.lanScanTable) return;
-    const filtered = filterLANScanHosts(hosts, els.lanScanFilter ? els.lanScanFilter.value : '');
+    const statusFilterVal = els.lanScanStatusFilter ? els.lanScanStatusFilter.value : 'all';
+    const filtered = sortLANScanHosts(
+      filterLANScanHosts(hosts, els.lanScanFilter ? els.lanScanFilter.value : '', statusFilterVal),
+      state.lanScanSortKey,
+      state.lanScanSortDir
+    );
     if (filtered.length === 0) {
-      els.lanScanTable.innerHTML = `<div class="empty-state">${hosts.length === 0 ? 'Chưa có dữ liệu quét — bấm "Quét toàn mạng LAN" để bắt đầu.' : 'Không có máy nào khớp bộ lọc.'}</div>`;
+      const emptyDiv = document.createElement('div');
+      emptyDiv.className = 'empty-state';
+      emptyDiv.textContent = hosts.length === 0
+        ? 'Chưa có dữ liệu quét — bấm "Quét toàn mạng LAN" để bắt đầu.'
+        : 'Không có máy nào khớp bộ lọc.';
+      els.lanScanTable.replaceChildren(emptyDiv);
       return;
     }
 
-    const rowsHTML = filtered.map((h) => {
+    const table = document.createElement('table');
+    table.className = 'data-table compact-table';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    const cols = [
+      { key: 'ip', label: 'IP' },
+      { key: 'mac', label: 'MAC' },
+      { key: 'name', label: 'Tên máy / Danh bạ' },
+      { key: 'ping', label: 'Ping' },
+      { key: 'ports', label: 'Cổng LAN' },
+      { key: 'status', label: 'Trạng thái' },
+    ];
+    for (const col of cols) {
+      const th = document.createElement('th');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'th-sort-btn';
+      btn.dataset.sortKey = col.key;
+      const lbl = document.createElement('span');
+      lbl.textContent = col.label;
+      btn.appendChild(lbl);
+      if (state.lanScanSortKey === col.key) {
+        const ind = document.createElement('span');
+        ind.className = 'th-sort-ind';
+        ind.textContent = state.lanScanSortDir === 'desc' ? '▼' : '▲';
+        btn.appendChild(ind);
+      }
+      btn.addEventListener('click', () => {
+        if (state.lanScanSortKey === col.key) {
+          state.lanScanSortDir = state.lanScanSortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          state.lanScanSortKey = col.key;
+          state.lanScanSortDir = 'asc';
+        }
+        if (state.snapshot) renderLANScanModal(state.snapshot);
+      });
+      th.appendChild(btn);
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    for (const h of filtered) {
+      const tr = document.createElement('tr');
       const st = formatLANScanHostStatus(h);
       const pingText = h.ping_ok
         ? (h.ping_rtt_ms > 0 ? `${Number(h.ping_rtt_ms).toFixed(1)} ms` : 'OK')
@@ -3178,42 +3333,72 @@
       if (h.smb_open) ports.push('SMB 445');
       if (h.rdp_open) ports.push('RDP 3389');
       const portsText = ports.length > 0 ? ports.join(', ') : '--';
-      const nameParts = [];
-      if (h.known_name) nameParts.push(`<strong>${escapeHTML(h.known_name)}</strong>`);
+
+      const tdIP = document.createElement('td');
+      tdIP.className = 'mono';
+      tdIP.textContent = h.ip || '--';
+      tr.appendChild(tdIP);
+
+      const tdMAC = document.createElement('td');
+      tdMAC.className = 'mono';
+      tdMAC.textContent = h.mac || '--';
+      tr.appendChild(tdMAC);
+
+      const tdName = document.createElement('td');
+      let hasNamePart = false;
+      const appendSep = () => {
+        if (hasNamePart) tdName.appendChild(document.createTextNode(' · '));
+        hasNamePart = true;
+      };
+      if (h.known_name) {
+        appendSep();
+        const strong = document.createElement('strong');
+        strong.textContent = h.known_name;
+        tdName.appendChild(strong);
+      }
       if (h.hostname && h.hostname.toLowerCase() !== String(h.known_name || '').toLowerCase()) {
-        nameParts.push(`<span class="muted mono">${escapeHTML(h.hostname)}</span>`);
+        appendSep();
+        const span = document.createElement('span');
+        span.className = 'muted mono';
+        span.textContent = h.hostname;
+        tdName.appendChild(span);
       }
       if (h.known_model) {
-        nameParts.push(`<span class="muted">${escapeHTML(h.known_model)}</span>`);
+        appendSep();
+        const span = document.createElement('span');
+        span.className = 'muted';
+        span.textContent = h.known_model;
+        tdName.appendChild(span);
       }
-      const nameHTML = nameParts.length > 0 ? nameParts.join(' · ') : '<span class="muted">--</span>';
-      return `
-        <tr>
-          <td class="mono">${escapeHTML(h.ip)}</td>
-          <td class="mono">${escapeHTML(h.mac || '--')}</td>
-          <td>${nameHTML}</td>
-          <td class="tabular-nums">${escapeHTML(pingText)}</td>
-          <td class="mono">${escapeHTML(portsText)}</td>
-          <td><span class="${st.badgeClass}">${escapeHTML(st.text)}</span></td>
-        </tr>
-      `;
-    }).join('');
+      if (!hasNamePart) {
+        const span = document.createElement('span');
+        span.className = 'muted';
+        span.textContent = '--';
+        tdName.appendChild(span);
+      }
+      tr.appendChild(tdName);
 
-    els.lanScanTable.innerHTML = `
-      <table class="data-table compact-table">
-        <thead>
-          <tr>
-            <th>IP</th>
-            <th>MAC</th>
-            <th>Tên máy / Danh bạ</th>
-            <th>Ping</th>
-            <th>Cổng LAN</th>
-            <th>Trạng thái</th>
-          </tr>
-        </thead>
-        <tbody>${rowsHTML}</tbody>
-      </table>
-    `;
+      const tdPing = document.createElement('td');
+      tdPing.className = 'tabular-nums';
+      tdPing.textContent = pingText;
+      tr.appendChild(tdPing);
+
+      const tdPorts = document.createElement('td');
+      tdPorts.className = 'mono';
+      tdPorts.textContent = portsText;
+      tr.appendChild(tdPorts);
+
+      const tdStatus = document.createElement('td');
+      const badge = document.createElement('span');
+      badge.className = st.badgeClass;
+      badge.textContent = st.text;
+      tdStatus.appendChild(badge);
+      tr.appendChild(tdStatus);
+
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    els.lanScanTable.replaceChildren(table);
   }
 
   function openLANScanModal() {
@@ -4915,6 +5100,11 @@
     }
     if (els.lanScanFilter) {
       els.lanScanFilter.addEventListener('input', () => {
+        if (state.snapshot) renderLANScanModal(state.snapshot);
+      });
+    }
+    if (els.lanScanStatusFilter) {
+      els.lanScanStatusFilter.addEventListener('change', () => {
         if (state.snapshot) renderLANScanModal(state.snapshot);
       });
     }

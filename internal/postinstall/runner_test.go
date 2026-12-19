@@ -1293,3 +1293,47 @@ func TestRunWithDepsInstallWinAgentOptIn(t *testing.T) {
 		}
 	})
 }
+
+func TestExplorerFolderOptionsBuiltinTasks(t *testing.T) {
+	recorded := map[string]uint32{}
+	r := &runnerState{
+		baseDir: t.TempDir(),
+		logFile: filepath.Join(t.TempDir(), "postinstall.log"),
+		deps: RunnerDeps{
+			Now: time.Now,
+			SetRegistryDWORD: func(root, subKey, name string, val uint32) error {
+				recorded[root+`\`+subKey+`\`+name] = val
+				return nil
+			},
+		},
+	}
+
+	tasks := []string{
+		contract.BuiltinTaskExplorerIconsOnly,
+		contract.BuiltinTaskExplorerShowTypeOverlay,
+		contract.BuiltinTaskExplorerFolderSizeTips,
+		contract.BuiltinTaskExplorerShowFullPath,
+		contract.BuiltinTaskExplorerShowEmptyDrives,
+		contract.BuiltinTaskExplorerShowMergeConflicts,
+	}
+	for _, id := range tasks {
+		if err := r.executeBuiltinTask(context.Background(), id); err != nil {
+			t.Fatalf("executeBuiltinTask(%q) failed: %v", id, err)
+		}
+	}
+
+	want := map[string]uint32{
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\IconsOnly`:             1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowTypeOverlay`:       1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\FolderContentsInfoTip`: 1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState\FullPath`:          1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideDrivesWithNoMedia`: 0,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideMergeConflicts`:    0,
+	}
+	for k, wantVal := range want {
+		gotVal, ok := recorded[k]
+		if !ok || gotVal != wantVal {
+			t.Errorf("registry %s = (%d, %v), want (%d, true)", k, gotVal, ok, wantVal)
+		}
+	}
+}

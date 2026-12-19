@@ -13,6 +13,10 @@ on:
       - "*.md"
       - "docs/**"
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-linux:
     name: Linux
@@ -278,6 +282,7 @@ jobs:
 
   package-bundle:
     name: Release
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     needs: [build-linux, build-bcd-templates, e2e-test]
     permissions:
@@ -306,7 +311,6 @@ jobs:
           if-no-files-found: error
 
       - name: Publish release
-        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/package-release.sh --bundle-dir bundle --out-dir . --publish --repo "${{ github.repository }}" --tag latest --sha "${GITHUB_SHA}"

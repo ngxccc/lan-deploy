@@ -109,10 +109,19 @@ func (e *dhcpEngine) buildProxyReply(req *dhcpPacket, replyType byte, bootFile s
 		{Code: optMessageType, Value: []byte{replyType}},
 		{Code: optServerID, Value: serverIP},
 		{Code: optVendorClass, Value: []byte(vendorClassReply)},
-		{Code: optVendorSpecific, Value: buildPXEVendorOptions()},
-		{Code: optTFTPServerName, Value: []byte(serverIPStr)},
-		{Code: optBootfileName, Value: []byte(bootFile)},
 	}
+	// Omit Option 43 for UEFI clients so EDK2 / AMI Aptio V (e.g. ASUS UEFI) classifies
+	// the ProxyDHCP offer as PxeOfferTypeProxyBinl (direct UDP 4011 REQUEST -> ACK -> TFTP)
+	// instead of PxeOfferTypeProxyPxe10 (which triggers PXE-E21: Remote boot canceled on
+	// firmware expecting PXE_BOOT_MENU / PXE_MENU_PROMPT when Option 43 is present).
+	// Keep Option 43 (0x0b) for Legacy BIOS PXE ROMs.
+	if req.clientArch() == ArchBIOSLegacy {
+		opts = append(opts, dhcpOption{Code: optVendorSpecific, Value: buildPXEVendorOptions()})
+	}
+	opts = append(opts,
+		dhcpOption{Code: optTFTPServerName, Value: []byte(serverIPStr)},
+		dhcpOption{Code: optBootfileName, Value: []byte(bootFile)},
+	)
 	if guid, ok := req.Options[optClientGUID]; ok && len(guid) > 0 {
 		opts = append(opts, dhcpOption{Code: optClientGUID, Value: guid})
 	}

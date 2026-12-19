@@ -993,8 +993,19 @@ func TestStandaloneDHCPUEFIPXEAndHTTPClient(t *testing.T) {
 	if got := string(proxyOffer.Options[optVendorClass]); got != "PXEClient" {
 		t.Fatalf("proxyOffer Option 60 = %q, want PXEClient", got)
 	}
-	if !bytes.Equal(proxyOffer.Options[optVendorSpecific], buildPXEVendorOptions()) {
-		t.Fatalf("proxyOffer Option 43 = %x, want %x", proxyOffer.Options[optVendorSpecific], buildPXEVendorOptions())
+	if _, hasOpt43 := proxyOffer.Options[optVendorSpecific]; hasOpt43 {
+		t.Fatalf("UEFI proxyOffer must omit Option 43 (got %x) to avoid AMI/ASUS UEFI PXE-E21", proxyOffer.Options[optVendorSpecific])
+	}
+	biosDisc := makeTestDHCPRequest("52:54:00:11:22:35", dhcpDiscover,
+		dhcpOption{Code: optVendorClass, Value: []byte("PXEClient:Arch:00000:UNDI:002001")},
+		dhcpOption{Code: optClientArch, Value: []byte{0x00, 0x00}},
+	)
+	biosProxyOffer, err := parseDHCPPacket(proxyEngine.handleProxyDHCP67(biosDisc))
+	if err != nil {
+		t.Fatalf("parse biosProxyOffer: %v", err)
+	}
+	if !bytes.Equal(biosProxyOffer.Options[optVendorSpecific], buildPXEVendorOptions()) {
+		t.Fatalf("BIOS proxyOffer Option 43 = %x, want %x", biosProxyOffer.Options[optVendorSpecific], buildPXEVendorOptions())
 	}
 }
 

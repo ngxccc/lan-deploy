@@ -1,0 +1,636 @@
+package winagent
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"lan-deploy/internal/contract"
+	"lan-deploy/internal/postinstall"
+)
+
+const (
+	agentConfigFileName = "winagent.json"
+	defaultPollInterval = 5 * time.Second
+)
+
+// SavedConfig persists the cluster token and last-known server URL for the Windows Service.
+type SavedConfig struct {
+	ServerURL    string `json:"server_url"`
+	ClusterToken string `json:"cluster_token"`
+}
+
+// Run is the entrypoint for `lan-deploy.exe winagent`.
+func Run(ctx context.Context, version string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("winagent", flag.ContinueOnError)
+	if stderr != nil {
+		fs.SetOutput(stderr)
+	}
+	oneShot := fs.Bool("oneshot", false, "Chạy 1 lần theo nhóm tác vụ từ server rồi thoát (không cài Windows Service)")
+	installSvc := fs.Bool("install", false, "Cài đặt và khởi chạy Windows Service LanDeployAgent")
+	uninstallSvc := fs.Bool("uninstall", false, "Dừng, gỡ bỏ Windows Service LanDeployAgent và dọn sạch thư mục cài đặt")
+	runAsSvc := fs.Bool("service", false, "Chạy ở chế độ Windows Service (được Windows SCM gọi)")
+	serverFlag := fs.String("server", "", "Địa chỉ HTTP của LAN Deploy Server (ví dụ: http://192.168.50.1:8080)")
+	tokenFlag := fs.String("token", "", "Cluster Token xác thực với LAN Deploy Server")
+	groupsFlag := fs.String("groups", "all", "Nhóm tác vụ cho chế độ -oneshot: drivers, apps, utilities, lan_fix, all")
+	configDirFlag := fs.String("config-dir", contract.PostInstallWindowsBaseDir, "Thư mục lưu cấu hình agent")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+
+	configDir := strings.TrimSpace(*configDirFlag)
+	if configDir == "" {
+		configDir = contract.PostInstallWindowsBaseDir
+	}
+
+	// Clean up any leftover .old executable from a prior self-update.
+	if exePath, err := os.Executable(); err == nil {
+		_ = os.Remove(exePath + ".old")
+	}
+
+	if *uninstallSvc {
+		return uninstallWindowsService(configDir, stdout)
+	}
+
+	if *installSvc {
+		srvURL := strings.TrimRight(strings.TrimSpace(*serverFlag), "/")
+		tok := strings.TrimSpace(*tokenFlag)
+		if tok == "" {
+			return errors.New("thiếu -token khi cài đặt Windows Agent")
+		}
+		if err := saveAgentConfig(configDir, SavedConfig{ServerURL: srvURL, ClusterToken: tok}); err != nil {
+			return fmt.Errorf("không thể lưu cấu hình winagent: %w", err)
+		}
+		exePath, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("không thể xác định đường dẫn lan-deploy.exe: %w", err)
+		}
+		return installWindowsService(exePath, configDir, stdout)
+	}
+
+	if *oneShot {
+		return runOneShot(ctx, version, strings.TrimRight(strings.TrimSpace(*serverFlag), "/"), strings.TrimSpace(*tokenFlag), strings.TrimSpace(*groupsFlag), stdout, stderr)
+	}
+
+	saved, _ := loadAgentConfig(configDir)
+	srvURL := strings.TrimRight(strings.TrimSpace(*serverFlag), "/")
+	if srvURL == "" {
+		srvURL = strings.TrimRight(strings.TrimSpace(saved.ServerURL), "/")
+	}
+	token := strings.TrimSpace(*tokenFlag)
+	if token == "" {
+		token = strings.TrimSpace(saved.ClusterToken)
+	}
+	if token == "" {
+		return errors.New("thiếu Cluster Token (-token hoặc winagent.json)")
+	}
+
+	worker := func(runCtx context.Context) error {
+		return runAgentLoop(runCtx, version, configDir, srvURL, token, *runAsSvc, stdout, stderr)
+	}
+	if *runAsSvc {
+		return runAsWindowsService(ctx, worker)
+	}
+	return worker(ctx)
+}
+
+func saveAgentConfig(dir string, cfg SavedConfig) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, agentConfigFileName), append(raw, '\n'), 0o600)
+}
+
+func loadAgentConfig(dir string) (SavedConfig, error) {
+	var cfg SavedConfig
+	raw, err := os.ReadFile(filepath.Join(dir, agentConfigFileName))
+	if err != nil {
+		return cfg, err
+	}
+	err = json.Unmarshal(raw, &cfg)
+	return cfg, err
+}
+
+func runOneShot(ctx context.Context, version, serverURL, token, groups string, stdout, stderr io.Writer) error {
+	client := &http.Client{Timeout: 20 * time.Second}
+	resolvedURL, err := resolveServerURL(ctx, client, token, serverURL, contract.WinAgentDiscoveryPort)
+	if err != nil {
+		return fmt.Errorf("không tìm thấy máy chủ LAN Deploy: %w", err)
+	}
+	if groups == "" {
+		groups = "all"
+	}
+
+	info := collectHostInfo(version, "", false)
+	q := url.Values{}
+	q.Set("groups", groups)
+	q.Set("model", info.Model)
+	q.Set("client_id", info.ID)
+	manifestURL := resolvedURL + contract.RouteWinAgentsOneShotManifest + "?" + q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return err
+	}
+	if token != "" {
+		req.Header.Set(contract.HeaderAgentToken, token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("không thể tải manifest từ server: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("server từ chối manifest (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var manifest contract.PostInstallManifest
+	if err := json.NewDecoder(resp.Body).Decode(&manifest); err != nil {
+		return fmt.Errorf("lỗi đọc manifest JSON: %w", err)
+	}
+	if manifest.ServerURL == "" {
+		manifest.ServerURL = resolvedURL
+	}
+	manifest.KeepStagedFiles = false
+	manifest.RebootAfter = false
+
+	workDir, err := os.MkdirTemp("", "landeploy-oneshot-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(workDir)
+
+	rawManifest, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "manifest.json"), rawManifest, 0o600); err != nil {
+		return err
+	}
+
+	deps := postinstall.DefaultDeps(stdout, stderr)
+	return postinstall.RunWithDeps(ctx, workDir, deps)
+}
+
+func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, token string, isService bool, stdout, stderr io.Writer) error {
+	logger := log.New(stdout, "[WinAgent] ", log.LstdFlags)
+	client := &http.Client{Timeout: 15 * time.Second}
+	exePath, _ := os.Executable()
+	exeSHA, _ := fileSHA256(exePath)
+
+	serverURL := initialServerURL
+	registered := false
+
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		if serverURL == "" || !registered {
+			resolved, err := resolveServerURL(ctx, client, token, serverURL, contract.WinAgentDiscoveryPort)
+			if err != nil {
+				logger.Printf("Đang chờ kết nối tới LAN Deploy Server (%v)...", err)
+				sleepCtx(ctx, defaultPollInterval)
+				continue
+			}
+			if resolved != serverURL {
+				serverURL = resolved
+				_ = saveAgentConfig(configDir, SavedConfig{ServerURL: serverURL, ClusterToken: token})
+				logger.Printf("Đã phát hiện LAN Deploy Server tại %s", serverURL)
+			}
+
+			info := collectHostInfo(version, exeSHA, isService)
+			if err := postJSON(ctx, client, serverURL+contract.RouteWinAgentsRegister, token, info, nil); err != nil {
+				logger.Printf("Đăng ký với server %s thất bại: %v", serverURL, err)
+				serverURL = ""
+				sleepCtx(ctx, defaultPollInterval)
+				continue
+			}
+			registered = true
+			logger.Printf("Đã đăng ký máy %s (%s) với server %s", info.Hostname, info.ID, serverURL)
+		}
+
+		info := collectHostInfo(version, exeSHA, isService)
+		var pollResp contract.WinAgentPollResponse
+		pollURL := fmt.Sprintf("%s%s/%s/poll", serverURL, contract.RouteWinAgentsPrefix, url.PathEscape(info.ID))
+		if err := getJSON(ctx, client, pollURL, token, &pollResp); err != nil {
+			logger.Printf("Mất kết nối poll tới %s: %v — sẽ tìm lại server...", serverURL, err)
+			registered = false
+			serverURL = ""
+			sleepCtx(ctx, defaultPollInterval)
+			continue
+		}
+
+		if pollResp.Job != nil {
+			// Check for newer binary on server before running a remote job.
+			if exePath != "" && pollResp.Job.Action != contract.WinAgentActionUninstall {
+				updated, uErr := CheckAndSelfUpdate(ctx, client, serverURL, token, exePath)
+				if uErr != nil {
+					logger.Printf("Cảnh báo tự cập nhật agent: %v", uErr)
+				} else if updated {
+					logger.Printf("Đã tự cập nhật lan-deploy.exe lên bản mới nhất — thoát để Service tự khởi động lại.")
+					return nil
+				}
+			}
+			shouldExit := executeRemoteJob(ctx, client, serverURL, token, info.ID, configDir, *pollResp.Job, stdout, stderr, logger)
+			if shouldExit {
+				return nil
+			}
+		}
+
+		sleepCtx(ctx, defaultPollInterval)
+	}
+}
+
+func executeRemoteJob(
+	ctx context.Context,
+	client *http.Client,
+	serverURL, token, agentID, configDir string,
+	job contract.WinAgentJob,
+	stdout, stderr io.Writer,
+	logger *log.Logger,
+) (exitProcess bool) {
+	report := func(state string, pct float64, step, errMsg string) {
+		upd := contract.WinAgentProgressUpdate{
+			JobID:           job.JobID,
+			State:           state,
+			ProgressPercent: pct,
+			CurrentStep:     step,
+			ErrorMessage:    errMsg,
+		}
+		u := fmt.Sprintf("%s%s/%s/progress", serverURL, contract.RouteWinAgentsPrefix, url.PathEscape(agentID))
+		_ = postJSON(ctx, client, u, token, upd, nil)
+	}
+
+	switch job.Action {
+	case contract.WinAgentActionReboot:
+		report("completed", 100, "Đang khởi động lại máy...", "")
+		_ = triggerWindowsPowerAction("reboot")
+		return false
+
+	case contract.WinAgentActionShutdown:
+		report("completed", 100, "Đang tắt máy...", "")
+		_ = triggerWindowsPowerAction("shutdown")
+		return false
+
+	case contract.WinAgentActionUninstall:
+		report("completed", 100, "Đang gỡ sạch LanDeployAgent và dọn thư mục...", "")
+		_ = scheduleDetachedUninstall(configDir)
+		return true
+
+	case contract.WinAgentActionRunManifest:
+		if job.Manifest == nil {
+			report("failed", 0, "Thiếu manifest từ server", "manifest rỗng")
+			return false
+		}
+		report("running", 5, "Đang chuẩn bị thực thi tác vụ Windows...", "")
+		workDir, err := os.MkdirTemp("", "landeploy-job-*")
+		if err != nil {
+			report("failed", 0, "Không thể tạo thư mục tạm", err.Error())
+			return false
+		}
+		defer os.RemoveAll(workDir)
+
+		m := *job.Manifest
+		if m.ServerURL == "" {
+			m.ServerURL = serverURL
+		}
+		rawM, _ := json.MarshalIndent(m, "", "  ")
+		_ = os.WriteFile(filepath.Join(workDir, "manifest.json"), rawM, 0o600)
+
+		var logBuf bytes.Buffer
+		mwOut := io.MultiWriter(stdout, &logBuf)
+		mwErr := io.MultiWriter(stderr, &logBuf)
+		deps := postinstall.DefaultDeps(mwOut, mwErr)
+		runErr := postinstall.RunWithDeps(ctx, workDir, deps)
+
+		// Upload captured log back to server.
+		if logBuf.Len() > 0 {
+			logURL := fmt.Sprintf("%s%s/%s/logs", serverURL, contract.RouteWinAgentsPrefix, url.PathEscape(agentID))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, logURL, bytes.NewReader(logBuf.Bytes()))
+			if err == nil {
+				req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+				if token != "" {
+					req.Header.Set(contract.HeaderAgentToken, token)
+				}
+				if resp, err := client.Do(req); err == nil {
+					_ = resp.Body.Close()
+				}
+			}
+		}
+
+		if runErr != nil {
+			logger.Printf("Job %s thất bại: %v", job.JobID, runErr)
+			report("failed", 100, "Tác vụ hoàn tất kèm lỗi", runErr.Error())
+		} else {
+			report("completed", 100, "Hoàn tất tác vụ", "")
+		}
+		return false
+	default:
+		report("failed", 0, "Hành động không hỗ trợ", job.Action)
+		return false
+	}
+}
+
+// CheckAndSelfUpdate compares the local binary SHA256 against the server's /api/runner/windows/meta
+// and atomically swaps in the new binary (renaming the running .exe to .old on Windows).
+func CheckAndSelfUpdate(ctx context.Context, client *http.Client, serverURL, token, exePath string) (bool, error) {
+	if strings.TrimSpace(exePath) == "" {
+		return false, nil
+	}
+	localSHA, err := fileSHA256(exePath)
+	if err != nil {
+		return false, err
+	}
+
+	var meta contract.RunnerArtifactMeta
+	if err := getJSON(ctx, client, strings.TrimRight(serverURL, "/")+contract.RouteWinRunnerMeta, token, &meta); err != nil {
+		return false, err
+	}
+	if !meta.Available || strings.TrimSpace(meta.SHA256) == "" {
+		return false, nil
+	}
+	if strings.EqualFold(localSHA, strings.TrimSpace(meta.SHA256)) {
+		return false, nil
+	}
+
+	// Download new binary to exePath + ".new"
+	newPath := exePath + ".new"
+	oldPath := exePath + ".old"
+	_ = os.Remove(newPath)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(serverURL, "/")+contract.RouteWinRunnerBinary, nil)
+	if err != nil {
+		return false, err
+	}
+	if token != "" {
+		req.Header.Set(contract.HeaderAgentToken, token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("tải binary mới thất bại (HTTP %d)", resp.StatusCode)
+	}
+
+	f, err := os.OpenFile(newPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return false, err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
+		_ = f.Close()
+		_ = os.Remove(newPath)
+		return false, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(newPath)
+		return false, err
+	}
+
+	gotSHA := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(gotSHA, strings.TrimSpace(meta.SHA256)) {
+		_ = os.Remove(newPath)
+		return false, fmt.Errorf("SHA256 binary mới không khớp (got %s, want %s)", gotSHA, meta.SHA256)
+	}
+
+	_ = os.Remove(oldPath)
+	if err := os.Rename(exePath, oldPath); err != nil {
+		_ = os.Remove(newPath)
+		return false, fmt.Errorf("không thể đổi tên binary cũ: %w", err)
+	}
+	if err := os.Rename(newPath, exePath); err != nil {
+		_ = os.Rename(oldPath, exePath)
+		return false, fmt.Errorf("không thể thay thế binary mới: %w", err)
+	}
+	return true, nil
+}
+
+func resolveServerURL(ctx context.Context, client *http.Client, token, fallbackURL string, discoveryPort int) (string, error) {
+	fallbackURL = strings.TrimRight(strings.TrimSpace(fallbackURL), "/")
+	if fallbackURL != "" {
+		var meta contract.RunnerArtifactMeta
+		if err := getJSON(ctx, client, fallbackURL+contract.RouteWinRunnerMeta, token, &meta); err == nil {
+			return fallbackURL, nil
+		}
+	}
+	discovered, err := DiscoverServerUDP(ctx, token, discoveryPort, "255.255.255.255", 3*time.Second)
+	if err == nil && discovered != "" {
+		return strings.TrimRight(discovered, "/"), nil
+	}
+	if fallbackURL != "" {
+		return "", fmt.Errorf("không kết nối được %s và UDP discovery không phản hồi", fallbackURL)
+	}
+	return "", errors.New("không tìm thấy máy chủ LAN Deploy qua UDP discovery")
+}
+
+// DiscoverServerUDP broadcasts an authenticated LANDEPLOY-DISCOVER-v1 packet and returns the server's HTTP URL.
+func DiscoverServerUDP(ctx context.Context, token string, port int, targetHost string, timeout time.Duration) (string, error) {
+	if port <= 0 {
+		port = contract.WinAgentDiscoveryPort
+	}
+	if strings.TrimSpace(targetHost) == "" {
+		targetHost = "255.255.255.255"
+	}
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+
+	conn, err := net.ListenPacket("udp4", ":0")
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+
+	dstIP := net.ParseIP(targetHost).To4()
+	if dstIP == nil {
+		return "", fmt.Errorf("địa chỉ discovery không hợp lệ: %s", targetHost)
+	}
+	dst := &net.UDPAddr{IP: dstIP, Port: port}
+
+	payload, err := json.Marshal(contract.WinAgentDiscoveryRequest{
+		Magic:     contract.WinAgentDiscoveryMagic,
+		TokenHash: contract.HashAgentToken(token),
+	})
+	if err != nil {
+		return "", err
+	}
+	if _, err := conn.WriteTo(payload, dst); err != nil {
+		return "", err
+	}
+
+	deadline := time.Now().Add(timeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	_ = conn.SetReadDeadline(deadline)
+
+	buf := make([]byte, 2048)
+	for {
+		n, _, err := conn.ReadFrom(buf)
+		if err != nil {
+			return "", err
+		}
+		var resp contract.WinAgentDiscoveryResponse
+		if err := json.Unmarshal(buf[:n], &resp); err != nil {
+			continue
+		}
+		if resp.Magic == contract.WinAgentDiscoveryMagic && strings.TrimSpace(resp.ServerURL) != "" {
+			return strings.TrimRight(strings.TrimSpace(resp.ServerURL), "/"), nil
+		}
+	}
+}
+
+func collectHostInfo(version, exeSHA string, isService bool) contract.WinAgentRegistration {
+	host, _ := os.Hostname()
+	mac, ip := primaryMACAndIP()
+	id := mac
+	if id == "" {
+		id = strings.ToLower(strings.TrimSpace(host))
+	}
+	model, osVer := collectPlatformModelAndOS()
+	return contract.WinAgentRegistration{
+		ID:               id,
+		Hostname:         strings.TrimSpace(host),
+		IP:               ip,
+		Model:            model,
+		OSVersion:        osVer,
+		Arch:             runtime.GOARCH,
+		AgentVersion:     version,
+		AgentSHA256:      exeSHA,
+		RunningAsService: isService,
+	}
+}
+
+func primaryMACAndIP() (string, string) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "", ""
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		mac := strings.ToLower(iface.HardwareAddr.String())
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			return mac, ip4.String()
+		}
+	}
+	return "", ""
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func getJSON(ctx context.Context, client *http.Client, rawURL, token string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	if token != "" {
+		req.Header.Set(contract.HeaderAgentToken, token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if dst == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(dst)
+}
+
+func postJSON(ctx context.Context, client *http.Client, rawURL, token string, payload any, dst any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set(contract.HeaderAgentToken, token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if dst == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(dst)
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}

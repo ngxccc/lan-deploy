@@ -362,6 +362,7 @@ type DeployConfig struct {
 	NetworkAutoTune     bool                `json:"network_auto_tune"`               // enable AIMD multicast pacing & smart unicast concurrency throttle (default true)
 	PostInstall         PostInstallConfig     `json:"post_install"`                    // optional Windows first-boot driver/tool/script runner
 	Network             *RuntimeNetworkConfig `json:"network,omitempty"`               // persisted server NIC/DHCP/PXE runtime settings
+	AgentToken          string                `json:"agent_token,omitempty"`           // shared cluster token for Windows Lab Agents
 }
 
 // DefaultDeployConfig returns safe, production defaults aligned with the Final Decision Spec.
@@ -539,6 +540,8 @@ type ServerSnapshot struct {
 	Network         NetworkHealthSnapshot       `json:"network"`
 	LANScan         *LANScanReport              `json:"lan_scan,omitempty"`
 	RuntimeNetwork  *RuntimeNetworkStatus       `json:"runtime_network,omitempty"`
+	WinAgents       []contract.WinAgentStatus   `json:"win_agents,omitempty"`
+	WinAgent        *contract.WinAgentServerInfo `json:"win_agent,omitempty"`
 	ConfigPersisted bool                        `json:"config_persisted,omitempty"`
 	ConfigRestored  bool                        `json:"config_restored,omitempty"`
 	ServerTime      time.Time                   `json:"server_time"`

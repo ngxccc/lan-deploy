@@ -14,6 +14,7 @@ import (
 	"lan-deploy/internal/cli"
 	"lan-deploy/internal/hostops"
 	"lan-deploy/internal/postinstall"
+	"lan-deploy/internal/winagent"
 )
 
 // Version may be overridden at build time via -ldflags "-X main.Version=...".
@@ -51,6 +52,15 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 		AllowedOS: []string{"windows"},
 		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return postinstall.Run(ctx, args, stdout, stderr)
+		},
+	})
+
+	mustRegister(cli.CommandSpec{
+		Name:      "winagent",
+		Summary:   "Run Windows Lab Agent (one-shot or Windows Service) for already-installed Windows PCs",
+		AllowedOS: []string{"windows"},
+		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+			return winagent.Run(ctx, Version, args, stdout, stderr)
 		},
 	})
 

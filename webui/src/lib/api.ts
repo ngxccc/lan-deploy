@@ -1,0 +1,144 @@
+import type { BuiltinTaskSpec } from "@/types/api";
+
+export async function apiRequest<T = unknown>(
+  url: string,
+  options?: RequestInit
+): Promise<T> {
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      ...(options?.body ? { "Content-Type": "application/json" } : {}),
+      ...(options?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!res.ok) {
+    const msg =
+      typeof data === "object" && data !== null && "error" in data
+        ? String((data as { error?: unknown }).error)
+        : `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0 || !Number.isFinite(bytes)) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatRAM(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "--";
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+export function suggestStandalonePoolForIP(ip: string): {
+  start: string;
+  end: string;
+} {
+  const parts = String(ip || "")
+    .trim()
+    .split(".")
+    .map((n) => parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+    return { start: "", end: "" };
+  }
+  const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`;
+  return { start: `${prefix}.50`, end: `${prefix}.200` };
+}
+
+export function ipToNumber(ip: string): number {
+  const parts = String(ip || "")
+    .split(".")
+    .map((n) => parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return 0;
+  return (
+    ((parts[0] << 24) >>> 0) +
+    ((parts[1] << 16) >>> 0) +
+    ((parts[2] << 8) >>> 0) +
+    (parts[3] >>> 0)
+  );
+}
+
+export function naturalCompare(a: string, b: string): number {
+  return String(a || "").localeCompare(String(b || ""), "vi", {
+    numeric: true,
+    sensitivity: "base",
+  });
+}
+
+export interface UWFBadgeMeta {
+  label: string;
+  tone: "positive" | "warning" | "danger" | "muted";
+}
+
+export const WINAGENT_UWF_BADGES: Record<string, UWFBadgeMeta> = {
+  enabled: { label: "UWF: Đang đóng băng", tone: "positive" },
+  disabled: { label: "UWF: Đang mở băng", tone: "muted" },
+  pending_enable: { label: "UWF: Chờ reboot (đóng băng)", tone: "warning" },
+  pending_disable: { label: "UWF: Chờ reboot (mở băng)", tone: "warning" },
+  not_installed: { label: "UWF: Chưa cài feature", tone: "muted" },
+  unsupported: { label: "UWF: Không hỗ trợ (Home/Pro)", tone: "danger" },
+  unknown: { label: "UWF: Chưa rõ", tone: "muted" },
+};
+
+export function getUWFBadge(state?: string): UWFBadgeMeta {
+  return WINAGENT_UWF_BADGES[state || ""] ?? WINAGENT_UWF_BADGES.unknown;
+}
+
+export const UTILITY_GROUP_LABELS: Record<string, string> = {
+  performance: "Hiệu năng & Nguồn điện",
+  privacy: "Quyền riêng tư & Gỡ Bloatware",
+  explorer: "Giao diện & File Explorer",
+  system: "Hệ thống & Mạng phòng máy",
+};
+
+export function groupBuiltinTasks(
+  tasks: BuiltinTaskSpec[] = []
+): Array<{ key: string; label: string; items: BuiltinTaskSpec[] }> {
+  const buckets: Record<string, BuiltinTaskSpec[]> = {};
+  for (const t of tasks) {
+    const cat = t.category || "system";
+    if (!buckets[cat]) buckets[cat] = [];
+    buckets[cat].push(t);
+  }
+  const order = ["performance", "system", "privacy", "explorer"];
+  const keys = [
+    ...order.filter((k) => buckets[k]?.length),
+    ...Object.keys(buckets).filter((k) => !order.includes(k)),
+  ];
+  return keys.map((k) => ({
+    key: k,
+    label: UTILITY_GROUP_LABELS[k] || k,
+    items: buckets[k],
+  }));
+}
+
+export const CLIENT_STATE_LABELS: Record<
+  string,
+  { label: string; variant: "default" | "secondary" | "destructive" | "outline" }
+> = {
+  pending: { label: "Chờ duyệt", variant: "secondary" },
+  queued: { label: "Trong hàng đợi", variant: "secondary" },
+  multicast_waiting: { label: "Chờ đợt Multicast", variant: "secondary" },
+  deploying: { label: "Đang bung ảnh", variant: "default" },
+  postinstall: { label: "Đang chạy Post-Install", variant: "default" },
+  completed: { label: "Hoàn tất", variant: "outline" },
+  failed: { label: "Lỗi", variant: "destructive" },
+  cancelled: { label: "Đã hủy", variant: "outline" },
+};

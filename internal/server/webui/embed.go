@@ -1,8 +1,20 @@
 package webui
 
-import "embed"
+import (
+	"embed"
+	"io/fs"
+)
 
-// FS holds the offline embedded Web UI assets for the LAN Deploy control panel.
-//
-//go:embed index.html style.css app.js
-var FS embed.FS
+//go:embed all:dist
+var distFS embed.FS
+
+// FS holds the compiled offline Web UI assets built by Vite into dist/.
+var FS fs.FS
+
+func init() {
+	sub, err := fs.Sub(distFS, "dist")
+	if err != nil {
+		panic("webui: failed to mount embedded dist filesystem: " + err.Error())
+	}
+	FS = sub
+}

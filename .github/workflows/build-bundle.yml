@@ -27,10 +27,22 @@ jobs:
           go-version: "1.19"
           cache: false
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install & build Web UI
+        run: |
+          cd webui
+          bun install --frozen-lockfile
+          cd ..
+          make build-webui
+
       - name: Run tests
         run: |
-          make test
           make test-webui
+          make test
           make vet
 
       - name: Build binaries
@@ -93,6 +105,7 @@ jobs:
 
       - name: Verify outputs
         run: |
+          test -s internal/server/webui/dist/index.html
           test -s dist/lan-deploy.exe
           test -s dist/lan-deploy
           test -s bootassets/undionly.kpxe

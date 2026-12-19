@@ -1,0 +1,535 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  Download,
+  KeyRound,
+  Network,
+  RefreshCw,
+  ScrollText,
+  Shield,
+  Trash2,
+} from "lucide-react";
+import {
+  Alert,
+  AlertDescription,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Input,
+  Label,
+  Switch,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  toast,
+} from "@/index";
+import { apiRequest, formatBytes, suggestStandalonePoolForIP } from "@/lib/api";
+import type {
+  ConsoleLogEntry,
+  DHCPMode,
+  ServerSnapshot,
+} from "@/types/api";
+
+interface SystemViewProps {
+  snapshot: ServerSnapshot;
+  activeSubtab: string;
+  onSubtabChange: (tab: string) => void;
+  consoleLogs: ConsoleLogEntry[];
+  onRefreshConsole: () => void;
+  onClearConsole: () => void;
+  onRefreshSnapshot: () => void;
+}
+
+export function SystemView({
+  snapshot,
+  activeSubtab,
+  onSubtabChange,
+  consoleLogs,
+  onRefreshConsole,
+  onClearConsole,
+  onRefreshSnapshot,
+}: SystemViewProps) {
+  const rt = snapshot.runtime_network;
+  const upd = snapshot.server_update;
+
+  const [netMode, setNetMode] = useState<DHCPMode>(rt?.mode || snapshot.dhcp_mode || "proxy");
+  const [netIface, setNetIface] = useState(rt?.interface || snapshot.interface_name || "");
+  const [netIP, setNetIP] = useState(rt?.ip || snapshot.server_ip || "");
+  const [netMask, setNetMask] = useState(rt?.mask || "255.255.255.0");
+  const [netPoolStart, setNetPoolStart] = useState(rt?.pool_start || "");
+  const [netPoolEnd, setNetPoolEnd] = useState(rt?.pool_end || "");
+  const [netPxeEnabled, setNetPxeEnabled] = useState(rt ? rt.pxe_enabled : snapshot.pxe_active);
+  const [netDirty, setNetDirty] = useState(false);
+  const [netSaving, setNetSaving] = useState(false);
+
+  useEffect(() => {
+    if (!netDirty && rt) {
+      setNetMode(rt.mode || "proxy");
+      setNetIface(rt.interface || "");
+      setNetIP(rt.ip || "");
+      setNetMask(rt.mask || "255.255.255.0");
+      setNetPoolStart(rt.pool_start || "");
+      setNetPoolEnd(rt.pool_end || "");
+      setNetPxeEnabled(Boolean(rt.pxe_enabled));
+    }
+  }, [rt, netDirty]);
+
+  const [newPin, setNewPin] = useState("");
+  const [pinSaving, setPinSaving] = useState(false);
+  const [checkingUpd, setCheckingUpd] = useState(false);
+  const [applyingUpd, setApplyingUpd] = useState(false);
+
+  const [logSearch, setLogSearch] = useState("");
+  const [logLevel, setLogLevel] = useState("all");
+  const [autoScroll, setAutoScroll] = useState(true);
+  const logEndRef = useRef<HTMLDivElement>(null);
+
+  const filteredLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    return consoleLogs.filter((entry) => {
+      if (logLevel !== "all" && entry.level.toLowerCase() !== logLevel) return false;
+      if (q && !entry.message.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [consoleLogs, logSearch, logLevel]);
+
+  useEffect(() => {
+    if (autoScroll && activeSubtab === "logs") {
+      logEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [filteredLogs.length, autoScroll, activeSubtab]);
+
+  function handleSelectIface(ifaceName: string) {
+    setNetDirty(true);
+    setNetIface(ifaceName);
+    const opt = rt?.interfaces?.find((i) => i.name === ifaceName);
+    if (opt) {
+      setNetIP(opt.ip);
+      if (opt.netmask) setNetMask(opt.netmask);
+      const pool = suggestStandalonePoolForIP(opt.ip);
+      if (pool.start) setNetPoolStart(pool.start);
+      if (pool.end) setNetPoolEnd(pool.end);
+    }
+  }
+
+  async function handleApplyNetwork() {
+    setNetSaving(true);
+    try {
+      await apiRequest("/api/runtime/network", {
+        method: "POST",
+        body: JSON.stringify({
+          mode: netMode,
+          interface: netIface,
+          ip: netIP,
+          pool_start: netPoolStart,
+          pool_end: netPoolEnd,
+          mask: netMask,
+          pxe_enabled: netPxeEnabled,
+          persist: true,
+        }),
+      });
+      setNetDirty(false);
+      toast.success("Đã áp dụng cấu hình Mạng & PXE và lưu vào config.json");
+      onRefreshSnapshot();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi cập nhật mạng");
+    } finally {
+      setNetSaving(false);
+    }
+  }
+
+  async function handleSavePin() {
+    const trimmed = newPin.trim();
+    if (trimmed.length < 4 || trimmed.length > 64) {
+      toast.error("Mã PIN Admin phải dài từ 4 đến 64 ký tự");
+      return;
+    }
+    setPinSaving(true);
+    try {
+      await apiRequest("/api/config", {
+        method: "POST",
+        body: JSON.stringify({
+          ...snapshot.config,
+          admin_pin: trimmed,
+        }),
+      });
+      setNewPin("");
+      toast.success("Đã cập nhật mã PIN Admin (các phiên LAN cũ đã được đăng xuất)");
+      onRefreshSnapshot();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể đổi mã PIN");
+    } finally {
+      setPinSaving(false);
+    }
+  }
+
+  async function handleCheckUpdate() {
+    setCheckingUpd(true);
+    try {
+      await apiRequest("/api/server/update/check", { method: "POST" });
+      toast.success("Đã kiểm tra bản phát hành mới nhất trên GitHub");
+      onRefreshSnapshot();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi kiểm tra cập nhật");
+    } finally {
+      setCheckingUpd(false);
+    }
+  }
+
+  async function handleApplyUpdate() {
+    if (
+      !window.confirm(
+        "Áp dụng bản cập nhật Server ngay bây giờ? Nếu file thực thi thay đổi, server sẽ tự khởi động lại."
+      )
+    ) {
+      return;
+    }
+    setApplyingUpd(true);
+    try {
+      await apiRequest("/api/server/update/apply", { method: "POST" });
+      toast.success("Đang áp dụng bản cập nhật Server...");
+      onRefreshSnapshot();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi cập nhật Server");
+    } finally {
+      setApplyingUpd(false);
+    }
+  }
+
+  const tabValue = ["network", "security", "logs"].includes(activeSubtab)
+    ? activeSubtab
+    : "network";
+
+  return (
+    <Tabs value={tabValue} onValueChange={onSubtabChange} className="space-y-4">
+      <TabsList>
+        <TabsTrigger value="network">
+          <Network className="mr-1.5 size-4" />
+          Mạng &amp; PXE Server
+        </TabsTrigger>
+        <TabsTrigger value="security">
+          <Shield className="mr-1.5 size-4" />
+          Bảo mật &amp; Cập nhật
+        </TabsTrigger>
+        <TabsTrigger value="logs">
+          <ScrollText className="mr-1.5 size-4" />
+          Nhật ký &amp; Console
+        </TabsTrigger>
+      </TabsList>
+
+      <TabsContent value="network" className="space-y-4">
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base">
+                  Card mạng &amp; Dịch vụ PXE (Đổi nóng không cần tắt server)
+                </CardTitle>
+                <CardDescription>
+                  Chuyển đổi card mạng LAN, chế độ ProxyDHCP / Standalone DHCP hoặc bật/tắt PXE trực tiếp.
+                </CardDescription>
+              </div>
+              <Badge variant={rt?.pxe_active ? "default" : "destructive"}>
+                PXE: {rt?.pxe_state || (snapshot.pxe_active ? "running" : "standby")}
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {rt?.pxe_error && (
+              <Alert variant="destructive">
+                <AlertDescription>{rt.pxe_error}</AlertDescription>
+              </Alert>
+            )}
+            {rt?.busy && (
+              <Alert>
+                <AlertDescription>
+                  Đang bận ({rt.busy_reason || "đang có máy bung ảnh"}) — tạm khóa thay đổi mạng.
+                </AlertDescription>
+              </Alert>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="sys-net-iface">Card mạng lắng nghe</Label>
+                <select
+                  id="sys-net-iface"
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                  value={netIface}
+                  onChange={(e) => handleSelectIface(e.target.value)}
+                >
+                  {(rt?.interfaces ?? []).map((opt) => (
+                    <option key={opt.name} value={opt.name}>
+                      {opt.name} — {opt.ip} {opt.netmask ? `(${opt.netmask})` : ""}
+                    </option>
+                  ))}
+                  {!rt?.interfaces?.length && (
+                    <option value={netIface}>{netIface || "--"}</option>
+                  )}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="sys-net-mode">Chế độ DHCP</Label>
+                <select
+                  id="sys-net-mode"
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                  value={netMode}
+                  onChange={(e) => {
+                    setNetDirty(true);
+                    setNetMode(e.target.value as DHCPMode);
+                  }}
+                >
+                  <option value="proxy">ProxyDHCP (chạy chung mạng có sẵn Router)</option>
+                  <option value="standalone">Standalone DHCP (mạng phòng máy cô lập, tự cấp IP)</option>
+                </select>
+              </div>
+            </div>
+
+            {netMode === "standalone" && (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="sys-pool-start">Dải IP bắt đầu</Label>
+                  <Input
+                    id="sys-pool-start"
+                    value={netPoolStart}
+                    onChange={(e) => {
+                      setNetDirty(true);
+                      setNetPoolStart(e.target.value);
+                    }}
+                    placeholder="192.168.1.50"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="sys-pool-end">Dải IP kết thúc</Label>
+                  <Input
+                    id="sys-pool-end"
+                    value={netPoolEnd}
+                    onChange={(e) => {
+                      setNetDirty(true);
+                      setNetPoolEnd(e.target.value);
+                    }}
+                    placeholder="192.168.1.200"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="sys-net-mask">Subnet Mask</Label>
+                  <Input
+                    id="sys-net-mask"
+                    value={netMask}
+                    onChange={(e) => {
+                      setNetDirty(true);
+                      setNetMask(e.target.value);
+                    }}
+                    placeholder="255.255.255.0"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between rounded-lg border border-border p-3">
+              <div>
+                <div className="text-sm font-medium">Bật dịch vụ PXE / TFTP / DHCP</div>
+                <div className="text-xs text-muted-foreground">
+                  Tắt tạm nếu chỉ muốn dùng tính năng Quản lý phòng máy Windows Online.
+                </div>
+              </div>
+              <Switch
+                checked={netPxeEnabled}
+                onCheckedChange={(v) => {
+                  setNetDirty(true);
+                  setNetPxeEnabled(Boolean(v));
+                }}
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button onClick={handleApplyNetwork} disabled={netSaving || Boolean(rt?.busy)}>
+                {netSaving ? "Đang áp dụng..." : "Áp dụng & Lưu cấu hình mạng"}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setNetDirty(false);
+                  onRefreshSnapshot();
+                }}
+              >
+                <RefreshCw className="mr-1.5 size-4" />
+                Làm mới
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </TabsContent>
+
+      <TabsContent value="security" className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <KeyRound className="size-4" />
+                Mã PIN Quản trị từ xa (LAN)
+              </CardTitle>
+              <CardDescription>
+                Truy cập trên chính máy chủ tự động vào thẳng Admin. Các máy khác trên LAN chỉ thấy Cổng tải script cho tới khi đăng nhập bằng mã PIN này.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="sys-admin-pin">Đặt mã PIN Admin mới (4–64 ký tự)</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="sys-admin-pin"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Nhập mã PIN mới..."
+                    value={newPin}
+                    onChange={(e) => setNewPin(e.target.value)}
+                  />
+                  <Button onClick={handleSavePin} disabled={pinSaving || !newPin.trim()}>
+                    {pinSaving ? "Đang lưu..." : "Đổi PIN"}
+                  </Button>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Sau khi đổi PIN, tất cả phiên đăng nhập Admin từ các máy khác trên LAN sẽ tự động bị đăng xuất.
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Download className="size-4" />
+                  Cập nhật LAN Deploy Server
+                </CardTitle>
+                <Badge variant={upd?.update_available ? "default" : "secondary"}>
+                  {upd?.update_available ? "Có bản cập nhật mới" : "Đang ở bản mới nhất"}
+                </Badge>
+              </div>
+              <CardDescription>
+                Phiên bản hiện tại: <code className="font-mono">{upd?.current_version || "dev"}</code>
+                {upd?.release_name ? ` · Mới nhất: ${upd.release_name}` : ""}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {upd?.error && (
+                <Alert variant="destructive">
+                  <AlertDescription>{upd.error}</AlertDescription>
+                </Alert>
+              )}
+
+              {upd?.components && upd.components.length > 0 && (
+                <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
+                  {upd.components.map((comp) => (
+                    <div key={comp.name} className="flex items-center justify-between gap-2">
+                      <span className="font-mono">{comp.target_rel_path || comp.name}</span>
+                      <Badge variant={comp.up_to_date ? "outline" : "default"} className="text-[11px]">
+                        {comp.up_to_date ? "Khớp SHA256" : "Cần cập nhật"}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" onClick={handleCheckUpdate} disabled={checkingUpd}>
+                  <RefreshCw className={`mr-1.5 size-4 ${checkingUpd ? "animate-spin" : ""}`} />
+                  {checkingUpd ? "Đang kiểm tra..." : "Kiểm tra bản mới"}
+                </Button>
+                {upd?.update_available && (
+                  <Button onClick={handleApplyUpdate} disabled={applyingUpd}>
+                    <CheckCircle2 className="mr-1.5 size-4" />
+                    {applyingUpd
+                      ? "Đang cập nhật..."
+                      : `Cập nhật ngay (${formatBytes(upd.asset_size_bytes)})`}
+                  </Button>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Sau khi Server cập nhật xong, các máy Windows Online đang rảnh sẽ tự động cập nhật Agent theo bản mới (không cần cài tay).
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+      </TabsContent>
+
+      <TabsContent value="logs" className="space-y-4">
+        <Card>
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base">Console Server &amp; Nhật ký hệ thống</CardTitle>
+              <CardDescription>
+                Theo dõi trực tiếp log DHCP/PXE, Auth PIN, SMB, Multicast và WinAgent theo thời gian thực.
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={onRefreshConsole}>
+                <RefreshCw className="mr-1.5 size-3.5" />
+                Tải lại
+              </Button>
+              <Button variant="outline" size="sm" onClick={onClearConsole}>
+                <Trash2 className="mr-1.5 size-3.5" />
+                Xóa màn hình
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                placeholder="Lọc theo từ khóa (IP, MAC, Auth, UWF, PXE)..."
+                value={logSearch}
+                onChange={(e) => setLogSearch(e.target.value)}
+                className="max-w-sm"
+              />
+              <select
+                className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                value={logLevel}
+                onChange={(e) => setLogLevel(e.target.value)}
+              >
+                <option value="all">Tất cả mức độ</option>
+                <option value="info">Info</option>
+                <option value="warn">Cảnh báo</option>
+                <option value="error">Lỗi</option>
+              </select>
+              <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+                <Switch checked={autoScroll} onCheckedChange={(v) => setAutoScroll(Boolean(v))} />
+                Tự cuộn xuống cuối
+              </label>
+            </div>
+
+            <div className="h-[460px] overflow-y-auto rounded-lg border border-border bg-black/90 p-3 font-mono text-xs text-zinc-200">
+              {filteredLogs.length === 0 ? (
+                <div className="py-8 text-center text-zinc-500">
+                  Chưa có dòng nhật ký nào khớp bộ lọc.
+                </div>
+              ) : (
+                filteredLogs.map((entry) => (
+                  <div
+                    key={entry.seq}
+                    className={`whitespace-pre-wrap break-all py-0.5 leading-relaxed ${
+                      entry.level === "error"
+                        ? "text-red-400"
+                        : entry.level === "warn"
+                          ? "text-amber-300"
+                          : "text-zinc-200"
+                    }`}
+                  >
+                    <span className="mr-2 text-zinc-500">{entry.timestamp}</span>
+                    {entry.message}
+                  </div>
+                ))
+              )}
+              <div ref={logEndRef} />
+            </div>
+          </CardContent>
+        </Card>
+      </TabsContent>
+    </Tabs>
+  );
+}

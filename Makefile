@@ -1,8 +1,8 @@
-# lan-deploy Makefile (Go 1.19, zero external dependencies)
+# lan-deploy Makefile (Go 1.19, zero external Go dependencies; Vite+React Web UI via Bun)
 
 DIST_DIR := dist
 
-.PHONY: all build win linux test test-webui vet \
+.PHONY: all build build-webui win linux test test-webui vet \
         bootassets initramfs verify-transports run-dev dry-run-agent-legacy dry-run-agent-uefi \
         vm-qemu-legacy vm-qemu-uefi vm-vbox clean help
 
@@ -10,11 +10,12 @@ all: build
 
 help:
 	@echo "lan-deploy build & test targets:"
-	@echo "  make build                 Build unified Windows & Linux binaries into dist/"
-	@echo "  make win                   Build Windows amd64 binary (dist/lan-deploy.exe)"
-	@echo "  make linux                 Build static Linux amd64 binary (dist/lan-deploy)"
+	@echo "  make build                 Build Web UI + unified Windows & Linux binaries into dist/"
+	@echo "  make build-webui           Build Vite + React Web UI into internal/server/webui/dist/"
+	@echo "  make win                   Build Web UI + Windows amd64 binary (dist/lan-deploy.exe)"
+	@echo "  make linux                 Build Web UI + static Linux amd64 binary (dist/lan-deploy)"
 	@echo "  make test                  Run Go unit tests"
-	@echo "  make test-webui            Run Web UI Node.js unit tests (zero dependencies)"
+	@echo "  make test-webui            Run Web UI TypeScript typecheck & Bun unit tests"
 	@echo "  make vet                   Run go vet across all packages"
 	@echo "  make bootassets            Download/extract PXE boot assets (Debian/Ubuntu)"
 	@echo "  make initramfs             Build minimal Alpine initramfs (auto-trims host /lib/modules on Linux)"
@@ -27,20 +28,23 @@ help:
 	@echo "  make vm-vbox               Create isolated VirtualBox test VMs (lan-deploy-lab)"
 	@echo "  make clean                 Remove dist/ build outputs"
 
-build:
+build-webui:
+	cd webui && ./node_modules/.bin/vite build
+
+build: build-webui
 	@./scripts/build-all.sh all
 
-win:
+win: build-webui
 	@./scripts/build-all.sh win
 
-linux:
+linux: build-webui
 	@./scripts/build-all.sh linux
 
 test:
 	go test -v ./...
 
 test-webui:
-	node --test internal/server/webui/app.test.js
+	cd webui && ./node_modules/.bin/tsc -p tsconfig.json --noEmit && bun test
 
 vet:
 	go vet ./...

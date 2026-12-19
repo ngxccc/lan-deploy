@@ -67,7 +67,7 @@ func TestHTTPHandlerRuntimeNetworkBusyConflictAndApply(t *testing.T) {
 		IP:         "192.168.50.1",
 		PXEEnabled: true,
 	})
-	req := httptest.NewRequest(http.MethodPost, protocol.RouteRuntimeNetwork, bytes.NewReader(body))
+	req := newAdminTestRequest(http.MethodPost, protocol.RouteRuntimeNetwork, bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -85,7 +85,7 @@ func TestHTTPHandlerRuntimeNetworkBusyConflictAndApply(t *testing.T) {
 	}
 	q.mu.Unlock()
 
-	req2 := httptest.NewRequest(http.MethodPost, protocol.RouteRuntimeNetwork, bytes.NewReader(body))
+	req2 := newAdminTestRequest(http.MethodPost, protocol.RouteRuntimeNetwork, bytes.NewReader(body))
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusConflict {

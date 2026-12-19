@@ -7,6 +7,55 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <!-- Public Client Portal (shown to unauthenticated LAN clients) -->
+  <section id="client-portal" class="client-portal hidden" aria-label="Cổng tải công cụ máy trạm">
+    <div class="client-portal-card">
+      <div class="client-portal-head">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2"/>
+            <path d="M8 21h8"/>
+            <path d="M12 17v4"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="client-portal-title">LAN Deploy — Cổng máy trạm</h1>
+          <p class="client-portal-sub">Tải công cụ cài đặt &amp; sửa mạng LAN cho máy Windows. Chức năng quản trị đã được bảo vệ.</p>
+        </div>
+      </div>
+
+      <div class="client-portal-section">
+        <div class="client-portal-label">Tải script cho máy Windows</div>
+        <div class="client-portal-grid">
+          <a id="portal-dl-install-agent" class="btn btn-primary" href="/win/install-agent.cmd" download>
+            Cài Agent + Tự sửa LAN (.cmd)
+          </a>
+          <a id="portal-dl-fix-lan" class="btn btn-outline" href="/lan/fix.cmd" download>
+            Sửa mạng LAN / Firewall (.cmd)
+          </a>
+          <a id="portal-dl-run-once" class="btn btn-outline" href="/win/run.cmd" download>
+            Chạy Post-Install 1 lần (.cmd)
+          </a>
+          <a id="portal-dl-uninstall-agent" class="btn btn-outline" href="/win/uninstall-agent.cmd" download>
+            Gỡ cài đặt Agent (.cmd)
+          </a>
+        </div>
+      </div>
+
+      <div class="client-portal-section client-portal-auth">
+        <div class="client-portal-label">Đăng nhập Quản trị viên (Admin)</div>
+        <form id="admin-login-form" class="client-portal-login-form">
+          <input id="admin-pin-input" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Nhập mã PIN Admin..." required>
+          <button id="btn-admin-login" class="btn btn-primary" type="submit">Đăng nhập</button>
+        </form>
+        <p id="admin-login-error" class="feedback-text hidden" role="alert"></p>
+        <p class="help-text">
+          Truy cập trực tiếp từ <code>localhost</code> trên máy chủ sẽ tự động có quyền Admin. Mã PIN khởi tạo lần đầu được in trong Console Server và có thể đổi trong tab Cấu hình.
+        </p>
+      </div>
+    </div>
+  </section>
+
   <div class="studio-shell" id="studio-shell">
     <!-- Mobile backdrop -->
     <div id="mobile-backdrop" class="mobile-backdrop hidden" aria-hidden="true"></div>
@@ -170,6 +219,9 @@
         <div class="header-actions">
           <button id="btn-approve-all" class="btn btn-primary" type="button">
             Duyệt tất cả
+          </button>
+          <button id="btn-admin-logout" class="btn btn-outline hidden" type="button" title="Đăng xuất phiên quản trị trên máy này">
+            Đăng xuất
           </button>
         </div>
       </header>
@@ -543,6 +595,19 @@
                 </label>
                 <p id="auto-approve-hint" class="help-text">
                   Chỉ khả dụng ở chế độ Standalone DHCP (mạng phòng máy cô lập).
+                </p>
+              </div>
+
+              <div class="subpanel">
+                <div class="subpanel-head">
+                  <span class="subpanel-title">Bảo mật Quản trị từ xa (LAN)</span>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-admin-pin">Đổi mã PIN Admin (4–64 ký tự)</label>
+                  <input id="cfg-admin-pin" type="password" autocomplete="new-password" placeholder="Để trống để giữ nguyên mã PIN hiện tại">
+                </div>
+                <p class="help-text">
+                  Máy truy cập qua <code>localhost</code> trên máy chủ luôn có quyền Admin; các máy khác trên LAN chỉ thấy Cổng tải script cho tới khi đăng nhập mã PIN này. Đổi PIN sẽ đăng xuất các phiên LAN cũ.
                 </p>
               </div>
             </div>

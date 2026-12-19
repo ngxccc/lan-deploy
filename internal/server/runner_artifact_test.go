@@ -101,7 +101,7 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 	hMissing.winRunner.selfExe = func() (string, error) { return filepath.Join(t.TempDir(), "lan-deploy"), nil }
 
 	rec := httptest.NewRecorder()
-	hMissing.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, contract.RouteWinRunnerMeta, nil))
+	hMissing.ServeHTTP(rec, newAdminTestRequest(http.MethodGet, contract.RouteWinRunnerMeta, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("meta status=%d, want 200", rec.Code)
 	}
@@ -114,7 +114,7 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 	}
 
 	recBin := httptest.NewRecorder()
-	hMissing.ServeHTTP(recBin, httptest.NewRequest(http.MethodGet, contract.RouteWinRunnerBinary, nil))
+	hMissing.ServeHTTP(recBin, newAdminTestRequest(http.MethodGet, contract.RouteWinRunnerBinary, nil))
 	if recBin.Code != http.StatusNotFound {
 		t.Fatalf("missing runner binary status=%d, want 404", recBin.Code)
 	}
@@ -132,7 +132,7 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 	wantHex := hex.EncodeToString(wantSum[:])
 
 	rec = httptest.NewRecorder()
-	hMissing.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, contract.RouteWinRunnerMeta, nil))
+	hMissing.ServeHTTP(rec, newAdminTestRequest(http.MethodGet, contract.RouteWinRunnerMeta, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("meta available status=%d", rec.Code)
 	}
@@ -144,13 +144,13 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 	}
 
 	recHead := httptest.NewRecorder()
-	hMissing.ServeHTTP(recHead, httptest.NewRequest(http.MethodHead, contract.RouteWinRunnerBinary, nil))
+	hMissing.ServeHTTP(recHead, newAdminTestRequest(http.MethodHead, contract.RouteWinRunnerBinary, nil))
 	if recHead.Code != http.StatusOK || recHead.Header().Get(contract.HeaderRunnerSHA256) != wantHex || recHead.Header().Get(contract.HeaderRunnerVersion) != "test-ver" {
 		t.Fatalf("unexpected HEAD response: code=%d headers=%v", recHead.Code, recHead.Header())
 	}
 
 	recGet := httptest.NewRecorder()
-	hMissing.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, contract.RouteWinRunnerBinary, nil))
+	hMissing.ServeHTTP(recGet, newAdminTestRequest(http.MethodGet, contract.RouteWinRunnerBinary, nil))
 	if recGet.Code != http.StatusOK || recGet.Header().Get(contract.HeaderRunnerSHA256) != wantHex {
 		t.Fatalf("unexpected GET response: code=%d headers=%v", recGet.Code, recGet.Header())
 	}
@@ -160,7 +160,7 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 	}
 
 	recPost := httptest.NewRecorder()
-	hMissing.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, contract.RouteWinRunnerMeta, nil))
+	hMissing.ServeHTTP(recPost, newAdminTestRequest(http.MethodPost, contract.RouteWinRunnerMeta, nil))
 	if recPost.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 on POST meta, got %d", recPost.Code)
 	}
@@ -205,7 +205,7 @@ func TestSnapshotIncludesWindowsRunnerMSIAndBuiltinTasks(t *testing.T) {
 	h.winRunner.selfExe = func() (string, error) { return filepath.Join(t.TempDir(), "lan-deploy"), nil }
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, contract.RouteSnapshot, nil))
+	h.ServeHTTP(rec, newAdminTestRequest(http.MethodGet, contract.RouteSnapshot, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("snapshot status=%d, want 200", rec.Code)
 	}

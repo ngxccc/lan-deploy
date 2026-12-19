@@ -56,6 +56,7 @@ type HTTPHandler struct {
 	runtimeNet    RuntimeNetworkController
 
 	mux              *http.ServeMux
+	auth             *adminAuthManager
 	smbProvisioner   *AutoSMBProvisioner
 	office365        *Office365Manager
 	lanScanner       *LANScanManager
@@ -90,6 +91,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		pxeActive:      opts.PXEActive,
 		runtimeNet:     opts.RuntimeNetwork,
 		mux:            http.NewServeMux(),
+		auth:           newAdminAuthManager(),
 		smbProvisioner: NewAutoSMBProvisioner(),
 		office365:      NewOffice365Manager(postInstallDir),
 		lanScanner:     NewLANScanManager(queue),
@@ -135,15 +137,20 @@ func (h *HTTPHandler) Close() {
 }
 
 func (h *HTTPHandler) registerRoutes() {
-	// REST & SSE API
-	h.mux.HandleFunc("/api/snapshot", h.handleSnapshot)
-	h.mux.HandleFunc("/api/events", h.handleEvents)
-	h.mux.HandleFunc("/api/console/logs", h.handleConsoleLogs)
-	h.mux.HandleFunc("/api/console/clear", h.handleConsoleClear)
-	h.mux.HandleFunc("/api/config", h.handleConfig)
-	h.mux.HandleFunc("/api/smb/auto-share", h.handleSMBAutoShare)
-	h.mux.HandleFunc(contract.RouteSMBAutoSharePostInstall, h.handleSMBAutoSharePostInstall)
-	h.mux.HandleFunc(contract.RouteOffice365Download, h.handleOffice365Download)
+	// Admin Auth API (public)
+	h.mux.HandleFunc("/api/auth/status", h.handleAuthStatus)
+	h.mux.HandleFunc("/api/auth/login", h.handleAuthLogin)
+	h.mux.HandleFunc("/api/auth/logout", h.handleAuthLogout)
+
+	// REST & SSE API (admin-protected unless agent/bootstrap endpoint)
+	h.mux.HandleFunc("/api/snapshot", h.adminOnly(h.handleSnapshot))
+	h.mux.HandleFunc("/api/events", h.adminOnly(h.handleEvents))
+	h.mux.HandleFunc("/api/console/logs", h.adminOnly(h.handleConsoleLogs))
+	h.mux.HandleFunc("/api/console/clear", h.adminOnly(h.handleConsoleClear))
+	h.mux.HandleFunc("/api/config", h.adminOnly(h.handleConfig))
+	h.mux.HandleFunc("/api/smb/auto-share", h.adminOnly(h.handleSMBAutoShare))
+	h.mux.HandleFunc(contract.RouteSMBAutoSharePostInstall, h.adminOnly(h.handleSMBAutoSharePostInstall))
+	h.mux.HandleFunc(contract.RouteOffice365Download, h.adminOnly(h.handleOffice365Download))
 	h.mux.HandleFunc(contract.RouteOffice365ConfigXML, h.handleOffice365ConfigXML)
 	h.mux.HandleFunc(contract.RouteOffice365InstallCmd, h.handleOffice365InstallCmd)
 	h.mux.HandleFunc(protocol.RoutePostInstallFiles, h.handlePostInstallFiles)
@@ -151,26 +158,26 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.RouteWinRunnerMeta, h.handleWindowsRunnerMeta)
 	h.mux.HandleFunc(contract.RouteWinRunnerBinary, h.handleWindowsRunnerBinary)
 	h.mux.HandleFunc(protocol.RouteClientsRegister, h.handleClientRegister)
-	h.mux.HandleFunc("/api/clients/approve-all", h.handleApproveAll)
-	h.mux.HandleFunc(protocol.RouteMulticastStart, h.handleMulticastStart)
-	h.mux.HandleFunc(protocol.RouteMulticastCancel, h.handleMulticastCancel)
-	h.mux.HandleFunc(protocol.RouteMulticastProbe, h.handleMulticastProbe)
+	h.mux.HandleFunc("/api/clients/approve-all", h.adminOnly(h.handleApproveAll))
+	h.mux.HandleFunc(protocol.RouteMulticastStart, h.adminOnly(h.handleMulticastStart))
+	h.mux.HandleFunc(protocol.RouteMulticastCancel, h.adminOnly(h.handleMulticastCancel))
+	h.mux.HandleFunc(protocol.RouteMulticastProbe, h.adminOnly(h.handleMulticastProbe))
 	h.mux.HandleFunc(protocol.RouteNetProbe, h.handleNetProbe)
-	h.mux.HandleFunc(protocol.RouteNetworkProbeAll, h.handleNetworkProbeAll)
-	h.mux.HandleFunc(protocol.RouteLANScan, h.handleLANScan)
+	h.mux.HandleFunc(protocol.RouteNetworkProbeAll, h.adminOnly(h.handleNetworkProbeAll))
+	h.mux.HandleFunc(protocol.RouteLANScan, h.adminOnly(h.handleLANScan))
 	h.mux.HandleFunc(protocol.RouteLANFixCmd, h.handleLANFixCmd)
-	h.mux.HandleFunc(protocol.RouteRuntimeNetwork, h.handleRuntimeNetwork)
-	h.mux.HandleFunc(contract.RouteWinAgents, h.handleWinAgentsList)
+	h.mux.HandleFunc(protocol.RouteRuntimeNetwork, h.adminOnly(h.handleRuntimeNetwork))
+	h.mux.HandleFunc(contract.RouteWinAgents, h.adminOnly(h.handleWinAgentsList))
 	h.mux.HandleFunc(contract.RouteWinAgentsRegister, h.handleWinAgentRegister)
-	h.mux.HandleFunc(contract.RouteWinAgentsDispatch, h.handleWinAgentDispatch)
+	h.mux.HandleFunc(contract.RouteWinAgentsDispatch, h.adminOnly(h.handleWinAgentDispatch))
 	h.mux.HandleFunc(contract.RouteWinAgentsOneShotManifest, h.handleWinAgentOneShotManifest)
 	h.mux.HandleFunc(contract.RouteWinAgentsPrefix+"/", h.handleWinAgentSubroute)
 	h.mux.HandleFunc(contract.RouteWinRunCmd, h.handleWinRunCmd)
 	h.mux.HandleFunc(contract.RouteWinInstallAgentCmd, h.handleWinInstallAgentCmd)
 	h.mux.HandleFunc(contract.RouteWinUninstallAgentCmd, h.handleWinUninstallAgentCmd)
-	h.mux.HandleFunc("/api/server/update", h.handleServerUpdateStatus)
-	h.mux.HandleFunc("/api/server/update/check", h.handleServerUpdateCheck)
-	h.mux.HandleFunc("/api/server/update/apply", h.handleServerUpdateApply)
+	h.mux.HandleFunc("/api/server/update", h.adminOnly(h.handleServerUpdateStatus))
+	h.mux.HandleFunc("/api/server/update/check", h.adminOnly(h.handleServerUpdateCheck))
+	h.mux.HandleFunc("/api/server/update/apply", h.adminOnly(h.handleServerUpdateApply))
 	h.mux.HandleFunc(protocol.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
@@ -461,6 +468,7 @@ func (h *HTTPHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pinChanged := strings.TrimSpace(cfg.AdminPIN) != ""
 	if err := h.queue.UpdateConfig(cfg); err != nil {
 		if errors.Is(err, ErrConfigPersist) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -468,6 +476,9 @@ func (h *HTTPHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if pinChanged && h.auth != nil {
+		h.auth.clearAllSessions()
 	}
 
 	writeJSON(w, http.StatusOK, h.queue.MaskedConfig())
@@ -720,6 +731,9 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 
 	case "approve":
+		if !h.requireAdmin(w, r) {
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeMethodNotAllowed(w, http.MethodPost)
 			return
@@ -740,6 +754,9 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, status)
 
 	case "identity":
+		if !h.requireAdmin(w, r) {
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeMethodNotAllowed(w, http.MethodPost)
 			return
@@ -757,6 +774,9 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, status)
 
 	case "layout":
+		if !h.requireAdmin(w, r) {
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeMethodNotAllowed(w, http.MethodPost)
 			return
@@ -776,6 +796,9 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, status)
 
 	case "reject":
+		if !h.requireAdmin(w, r) {
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeMethodNotAllowed(w, http.MethodPost)
 			return
@@ -787,6 +810,9 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, map[string]string{"status": "rejected"})
 
 	case "cancel":
+		if !h.requireAdmin(w, r) {
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeMethodNotAllowed(w, http.MethodPost)
 			return
@@ -833,6 +859,9 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 
 	case "probe":
+		if !h.requireAdmin(w, r) {
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeMethodNotAllowed(w, http.MethodPost)
 			return
@@ -844,6 +873,9 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, map[string]string{"status": "queued"})
 
 	case "multicast-kick":
+		if !h.requireAdmin(w, r) {
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeMethodNotAllowed(w, http.MethodPost)
 			return
@@ -865,6 +897,9 @@ const maxClientLogUploadBytes = 256 * 1024
 func (h *HTTPHandler) handleClientLogs(w http.ResponseWriter, r *http.Request, clientID string) {
 	switch r.Method {
 	case http.MethodGet:
+		if !h.requireAdmin(w, r) {
+			return
+		}
 		entry, ok := h.queue.GetClientLog(clientID)
 		if !ok {
 			writeJSONError(w, http.StatusNotFound, "chưa có nhật ký Post-Install cho máy trạm này")
@@ -1447,6 +1482,11 @@ func (h *HTTPHandler) handleWinAgentSubroute(w http.ResponseWriter, r *http.Requ
 			writeJSONError(w, http.StatusNotFound, "máy Windows chưa đăng ký")
 			return
 		}
+		if h.winRunner != nil {
+			if _, meta := h.winRunner.Resolve(); meta.Available && meta.SHA256 != "" {
+				resp.ServerBinarySHA256 = meta.SHA256
+			}
+		}
 		if resp.Job != nil {
 			h.BroadcastSnapshot()
 		}
@@ -1475,6 +1515,9 @@ func (h *HTTPHandler) handleWinAgentSubroute(w http.ResponseWriter, r *http.Requ
 	case "logs":
 		switch r.Method {
 		case http.MethodGet:
+			if !h.requireAdmin(w, r) {
+				return
+			}
 			content, ok := h.winAgents.GetLog(agentID)
 			if !ok {
 				writeJSONError(w, http.StatusNotFound, "không tìm thấy nhật ký máy Windows")
@@ -1593,4 +1636,114 @@ func (h *HTTPHandler) handleServerUpdateApply(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *HTTPHandler) adminOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !h.requireAdmin(w, r) {
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (h *HTTPHandler) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if h.auth == nil {
+		return true
+	}
+	authed, _ := h.auth.isAuthenticated(r)
+	if authed {
+		return true
+	}
+	writeJSONError(w, http.StatusUnauthorized, "yêu cầu đăng nhập quản trị viên (Admin PIN)")
+	return false
+}
+
+func (h *HTTPHandler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	authed, isLoopback := true, true
+	if h.auth != nil {
+		authed, isLoopback = h.auth.isAuthenticated(r)
+	}
+	hasPIN := false
+	if h.queue != nil && h.queue.configStore != nil {
+		hasPIN = h.queue.configStore.HasAdminPIN()
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": authed,
+		"is_loopback":   isLoopback,
+		"has_admin_pin": hasPIN,
+	})
+}
+
+func (h *HTTPHandler) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	ip := clientIPFromRequest(r)
+	if h.auth != nil {
+		if locked, retrySec := h.auth.checkLockout(ip); locked {
+			writeJSONError(w, http.StatusTooManyRequests, fmt.Sprintf("nhập sai mã PIN quá nhiều lần, vui lòng thử lại sau %d giây", retrySec))
+			return
+		}
+	}
+	var req struct {
+		PIN string `json:"pin"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "dữ liệu đăng nhập không hợp lệ: "+err.Error())
+		return
+	}
+	if h.queue == nil || h.queue.configStore == nil || !h.queue.configStore.VerifyAdminPIN(req.PIN) {
+		if h.auth != nil {
+			h.auth.recordFailure(ip)
+		}
+		writeJSONError(w, http.StatusUnauthorized, "mã PIN quản trị không đúng")
+		return
+	}
+	if h.auth != nil {
+		h.auth.clearFailures(ip)
+		token := h.auth.createSession()
+		http.SetCookie(w, &http.Cookie{
+			Name:     adminSessionCookieName,
+			Value:    token,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   int(adminSessionTTL.Seconds()),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"is_loopback":   isLoopbackRequest(r),
+	})
+}
+
+func (h *HTTPHandler) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if h.auth != nil {
+		if c, err := r.Cookie(adminSessionCookieName); err == nil {
+			h.auth.deleteSession(c.Value)
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     adminSessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": isLoopbackRequest(r),
+		"is_loopback":   isLoopbackRequest(r),
+	})
 }

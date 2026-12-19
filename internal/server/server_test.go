@@ -1428,7 +1428,7 @@ func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
 		RebootAfter: true,
 	}
 	body, _ := json.Marshal(cfg)
-	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
+	req := newAdminTestRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -1480,7 +1480,7 @@ func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
 			bad := protocol.DefaultDeployConfig()
 			bad.PostInstall = tc.pi
 			b, _ := json.Marshal(bad)
-			r := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(b))
+			r := newAdminTestRequest(http.MethodPost, "/api/config", bytes.NewReader(b))
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
 			if w.Code != http.StatusBadRequest {

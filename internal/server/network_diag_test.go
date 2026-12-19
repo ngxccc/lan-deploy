@@ -34,7 +34,7 @@ func TestNetworkHTTPProbeQueueAndEndpoint(t *testing.T) {
 		{"?bytes=0", 0},
 		{"?bytes=4096", 4096},
 	} {
-		req := httptest.NewRequest(http.MethodGet, protocol.RouteNetProbe+tc.query, nil)
+		req := newAdminTestRequest(http.MethodGet, protocol.RouteNetProbe+tc.query, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -80,7 +80,7 @@ func TestNetworkHTTPProbeQueueAndEndpoint(t *testing.T) {
 		ThroughputMbps: 92,
 		ProbeBytes:     2 * 1024 * 1024,
 	})
-	postReq := httptest.NewRequest(http.MethodPost, protocol.RouteClientsPrefix+"/"+c1.ID+"/netprobe", bytes.NewReader(body))
+	postReq := newAdminTestRequest(http.MethodPost, protocol.RouteClientsPrefix+"/"+c1.ID+"/netprobe", bytes.NewReader(body))
 	postRec := httptest.NewRecorder()
 	h.ServeHTTP(postRec, postReq)
 	if postRec.Code != http.StatusOK {
@@ -262,7 +262,7 @@ func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 	}
 
 	// Kick c2 via HTTP API.
-	kickReq := httptest.NewRequest(http.MethodPost, protocol.RouteClientsPrefix+"/"+c2.ID+"/multicast-kick", nil)
+	kickReq := newAdminTestRequest(http.MethodPost, protocol.RouteClientsPrefix+"/"+c2.ID+"/multicast-kick", nil)
 	kickRec := httptest.NewRecorder()
 	h.ServeHTTP(kickRec, kickReq)
 	if kickRec.Code != http.StatusOK {
@@ -276,7 +276,7 @@ func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 
 	// 1-click Retry via Unicast while global MulticastEnabled=true.
 	retryBody, _ := json.Marshal(protocol.ApproveClientRequest{TargetDisk: "/dev/sda", ForceUnicast: true})
-	retryReq := httptest.NewRequest(http.MethodPost, protocol.RouteClientsPrefix+"/"+c2.ID+"/approve", bytes.NewReader(retryBody))
+	retryReq := newAdminTestRequest(http.MethodPost, protocol.RouteClientsPrefix+"/"+c2.ID+"/approve", bytes.NewReader(retryBody))
 	retryRec := httptest.NewRecorder()
 	h.ServeHTTP(retryRec, retryReq)
 	if retryRec.Code != http.StatusOK {
@@ -382,7 +382,7 @@ func TestNetworkMulticastReadinessProbeStaticAndMiniBurst(t *testing.T) {
 	defer h.Close()
 
 	// 1. With 0 pending clients, static socket readiness succeeds with status "unknown".
-	req := httptest.NewRequest(http.MethodPost, protocol.RouteMulticastProbe, nil)
+	req := newAdminTestRequest(http.MethodPost, protocol.RouteMulticastProbe, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -409,7 +409,7 @@ func TestNetworkMulticastReadinessProbeStaticAndMiniBurst(t *testing.T) {
 	// Consume auto HTTP probe first so multicast probe is cleanly tested.
 	_ = q.ReportClientNetProbe(c1.ID, protocol.ClientNetworkProbe{RTTMs: 0.5, ThroughputMbps: 900})
 
-	req2 := httptest.NewRequest(http.MethodPost, protocol.RouteMulticastProbe, nil)
+	req2 := newAdminTestRequest(http.MethodPost, protocol.RouteMulticastProbe, nil)
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {

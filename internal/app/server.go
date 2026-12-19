@@ -86,6 +86,9 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	for _, w := range cfgWarnings {
 		log.Printf("[Cảnh báo] %s", w)
 	}
+	if initPIN := cfgStore.InitialAdminPIN(); initPIN != "" {
+		log.Printf("[Auth] Mã PIN Admin khởi tạo lần đầu: %s — dùng để đăng nhập Web UI từ máy khác trên LAN (truy cập localhost tự động có quyền Admin; đổi PIN trong tab Cấu hình).", initPIN)
+	}
 	cfgStore.InitImageFromScanner(scanner)
 
 	cliNet := CLIStartupNetwork{

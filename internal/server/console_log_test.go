@@ -70,7 +70,7 @@ func TestConsoleLogHTTPAPIs(t *testing.T) {
 
 	// GET /api/console/logs
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/console/logs", nil))
+	h.ServeHTTP(rec, newAdminTestRequest(http.MethodGet, "/api/console/logs", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/console/logs status = %d, want 200", rec.Code)
 	}
@@ -87,7 +87,7 @@ func TestConsoleLogHTTPAPIs(t *testing.T) {
 
 	// POST /api/console/clear
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/console/clear", nil))
+	h.ServeHTTP(rec, newAdminTestRequest(http.MethodPost, "/api/console/clear", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/console/clear status = %d, want 200", rec.Code)
 	}

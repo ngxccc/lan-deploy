@@ -172,7 +172,7 @@ func TestMachineIdentityPriorityAndUSBUnlockHTTP(t *testing.T) {
 		DefaultHostname: "P3-M05",
 		Notes:           "Bàn đầu dãy A",
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/clients/"+c.ID+"/identity", bytes.NewReader(body))
+	req := newAdminTestRequest(http.MethodPost, "/api/clients/"+c.ID+"/identity", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -191,7 +191,7 @@ func TestMachineIdentityPriorityAndUSBUnlockHTTP(t *testing.T) {
 		TargetDisk:         "/dev/sdb",
 		AllowRemovableDisk: false,
 	})
-	req2 := httptest.NewRequest(http.MethodPost, "/api/clients/"+c.ID+"/approve", bytes.NewReader(approveBody))
+	req2 := newAdminTestRequest(http.MethodPost, "/api/clients/"+c.ID+"/approve", bytes.NewReader(approveBody))
 	rec2 := httptest.NewRecorder()
 	handler.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusBadRequest {
@@ -203,7 +203,7 @@ func TestMachineIdentityPriorityAndUSBUnlockHTTP(t *testing.T) {
 		TargetDisk:         "/dev/sdb",
 		AllowRemovableDisk: true,
 	})
-	req3 := httptest.NewRequest(http.MethodPost, "/api/clients/"+c.ID+"/approve", bytes.NewReader(approveBodyOK))
+	req3 := newAdminTestRequest(http.MethodPost, "/api/clients/"+c.ID+"/approve", bytes.NewReader(approveBodyOK))
 	rec3 := httptest.NewRecorder()
 	handler.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusOK {

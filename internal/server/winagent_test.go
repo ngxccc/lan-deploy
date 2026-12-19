@@ -48,7 +48,7 @@ func TestWinAgentLifecycleTokenAuthAndFilteredDispatch(t *testing.T) {
 		Model:            "Dell OptiPlex 7010",
 		RunningAsService: true,
 	})
-	reqUnauth := httptest.NewRequest(http.MethodPost, contract.RouteWinAgentsRegister, bytes.NewReader(regBody))
+	reqUnauth := newAdminTestRequest(http.MethodPost, contract.RouteWinAgentsRegister, bytes.NewReader(regBody))
 	recUnauth := httptest.NewRecorder()
 	h.ServeHTTP(recUnauth, reqUnauth)
 	if recUnauth.Code != http.StatusUnauthorized {
@@ -56,7 +56,7 @@ func TestWinAgentLifecycleTokenAuthAndFilteredDispatch(t *testing.T) {
 	}
 
 	// 2. Register with valid token -> 200 OK
-	reqReg := httptest.NewRequest(http.MethodPost, contract.RouteWinAgentsRegister, bytes.NewReader(regBody))
+	reqReg := newAdminTestRequest(http.MethodPost, contract.RouteWinAgentsRegister, bytes.NewReader(regBody))
 	reqReg.Header.Set(contract.HeaderAgentToken, token)
 	recReg := httptest.NewRecorder()
 	h.ServeHTTP(recReg, reqReg)
@@ -70,7 +70,7 @@ func TestWinAgentLifecycleTokenAuthAndFilteredDispatch(t *testing.T) {
 		Action:   contract.WinAgentActionRunManifest,
 		Groups:   []string{contract.WinAgentGroupDrivers},
 	})
-	reqDisp := httptest.NewRequest(http.MethodPost, contract.RouteWinAgentsDispatch, bytes.NewReader(dispBody))
+	reqDisp := newAdminTestRequest(http.MethodPost, contract.RouteWinAgentsDispatch, bytes.NewReader(dispBody))
 	recDisp := httptest.NewRecorder()
 	h.ServeHTTP(recDisp, reqDisp)
 	if recDisp.Code != http.StatusOK {
@@ -78,7 +78,7 @@ func TestWinAgentLifecycleTokenAuthAndFilteredDispatch(t *testing.T) {
 	}
 
 	// 4. Poll -> receives job with filtered manifest
-	reqPoll := httptest.NewRequest(http.MethodGet, contract.RouteWinAgentsPrefix+"/aa:bb:cc:dd:ee:01/poll", nil)
+	reqPoll := newAdminTestRequest(http.MethodGet, contract.RouteWinAgentsPrefix+"/aa:bb:cc:dd:ee:01/poll", nil)
 	reqPoll.Header.Set(contract.HeaderAgentToken, token)
 	recPoll := httptest.NewRecorder()
 	h.ServeHTTP(recPoll, reqPoll)
@@ -106,7 +106,7 @@ func TestWinAgentLifecycleTokenAuthAndFilteredDispatch(t *testing.T) {
 		ProgressPercent: 100,
 		CurrentStep:     "Hoàn tất cài driver",
 	})
-	reqProg := httptest.NewRequest(http.MethodPost, contract.RouteWinAgentsPrefix+"/aa:bb:cc:dd:ee:01/progress", bytes.NewReader(progBody))
+	reqProg := newAdminTestRequest(http.MethodPost, contract.RouteWinAgentsPrefix+"/aa:bb:cc:dd:ee:01/progress", bytes.NewReader(progBody))
 	reqProg.Header.Set(contract.HeaderAgentToken, token)
 	recProg := httptest.NewRecorder()
 	h.ServeHTTP(recProg, reqProg)
@@ -114,7 +114,7 @@ func TestWinAgentLifecycleTokenAuthAndFilteredDispatch(t *testing.T) {
 		t.Fatalf("expected 200 on progress, got %d", recProg.Code)
 	}
 
-	reqCmd := httptest.NewRequest(http.MethodGet, contract.RouteWinRunCmd, nil)
+	reqCmd := newAdminTestRequest(http.MethodGet, contract.RouteWinRunCmd, nil)
 	recCmd := httptest.NewRecorder()
 	h.ServeHTTP(recCmd, reqCmd)
 	if recCmd.Code != http.StatusOK || !strings.Contains(recCmd.Body.String(), token) || !strings.Contains(recCmd.Body.String(), "-oneshot") {
@@ -258,7 +258,7 @@ func TestWinUninstallAgentCmdEndpoint(t *testing.T) {
 		ServerIP: "192.168.1.182",
 		HTTPPort: 8080,
 	})
-	req := httptest.NewRequest(http.MethodGet, contract.RouteWinUninstallAgentCmd, nil)
+	req := newAdminTestRequest(http.MethodGet, contract.RouteWinUninstallAgentCmd, nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 

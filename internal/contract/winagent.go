@@ -126,8 +126,9 @@ type WinAgentJob struct {
 
 // WinAgentPollResponse is returned by GET /api/win-agents/{id}/poll.
 type WinAgentPollResponse struct {
-	ServerTime int64        `json:"server_time"`
-	Job        *WinAgentJob `json:"job,omitempty"`
+	ServerTime         int64        `json:"server_time"`
+	Job                *WinAgentJob `json:"job,omitempty"`
+	ServerBinarySHA256 string       `json:"server_binary_sha256,omitempty"`
 }
 
 // WinAgentProgressUpdate is posted by a Windows agent while executing a job.

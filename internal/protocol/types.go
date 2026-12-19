@@ -365,6 +365,9 @@ type DeployConfig struct {
 	PostInstall         PostInstallConfig     `json:"post_install"`                    // optional Windows first-boot driver/tool/script runner
 	Network             *RuntimeNetworkConfig `json:"network,omitempty"`               // persisted server NIC/DHCP/PXE runtime settings
 	AgentToken          string                `json:"agent_token,omitempty"`           // shared cluster token for Windows Lab Agents
+	AdminPINHash        string                `json:"admin_pin_hash,omitempty"`        // salted SHA-256 hash of Admin PIN for LAN Web UI login
+	AdminPIN            string                `json:"admin_pin,omitempty"`             // write-only plaintext Admin PIN accepted by POST/PUT /api/config
+	HasAdminPIN         bool                  `json:"has_admin_pin,omitempty"`         // read-only indicator in masked config responses
 }
 
 // DefaultDeployConfig returns safe, production defaults aligned with the Final Decision Spec.

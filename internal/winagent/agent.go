@@ -3,6 +3,7 @@ package winagent
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -26,7 +28,9 @@ import (
 
 const (
 	agentConfigFileName = "winagent.json"
-	defaultPollInterval = 5 * time.Second
+	defaultPollInterval    = 5 * time.Second
+	selfUpdateRetryBackoff = 5 * time.Minute
+	selfUpdateMaxJitterSec = 15
 )
 
 // SavedConfig persists the cluster token and last-known server URL for the Windows Service.
@@ -209,6 +213,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 
 	serverURL := initialServerURL
 	registered := false
+	var lastUpdateFail time.Time
 
 	for {
 		if ctx.Err() != nil {
@@ -256,6 +261,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 				updated, uErr := CheckAndSelfUpdate(ctx, client, serverURL, token, exePath)
 				if uErr != nil {
 					logger.Printf("Cảnh báo tự cập nhật agent: %v", uErr)
+					lastUpdateFail = time.Now()
 				} else if updated {
 					logger.Printf("Đã tự cập nhật lan-deploy.exe lên bản mới nhất — thoát để Service tự khởi động lại.")
 					return nil
@@ -263,6 +269,21 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 			}
 			shouldExit := executeRemoteJob(ctx, client, serverURL, token, info.ID, info.OSVersion, configDir, *pollResp.Job, stdout, stderr, logger)
 			if shouldExit {
+				return nil
+			}
+		} else if shouldAutoUpdateOnIdle(exePath, exeSHA, pollResp.ServerBinarySHA256, lastUpdateFail, time.Now()) {
+			jitter := randomUpdateJitter(selfUpdateMaxJitterSec)
+			logger.Printf("Phát hiện bản lan-deploy.exe mới trên server — chờ %v rồi tự động cập nhật...", jitter)
+			sleepCtx(ctx, jitter)
+			if ctx.Err() != nil {
+				return nil
+			}
+			updated, uErr := CheckAndSelfUpdate(ctx, client, serverURL, token, exePath)
+			if uErr != nil {
+				logger.Printf("Cảnh báo tự cập nhật agent (sẽ thử lại sau %v): %v", selfUpdateRetryBackoff, uErr)
+				lastUpdateFail = time.Now()
+			} else if updated {
+				logger.Printf("Đã tự động cập nhật lan-deploy.exe theo server mới — thoát để Service tự khởi động lại.")
 				return nil
 			}
 		}
@@ -687,4 +708,28 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	case <-ctx.Done():
 	case <-t.C:
 	}
+}
+
+func shouldAutoUpdateOnIdle(exePath, localSHA, serverSHA string, lastFail, now time.Time) bool {
+	if strings.TrimSpace(exePath) == "" || strings.TrimSpace(localSHA) == "" || strings.TrimSpace(serverSHA) == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(localSHA), strings.TrimSpace(serverSHA)) {
+		return false
+	}
+	if !lastFail.IsZero() && now.Sub(lastFail) < selfUpdateRetryBackoff {
+		return false
+	}
+	return true
+}
+
+func randomUpdateJitter(maxSec int) time.Duration {
+	if maxSec <= 0 {
+		return 0
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(maxSec+1)))
+	if err != nil {
+		return 0
+	}
+	return time.Duration(n.Int64()) * time.Second
 }

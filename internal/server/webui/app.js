@@ -1513,6 +1513,7 @@
         ? String(formState.smb_password || '')
         : '',
       clear_smb_password: Boolean(formState.clear_smb_password),
+      admin_pin: formState.admin_pin ? String(formState.admin_pin).trim() : '',
       multicast_enabled: formState.multicast_enabled !== undefined
         ? Boolean(formState.multicast_enabled)
         : Boolean(snapCfg.multicast_enabled),
@@ -1901,6 +1902,14 @@
     cfgSMBPass: document.getElementById('cfg-smb-pass'),
     smbPassSavedRow: document.getElementById('smb-pass-saved-row'),
     cfgSMBClearPass: document.getElementById('cfg-smb-clear-pass'),
+    cfgAdminPIN: document.getElementById('cfg-admin-pin'),
+    clientPortal: document.getElementById('client-portal'),
+    studioShell: document.getElementById('studio-shell'),
+    adminLoginForm: document.getElementById('admin-login-form'),
+    adminPinInput: document.getElementById('admin-pin-input'),
+    btnAdminLogin: document.getElementById('btn-admin-login'),
+    adminLoginError: document.getElementById('admin-login-error'),
+    btnAdminLogout: document.getElementById('btn-admin-logout'),
     smbSetupBox: document.getElementById('smb-setup-box'),
     smbSetupCmd: document.getElementById('smb-setup-cmd'),
     btnSMBCopyCmd: document.getElementById('btn-smb-copy-cmd'),
@@ -2449,6 +2458,7 @@
       if (els.cfgSMBURL) els.cfgSMBURL.value = c.smb_share_url || '';
       if (els.cfgSMBUser) els.cfgSMBUser.value = c.smb_username || '';
       if (els.cfgSMBPass) els.cfgSMBPass.value = '';
+      if (els.cfgAdminPIN) els.cfgAdminPIN.value = '';
       if (els.cfgSMBClearPass) els.cfgSMBClearPass.checked = false;
 
       if (els.cfgMCEnabled) els.cfgMCEnabled.checked = Boolean(c.multicast_enabled);
@@ -5127,6 +5137,7 @@
       smb_username: els.cfgSMBUser ? els.cfgSMBUser.value : '',
       smb_password: els.cfgSMBPass ? els.cfgSMBPass.value : '',
       clear_smb_password: Boolean(els.cfgSMBClearPass && els.cfgSMBClearPass.checked),
+      admin_pin: els.cfgAdminPIN ? els.cfgAdminPIN.value : '',
       multicast_enabled: Boolean(els.cfgMCEnabled && els.cfgMCEnabled.checked),
       multicast_min_clients: els.cfgMCMin ? els.cfgMCMin.value : 2,
       multicast_wait_sec: els.cfgMCWait ? els.cfgMCWait.value : 30,
@@ -6054,19 +6065,87 @@
       }
     });
 
+    let authState = { authenticated: true, is_loopback: true };
     try {
-      const snap = await apiRequest('/api/snapshot');
-      applySnapshot(snap);
-      logEvent('Đã kết nối máy chủ LAN Deploy.', 'ok');
-      if (snap.config_restored) {
-        logEvent('Đã khôi phục cấu hình bung ảnh từ config.json.', 'info');
+      const res = await fetch('/api/auth/status', { cache: 'no-store' });
+      if (res.ok) {
+        authState = await res.json();
       }
-    } catch (err) {
-      logEvent(`Không thể tải trạng thái ban đầu: ${err.message}`, 'err');
+    } catch (_) {
+      // Fallback to normal snapshot probe if auth endpoint is unreachable.
     }
 
-    loadConsoleLogs();
-    connectSSE();
+    const applyAuthView = (st) => {
+      const authed = Boolean(st && st.authenticated);
+      if (els.studioShell) els.studioShell.classList.toggle('hidden', !authed);
+      if (els.clientPortal) els.clientPortal.classList.toggle('hidden', authed);
+      if (els.btnAdminLogout) els.btnAdminLogout.classList.toggle('hidden', !authed || Boolean(st && st.is_loopback));
+    };
+
+    const startAdminSession = async () => {
+      try {
+        const snap = await apiRequest('/api/snapshot');
+        applySnapshot(snap);
+        logEvent('Đã kết nối máy chủ LAN Deploy.', 'ok');
+        if (snap.config_restored) {
+          logEvent('Đã khôi phục cấu hình bung ảnh từ config.json.', 'info');
+        }
+      } catch (err) {
+        logEvent(`Không thể tải trạng thái ban đầu: ${err.message}`, 'err');
+      }
+      loadConsoleLogs();
+      connectSSE();
+    };
+
+    if (els.adminLoginForm) {
+      els.adminLoginForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const pin = els.adminPinInput ? els.adminPinInput.value.trim() : '';
+        if (!pin) return;
+        if (els.btnAdminLogin) els.btnAdminLogin.disabled = true;
+        if (els.adminLoginError) {
+          els.adminLoginError.textContent = '';
+          els.adminLoginError.classList.add('hidden');
+        }
+        try {
+          const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pin }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error((data && data.error) || `HTTP ${res.status}`);
+          }
+          if (els.adminPinInput) els.adminPinInput.value = '';
+          applyAuthView({ authenticated: true, is_loopback: Boolean(data.is_loopback) });
+          await startAdminSession();
+        } catch (err) {
+          if (els.adminLoginError) {
+            els.adminLoginError.textContent = err.message || 'Đăng nhập thất bại';
+            els.adminLoginError.classList.remove('hidden');
+          }
+        } finally {
+          if (els.btnAdminLogin) els.btnAdminLogin.disabled = false;
+        }
+      });
+    }
+
+    if (els.btnAdminLogout) {
+      els.btnAdminLogout.addEventListener('click', async () => {
+        try {
+          await fetch('/api/auth/logout', { method: 'POST' });
+        } catch (_) {}
+        window.location.reload();
+      });
+    }
+
+    applyAuthView(authState);
+    if (!authState.authenticated) {
+      return;
+    }
+
+    await startAdminSession();
   }
 
   bootstrap();

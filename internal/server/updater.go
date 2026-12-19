@@ -312,44 +312,9 @@ func (u *ServerUpdater) Check(ctx context.Context) (contract.ServerUpdateStatus,
 			baLocalSHA, shaErr := fileSHA256Hex(localPath)
 			missing := shaErr != nil
 			needs := missing || !strings.EqualFold(baLocalSHA, baRemoteSHA)
-	// Check all managed PXE/BCD boot assets when BootAssetsDir is configured.
-	if u.bootAssetsDir != "" {
-		for _, spec := range managedBootAssets {
-			key := strings.ToLower(spec.assetName)
-			ba := assetsByLower[key]
-			baRemoteSHA := sums[key]
-			if ba == nil || strings.TrimSpace(ba.BrowserDownloadURL) == "" || baRemoteSHA == "" {
-				continue
-			}
-			pathParts := make([]string, 0, 1+len(spec.relParts))
-			pathParts = append(pathParts, u.bootAssetsDir)
-			pathParts = append(pathParts, spec.relParts...)
-			localPath := filepath.Join(pathParts...)
-			baLocalSHA, shaErr := fileSHA256Hex(localPath)
-			missing := shaErr != nil
-			needs := missing || !strings.EqualFold(baLocalSHA, baRemoteSHA)
 			relPath := "bootassets/" + strings.Join(spec.relParts, "/")
 			components = append(components, contract.ServerUpdateComponent{
 				Name:            spec.assetName,
-				TargetRelPath:   relPath,
-				SizeBytes:       ba.Size,
-				LocalSHA256:     baLocalSHA,
-				RemoteSHA256:    baRemoteSHA,
-				UpdateAvailable: needs,
-				MissingLocally:  missing,
-			})
-			pending = append(pending, pendingUpdateAsset{
-				name:            spec.assetName,
-				targetRelPath:   relPath,
-				targetPath:      localPath,
-				isBinary:        false,
-				downloadURL:     strings.TrimSpace(ba.BrowserDownloadURL),
-				expectedSHA256:  baRemoteSHA,
-				sizeBytes:       ba.Size,
-				updateAvailable: needs,
-			})
-		}
-	}
 				TargetRelPath:   relPath,
 				SizeBytes:       ba.Size,
 				LocalSHA256:     baLocalSHA,

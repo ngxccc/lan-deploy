@@ -84,7 +84,10 @@ for req in \
     "${BUNDLE_DIR}/bootassets/initramfs.cpio.gz" \
     "${BUNDLE_DIR}/bootassets/vmlinuz" \
     "${BUNDLE_DIR}/bootassets/bcd/bcd_uefi.template" \
-    "${BUNDLE_DIR}/bootassets/bcd/bcd_legacy.template"; do
+    "${BUNDLE_DIR}/bootassets/bcd/bcd_legacy.template" \
+    "${BUNDLE_DIR}/bootassets/shimx64.efi" \
+    "${BUNDLE_DIR}/bootassets/grubx64.efi" \
+    "${BUNDLE_DIR}/bootassets/undionly.kpxe"; do
     if [[ ! -s "${req}" ]]; then
         echo "ERROR: Required bundle asset missing or empty: ${req}" >&2
         exit 1
@@ -119,6 +122,9 @@ cp -f "${BUNDLE_ABS}/bootassets/initramfs.cpio.gz" "${OUT_ABS}/initramfs.cpio.gz
 cp -f "${BUNDLE_ABS}/bootassets/vmlinuz" "${OUT_ABS}/vmlinuz"
 cp -f "${BUNDLE_ABS}/bootassets/bcd/bcd_uefi.template" "${OUT_ABS}/bcd_uefi.template"
 cp -f "${BUNDLE_ABS}/bootassets/bcd/bcd_legacy.template" "${OUT_ABS}/bcd_legacy.template"
+cp -f "${BUNDLE_ABS}/bootassets/shimx64.efi" "${OUT_ABS}/shimx64.efi"
+cp -f "${BUNDLE_ABS}/bootassets/grubx64.efi" "${OUT_ABS}/grubx64.efi"
+cp -f "${BUNDLE_ABS}/bootassets/undionly.kpxe" "${OUT_ABS}/undionly.kpxe"
 
 ASSETS=(
     lan-deploy.exe
@@ -127,6 +133,9 @@ ASSETS=(
     vmlinuz
     bcd_uefi.template
     bcd_legacy.template
+    shimx64.efi
+    grubx64.efi
+    undionly.kpxe
     lan-deploy-bundle.zip
 )
 

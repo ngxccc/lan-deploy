@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import {
-  ArrowUpDown,
   Download,
   FileText,
   Flame,
@@ -10,11 +9,8 @@ import {
   Radar,
   Snowflake,
   Trash2,
-  Wrench,
 } from "lucide-react";
 import {
-  Alert,
-  AlertDescription,
   Badge,
   Button,
   Card,
@@ -23,7 +19,6 @@ import {
   CardHeader,
   CardTitle,
   Checkbox,
-  Input,
   Label,
   Progress,
   Tabs,
@@ -39,14 +34,14 @@ import { NativeSelect } from "@/components/native-select";
 import { ScriptDownloadGrid } from "@/components/script-download-grid";
 import { SwitchField } from "@/components/switch-field";
 import { WingetAppPicker } from "@/components/winget-app-picker";
+import { getUWFBadge } from "@/lib/api";
 import {
-  apiRequest,
-  getUWFBadge,
-  ipToNumber,
-  naturalCompare,
-} from "@/lib/api";
+  runServerAction,
+  serverClient,
+  type WinAgentAction,
+} from "@/lib/server-client";
+import { LANScanTab } from "@/views/windows/lan-scan-tab";
 import type {
-  LANScanHost,
   ServerSnapshot,
   WinAgentCustomSelection,
 } from "@/types/api";
@@ -58,8 +53,6 @@ interface WindowsLabViewProps {
   onRefreshSnapshot: () => void;
 }
 
-type SortKey = "ip" | "name" | "ping" | "smb" | "status";
-
 export function WindowsLabView({
   snapshot,
   activeSubtab,
@@ -68,13 +61,10 @@ export function WindowsLabView({
 }: WindowsLabViewProps) {
   const agents = snapshot.win_agents ?? [];
   const catalog = snapshot.post_install;
-  const lanScan = snapshot.lan_scan;
 
-  // Selection for Online Windows Agents
   const [selectedIDs, setSelectedIDs] = useState<string[]>([]);
   const [dispatching, setDispatching] = useState(false);
 
-  // Task Picker State (ad-hoc run on online machines)
   const [pickerTab, setPickerTab] = useState("apps");
   const [selWinget, setSelWinget] = useState<string[]>([]);
   const [customWinget, setCustomWinget] = useState("");
@@ -85,19 +75,9 @@ export function WindowsLabView({
   const [driverPack, setDriverPack] = useState("");
   const [lanFix, setLanFix] = useState(false);
 
-  // Agent Log Modal
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [logModalTitle, setLogModalTitle] = useState("");
   const [logModalContent, setLogModalContent] = useState("");
-
-  // LAN Scanner State
-  const [lanSearch, setLanSearch] = useState("");
-  const [lanFilter, setLanFilter] = useState("all");
-  const [sortKey, setSortKey] = useState<SortKey>("ip");
-  const [sortAsc, setSortAsc] = useState(true);
-  const [scanning, setScanning] = useState(false);
-
-
 
   const onlineAgentIDs = useMemo(
     () => agents.filter((a) => a.state !== "offline").map((a) => a.id),
@@ -155,10 +135,7 @@ export function WindowsLabView({
     };
   }
 
-  async function dispatchAction(
-    agentIDs: string[],
-    action: "run_tasks" | "uwf_freeze" | "uwf_unfreeze" | "uninstall"
-  ) {
+  async function dispatchAction(agentIDs: string[], action: WinAgentAction) {
     if (agentIDs.length === 0) {
       toast.error("Hãy chọn ít nhất 1 máy Windows Online");
       return;
@@ -186,37 +163,30 @@ export function WindowsLabView({
       return;
     }
 
-    const body: Record<string, unknown> = { agent_ids: agentIDs, action };
+    let selection: WinAgentCustomSelection | undefined;
     if (action === "run_tasks") {
-      const sel = buildSelection();
+      selection = buildSelection();
       const hasAny =
-        (sel.winget_packages?.length || 0) > 0 ||
-        (sel.scripts?.length || 0) > 0 ||
-        sel.include_office365 ||
-        (sel.builtin_tasks?.length || 0) > 0 ||
-        sel.online_drivers ||
-        Boolean(sel.driver_pack) ||
-        sel.lan_fix;
+        (selection.winget_packages?.length || 0) > 0 ||
+        (selection.scripts?.length || 0) > 0 ||
+        selection.include_office365 ||
+        (selection.builtin_tasks?.length || 0) > 0 ||
+        selection.online_drivers ||
+        Boolean(selection.driver_pack) ||
+        selection.lan_fix;
       if (!hasAny) {
         toast.error("Hãy chọn ít nhất 1 mục trong Bộ chọn tác vụ trước khi đẩy xuống máy");
         return;
       }
-      body.selection = sel;
     }
 
     setDispatching(true);
-    try {
-      await apiRequest("/api/win-agents/dispatch", {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
-      toast.success(`Đã gửi lệnh "${action}" tới ${agentIDs.length} máy Windows`);
-      onRefreshSnapshot();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể gửi lệnh");
-    } finally {
-      setDispatching(false);
-    }
+    await runServerAction(() => serverClient.dispatchWinAgents(agentIDs, action, selection), {
+      successMessage: `Đã gửi lệnh "${action}" tới ${agentIDs.length} máy Windows`,
+      errorMessage: "Không thể gửi lệnh",
+      onSuccess: onRefreshSnapshot,
+      onFinally: () => setDispatching(false),
+    });
   }
 
   async function openAgentLog(id: string, name: string) {
@@ -224,72 +194,11 @@ export function WindowsLabView({
     setLogModalContent("Đang tải nhật ký...");
     setLogModalOpen(true);
     try {
-      const text = await apiRequest<string>(
-        `/api/win-agents/${encodeURIComponent(id)}/logs`
-      );
-      setLogModalContent(typeof text === "string" ? text : JSON.stringify(text, null, 2));
+      setLogModalContent(await serverClient.fetchWinAgentLogs(id));
     } catch (err) {
       setLogModalContent(`Lỗi tải log: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-
-  async function triggerLANScan() {
-    setScanning(true);
-    try {
-      await apiRequest("/api/lan/scan", { method: "POST" });
-      toast.success("Đã bắt đầu quét toàn mạng LAN...");
-      onRefreshSnapshot();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lỗi quét mạng LAN");
-    } finally {
-      setScanning(false);
-    }
-  }
-
-  function handleSort(key: SortKey) {
-    if (sortKey === key) {
-      setSortAsc(!sortAsc);
-    } else {
-      setSortKey(key);
-      setSortAsc(true);
-    }
-  }
-
-  const filteredHosts = useMemo(() => {
-    const hosts = lanScan?.hosts ?? [];
-    const q = lanSearch.trim().toLowerCase();
-    const list = hosts.filter((h: LANScanHost) => {
-      if (lanFilter === "online" && !h.online) return false;
-      if (lanFilter === "firewall" && h.status !== "firewall_suspected") return false;
-      if (lanFilter === "agent" && !h.win_agent_online) return false;
-      if (q) {
-        const hay = `${h.ip} ${h.mac || ""} ${h.hostname || ""} ${h.label || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-    return [...list].sort((a, b) => {
-      let cmp = 0;
-      switch (sortKey) {
-        case "ip":
-          cmp = ipToNumber(a.ip) - ipToNumber(b.ip);
-          break;
-        case "name":
-          cmp = naturalCompare(a.label || a.hostname || "", b.label || b.hostname || "");
-          break;
-        case "ping":
-          cmp = (a.ping_ms ?? 99999) - (b.ping_ms ?? 99999);
-          break;
-        case "smb":
-          cmp = Number(Boolean(b.smb_open)) - Number(Boolean(a.smb_open));
-          break;
-        case "status":
-          cmp = naturalCompare(a.status || "", b.status || "");
-          break;
-      }
-      return sortAsc ? cmp : -cmp;
-    });
-  }, [lanScan?.hosts, lanSearch, lanFilter, sortKey, sortAsc]);
 
   const tabValue = ["online", "lanscan", "scripts"].includes(activeSubtab)
     ? activeSubtab
@@ -313,7 +222,6 @@ export function WindowsLabView({
           </TabsTrigger>
         </TabsList>
 
-        {/* Sub-tab 1: Online Windows Agents + UWF + Ad-hoc Task Picker */}
         <TabsContent value="online" className="space-y-4">
           <Card>
             <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -487,7 +395,6 @@ export function WindowsLabView({
             </CardContent>
           </Card>
 
-          {/* Ad-Hoc Task Picker */}
           <Card>
             <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -603,135 +510,13 @@ export function WindowsLabView({
           </Card>
         </TabsContent>
 
-        {/* Sub-tab 2: LAN Scanner */}
         <TabsContent value="lanscan" className="space-y-4">
-          <Card>
-            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <CardTitle className="text-base">Quét toàn mạng LAN &amp; Chẩn đoán Firewall</CardTitle>
-                <CardDescription>
-                  {lanScan?.subnet
-                    ? `Subnet ${lanScan.subnet} · ${lanScan.online_count} online · ${lanScan.firewall_suspected_count} nghi chặn Firewall`
-                    : "Quét toàn bộ dải mạng LAN để phát hiện máy đang bật, máy chặn Ping/SMB hoặc chưa cài Agent."}
-                </CardDescription>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button onClick={triggerLANScan} disabled={scanning || Boolean(lanScan?.scanning)}>
-                  <Radar className={`mr-1.5 size-4 ${lanScan?.scanning ? "animate-spin" : ""}`} />
-                  {lanScan?.scanning ? "Đang quét LAN..." : "Quét toàn mạng LAN"}
-                </Button>
-                <a
-                  href="/lan/fix.cmd"
-                  download
-                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border px-3 text-sm font-medium hover:bg-accent"
-                >
-                  <Wrench className="size-4" />
-                  Tải Fix LAN (.cmd)
-                </a>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {lanScan?.error && (
-                <Alert variant="destructive">
-                  <AlertDescription>{lanScan.error}</AlertDescription>
-                </Alert>
-              )}
-
-              <div className="flex flex-wrap gap-2">
-                <Input
-                  placeholder="Lọc theo IP, MAC, tên máy..."
-                  value={lanSearch}
-                  onChange={(e) => setLanSearch(e.target.value)}
-                  className="max-w-xs"
-                />
-                <NativeSelect
-                  className="w-auto"
-                  value={lanFilter}
-                  onChange={(e) => setLanFilter(e.target.value)}
-                >
-                  <option value="all">Tất cả trạng thái</option>
-                  <option value="online">Đang Online</option>
-                  <option value="firewall">Nghi chặn Firewall</option>
-                  <option value="agent">Đã có WinAgent</option>
-                </NativeSelect>
-              </div>
-
-              {filteredHosts.length === 0 ? (
-                <EmptyState>
-                  Chưa có dữ liệu quét — bấm <strong>Quét toàn mạng LAN</strong> để bắt đầu.
-                </EmptyState>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-border text-xs text-muted-foreground">
-                        {(
-                          [
-                            ["ip", "Địa chỉ IP"],
-                            ["name", "Tên máy / MAC"],
-                            ["ping", "Ping"],
-                            ["smb", "SMB 445"],
-                            ["status", "Trạng thái"],
-                          ] as Array<[SortKey, string]>
-                        ).map(([k, lbl]) => (
-                          <th key={k} className="py-2 pr-3">
-                            <button
-                              type="button"
-                              onClick={() => handleSort(k)}
-                              className="inline-flex items-center gap-1 font-semibold hover:text-foreground"
-                            >
-                              {lbl}
-                              <ArrowUpDown className="size-3" />
-                            </button>
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {filteredHosts.map((h) => (
-                        <tr key={h.ip} className="hover:bg-muted/30">
-                          <td className="py-2 pr-3 font-mono text-xs">{h.ip}</td>
-                          <td className="py-2 pr-3">
-                            <div className="text-xs font-medium">
-                              {h.label || h.hostname || "--"}
-                            </div>
-                            <div className="font-mono text-[11px] text-muted-foreground">
-                              {h.mac || "--"}
-                            </div>
-                          </td>
-                          <td className="py-2 pr-3 font-mono text-xs">
-                            {h.ping_ms != null ? `${h.ping_ms} ms` : "--"}
-                          </td>
-                          <td className="py-2 pr-3">
-                            <Badge variant={h.smb_open ? "default" : "outline"} className="text-[11px]">
-                              {h.smb_open ? "Mở" : "Đóng"}
-                            </Badge>
-                          </td>
-                          <td className="py-2 pr-3">
-                            <div className="flex flex-wrap gap-1">
-                              {h.is_server && <Badge>Server</Badge>}
-                              {h.win_agent_online && <Badge variant="default">WinAgent</Badge>}
-                              {h.status === "firewall_suspected" && (
-                                <Badge variant="destructive">Nghi chặn Firewall</Badge>
-                              )}
-                              {!h.is_server &&
-                                !h.win_agent_online &&
-                                h.status !== "firewall_suspected" && (
-                                  <Badge variant="secondary">{h.status || (h.online ? "Online" : "Offline")}</Badge>
-                                )}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <LANScanTab
+            lanScan={snapshot.lan_scan}
+            onRefreshSnapshot={onRefreshSnapshot}
+          />
         </TabsContent>
 
-        {/* Sub-tab 3: Bootstrap Scripts */}
         <TabsContent value="scripts" className="space-y-4">
           <ScriptDownloadGrid variant="cards" />
         </TabsContent>

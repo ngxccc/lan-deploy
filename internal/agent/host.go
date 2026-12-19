@@ -187,17 +187,31 @@ func (l *LiveHost) MountFAT(ctx context.Context, device, mountPoint string) (fun
 	}, nil
 }
 
-func (l *LiveHost) PowerAction(ctx context.Context, action contract.PostAction) error {
+func (l *LiveHost) PowerAction(_ context.Context, action contract.PostAction) error {
 	switch strings.ToLower(strings.TrimSpace(string(action))) {
 	case string(contract.PostActionReboot):
 		l.log("[AGENT] Executing post-action: reboot")
-		_, _ = l.Run(ctx, deploy.CommandSpec{Name: "sync"})
-		_, err := l.Run(ctx, deploy.CommandSpec{Name: "reboot", Args: []string{"-f"}})
+		syncCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = l.Run(syncCtx, deploy.CommandSpec{Name: "sync"})
+		cancel()
+		if err := kernelSyncAndPower(false); err == nil {
+			return nil
+		}
+		rebCtx, rebCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer rebCancel()
+		_, err := l.Run(rebCtx, deploy.CommandSpec{Name: "reboot", Args: []string{"-f"}})
 		return err
 	case string(contract.PostActionShutdown), "poweroff":
 		l.log("[AGENT] Executing post-action: poweroff")
-		_, _ = l.Run(ctx, deploy.CommandSpec{Name: "sync"})
-		_, err := l.Run(ctx, deploy.CommandSpec{Name: "poweroff", Args: []string{"-f"}})
+		syncCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = l.Run(syncCtx, deploy.CommandSpec{Name: "sync"})
+		cancel()
+		if err := kernelSyncAndPower(true); err == nil {
+			return nil
+		}
+		powCtx, powCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer powCancel()
+		_, err := l.Run(powCtx, deploy.CommandSpec{Name: "poweroff", Args: []string{"-f"}})
 		return err
 	default:
 		l.log("[AGENT] PostAction=%s: staying idle", action)

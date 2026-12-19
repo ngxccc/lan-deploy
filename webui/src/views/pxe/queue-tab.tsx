@@ -10,6 +10,11 @@ import {
   CardHeader,
   CardTitle,
   Progress,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from "@/index";
 import { EmptyState } from "@/components/empty-state";
 import { CLIENT_STATE_LABELS, formatBytes } from "@/lib/api";
@@ -321,18 +326,32 @@ export function PXEQueueTab({
                         </td>
                         <td className="py-2.5 pr-3">
                           {["pending_approval", "failed", "rejected"].includes(c.state) && disks.length > 0 ? (
-                            <select
-                              className="h-8 max-w-[220px] rounded-md border border-input bg-background px-2 text-xs"
-                              value={curDisk}
-                              onChange={(e) => onSelectDisk(c.id, e.target.value)}
-                            >
-                              {disks.map((d) => (
-                                <option key={d.path} value={d.path}>
-                                  {d.path} · {formatBytes(d.size_bytes)} ({d.model || d.transport})
-                                  {d.removable ? " [USB]" : ""}
-                                </option>
-                              ))}
-                            </select>
+                            (() => {
+                              const curDiskInfo = disks.find((d) => d.path === curDisk);
+                              const curDiskLabel = curDiskInfo
+                                ? `${curDiskInfo.path} · ${formatBytes(curDiskInfo.size_bytes)} (${curDiskInfo.model || curDiskInfo.transport})${curDiskInfo.removable ? " [USB]" : ""}`
+                                : curDisk || "--";
+                              return (
+                                <Select
+                                  value={curDisk}
+                                  onValueChange={(v) => {
+                                    if (v) onSelectDisk(c.id, v);
+                                  }}
+                                >
+                                  <SelectTrigger size="sm" className="max-w-[240px] text-xs">
+                                    <SelectValue>{curDiskLabel}</SelectValue>
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {disks.map((d) => (
+                                      <SelectItem key={d.path} value={d.path} className="text-xs">
+                                        {d.path} · {formatBytes(d.size_bytes)} ({d.model || d.transport})
+                                        {d.removable ? " [USB]" : ""}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              );
+                            })()
                           ) : (
                             <span className="font-mono text-xs">{c.target_disk || "--"}</span>
                           )}

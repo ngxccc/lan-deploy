@@ -21,6 +21,11 @@ import {
   CardTitle,
   Input,
   Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Switch,
   Tabs,
   TabsContent,
@@ -28,7 +33,6 @@ import {
   TabsTrigger,
   toast,
 } from "@/index";
-import { NativeSelect } from "@/components/native-select";
 import { SwitchField } from "@/components/switch-field";
 import { formatBytes, suggestStandalonePoolForIP } from "@/lib/api";
 import { useBeforeUnload } from "@/lib/router";
@@ -322,35 +326,65 @@ export function SystemView({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="sys-net-iface">Card mạng lắng nghe</Label>
-                <NativeSelect
-                  id="sys-net-iface"
-                  value={netIface}
-                  onChange={(e) => handleSelectIface(e.target.value)}
-                >
-                  {(rt?.interfaces ?? []).map((opt) => (
-                    <option key={opt.name} value={opt.name}>
-                      {opt.name} — {opt.ip} {opt.netmask ? `(${opt.netmask})` : ""}
-                    </option>
-                  ))}
-                  {!rt?.interfaces?.length && (
-                    <option value={netIface}>{netIface || "--"}</option>
-                  )}
-                </NativeSelect>
+                {(() => {
+                  const selIface = (rt?.interfaces ?? []).find((o) => o.name === netIface);
+                  const ifaceLabel = selIface
+                    ? `${selIface.name} — ${selIface.ip}${selIface.netmask ? ` (${selIface.netmask})` : ""}`
+                    : netIface || "--";
+                  return (
+                    <Select
+                      value={netIface || "__none__"}
+                      onValueChange={(v) => {
+                        if (v && v !== "__none__") handleSelectIface(v);
+                      }}
+                    >
+                      <SelectTrigger id="sys-net-iface">
+                        <SelectValue>{ifaceLabel}</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(rt?.interfaces ?? []).map((opt) => (
+                          <SelectItem key={opt.name} value={opt.name}>
+                            {opt.name} — {opt.ip} {opt.netmask ? `(${opt.netmask})` : ""}
+                          </SelectItem>
+                        ))}
+                        {!rt?.interfaces?.length && (
+                          <SelectItem value={netIface || "__none__"}>
+                            {netIface || "--"}
+                          </SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
+                  );
+                })()}
               </div>
 
               <div className="space-y-1.5">
                 <Label htmlFor="sys-net-mode">Chế độ DHCP</Label>
-                <NativeSelect
-                  id="sys-net-mode"
+                <Select
                   value={netMode}
-                  onChange={(e) => {
-                    setNetDirty(true);
-                    setNetMode(e.target.value as DHCPMode);
+                  onValueChange={(v) => {
+                    if (v) {
+                      setNetDirty(true);
+                      setNetMode(v as DHCPMode);
+                    }
                   }}
                 >
-                  <option value="proxy">ProxyDHCP (chạy chung mạng có sẵn Router)</option>
-                  <option value="standalone">Standalone DHCP (mạng phòng máy cô lập, tự cấp IP)</option>
-                </NativeSelect>
+                  <SelectTrigger id="sys-net-mode">
+                    <SelectValue>
+                      {netMode === "standalone"
+                        ? "Standalone DHCP (mạng phòng máy cô lập, tự cấp IP)"
+                        : "ProxyDHCP (chạy chung mạng có sẵn Router)"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="proxy">
+                      ProxyDHCP (chạy chung mạng có sẵn Router)
+                    </SelectItem>
+                    <SelectItem value="standalone">
+                      Standalone DHCP (mạng phòng máy cô lập, tự cấp IP)
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
@@ -609,17 +643,33 @@ export function SystemView({
                 onChange={(e) => setLogSearch(e.target.value)}
                 className="max-w-sm"
               />
-              <NativeSelect
-                className="w-auto"
+              <Select
                 value={logLevel}
-                onChange={(e) => setLogLevel(e.target.value)}
+                onValueChange={(v) => {
+                  if (v) setLogLevel(v);
+                }}
               >
-                <option value="all">Tất cả mức độ</option>
-                <option value="info">Info</option>
-                <option value="ok">Thành công</option>
-                <option value="warn">Cảnh báo</option>
-                <option value="err">Lỗi</option>
-              </NativeSelect>
+                <SelectTrigger className="w-[160px]">
+                  <SelectValue>
+                    {logLevel === "info"
+                      ? "Info"
+                      : logLevel === "ok"
+                        ? "Thành công"
+                        : logLevel === "warn"
+                          ? "Cảnh báo"
+                          : logLevel === "err"
+                            ? "Lỗi"
+                            : "Tất cả mức độ"}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Tất cả mức độ</SelectItem>
+                  <SelectItem value="info">Info</SelectItem>
+                  <SelectItem value="ok">Thành công</SelectItem>
+                  <SelectItem value="warn">Cảnh báo</SelectItem>
+                  <SelectItem value="err">Lỗi</SelectItem>
+                </SelectContent>
+              </Select>
               <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
                 <Switch checked={autoScroll} onCheckedChange={(v) => setAutoScroll(Boolean(v))} />
                 Tự cuộn xuống cuối

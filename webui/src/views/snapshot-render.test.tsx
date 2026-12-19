@@ -119,8 +119,9 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
       />
     );
 
-    expect(html).toContain('value="full_c"');
-    expect(html).not.toContain('value="single_c"');
+    expect(html).toContain("Gộp 1 ổ C: duy nhất (toàn bộ đĩa)");
+    expect(html).not.toContain("single_c");
+    expect(html).not.toContain("<select");
   });
 
   test("PXEPostInstallTab renders Office 365 ready state and size from Go Office365Status", () => {

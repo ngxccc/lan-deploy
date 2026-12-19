@@ -13,34 +13,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  detect-changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    outputs:
+      run_e2e: ${{ steps.diff.outputs.run_e2e }}
+      webui_changed: ${{ steps.diff.outputs.webui_changed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: diff
+        run: |
+          BEFORE="${{ github.event.before }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "webui_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          FILES="$(git diff --name-only "$BEFORE" "${{ github.sha }}")"
+          echo "Changed files:"
+          echo "$FILES"
+
+          RUN_E2E=false
+          WEBUI_CHANGED=false
+          if echo "$FILES" | grep -Eq '^(cmd/|internal/|scripts/|Makefile|go\.mod|\.github/workflows/build-bundle\.yml)'; then
+            RUN_E2E=true
+          fi
+          if echo "$FILES" | grep -Eq '^(webui/|internal/contract/|\.github/actions/setup-environment/)'; then
+            WEBUI_CHANGED=true
+          fi
+          echo "run_e2e=$RUN_E2E" >> "$GITHUB_OUTPUT"
+          echo "webui_changed=$WEBUI_CHANGED" >> "$GITHUB_OUTPUT"
+
   build-linux:
     name: Linux
+    needs: [detect-changes]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
         with:
-          go-version: "1.19"
-          cache: false
+          with-webui: "true"
+          force-webui-install: ${{ needs.detect-changes.outputs.webui_changed }}
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: latest
+      - name: Run Web UI tests
+        if: needs.detect-changes.outputs.webui_changed == 'true'
+        run: make test-webui
 
-      - name: Install & build Web UI
+      - name: Run Go tests & vet
         run: |
-          cd webui
-          bun install --frozen-lockfile
-          cd ..
-          make build-webui
-
-      - name: Run tests
-        run: |
-          make test-webui
           make test
           make vet
 
@@ -208,7 +236,8 @@ jobs:
   e2e-test:
     name: E2E
     runs-on: ubuntu-latest
-    needs: [build-linux, build-bcd-templates]
+    needs: [detect-changes, build-linux, build-bcd-templates]
+    if: needs.detect-changes.outputs.run_e2e == 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -278,7 +307,8 @@ jobs:
   package-bundle:
     name: Release
     runs-on: ubuntu-latest
-    needs: [build-linux, build-bcd-templates, e2e-test]
+    needs: [detect-changes, build-linux, build-bcd-templates, e2e-test]
+    if: always() && needs.build-linux.result == 'success' && needs.build-bcd-templates.result == 'success' && (needs.e2e-test.result == 'success' || needs.e2e-test.result == 'skipped')
     permissions:
       contents: write
     steps:

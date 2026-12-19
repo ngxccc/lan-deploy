@@ -1480,6 +1480,31 @@
     return { label: `${ip} · PXE Tắt`, dotClass: 'dot-muted', stateText: 'Đang tắt' };
   }
 
+  function formatServerUpdateBadge(info) {
+    const u = info && typeof info === 'object' ? info : {};
+    const ver = String(u.current_version || 'dev');
+    const st = String(u.state || 'idle');
+    if (u.restart_required || st === 'updated') {
+      return { label: 'Cần khởi động lại', dotClass: 'dot-ok', canApply: false, tone: 'ok' };
+    }
+    if (st === 'updating') {
+      return { label: 'Đang cập nhật...', dotClass: 'dot-warn', canApply: false, tone: 'warn' };
+    }
+    if (st === 'checking') {
+      return { label: 'Đang kiểm tra...', dotClass: 'dot-warn', canApply: false, tone: 'warn' };
+    }
+    if (u.update_available || st === 'available') {
+      return { label: 'Có bản cập nhật mới', dotClass: 'dot-warn', canApply: true, tone: 'warn' };
+    }
+    if (st === 'up_to_date') {
+      return { label: `${ver} · Mới nhất`, dotClass: 'dot-ok', canApply: false, tone: 'ok' };
+    }
+    if (st === 'error') {
+      return { label: `${ver} · Lỗi kiểm tra`, dotClass: 'dot-off', canApply: false, tone: 'error' };
+    }
+    return { label: `${ver} · Kiểm tra cập nhật`, dotClass: 'dot-muted', canApply: false, tone: '' };
+  }
+
   const exportedHelpers = {
     STATE_LABELS,
     NAV_TITLES,
@@ -1517,6 +1542,7 @@
     formatLANScanHostStatus,
     suggestStandalonePoolForIP,
     formatRuntimeNetworkBadge,
+    formatServerUpdateBadge,
     formatLogModalContent,
     createLogModalController,
     appendConsoleEntry,
@@ -1575,6 +1601,21 @@
     btnRuntimeNetBadge: document.getElementById('btn-runtime-net-badge'),
     rtBadgeDot: document.getElementById('rt-badge-dot'),
     rtBadgeText: document.getElementById('rt-badge-text'),
+    btnServerUpdatePill: document.getElementById('btn-server-update-pill'),
+    updatePillDot: document.getElementById('update-pill-dot'),
+    updatePillText: document.getElementById('update-pill-text'),
+    serverUpdateModal: document.getElementById('server-update-modal'),
+    btnUpdClose: document.getElementById('btn-upd-close'),
+    updCurVersion: document.getElementById('upd-cur-version'),
+    updCurSha: document.getElementById('upd-cur-sha'),
+    updLatestName: document.getElementById('upd-latest-name'),
+    updLatestSha: document.getElementById('upd-latest-sha'),
+    updAssetInfo: document.getElementById('upd-asset-info'),
+    updReleaseLink: document.getElementById('upd-release-link'),
+    updReleaseNone: document.getElementById('upd-release-none'),
+    updStatusBanner: document.getElementById('upd-status-banner'),
+    btnUpdCheck: document.getElementById('btn-upd-check'),
+    btnUpdApply: document.getElementById('btn-upd-apply'),
     runtimePxeBanner: document.getElementById('runtime-pxe-banner'),
     runtimePxeBannerTitle: document.getElementById('runtime-pxe-banner-title'),
     runtimePxeBannerMsg: document.getElementById('runtime-pxe-banner-msg'),
@@ -4339,9 +4380,92 @@
     syncWinAgentToolbarState();
   }
 
+  function renderServerUpdate(snap) {
+    const info = (snap && snap.server_update) || null;
+    const badge = formatServerUpdateBadge(info);
+    if (els.updatePillDot) els.updatePillDot.className = `status-dot ${badge.dotClass}`;
+    if (els.updatePillText) els.updatePillText.textContent = badge.label;
+
+    if (!info) return;
+    if (els.updCurVersion) els.updCurVersion.textContent = info.current_version || 'dev';
+    if (els.updCurSha) els.updCurSha.textContent = info.current_sha256 ? info.current_sha256.slice(0, 12) : '--';
+    if (els.updLatestName) els.updLatestName.textContent = info.release_name || info.latest_version || '--';
+    if (els.updLatestSha) els.updLatestSha.textContent = info.latest_sha256 ? info.latest_sha256.slice(0, 12) : '--';
+    if (els.updAssetInfo) {
+      els.updAssetInfo.textContent = info.asset_name
+        ? (info.asset_size_bytes ? `${info.asset_name} (${formatBytes(info.asset_size_bytes)})` : info.asset_name)
+        : '--';
+    }
+    if (els.updReleaseLink && els.updReleaseNone) {
+      if (info.release_url) {
+        els.updReleaseLink.href = info.release_url;
+        els.updReleaseLink.classList.remove('hidden');
+        els.updReleaseNone.classList.add('hidden');
+      } else {
+        els.updReleaseLink.classList.add('hidden');
+        els.updReleaseNone.classList.remove('hidden');
+      }
+    }
+    if (els.updStatusBanner) {
+      els.updStatusBanner.textContent = info.message || info.last_error || 'Nhấn "Kiểm tra cập nhật" để kiểm tra bản mới từ GitHub.';
+      els.updStatusBanner.className = badge.tone ? `upd-status-banner ${badge.tone}` : 'upd-status-banner';
+    }
+    const busy = info.state === 'checking' || info.state === 'updating';
+    if (els.btnUpdCheck) els.btnUpdCheck.disabled = busy;
+    if (els.btnUpdApply) els.btnUpdApply.disabled = busy || !badge.canApply;
+  }
+
+  async function triggerServerUpdateCheck() {
+    if (els.btnUpdCheck) els.btnUpdCheck.disabled = true;
+    if (els.updStatusBanner) {
+      els.updStatusBanner.textContent = 'Đang kiểm tra bản cập nhật từ GitHub Releases...';
+      els.updStatusBanner.className = 'upd-status-banner warn';
+    }
+    try {
+      const st = await apiRequest('/api/server/update/check', { method: 'POST' });
+      if (state.snapshot) {
+        state.snapshot = { ...state.snapshot, server_update: st };
+        renderServerUpdate(state.snapshot);
+      }
+    } catch (err) {
+      if (els.updStatusBanner) {
+        els.updStatusBanner.textContent = `Lỗi kiểm tra cập nhật: ${err.message}`;
+        els.updStatusBanner.className = 'upd-status-banner error';
+      }
+      if (els.btnUpdCheck) els.btnUpdCheck.disabled = false;
+    }
+  }
+
+  async function triggerServerUpdateApply() {
+    if (!window.confirm('Tải bản mới từ GitHub Releases, xác thực SHA256 và cập nhật file chạy LAN Deploy Server ngay bây giờ?')) {
+      return;
+    }
+    if (els.btnUpdCheck) els.btnUpdCheck.disabled = true;
+    if (els.btnUpdApply) els.btnUpdApply.disabled = true;
+    if (els.updStatusBanner) {
+      els.updStatusBanner.textContent = 'Đang tải và xác thực SHA256...';
+      els.updStatusBanner.className = 'upd-status-banner warn';
+    }
+    try {
+      const st = await apiRequest('/api/server/update/apply', { method: 'POST' });
+      if (state.snapshot) {
+        state.snapshot = { ...state.snapshot, server_update: st };
+        renderServerUpdate(state.snapshot);
+      }
+      logEvent('Đã cập nhật file chạy server thành công (cần khởi động lại server).', 'ok');
+    } catch (err) {
+      if (els.updStatusBanner) {
+        els.updStatusBanner.textContent = `Cập nhật thất bại: ${err.message}`;
+        els.updStatusBanner.className = 'upd-status-banner error';
+      }
+      if (els.btnUpdCheck) els.btnUpdCheck.disabled = false;
+    }
+  }
+
   function applySnapshot(snap) {
     state.snapshot = snap;
     renderTopBar(snap);
+    renderServerUpdate(snap);
     renderConfig(snap);
     renderNetworkHealth(snap);
     renderClients(snap);
@@ -5252,6 +5376,29 @@
     if (els.btnWaDispatchUninstall) {
       els.btnWaDispatchUninstall.addEventListener('click', () => dispatchWinAgentAction('uninstall'));
     }
+    if (els.btnServerUpdatePill && els.serverUpdateModal) {
+      els.btnServerUpdatePill.addEventListener('click', () => {
+        els.serverUpdateModal.classList.remove('hidden');
+        if (state.snapshot) renderServerUpdate(state.snapshot);
+      });
+    }
+    if (els.btnUpdClose && els.serverUpdateModal) {
+      els.btnUpdClose.addEventListener('click', () => els.serverUpdateModal.classList.add('hidden'));
+    }
+    if (els.serverUpdateModal) {
+      els.serverUpdateModal.addEventListener('click', (ev) => {
+        if (ev.target === els.serverUpdateModal) {
+          els.serverUpdateModal.classList.add('hidden');
+        }
+      });
+    }
+    if (els.btnUpdCheck) {
+      els.btnUpdCheck.addEventListener('click', triggerServerUpdateCheck);
+    }
+    if (els.btnUpdApply) {
+      els.btnUpdApply.addEventListener('click', triggerServerUpdateApply);
+    }
+
     if (els.btnCopyWinAgentToken) {
       els.btnCopyWinAgentToken.addEventListener('click', async () => {
         const token = state.snapshot && state.snapshot.win_agent && state.snapshot.win_agent.cluster_token;
@@ -5280,6 +5427,10 @@
         }
         if (els.layoutModal && !els.layoutModal.classList.contains('hidden')) {
           closeClientLayoutModal();
+          return;
+        }
+        if (els.serverUpdateModal && !els.serverUpdateModal.classList.contains('hidden')) {
+          els.serverUpdateModal.classList.add('hidden');
           return;
         }
         if (!els.logModal.classList.contains('hidden')) {

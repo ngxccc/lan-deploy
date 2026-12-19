@@ -32,6 +32,7 @@ type HTTPOptions struct {
 	PXEActive         func() bool
 	RuntimeNetwork    RuntimeNetworkController
 	DiscoveryActive   func() bool
+	ServerUpdater     *ServerUpdater
 	ConsoleLogs       *ConsoleLogHub
 }
 
@@ -60,6 +61,7 @@ type HTTPHandler struct {
 	lanScanner       *LANScanManager
 	winAgents        *WinAgentManager
 	discoveryActive  func() bool
+	serverUpdater    *ServerUpdater
 	winRunner        *WindowsRunnerResolver
 	wingetResolver   *wingetpkg.Resolver
 	consoleLogs      *ConsoleLogHub
@@ -93,6 +95,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		lanScanner:     NewLANScanManager(queue),
 		winAgents:      NewWinAgentManager(queue),
 		discoveryActive: opts.DiscoveryActive,
+		serverUpdater:   opts.ServerUpdater,
 		winRunner:      NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
 		wingetResolver: opts.WingetResolver,
 		consoleLogs:    opts.ConsoleLogs,
@@ -100,6 +103,18 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 	}
 	if h.wingetResolver == nil {
 		h.wingetResolver = wingetpkg.NewResolver(nil)
+	}
+	if h.serverUpdater == nil {
+		h.serverUpdater = NewServerUpdater(ServerUpdaterOptions{
+			CurrentVersion: opts.Version,
+			IsBusy: func() string {
+				if h.queue != nil {
+					return h.queue.ActiveImagingBusyReason()
+				}
+				return ""
+			},
+			OnChange: h.BroadcastSnapshot,
+		})
 	}
 
 	if queue != nil {
@@ -152,6 +167,9 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.RouteWinAgentsPrefix+"/", h.handleWinAgentSubroute)
 	h.mux.HandleFunc(contract.RouteWinRunCmd, h.handleWinRunCmd)
 	h.mux.HandleFunc(contract.RouteWinInstallAgentCmd, h.handleWinInstallAgentCmd)
+	h.mux.HandleFunc("/api/server/update", h.handleServerUpdateStatus)
+	h.mux.HandleFunc("/api/server/update/check", h.handleServerUpdateCheck)
+	h.mux.HandleFunc("/api/server/update/apply", h.handleServerUpdateApply)
 	h.mux.HandleFunc(protocol.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
@@ -270,6 +288,10 @@ func (h *HTTPHandler) buildSnapshot() protocol.ServerSnapshot {
 		snap.LANScan = &rep
 	}
 	snap.RuntimeNetwork = h.runtimeNetworkStatus()
+	if h.serverUpdater != nil {
+		st := h.serverUpdater.Status()
+		snap.ServerUpdate = &st
+	}
 	if h.winAgents != nil {
 		agents, onlineCnt, busyCnt := h.winAgents.Snapshot()
 		snap.WinAgents = agents
@@ -1515,4 +1537,46 @@ func (h *HTTPHandler) serverBaseURL(r *http.Request) string {
 		return "http://" + strings.TrimSpace(r.Host)
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d", h.httpPort)
+}
+
+func (h *HTTPHandler) handleServerUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ GET")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.serverUpdater.Status())
+}
+
+func (h *HTTPHandler) handleServerUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ POST")
+		return
+	}
+	st, err := h.serverUpdater.Check(r.Context())
+	if err != nil {
+		if errors.Is(err, errServerUpdateRunning) {
+			writeJSON(w, http.StatusConflict, st)
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, st)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *HTTPHandler) handleServerUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ POST")
+		return
+	}
+	st, err := h.serverUpdater.Apply(r.Context())
+	if err != nil {
+		if errors.Is(err, errServerUpdateBusy) || errors.Is(err, errServerUpdateRunning) {
+			writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }

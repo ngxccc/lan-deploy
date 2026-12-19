@@ -340,3 +340,18 @@ func TestDispatchCustomSelection(t *testing.T) {
 		t.Errorf("unexpected BuiltinTasks: %+v", m.BuiltinTasks)
 	}
 }
+
+func TestRenderInstallAgentCmdIncludesLANFix(t *testing.T) {
+	script := RenderInstallAgentCmd("http://192.168.1.182:8080", "tok123")
+	for _, want := range []string{
+		"Set-NetConnectionProfile -NetworkCategory Private",
+		"LanDeploy-LAN-ICMPv4-In",
+		"LanDeploy-LAN-SMB-In",
+		"sc config LanmanServer start= auto",
+		"winagent -install",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("RenderInstallAgentCmd missing %q", want)
+		}
+	}
+}

@@ -3,7 +3,7 @@ package deploy
 import (
 	"fmt"
 	"io"
-	"path/filepath"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -68,7 +68,7 @@ type parsedBlockDev struct {
 }
 
 func parseBlockDevice(diskPath string) (parsedBlockDev, error) {
-	base := filepath.Base(strings.TrimSpace(diskPath))
+	base := path.Base(strings.TrimSpace(diskPath))
 	if base == "" || base == "." || base == "/" {
 		return parsedBlockDev{}, fmt.Errorf("invalid target disk path: %q", diskPath)
 	}
@@ -113,7 +113,7 @@ func parseBlockDevice(diskPath string) (parsedBlockDev, error) {
 // them directly against its discovered block device list, avoiding ambiguous `l0`/`l1` index
 // guessing on multi-bus machines (e.g. USB `sd*` alongside internal `nvme*`).
 func ResolveTeraByteDiskID(targetDisk string, _ []contract.DiskInfo) (string, error) {
-	cleaned := filepath.Clean(strings.TrimSpace(targetDisk))
+	cleaned := path.Clean(strings.TrimSpace(targetDisk))
 	if !strings.HasPrefix(cleaned, "/dev/") {
 		return "", fmt.Errorf("target disk %q must be a /dev/ block device path", targetDisk)
 	}

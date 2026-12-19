@@ -2303,3 +2303,84 @@ input:disabled, select:disabled {
 .input-with-action select {
   flex: 1 1 auto;
 }
+
+/* Windows Online Agents Tab */
+.winagent-onboard-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+.winagent-onboard-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1;
+}
+.winagent-onboard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.winagent-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+.winagent-toolbar-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.winagent-group-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.winagent-toolbar-label {
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+.checkbox-row.compact {
+  margin: 0;
+  gap: 6px;
+}
+.winagent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.winagents-table th.col-check,
+.winagents-table td.col-check {
+  width: 38px;
+  text-align: center;
+}
+.winagent-progress-wrap {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.winagent-progress-track {
+  flex: 1;
+  max-width: 160px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle, rgba(148, 163, 184, 0.2));
+  overflow: hidden;
+}
+.winagent-progress-fill {
+  height: 100%;
+  background: var(--accent, #3b82f6);
+  transition: width 0.2s ease;
+}

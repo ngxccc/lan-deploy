@@ -131,6 +131,8 @@ type PostInstallConfig struct {
 	OnlineInstallers []contract.OnlineInstaller `json:"online_installers,omitempty"`  // direct HTTP/HTTPS .msi/.exe silent installers (works on stripped Win Lite without Store/winget)
 	BuiltinTasks     []string                   `json:"builtin_tasks,omitempty"`      // ordered native Go task IDs executed inside lan-deploy.exe postinstall
 	Office365        *contract.Office365Config  `json:"office365,omitempty"`          // optional Office 365 / Office Suite LAN deployment via ODT
+	InstallWinAgent  bool                       `json:"install_win_agent,omitempty"`  // opt-in: install LanDeployAgent Windows service after post-install (default false)
+	WinAgentToken    string                     `json:"win_agent_token,omitempty"`    // runtime-only cluster token injected into DeployTask when InstallWinAgent is true
 	RebootAfter      bool                       `json:"reboot_after"`
 	KeepStagedFiles  bool                       `json:"keep_staged_files"`
 }

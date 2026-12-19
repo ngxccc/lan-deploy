@@ -55,6 +55,16 @@
             <span class="nav-label">Máy trạm PXE</span>
             <span id="nav-clients-count" class="nav-badge tabular-nums hidden" title="Máy đang chờ duyệt">0</span>
           </button>
+          <button type="button" class="nav-item" data-nav="winagents">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2"/>
+              <path d="M8 21h8"/>
+              <path d="M12 17v4"/>
+              <path d="m9 10 2 2 4-4"/>
+            </svg>
+            <span class="nav-label">Máy Windows (Online)</span>
+            <span id="nav-winagents-count" class="nav-badge tabular-nums hidden" title="Máy Windows đang online">0</span>
+          </button>
           <button type="button" class="nav-item" data-nav="config">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
@@ -273,6 +283,86 @@
                   <td colspan="6">
                     Chưa có máy trạm nào kết nối PXE. Khởi động máy phòng thực hành và bấm <strong>F12 / Network Boot</strong>.
                   </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section: Existing Windows PCs (Online Lab Agents) -->
+        <section id="section-winagents" class="workspace-section hidden" data-section="winagents">
+          <div class="section-head">
+            <div>
+              <div class="section-title-row">
+                <h2>Máy Windows (Online)</h2>
+                <span id="winagent-discovery-badge" class="badge badge-neutral">UDP :18088</span>
+              </div>
+              <p class="section-sub">Đẩy driver, phần mềm, tiện ích và sửa mạng LAN cho máy đã cài sẵn Windows (không cần boot PXE hay bung lại ảnh).</p>
+            </div>
+            <div class="section-actions">
+              <button type="button" id="btn-copy-winagent-token" class="btn btn-ghost btn-sm" title="Sao chép mã Cluster Token xác thực Agent">Sao chép Token</button>
+            </div>
+          </div>
+
+          <div class="card winagent-onboard-bar">
+            <div class="winagent-onboard-info">
+              <strong>Kết nối máy Windows sẵn có (chạy bằng quyền Administrator):</strong>
+              <span class="muted">Dùng file cài Agent nếu muốn điều khiển nhiều lần từ bảng bên dưới (hỗ trợ gỡ sạch 1-click), hoặc file chạy 1 lần nếu muốn 0 service tồn dư.</span>
+            </div>
+            <div class="winagent-onboard-actions">
+              <a id="btn-dl-winagent-install" class="btn btn-primary btn-sm" href="/win/install-agent.cmd" download="lan-deploy-install-agent.cmd">Tải script cài Agent (.cmd)</a>
+              <a id="btn-dl-winagent-oneshot" class="btn btn-secondary btn-sm" href="/win/run.cmd" download="lan-deploy-run.cmd">Tải script chạy 1 lần - 0 Service (.cmd)</a>
+            </div>
+          </div>
+
+          <div class="card winagent-toolbar">
+            <div class="winagent-toolbar-top">
+              <div class="winagent-group-checks" role="group" aria-label="Nhóm tác vụ đẩy xuống máy Windows">
+                <span class="winagent-toolbar-label">Nhóm tác vụ:</span>
+                <label class="checkbox-row compact">
+                  <input id="wa-grp-drivers" type="checkbox" value="drivers" checked>
+                  <span>Driver</span>
+                </label>
+                <label class="checkbox-row compact">
+                  <input id="wa-grp-apps" type="checkbox" value="apps" checked>
+                  <span>Phần mềm / Script / Office</span>
+                </label>
+                <label class="checkbox-row compact">
+                  <input id="wa-grp-utilities" type="checkbox" value="utilities">
+                  <span>Tiện ích Windows</span>
+                </label>
+                <label class="checkbox-row compact">
+                  <input id="wa-grp-lan-fix" type="checkbox" value="lan_fix">
+                  <span>Sửa mạng LAN &amp; Firewall</span>
+                </label>
+              </div>
+              <span id="winagents-selected-count" class="muted tabular-nums">Đã chọn: 0 máy</span>
+            </div>
+
+            <div class="winagent-actions">
+              <button type="button" id="btn-wa-dispatch-run" class="btn btn-primary btn-sm" disabled>Đẩy tác vụ cho máy đã chọn</button>
+              <button type="button" id="btn-wa-dispatch-reboot" class="btn btn-secondary btn-sm" disabled>Khởi động lại</button>
+              <button type="button" id="btn-wa-dispatch-shutdown" class="btn btn-secondary btn-sm" disabled>Tắt máy</button>
+              <button type="button" id="btn-wa-dispatch-uninstall" class="btn btn-danger btn-sm" disabled>Gỡ sạch Agent (1-click)</button>
+              <span id="winagents-feedback" class="feedback-text"></span>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="clients-table winagents-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input id="wa-select-all" type="checkbox" aria-label="Chọn tất cả máy Windows"></th>
+                  <th>Máy tính &amp; Hệ điều hành</th>
+                  <th>Mạng (IP / MAC)</th>
+                  <th>Phiên bản</th>
+                  <th>Trạng thái &amp; Tiến độ</th>
+                  <th class="col-actions">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="winagents-tbody">
+                <tr class="empty-row">
+                  <td colspan="6">Chưa có máy Windows nào kết nối. Tải <strong>lan-deploy-install-agent.cmd</strong> ở trên và chạy trên máy phòng thực hành.</td>
                 </tr>
               </tbody>
             </table>
@@ -739,6 +829,10 @@
                     <label class="checkbox-row">
                       <input id="cfg-pi-keep" type="checkbox">
                       <span>Giữ lại file cài đặt tạm trên C:\ProgramData\LanDeploy (mặc định tự xóa, chỉ giữ log)</span>
+                    </label>
+                    <label class="checkbox-row">
+                      <input id="cfg-pi-install-winagent" type="checkbox">
+                      <span>Cài sẵn Windows Agent sau khi bung ảnh (mặc định tắt — bật nếu muốn điều khiển máy từ tab Máy Windows, có thể gỡ 1-click)</span>
                     </label>
                   </div>
                 </div>

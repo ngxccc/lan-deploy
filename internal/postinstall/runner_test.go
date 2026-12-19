@@ -1193,3 +1193,105 @@ func TestRunWithDepsSelectableFullWindowsUtilityCategories(t *testing.T) {
 		t.Error("unselected task HideFileExt was unexpectedly written")
 	}
 }
+
+func TestRunWithDepsInstallWinAgentOptIn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	t.Run("installs LanDeployAgent when opt-in enabled and preserves exe and config", func(t *testing.T) {
+		baseDir := t.TempDir()
+		exeFile := filepath.Join(baseDir, contract.PostInstallWindowsExeName)
+		cfgFile := filepath.Join(baseDir, "winagent.json")
+		if err := os.WriteFile(exeFile, []byte("exe"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgFile, []byte(`{"token":"secret"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		manifest := contract.PostInstallManifest{
+			SchemaVersion:   contract.ManifestSchemaVersion,
+			ClientID:        "client-optin",
+			ServerURL:       srv.URL,
+			Hook:            contract.HookRunOnce,
+			InstallWinAgent: true,
+			WinAgentToken:   "super-secret-cluster-token",
+			KeepStagedFiles: false,
+		}
+		raw, err := contract.MarshalManifest(manifest)
+		if err != nil {
+			t.Fatalf("MarshalManifest: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(baseDir, "manifest.json"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var invokedName string
+		var invokedArgs []string
+		deps := RunnerDeps{
+			HTTPClient: srv.Client(),
+			IsAdmin:    func() (bool, error) { return true, nil },
+			RunCommand: func(ctx context.Context, workDir, name string, args ...string) CommandResult {
+				invokedName = name
+				invokedArgs = append([]string(nil), args...)
+				return CommandResult{ExitCode: 0}
+			},
+			ProbeAttempts: 1,
+			ProbeDelay:    time.Millisecond,
+		}
+		if err := RunWithDeps(context.Background(), baseDir, deps); err != nil {
+			t.Fatalf("RunWithDeps failed: %v", err)
+		}
+		if invokedName != exeFile {
+			t.Fatalf("expected exe %q, got %q", exeFile, invokedName)
+		}
+		wantArgs := []string{"winagent", "-install", "-server", srv.URL, "-token", "super-secret-cluster-token"}
+		if strings.Join(invokedArgs, "|") != strings.Join(wantArgs, "|") {
+			t.Fatalf("unexpected winagent install args: got %v, want %v", invokedArgs, wantArgs)
+		}
+		if _, err := os.Stat(exeFile); err != nil {
+			t.Fatalf("expected lan-deploy.exe preserved after cleanup: %v", err)
+		}
+		if _, err := os.Stat(cfgFile); err != nil {
+			t.Fatalf("expected winagent.json preserved after cleanup: %v", err)
+		}
+	})
+
+	t.Run("redacts cluster token on install failure", func(t *testing.T) {
+		baseDir := t.TempDir()
+		manifest := contract.PostInstallManifest{
+			SchemaVersion:   contract.ManifestSchemaVersion,
+			ClientID:        "client-optin-fail",
+			ServerURL:       srv.URL,
+			Hook:            contract.HookRunOnce,
+			InstallWinAgent: true,
+			WinAgentToken:   "top-secret-token-xyz",
+		}
+		raw, err := contract.MarshalManifest(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(baseDir, "manifest.json"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		deps := RunnerDeps{
+			HTTPClient: srv.Client(),
+			IsAdmin:    func() (bool, error) { return true, nil },
+			RunCommand: func(ctx context.Context, workDir, name string, args ...string) CommandResult {
+				return CommandResult{ExitCode: 5, Output: "access denied for token top-secret-token-xyz"}
+			},
+			ProbeAttempts: 1,
+			ProbeDelay:    time.Millisecond,
+		}
+		err = RunWithDeps(context.Background(), baseDir, deps)
+		if err == nil {
+			t.Fatalf("expected error when winagent -install fails")
+		}
+		logBytes, _ := os.ReadFile(filepath.Join(baseDir, "postinstall.log"))
+		if strings.Contains(string(logBytes), "top-secret-token-xyz") {
+			t.Fatalf("expected cluster token to be redacted from postinstall.log")
+		}
+	})
+}

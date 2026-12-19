@@ -403,6 +403,7 @@ func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	if cfg.AgentToken == "" {
 		cfg.AgentToken = contract.GenerateAgentToken()
 	}
+	cfg.PostInstall.WinAgentToken = ""
 	cfg.PostInstall = cfg.PostInstall.Normalize()
 	return cloneConfig(cfg)
 }

@@ -984,6 +984,11 @@ func (q *QueueManager) resolveClientPostInstallLocked(model, serverBaseURL strin
 		}
 		pi.Office365 = &copyO365
 	}
+	if pi.InstallWinAgent {
+		pi.WinAgentToken = strings.TrimSpace(cfg.AgentToken)
+	} else {
+		pi.WinAgentToken = ""
+	}
 	return pi
 }
 

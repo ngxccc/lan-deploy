@@ -11,6 +11,7 @@ import (
 // or DMI model rule is configured for Windows Post-Install.
 func (p PostInstallConfig) HasItems() bool {
 	if p.OnlineDrivers ||
+		p.InstallWinAgent ||
 		strings.TrimSpace(p.NICDriverPack) != "" ||
 		strings.TrimSpace(p.DriverPack) != "" ||
 		strings.TrimSpace(p.DriverTool) != "" {

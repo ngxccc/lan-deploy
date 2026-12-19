@@ -552,6 +552,7 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
   assert.deepEqual(app.resolveVisibleSections('all'), {
     overviewSummary: true,
     clients: true,
+    winagents: false,
     config: false,
     plugins: false,
     logs: true,
@@ -560,6 +561,7 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
   assert.deepEqual(app.resolveVisibleSections('config'), {
     overviewSummary: false,
     clients: false,
+    winagents: false,
     config: true,
     plugins: false,
     logs: false,
@@ -568,6 +570,7 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
   assert.deepEqual(app.resolveVisibleSections('plugins'), {
     overviewSummary: false,
     clients: false,
+    winagents: false,
     config: false,
     plugins: true,
     logs: false,
@@ -576,6 +579,16 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
   assert.deepEqual(app.resolveVisibleSections('clients'), {
     overviewSummary: false,
     clients: true,
+    winagents: false,
+    config: false,
+    plugins: false,
+    logs: false,
+    console: false,
+  });
+  assert.deepEqual(app.resolveVisibleSections('winagents'), {
+    overviewSummary: false,
+    clients: false,
+    winagents: true,
     config: false,
     plugins: false,
     logs: false,
@@ -584,6 +597,7 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
   assert.deepEqual(app.resolveVisibleSections('logs'), {
     overviewSummary: false,
     clients: false,
+    winagents: false,
     config: false,
     plugins: false,
     logs: true,
@@ -592,6 +606,7 @@ test('resolveVisibleSections prevents Overview from duplicating Config or Plugin
   assert.deepEqual(app.resolveVisibleSections('console'), {
     overviewSummary: false,
     clients: false,
+    winagents: false,
     config: false,
     plugins: false,
     logs: false,
@@ -1159,4 +1174,52 @@ test('Runtime Network & PXE helpers suggest standalone pools, format badges, and
   assert.match(html, /data-config-tab="servernet"/);
   assert.match(html, /id="cfg-pane-servernet"/);
   assert.match(html, /id="btn-rt-net-apply"/);
+});
+
+test('Windows Online Agents tab helpers, dispatch validation, PXE opt-in, and DOM invariants work cleanly', () => {
+  const stats = app.summarizeWinAgents([
+    { id: 'a1', state: 'online' },
+    { id: 'a2', state: 'busy' },
+    { id: 'a3', state: 'uninstalling' },
+    { id: 'a4', state: 'offline' },
+  ]);
+  assert.deepEqual(stats, { total: 4, online: 3, busy: 2, offline: 1 });
+
+  // Validation errors
+  assert.notEqual(app.buildWinAgentDispatchPayload([], 'run_manifest', ['drivers']).error, '');
+  assert.notEqual(app.buildWinAgentDispatchPayload(['a1'], 'run_manifest', []).error, '');
+  assert.notEqual(app.buildWinAgentDispatchPayload(['a1'], 'bogus', ['drivers']).error, '');
+
+  // Valid run_manifest deduplicates IDs and filters groups
+  const runRes = app.buildWinAgentDispatchPayload(['a1', 'a1', 'a2'], 'run_manifest', ['drivers', 'apps', 'unknown']);
+  assert.equal(runRes.error, '');
+  assert.deepEqual(runRes.payload, {
+    agent_ids: ['a1', 'a2'],
+    action: 'run_manifest',
+    groups: ['drivers', 'apps'],
+  });
+
+  // Valid uninstall without groups
+  const uninstRes = app.buildWinAgentDispatchPayload(['a1'], 'uninstall', []);
+  assert.equal(uninstRes.error, '');
+  assert.deepEqual(uninstRes.payload, { agent_ids: ['a1'], action: 'uninstall' });
+
+  // PXE opt-in install_win_agent
+  assert.equal(app.hasPostInstallItems({ install_win_agent: true }), true);
+  const cfgRes = app.buildConfigPayload({
+    image_name: 'win11.tbi',
+    pi_enabled: true,
+    pi_install_win_agent: true,
+  }, { dhcp_mode: 'proxy', images: [{ name: 'win11.tbi', engine: 'terabyte' }] });
+  assert.equal(cfgRes.error, '');
+  assert.equal(cfgRes.payload.post_install.install_win_agent, true);
+
+  // DOM invariants
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /data-nav="winagents"/);
+  assert.match(html, /id="section-winagents"/);
+  assert.match(html, /href="\/win\/install-agent\.cmd"/);
+  assert.match(html, /href="\/win\/run\.cmd"/);
+  assert.match(html, /id="btn-wa-dispatch-uninstall"/);
+  assert.match(html, /id="cfg-pi-install-winagent"/);
 });

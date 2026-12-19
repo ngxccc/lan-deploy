@@ -413,6 +413,8 @@ type PostInstallManifest struct {
 	OnlineInstallers []OnlineInstaller `json:"online_installers,omitempty"`
 	BuiltinTasks     []string          `json:"builtin_tasks,omitempty"`
 	Office365        *Office365Config  `json:"office365,omitempty"`
+	InstallWinAgent  bool              `json:"install_win_agent,omitempty"`
+	WinAgentToken    string            `json:"win_agent_token,omitempty"`
 	RebootAfter      bool              `json:"reboot_after"`
 	KeepStagedFiles  bool              `json:"keep_staged_files"`
 }

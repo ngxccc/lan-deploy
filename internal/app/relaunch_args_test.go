@@ -42,3 +42,21 @@ func TestBuildRestartArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestSuggestPoolForCIDR(t *testing.T) {
+	tests := []struct {
+		ip, cidr           string
+		wantStart, wantEnd string
+	}{
+		{"192.168.1.10", "192.168.1.10/24", "192.168.1.50", "192.168.1.200"},
+		{"10.0.5.1", "10.0.5.1/26", "10.0.5.10", "10.0.5.61"},
+		{"172.16.0.1", "172.16.0.1/28", "172.16.0.2", "172.16.0.14"},
+		{"192.168.50.5", "", "192.168.50.50", "192.168.50.200"},
+	}
+	for _, tc := range tests {
+		s, e := suggestPoolForCIDR(tc.ip, tc.cidr)
+		if s != tc.wantStart || e != tc.wantEnd {
+			t.Fatalf("suggestPoolForCIDR(%q, %q) = (%q, %q), want (%q, %q)", tc.ip, tc.cidr, s, e, tc.wantStart, tc.wantEnd)
+		}
+	}
+}

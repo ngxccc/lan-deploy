@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Download, ShieldCheck, Wrench } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/index";
+import type { WinAgentServerInfo } from "@/types/api";
 
 interface BootstrapScriptItem {
   href: string;
@@ -64,13 +65,35 @@ function renderIcon(icon: BootstrapScriptItem["icon"]) {
 
 interface ScriptDownloadGridProps {
   variant?: "compact" | "cards";
+  winAgentInfo?: WinAgentServerInfo;
+  lanFixURL?: string;
 }
 
-export function ScriptDownloadGrid({ variant = "cards" }: ScriptDownloadGridProps) {
+export function ScriptDownloadGrid({
+  variant = "cards",
+  winAgentInfo,
+  lanFixURL,
+}: ScriptDownloadGridProps) {
+  const scripts = BOOTSTRAP_SCRIPTS.map((item) => {
+    if (item.href === "/win/install-agent.cmd" && winAgentInfo?.install_agent_cmd_url) {
+      return { ...item, href: winAgentInfo.install_agent_cmd_url };
+    }
+    if (item.href === "/lan/fix.cmd" && lanFixURL) {
+      return { ...item, href: lanFixURL };
+    }
+    if (item.href === "/win/run.cmd" && winAgentInfo?.oneshot_cmd_url) {
+      return { ...item, href: winAgentInfo.oneshot_cmd_url };
+    }
+    if (item.href === "/win/uninstall-agent.cmd" && winAgentInfo?.uninstall_agent_cmd_url) {
+      return { ...item, href: winAgentInfo.uninstall_agent_cmd_url };
+    }
+    return item;
+  });
+
   if (variant === "compact") {
     return (
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        {BOOTSTRAP_SCRIPTS.map((item) => (
+        {scripts.map((item) => (
           <a
             key={item.href}
             href={item.href}
@@ -91,7 +114,7 @@ export function ScriptDownloadGrid({ variant = "cards" }: ScriptDownloadGridProp
 
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-      {BOOTSTRAP_SCRIPTS.map((item) => (
+      {scripts.map((item) => (
         <Card key={item.href}>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">

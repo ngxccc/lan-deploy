@@ -11,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  toast,
 } from "@/index";
 import { EmptyState } from "@/components/empty-state";
 import { NativeSelect } from "@/components/native-select";
@@ -35,9 +36,15 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
   async function triggerLANScan() {
     setScanning(true);
     await runServerAction(() => serverClient.triggerLANScan(), {
-      successMessage: "Đã bắt đầu quét toàn mạng LAN...",
+      successMessage: (res) =>
+        res?.subnet
+          ? `Đang quét mạng LAN ${res.subnet}...`
+          : "Đã bắt đầu quét toàn mạng LAN...",
       errorMessage: "Lỗi quét mạng LAN",
-      onSuccess: onRefreshSnapshot,
+      onSuccess: (res) => {
+        if (res?.error) toast.warning(res.error);
+        onRefreshSnapshot();
+      },
       onFinally: () => setScanning(false),
     });
   }
@@ -107,7 +114,7 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
           <CardTitle className="text-base">Quét toàn mạng LAN, chẩn đoán Firewall</CardTitle>
           <CardDescription>
             {lanScan?.subnet
-              ? `Subnet ${lanScan.subnet} · ${lanScan.online_count} online · ${lanScan.firewall_suspected_count} nghi chặn Firewall`
+              ? `Subnet ${lanScan.subnet} · ${lanScan.online_count}/${lanScan.scanned_hosts || lanScan.online_count} online · ${lanScan.known_count} máy đã biết · ${lanScan.firewall_suspected_count} nghi chặn Firewall`
               : "Quét toàn bộ dải mạng LAN để phát hiện máy đang bật, máy chặn Ping/SMB hoặc chưa cài Agent."}
           </CardDescription>
         </div>
@@ -117,7 +124,7 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
             {lanScan?.scanning ? "Đang quét LAN..." : "Quét toàn mạng LAN"}
           </Button>
           <a
-            href="/lan/fix.cmd"
+            href={lanScan?.fix_cmd_url || "/lan/fix.cmd"}
             download
             className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border px-3 text-sm font-medium hover:bg-accent"
           >

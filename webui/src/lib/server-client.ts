@@ -1,10 +1,17 @@
 import { toast } from "@/index";
 import { apiRequest } from "@/lib/api";
 import type {
+  AutoShareSMBResponse,
   DeployConfig,
   DHCPMode,
+  LANScanReport,
+  Office365Status,
+  RuntimeNetworkStatus,
   ServerUpdateStatus,
+  WinAgentAction,
   WinAgentCustomSelection,
+  WinAgentDispatchRequest,
+  WinAgentDispatchResponse,
 } from "@/types/api";
 
 export interface RuntimeNetworkPayload {
@@ -19,7 +26,7 @@ export interface RuntimeNetworkPayload {
 }
 
 export type PXEClientAction = "cancel" | "reject" | "multicast-kick";
-export type WinAgentAction = "run_tasks" | "uwf_freeze" | "uwf_unfreeze" | "uninstall";
+export type { WinAgentAction };
 
 export const serverClient = {
   saveConfig(payload: DeployConfig & { admin_pin?: string }) {
@@ -35,7 +42,9 @@ export const serverClient = {
     });
   },
   approveAllClients() {
-    return apiRequest("/api/clients/approve-all", { method: "POST" });
+    return apiRequest<{ approved?: number; skipped?: number }>("/api/clients/approve-all", {
+      method: "POST",
+    });
   },
   clientAction(id: string, action: PXEClientAction) {
     return apiRequest(`/api/clients/${encodeURIComponent(id)}/${action}`, {
@@ -47,24 +56,24 @@ export const serverClient = {
     return typeof res === "string" ? res : JSON.stringify(res, null, 2);
   },
   autoShareSMB() {
-    return apiRequest<{ smb_url?: string; message?: string }>("/api/smb/auto-share", {
+    return apiRequest<AutoShareSMBResponse>("/api/smb/auto-share", {
       method: "POST",
     });
   },
   downloadOffice365() {
-    return apiRequest("/api/office365/download", { method: "POST" });
+    return apiRequest<Office365Status>("/api/office365/download", { method: "POST" });
   },
   multicastAction(endpoint: "/api/multicast/start" | "/api/multicast/cancel" | "/api/multicast/probe") {
-    return apiRequest(endpoint, { method: "POST" });
+    return apiRequest<Record<string, unknown>>(endpoint, { method: "POST" });
   },
   dispatchWinAgents(
     agentIDs: string[],
     action: WinAgentAction,
-    selection?: WinAgentCustomSelection
+    custom?: WinAgentCustomSelection
   ) {
-    const body: Record<string, unknown> = { agent_ids: agentIDs, action };
-    if (selection) body.selection = selection;
-    return apiRequest("/api/win-agents/dispatch", {
+    const body: WinAgentDispatchRequest = { agent_ids: agentIDs, action };
+    if (custom) body.custom = custom;
+    return apiRequest<WinAgentDispatchResponse>("/api/win-agents/dispatch", {
       method: "POST",
       body: JSON.stringify(body),
     });
@@ -74,10 +83,10 @@ export const serverClient = {
     return typeof res === "string" ? res : JSON.stringify(res, null, 2);
   },
   triggerLANScan() {
-    return apiRequest("/api/lan/scan", { method: "POST" });
+    return apiRequest<LANScanReport>("/api/lan/scan", { method: "POST" });
   },
   applyRuntimeNetwork(payload: RuntimeNetworkPayload) {
-    return apiRequest("/api/runtime/network", {
+    return apiRequest<RuntimeNetworkStatus>("/api/runtime/network", {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -102,11 +111,23 @@ export async function runServerAction<T>(
   try {
     const res = await action();
     if (opts.successMessage) {
-      const msg =
-        typeof opts.successMessage === "function"
-          ? opts.successMessage(res)
-          : opts.successMessage;
-      toast.success(msg);
+      let msg: string;
+      if (typeof opts.successMessage === "function") {
+        msg = opts.successMessage(res);
+      } else if (
+        res &&
+        typeof res === "object" &&
+        "message" in res &&
+        typeof (res as { message?: unknown }).message === "string" &&
+        (res as { message: string }).message.trim()
+      ) {
+        msg = (res as { message: string }).message.trim();
+      } else {
+        msg = opts.successMessage;
+      }
+      if (msg) {
+        toast.success(msg);
+      }
     }
     opts.onSuccess?.(res);
     return res;

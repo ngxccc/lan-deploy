@@ -127,7 +127,8 @@ export function PXEWorkflowView({
       return;
     }
     void runServerAction(() => serverClient.approveAllClients(), {
-      successMessage: `Đã duyệt tất cả ${pendingCount} máy chờ`,
+      successMessage: (res) =>
+        `Đã duyệt ${res?.approved ?? pendingCount} máy chờ`,
       errorMessage: "Lỗi duyệt tất cả",
       onSuccess: onRefreshSnapshot,
     });
@@ -154,10 +155,18 @@ export function PXEWorkflowView({
 
   function handleAutoShareSMB() {
     void runServerAction(() => serverClient.autoShareSMB(), {
-      successMessage: (res) => res.message || "Đã tự động chia sẻ SMB thư mục images/",
+      successMessage: (res) =>
+        res.share_url
+          ? `Đã tự chia sẻ SMB: ${res.share_url}`
+          : "Đã tự động chia sẻ SMB thư mục images/",
       errorMessage: "Lỗi tự chia sẻ SMB",
       onSuccess: (res) => {
-        if (res.smb_url) patchDraft({ smb_share_url: res.smb_url });
+        if (res.share_url) {
+          patchDraft({
+            smb_share_url: res.share_url,
+            ...(res.username ? { smb_username: res.username } : {}),
+          });
+        }
         onRefreshSnapshot();
       },
     });
@@ -165,7 +174,8 @@ export function PXEWorkflowView({
 
   function handleDownloadOffice365() {
     void runServerAction(() => serverClient.downloadOffice365(), {
-      successMessage: "Đã bắt đầu tải bộ cài Office 365 (ODT) về Server...",
+      successMessage: (res) =>
+        res?.download_stage || "Đã bắt đầu tải bộ cài Office 365 (ODT) về Server...",
       errorMessage: "Lỗi tải Office 365",
       onSuccess: onRefreshSnapshot,
     });
@@ -176,7 +186,15 @@ export function PXEWorkflowView({
     label: string
   ) {
     void runServerAction(() => serverClient.multicastAction(endpoint), {
-      successMessage: label,
+      successMessage: (res) => {
+        if (endpoint === "/api/multicast/start" && typeof res?.clients === "number") {
+          return `Đã phát sóng Multicast tới ${res.clients} máy`;
+        }
+        if (endpoint === "/api/multicast/cancel" && res?.cancelled === false) {
+          return "Không có đợt Multicast nào đang chạy";
+        }
+        return label;
+      },
       errorMessage: "Lỗi điều khiển Multicast",
       onSuccess: onRefreshSnapshot,
     });
@@ -243,6 +261,8 @@ export function PXEWorkflowView({
             draft={draft}
             images={images}
             isProxy={isProxy}
+            serverIP={snapshot.server_ip}
+            smbDetection={snapshot.smb_detection}
             saving={saving}
             smbPasswordInput={smbPasswordInput}
             clearSmbPassword={clearSmbPassword}

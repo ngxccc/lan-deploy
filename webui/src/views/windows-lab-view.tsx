@@ -80,9 +80,12 @@ export function WindowsLabView({
   const [logModalContent, setLogModalContent] = useState("");
 
   const onlineAgentIDs = useMemo(
-    () => agents.filter((a) => a.state !== "offline").map((a) => a.id),
+    () => agents.filter((a) => a.state === "online").map((a) => a.id),
     [agents]
   );
+  const onlineCount =
+    snapshot.win_agent?.online_count ??
+    agents.filter((a) => a.state !== "offline").length;
 
   const effectiveSelected = useMemo(
     () => selectedIDs.filter((id) => agents.some((a) => a.id === id)),
@@ -164,7 +167,7 @@ export function WindowsLabView({
     }
 
     let selection: WinAgentCustomSelection | undefined;
-    if (action === "run_tasks") {
+    if (action === "run_manifest") {
       selection = buildSelection();
       const hasAny =
         (selection.winget_packages?.length || 0) > 0 ||
@@ -182,9 +185,22 @@ export function WindowsLabView({
 
     setDispatching(true);
     await runServerAction(() => serverClient.dispatchWinAgents(agentIDs, action, selection), {
-      successMessage: `Đã gửi lệnh "${action}" tới ${agentIDs.length} máy Windows`,
+      successMessage: (res) => {
+        if (res.dispatched > 0 && res.skipped && res.skipped.length > 0) {
+          return `Đã gửi lệnh tới ${res.dispatched} máy (bỏ qua ${res.skipped.length}: ${res.skipped.join("; ")})`;
+        }
+        if (res.dispatched === 0 && res.skipped && res.skipped.length > 0) {
+          return "";
+        }
+        return `Đã gửi lệnh "${action}" tới ${res.dispatched} máy Windows`;
+      },
       errorMessage: "Không thể gửi lệnh",
-      onSuccess: onRefreshSnapshot,
+      onSuccess: (res) => {
+        if (res.dispatched === 0 && res.skipped && res.skipped.length > 0) {
+          toast.warning(`Không gửi được lệnh: ${res.skipped.join("; ")}`);
+        }
+        onRefreshSnapshot();
+      },
       onFinally: () => setDispatching(false),
     });
   }
@@ -210,7 +226,7 @@ export function WindowsLabView({
         <TabsList>
           <TabsTrigger value="online">
             <MonitorCheck className="mr-1.5 size-4" />
-            Máy đang Online ({agents.length})
+            Máy đang Online ({onlineCount})
           </TabsTrigger>
           <TabsTrigger value="lanscan">
             <Radar className="mr-1.5 size-4" />
@@ -235,7 +251,7 @@ export function WindowsLabView({
                 <Button
                   size="sm"
                   disabled={dispatching || effectiveSelected.length === 0}
-                  onClick={() => dispatchAction(effectiveSelected, "run_tasks")}
+                  onClick={() => dispatchAction(effectiveSelected, "run_manifest")}
                 >
                   <Play className="mr-1.5 size-3.5" />
                   Đẩy tác vụ ({effectiveSelected.length})
@@ -527,7 +543,7 @@ export function WindowsLabView({
         </TabsContent>
 
         <TabsContent value="scripts" className="space-y-4">
-          <ScriptDownloadGrid variant="cards" />
+          <ScriptDownloadGrid variant="cards" winAgentInfo={snapshot.win_agent} lanFixURL={snapshot.lan_scan?.fix_cmd_url} />
         </TabsContent>
       </Tabs>
 

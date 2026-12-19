@@ -87,7 +87,7 @@ export function PXEPostInstallTab({
           title="Cài Microsoft Office 365 / Suite qua LAN (ODT)"
           description={
             snapshot.office365?.ready
-              ? `Bộ cài sẵn sàng (${formatBytes(snapshot.office365.total_bytes)})`
+              ? `Bộ cài sẵn sàng (${formatBytes(snapshot.office365.total_bytes)}, ${snapshot.office365.file_count} tệp)`
               : snapshot.office365?.downloading
                 ? `Đang tải: ${snapshot.office365.download_stage || "..."}`
                 : snapshot.office365?.download_error
@@ -104,9 +104,22 @@ export function PXEPostInstallTab({
             })
           }
           actions={
-            <Button size="sm" variant="outline" onClick={onDownloadOffice365}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={onDownloadOffice365}
+              disabled={
+                Boolean(snapshot.office365?.downloading) ||
+                snapshot.office365?.can_auto_download === false
+              }
+              title={
+                snapshot.office365?.can_auto_download === false
+                  ? "Tự tải ODT chỉ hỗ trợ khi Server chạy trên Windows"
+                  : undefined
+              }
+            >
               <Download className="mr-1.5 size-3.5" />
-              Tải bộ cài Office
+              {snapshot.office365?.downloading ? "Đang tải Office..." : "Tải bộ cài Office"}
             </Button>
           }
         />
@@ -121,7 +134,7 @@ export function PXEPostInstallTab({
         />
 
         <BuiltinTaskPicker
-          label="30 Tiện ích tối ưu Windows"
+          label={`${catalog?.builtin_tasks?.length ?? 0} Tiện ích tối ưu Windows`}
           tasks={catalog?.builtin_tasks ?? []}
           selected={draft.post_install.builtin_tasks ?? []}
           onToggle={(id) => onToggleItem("builtin_tasks", id)}

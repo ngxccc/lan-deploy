@@ -1315,6 +1315,14 @@ func TestExplorerFolderOptionsBuiltinTasks(t *testing.T) {
 		contract.BuiltinTaskExplorerShowFullPath,
 		contract.BuiltinTaskExplorerShowEmptyDrives,
 		contract.BuiltinTaskExplorerShowMergeConflicts,
+		contract.BuiltinTaskExplorerDisableSyncNotifications,
+		contract.BuiltinTaskExplorerDisableSharingWizard,
+		contract.BuiltinTaskExplorerSeparateProcess,
+		contract.BuiltinTaskExplorerNavExpandCurrent,
+		contract.BuiltinTaskExplorerNavShowAllFolders,
+		contract.BuiltinTaskExplorerShowProtectedOSFiles,
+		contract.BuiltinTaskExplorerEnableCheckboxSelect,
+		contract.BuiltinTaskExplorerRestorePreviousFolders,
 	}
 	for _, id := range tasks {
 		if err := r.executeBuiltinTask(context.Background(), id); err != nil {
@@ -1327,8 +1335,16 @@ func TestExplorerFolderOptionsBuiltinTasks(t *testing.T) {
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowTypeOverlay`:       1,
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\FolderContentsInfoTip`: 1,
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState\FullPath`:          1,
-		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideDrivesWithNoMedia`: 0,
-		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideMergeConflicts`:    0,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideDrivesWithNoMedia`:         0,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideMergeConflicts`:            0,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowSyncProviderNotifications`: 0,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\SharingWizardOn`:               0,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\SeparateProcess`:               1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPaneExpandToCurrentFolder`:  1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPaneShowAllFolders`:         1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowSuperHidden`:               1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\AutoCheckSelect`:               1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\PersistBrowsers`:               1,
 	}
 	for k, wantVal := range want {
 		gotVal, ok := recorded[k]

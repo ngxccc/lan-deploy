@@ -80,6 +80,8 @@ export interface PostInstallConfig {
   online_installers?: OnlineInstaller[];
   builtin_tasks?: string[];
   office365?: Office365Config;
+  skip_oobe?: boolean;
+  oobe_username?: string;
   install_win_agent?: boolean;
   win_agent_token?: string;
   reboot_after?: boolean;

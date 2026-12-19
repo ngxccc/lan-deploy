@@ -8,7 +8,8 @@ import (
 // BYOB tool, script/MSI installer, winget package, direct online installer, native built-in task,
 // or DMI model rule is configured for Windows Post-Install.
 func (p PostInstallConfig) HasItems() bool {
-	if p.OnlineDrivers ||
+	if p.SkipOOBE ||
+		p.OnlineDrivers ||
 		p.InstallWinAgent ||
 		strings.TrimSpace(p.NICDriverPack) != "" ||
 		strings.TrimSpace(p.DriverPack) != "" ||
@@ -54,6 +55,7 @@ func (p PostInstallConfig) Normalize() PostInstallConfig {
 	if strings.TrimSpace(string(out.Hook)) == "" {
 		out.Hook = PostInstallHookRunOnce
 	}
+	out.OOBEUsername = strings.TrimSpace(out.OOBEUsername)
 	if p.Scripts != nil {
 		out.Scripts = make([]string, len(p.Scripts))
 		copy(out.Scripts, p.Scripts)

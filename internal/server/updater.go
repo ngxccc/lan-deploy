@@ -43,6 +43,7 @@ type ServerUpdaterOptions struct {
 	DownloadClient *http.Client
 	IsBusy         func() string
 	OnChange       func()
+	AutoRestart    bool
 }
 
 type pendingUpdateAsset struct {
@@ -68,6 +69,7 @@ type ServerUpdater struct {
 	downloadClient *http.Client
 	isBusy         func() string
 	onChange       func()
+	autoRestart    bool
 
 	mu             sync.Mutex
 	opInProgress   bool
@@ -132,6 +134,7 @@ func NewServerUpdater(opts ServerUpdaterOptions) *ServerUpdater {
 		downloadClient: downloadClient,
 		isBusy:         opts.IsBusy,
 		onChange:       opts.OnChange,
+		autoRestart:    opts.AutoRestart,
 		status: contract.ServerUpdateStatus{
 			CurrentVersion: curVer,
 			AssetName:      expectedServerAssetName(goos),
@@ -148,12 +151,25 @@ func NewServerUpdater(opts ServerUpdaterOptions) *ServerUpdater {
 }
 
 // CleanupStaleOldBinary removes a leftover "<exe>.old" binary created during a previous Windows self-update.
+// If the previous process is still exiting on Windows, it retries briefly in the background.
 func CleanupStaleOldBinary(exePath string) {
 	p := strings.TrimSpace(exePath)
 	if p == "" {
 		return
 	}
-	_ = os.Remove(p + ".old")
+	oldPath := p + ".old"
+	err := os.Remove(oldPath)
+	if err == nil || os.IsNotExist(err) {
+		return
+	}
+	go func() {
+		for i := 0; i < 6; i++ {
+			time.Sleep(500 * time.Millisecond)
+			if rErr := os.Remove(oldPath); rErr == nil || os.IsNotExist(rErr) {
+				return
+			}
+		}
+	}()
 }
 
 // Status returns a snapshot copy of the current update status.
@@ -523,7 +539,11 @@ func (u *ServerUpdater) Apply(ctx context.Context) (contract.ServerUpdateStatus,
 	u.status.State = "updated"
 	u.status.LastError = ""
 	if updatedBinary {
-		u.status.Message = fmt.Sprintf("Cập nhật thành công (%s, đã xác thực SHA256). Hãy khởi động lại lan-deploy để chạy phiên bản mới.", strings.Join(updatedNames, ", "))
+		if u.autoRestart {
+			u.status.Message = fmt.Sprintf("Cập nhật thành công (%s, đã xác thực SHA256). Server đang tự khởi động lại...", strings.Join(updatedNames, ", "))
+		} else {
+			u.status.Message = fmt.Sprintf("Cập nhật thành công (%s, đã xác thực SHA256). Hãy khởi động lại lan-deploy để chạy phiên bản mới.", strings.Join(updatedNames, ", "))
+		}
 	} else if len(updatedNames) > 0 {
 		u.status.Message = fmt.Sprintf("Đã cập nhật %s thành công (đã xác thực SHA256) — có hiệu lực ngay, không cần khởi động lại server.", strings.Join(updatedNames, ", "))
 	} else {

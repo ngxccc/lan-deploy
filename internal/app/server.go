@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -185,15 +186,28 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	}
 	defer discSvc.Stop()
 
-	if exePath, err := os.Executable(); err == nil {
+	startupExePath := ""
+	if exePath, err := os.Executable(); err == nil && strings.TrimSpace(exePath) != "" {
+		if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && resolved != "" {
+			exePath = resolved
+		}
+		startupExePath = exePath
 		server.CleanupStaleOldBinary(exePath)
 	}
 
+	var restartRequested atomic.Bool
 	var httpHandler *server.HTTPHandler
 	srvUpdater := server.NewServerUpdater(server.ServerUpdaterOptions{
 		CurrentVersion: version,
 		BootAssetsDir:  scanner.BootAssetsDir(),
-		IsBusy:         queueMgr.ActiveImagingBusyReason,
+		ExecutablePath: func() (string, error) {
+			if startupExePath != "" {
+				return startupExePath, nil
+			}
+			return os.Executable()
+		},
+		IsBusy:      queueMgr.ActiveImagingBusyReason,
+		AutoRestart: startupExePath != "",
 		OnChange: func() {
 			if httpHandler != nil {
 				httpHandler.BroadcastSnapshot()
@@ -216,8 +230,17 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		PXEActive:       rtNet.IsPXEActive,
 		RuntimeNetwork:  rtNet,
 		DiscoveryActive: discSvc.IsRunning,
-		ServerUpdater:   srvUpdater,
-		ConsoleLogs:     consoleLogs,
+		ServerUpdater: srvUpdater,
+		OnRestartRequested: func() {
+			if startupExePath == "" {
+				return
+			}
+			if restartRequested.CompareAndSwap(false, true) {
+				log.Println("[Update] Đang khởi động lại LAN Deploy để áp dụng phiên bản mới...")
+				cancelRun()
+			}
+		},
+		ConsoleLogs: consoleLogs,
 	})
 	defer httpHandler.Close()
 
@@ -292,6 +315,19 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 
 	if err := rtNet.Stop(); err != nil {
 		log.Printf("Lỗi tắt dịch vụ PXE: %v", err)
+	}
+
+	discSvc.Stop()
+	queueMgr.CancelMulticast()
+	httpHandler.Close()
+
+	if restartRequested.Load() && startupExePath != "" {
+		relaunchArgs := buildRestartArgs(os.Args[1:])
+		log.Printf("[Update] Khởi chạy lại %s %s", startupExePath, strings.Join(relaunchArgs, " "))
+		if err := relaunchSelf(startupExePath, relaunchArgs); err != nil {
+			return fmt.Errorf("không thể tự khởi động lại server: %w", err)
+		}
+		return nil
 	}
 
 	if firewallApplied {

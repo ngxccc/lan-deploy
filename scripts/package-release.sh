@@ -201,7 +201,7 @@ echo "==> Packaged release assets in ${OUT_ABS}:"
 cat "${OUT_ABS}/SHA256SUMS.txt"
 
 if [[ "${PUBLISH}" -eq 1 ]]; then
-    RELEASE_TITLE="LAN Deploy Latest Bundle (${SHORT_SHA} - E2E Verified)"
+    RELEASE_TITLE="${SHORT_SHA}"
     (
         cd "${OUT_ABS}"
         if [[ "${RELEASE_EXISTS}" -eq 1 ]]; then

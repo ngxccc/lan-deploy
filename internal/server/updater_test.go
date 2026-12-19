@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseSHA256Sums(t *testing.T) {
@@ -414,4 +415,77 @@ func TestServerUpdaterAllManagedBootAssetsDeltaUpdate(t *testing.T) {
 	checkFile("shimx64.efi", remoteFiles["shimx64.efi"])
 	checkFile(filepath.Join("bcd", "bcd_uefi.template"), remoteFiles["bcd_uefi.template"])
 	checkFile(filepath.Join("bcd", "bcd_legacy.template"), remoteFiles["bcd_legacy.template"])
+}
+
+func TestServerUpdateApplyTriggersRestartCallback(t *testing.T) {
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "lan-deploy")
+	if err := os.WriteFile(exePath, []byte("old-binary"), 0o755); err != nil {
+		t.Fatalf("write old exe: %v", err)
+	}
+	newBin := []byte("new-binary-v2")
+	newSumArr := sha256.Sum256(newBin)
+	newSum := hex.EncodeToString(newSumArr[:])
+
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/ngxccc/lan-deploy/releases/tags/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "latest",
+				"name":     "abc1234",
+				"assets": []map[string]any{
+					{"name": "lan-deploy", "size": len(newBin), "browser_download_url": ts.URL + "/bin"},
+					{"name": "SHA256SUMS.txt", "size": 96, "browser_download_url": ts.URL + "/sums"},
+				},
+			})
+		case "/sums":
+			_, _ = w.Write([]byte(newSum + "  lan-deploy\n"))
+		case "/bin":
+			_, _ = w.Write(newBin)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	upd := NewServerUpdater(ServerUpdaterOptions{
+		CurrentVersion: "v1.0.0",
+		APIBaseURL:     ts.URL,
+		GOOS:           "linux",
+		ExecutablePath: func() (string, error) { return exePath, nil },
+		HTTPClient:     ts.Client(),
+		DownloadClient: ts.Client(),
+		AutoRestart:    true,
+	})
+
+	restarted := make(chan struct{}, 1)
+	h := NewHTTPHandler(NewQueueManager(QueueOptions{}), NewScanner(dir), HTTPOptions{
+		ServerUpdater: upd,
+		OnRestartRequested: func() {
+			select {
+			case restarted <- struct{}{}:
+			default:
+			}
+		},
+	})
+	defer h.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/server/update/apply", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "tự khởi động lại") {
+		t.Fatalf("expected auto-restart message in response, got %s", rec.Body.String())
+	}
+
+	select {
+	case <-restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected OnRestartRequested callback to be invoked after binary update")
+	}
 }

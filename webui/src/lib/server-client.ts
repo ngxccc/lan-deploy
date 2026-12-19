@@ -3,6 +3,7 @@ import { apiRequest } from "@/lib/api";
 import type {
   DeployConfig,
   DHCPMode,
+  ServerUpdateStatus,
   WinAgentCustomSelection,
 } from "@/types/api";
 
@@ -82,10 +83,10 @@ export const serverClient = {
     });
   },
   checkServerUpdate() {
-    return apiRequest("/api/server/update/check", { method: "POST" });
+    return apiRequest<ServerUpdateStatus>("/api/server/update/check", { method: "POST" });
   },
   applyServerUpdate() {
-    return apiRequest("/api/server/update/apply", { method: "POST" });
+    return apiRequest<ServerUpdateStatus>("/api/server/update/apply", { method: "POST" });
   },
 };
 

@@ -176,6 +176,9 @@ func (m *WinAgentManager) ReportProgress(id string, upd contract.WinAgentProgres
 	if upd.MissingDriversCount != nil {
 		rec.status.Registration.MissingDriversCount = *upd.MissingDriversCount
 	}
+	if strings.TrimSpace(upd.UWFState) != "" {
+		rec.status.Registration.UWFState = strings.TrimSpace(upd.UWFState)
+	}
 
 	switch strings.ToLower(strings.TrimSpace(upd.State)) {
 	case "completed":
@@ -248,7 +251,9 @@ func (m *WinAgentManager) Dispatch(
 	case contract.WinAgentActionRunManifest,
 		contract.WinAgentActionReboot,
 		contract.WinAgentActionShutdown,
-		contract.WinAgentActionUninstall:
+		contract.WinAgentActionUninstall,
+		contract.WinAgentActionUWFFreeze,
+		contract.WinAgentActionUWFUnfreeze:
 	default:
 		return contract.WinAgentDispatchResponse{}, fmt.Errorf("hành động không hợp lệ: %q", req.Action)
 	}

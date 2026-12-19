@@ -261,7 +261,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 					return nil
 				}
 			}
-			shouldExit := executeRemoteJob(ctx, client, serverURL, token, info.ID, configDir, *pollResp.Job, stdout, stderr, logger)
+			shouldExit := executeRemoteJob(ctx, client, serverURL, token, info.ID, info.OSVersion, configDir, *pollResp.Job, stdout, stderr, logger)
 			if shouldExit {
 				return nil
 			}
@@ -274,21 +274,42 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 func executeRemoteJob(
 	ctx context.Context,
 	client *http.Client,
-	serverURL, token, agentID, configDir string,
+	serverURL, token, agentID, osVersion, configDir string,
 	job contract.WinAgentJob,
 	stdout, stderr io.Writer,
 	logger *log.Logger,
 ) (exitProcess bool) {
-	report := func(state string, pct float64, step, errMsg string) {
+	reportWithUWF := func(state string, pct float64, step, errMsg, uwfState string) {
 		upd := contract.WinAgentProgressUpdate{
 			JobID:           job.JobID,
 			State:           state,
 			ProgressPercent: pct,
 			CurrentStep:     step,
 			ErrorMessage:    errMsg,
+			UWFState:        uwfState,
 		}
 		u := fmt.Sprintf("%s%s/%s/progress", serverURL, contract.RouteWinAgentsPrefix, url.PathEscape(agentID))
 		_ = postJSON(ctx, client, u, token, upd, nil)
+	}
+	report := func(state string, pct float64, step, errMsg string) {
+		reportWithUWF(state, pct, step, errMsg, "")
+	}
+	uploadLog := func(data []byte) {
+		if len(data) == 0 {
+			return
+		}
+		logURL := fmt.Sprintf("%s%s/%s/logs", serverURL, contract.RouteWinAgentsPrefix, url.PathEscape(agentID))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, logURL, bytes.NewReader(data))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+		if token != "" {
+			req.Header.Set(contract.HeaderAgentToken, token)
+		}
+		if resp, err := client.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
 	}
 
 	switch job.Action {
@@ -306,6 +327,38 @@ func executeRemoteJob(
 		report("completed", 100, "Đang gỡ sạch LanDeployAgent và dọn thư mục...", "")
 		_ = scheduleDetachedUninstall(configDir)
 		return true
+
+	case contract.WinAgentActionUWFFreeze:
+		report("running", 25, "Đang bật đóng băng UWF (ổ C:)...", "")
+		var logBuf bytes.Buffer
+		mw := io.MultiWriter(stdout, &logBuf)
+		newState, needReboot, err := applyUWFFreeze(ctx, osVersion, mw)
+		uploadLog(logBuf.Bytes())
+		if err != nil {
+			reportWithUWF("failed", 100, "Bật đóng băng UWF thất bại", err.Error(), newState)
+			return false
+		}
+		reportWithUWF("completed", 100, "Đã bật đóng băng UWF — đang khởi động lại...", "", newState)
+		if needReboot {
+			_ = triggerWindowsPowerAction("reboot")
+		}
+		return false
+
+	case contract.WinAgentActionUWFUnfreeze:
+		report("running", 25, "Đang tắt đóng băng UWF...", "")
+		var logBuf bytes.Buffer
+		mw := io.MultiWriter(stdout, &logBuf)
+		newState, needReboot, err := applyUWFUnfreeze(ctx, osVersion, mw)
+		uploadLog(logBuf.Bytes())
+		if err != nil {
+			reportWithUWF("failed", 100, "Mở băng UWF thất bại", err.Error(), newState)
+			return false
+		}
+		reportWithUWF("completed", 100, "Đã tắt đóng băng UWF — đang khởi động lại...", "", newState)
+		if needReboot {
+			_ = triggerWindowsPowerAction("reboot")
+		}
+		return false
 
 	case contract.WinAgentActionRunManifest:
 		if job.Manifest == nil {
@@ -530,6 +583,7 @@ func collectHostInfo(version, exeSHA string, isService bool) contract.WinAgentRe
 		AgentVersion:     version,
 		AgentSHA256:      exeSHA,
 		RunningAsService: isService,
+		UWFState:         detectUWFState(osVer),
 	}
 }
 

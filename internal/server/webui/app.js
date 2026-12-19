@@ -471,7 +471,15 @@
     };
   }
 
-  const WINAGENT_VALID_ACTIONS = new Set(['run_manifest', 'reboot', 'shutdown', 'uninstall']);
+  const WINAGENT_VALID_ACTIONS = new Set(['run_manifest', 'reboot', 'shutdown', 'uninstall', 'uwf_freeze', 'uwf_unfreeze']);
+  const WINAGENT_UWF_BADGES = {
+    enabled: { label: 'UWF: Đang đóng băng', cls: 'badge badge-ok' },
+    disabled: { label: 'UWF: Đang mở băng', cls: 'badge badge-neutral' },
+    not_installed: { label: 'UWF: Chưa bật tính năng', cls: 'badge badge-neutral' },
+    pending_enable: { label: 'UWF: Chờ reboot (Đóng băng)', cls: 'badge badge-warn' },
+    pending_disable: { label: 'UWF: Chờ reboot (Mở băng)', cls: 'badge badge-warn' },
+    unsupported: { label: 'UWF: Không hỗ trợ (Pro/Home)', cls: 'badge badge-neutral' },
+  };
   const WINAGENT_VALID_GROUPS = new Set(['drivers', 'apps', 'utilities', 'lan_fix']);
 
   function extractWinAgentViewModel(a) {
@@ -502,6 +510,7 @@
       state: String(rec.state || 'offline'),
       currentStep: String(rec.current_step || ''),
       lastError: String(rec.last_error || ''),
+      uwfState: String(reg.uwf_state || ''),
     };
   }
 
@@ -1985,6 +1994,8 @@
     waOptLanFix: document.getElementById('wa-opt-lan-fix'),
     winAgentsSelectedCount: document.getElementById('winagents-selected-count'),
     btnWaDispatchRun: document.getElementById('btn-wa-dispatch-run'),
+    btnWaDispatchUWFFreeze: document.getElementById('btn-wa-dispatch-uwf-freeze'),
+    btnWaDispatchUWFUnfreeze: document.getElementById('btn-wa-dispatch-uwf-unfreeze'),
     btnWaDispatchReboot: document.getElementById('btn-wa-dispatch-reboot'),
     btnWaDispatchShutdown: document.getElementById('btn-wa-dispatch-shutdown'),
     btnWaDispatchUninstall: document.getElementById('btn-wa-dispatch-uninstall'),
@@ -4639,6 +4650,8 @@
     }
     const disabled = count === 0;
     if (els.btnWaDispatchRun) els.btnWaDispatchRun.disabled = disabled;
+    if (els.btnWaDispatchUWFFreeze) els.btnWaDispatchUWFFreeze.disabled = disabled;
+    if (els.btnWaDispatchUWFUnfreeze) els.btnWaDispatchUWFUnfreeze.disabled = disabled;
     if (els.btnWaDispatchReboot) els.btnWaDispatchReboot.disabled = disabled;
     if (els.btnWaDispatchShutdown) els.btnWaDispatchShutdown.disabled = disabled;
     if (els.btnWaDispatchUninstall) els.btnWaDispatchUninstall.disabled = disabled;
@@ -4684,6 +4697,12 @@
       return;
     }
     if (action === 'uninstall' && !window.confirm(`Gỡ sạch LanDeployAgent (xóa Windows Service và thư mục cài đặt) trên ${payload.agent_ids.length} máy đã chọn?`)) {
+      return;
+    }
+    if (action === 'uwf_freeze' && !window.confirm(`Bật đóng băng ổ C: (Windows UWF, Disk Overlay 4 GB) và khởi động lại ${payload.agent_ids.length} máy đã chọn? (Chỉ hỗ trợ Windows Enterprise / Education / LTSC)`)) {
+      return;
+    }
+    if (action === 'uwf_unfreeze' && !window.confirm(`Mở băng Windows UWF và khởi động lại ${payload.agent_ids.length} máy đã chọn?`)) {
       return;
     }
 
@@ -4836,6 +4855,16 @@
           : 'badge badge-neutral';
       badge.textContent = WINAGENT_STATE_LABELS[stKey] || stKey;
       tdStatus.appendChild(badge);
+      if (vm.uwfState && WINAGENT_UWF_BADGES[vm.uwfState]) {
+        const uwfMeta = WINAGENT_UWF_BADGES[vm.uwfState];
+        const uwfWrap = document.createElement('div');
+        uwfWrap.style.marginTop = '4px';
+        const uwfBadge = document.createElement('span');
+        uwfBadge.className = uwfMeta.cls;
+        uwfBadge.textContent = uwfMeta.label;
+        uwfWrap.appendChild(uwfBadge);
+        tdStatus.appendChild(uwfWrap);
+      }
 
       const pct = vm.progress;
       if (stKey === 'busy' || pct > 0) {
@@ -5924,6 +5953,12 @@
     }
     if (els.btnWaDispatchRun) {
       els.btnWaDispatchRun.addEventListener('click', () => dispatchWinAgentAction('run_manifest'));
+    }
+    if (els.btnWaDispatchUWFFreeze) {
+      els.btnWaDispatchUWFFreeze.addEventListener('click', () => dispatchWinAgentAction('uwf_freeze'));
+    }
+    if (els.btnWaDispatchUWFUnfreeze) {
+      els.btnWaDispatchUWFUnfreeze.addEventListener('click', () => dispatchWinAgentAction('uwf_unfreeze'));
     }
     if (els.btnWaDispatchReboot) {
       els.btnWaDispatchReboot.addEventListener('click', () => dispatchWinAgentAction('reboot'));

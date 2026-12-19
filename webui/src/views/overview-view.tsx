@@ -19,6 +19,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/index";
+import { StatCard } from "@/components/stat-card";
 import type { ServerSnapshot } from "@/types/api";
 
 export type NavSection = "overview" | "pxe" | "windows" | "system";
@@ -86,39 +87,25 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Máy trạm PXE</CardDescription>
-            <HardDrive className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold tabular-nums">{clients.length}</div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {pendingPXE} chờ duyệt · {activePXE} đang triển khai ({snapshot.active_slots}/{snapshot.max_slots} luồng)
-            </p>
-          </CardContent>
-        </Card>
+        <StatCard
+          label="Máy trạm PXE"
+          icon={<HardDrive className="size-4" />}
+          value={clients.length}
+          footer={`${pendingPXE} chờ duyệt · ${activePXE} đang triển khai (${snapshot.active_slots}/${snapshot.max_slots} luồng)`}
+        />
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Máy Windows Online</CardDescription>
-            <MonitorCheck className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold tabular-nums">{onlineWin}</div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {winAgents.length} tổng đăng ký · {frozenWin} đang đóng băng UWF
-            </p>
-          </CardContent>
-        </Card>
+        <StatCard
+          label="Máy Windows Online"
+          icon={<MonitorCheck className="size-4" />}
+          value={onlineWin}
+          footer={`${winAgents.length} tổng đăng ký · ${frozenWin} đang đóng băng UWF`}
+        />
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Trạng thái PXE &amp; Mạng</CardDescription>
-            <Network className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2">
+        <StatCard
+          label="Trạng thái PXE & Mạng"
+          icon={<Network className="size-4" />}
+          value={
+            <div className="flex items-center gap-2 text-base font-normal">
               <Badge variant={pxeRunning ? "default" : "destructive"}>
                 {pxeRunning ? "Đang chạy" : "Tạm dừng"}
               </Badge>
@@ -126,18 +113,14 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
                 {snapshot.server_ip}:{snapshot.http_port}
               </span>
             </div>
-            <p className="mt-1.5 text-xs text-muted-foreground">
-              {snapshot.dhcp_mode === "standalone" ? "Standalone DHCP" : "ProxyDHCP"} · {snapshot.interface_name || "--"}
-            </p>
-          </CardContent>
-        </Card>
+          }
+          footer={`${snapshot.dhcp_mode === "standalone" ? "Standalone DHCP" : "ProxyDHCP"} · ${snapshot.interface_name || "--"}`}
+        />
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Phiên bản Server</CardDescription>
-            <Server className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
+        <StatCard
+          label="Phiên bản Server"
+          icon={<Server className="size-4" />}
+          value={
             <div className="flex items-center gap-2">
               <span className="font-mono text-lg font-semibold">
                 {snapshot.server_update?.current_version || "dev"}
@@ -148,15 +131,17 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
                 </Badge>
               )}
             </div>
+          }
+          footer={
             <Button
               variant="link"
-              className="mt-1 h-auto p-0 text-xs"
+              className="h-auto p-0 text-xs"
               onClick={() => onNavigate("system", "security")}
             >
               {updateAvail ? "Cập nhật ngay" : "Kiểm tra cập nhật"}
             </Button>
-          </CardContent>
-        </Card>
+          }
+        />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

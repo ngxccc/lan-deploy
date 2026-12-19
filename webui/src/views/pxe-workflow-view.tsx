@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -44,12 +44,17 @@ import {
   TabsTrigger,
   toast,
 } from "@/index";
+import { BuiltinTaskPicker } from "@/components/builtin-task-picker";
+import { EmptyState } from "@/components/empty-state";
+import { LogViewerDialog } from "@/components/log-viewer-dialog";
+import { NativeSelect } from "@/components/native-select";
+import { SwitchField } from "@/components/switch-field";
+import { WingetAppPicker } from "@/components/winget-app-picker";
 import {
   apiRequest,
   CLIENT_STATE_LABELS,
   formatBytes,
   formatRAM,
-  groupBuiltinTasks,
 } from "@/lib/api";
 import type {
   ClientStatus,
@@ -102,10 +107,7 @@ export function PXEWorkflowView({
     }
   }, [snapshot.config, dirty]);
 
-  const groupedUtilities = useMemo(
-    () => groupBuiltinTasks(catalog?.builtin_tasks ?? []),
-    [catalog?.builtin_tasks]
-  );
+
 
   function patchDraft(patch: Partial<DeployConfig>) {
     setDirty(true);
@@ -394,9 +396,9 @@ export function PXEWorkflowView({
             </CardHeader>
             <CardContent>
               {clients.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
+                <EmptyState>
                   Chưa có máy trạm nào boot vào PXE. Khởi động máy trạm bằng Network Boot (F12) để máy tự đăng ký vào hàng đợi.
-                </div>
+                </EmptyState>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">
@@ -547,9 +549,8 @@ export function PXEWorkflowView({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="pxe-image">File ảnh hệ điều hành</Label>
-                  <select
+                  <NativeSelect
                     id="pxe-image"
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
                     value={draft.image_name}
                     onChange={(e) => {
                       const img = images.find((i) => i.name === e.target.value);
@@ -565,21 +566,20 @@ export function PXEWorkflowView({
                         {img.name} ({formatBytes(img.size_bytes)} · {img.engine})
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </div>
 
                 <div className="space-y-1.5">
                   <Label htmlFor="pxe-layout">Kiểu chia phân vùng</Label>
-                  <select
+                  <NativeSelect
                     id="pxe-layout"
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
                     value={draft.layout_mode}
                     onChange={(e) => patchDraft({ layout_mode: e.target.value as LayoutMode })}
                   >
                     <option value="split_cd">Chia 2 ổ C: (Windows) + D: (Data)</option>
                     <option value="single_c">Gộp 1 ổ C: duy nhất (toàn bộ đĩa)</option>
                     <option value="custom">Tùy chỉnh nhiều phân vùng (1–4 ổ)</option>
-                  </select>
+                  </NativeSelect>
                 </div>
               </div>
 
@@ -664,16 +664,15 @@ export function PXEWorkflowView({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="pxe-post-act">Sau khi bung xong</Label>
-                  <select
+                  <NativeSelect
                     id="pxe-post-act"
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
                     value={draft.post_action}
                     onChange={(e) => patchDraft({ post_action: e.target.value as PostAction })}
                   >
                     <option value="reboot">Khởi động lại vào Windows</option>
                     <option value="shutdown">Tắt máy</option>
                     <option value="idle">Giữ nguyên màn hình chờ</option>
-                  </select>
+                  </NativeSelect>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="pxe-prefix">Tiền tố đặt tên máy (VD: PC-)</Label>
@@ -906,89 +905,50 @@ export function PXEWorkflowView({
                 </label>
               </div>
 
-              {/* Office 365 LAN ODT */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
-                <div>
-                  <div className="text-sm font-medium">Cài Microsoft Office 365 / Suite qua LAN (ODT)</div>
-                  <div className="text-xs text-muted-foreground">
-                    {snapshot.office365?.payload_ready
-                      ? `Bộ cài sẵn sàng (${formatBytes(snapshot.office365.payload_size_bytes)})`
-                      : snapshot.office365?.downloading
-                        ? `Đang tải: ${snapshot.office365.progress || "..."}`
-                        : "Chưa tải bộ cài Office về Server"}
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
+              <SwitchField
+                title="Cài Microsoft Office 365 / Suite qua LAN (ODT)"
+                description={
+                  snapshot.office365?.payload_ready
+                    ? `Bộ cài sẵn sàng (${formatBytes(snapshot.office365.payload_size_bytes)})`
+                    : snapshot.office365?.downloading
+                      ? `Đang tải: ${snapshot.office365.progress || "..."}`
+                      : "Chưa tải bộ cài Office về Server"
+                }
+                checked={Boolean(draft.post_install.office365?.enabled)}
+                onCheckedChange={(v) =>
+                  patchPostInstall({
+                    office365: {
+                      ...(draft.post_install.office365 || { enabled: false }),
+                      enabled: v,
+                    },
+                  })
+                }
+                actions={
                   <Button size="sm" variant="outline" onClick={handleDownloadOffice365}>
                     <Download className="mr-1.5 size-3.5" />
                     Tải bộ cài Office
                   </Button>
-                  <Switch
-                    checked={Boolean(draft.post_install.office365?.enabled)}
-                    onCheckedChange={(v) =>
-                      patchPostInstall({
-                        office365: {
-                          ...(draft.post_install.office365 || { enabled: false }),
-                          enabled: Boolean(v),
-                        },
-                      })
-                    }
-                  />
-                </div>
-              </div>
+                }
+              />
 
-              {/* Winget Apps */}
-              <div className="space-y-2">
-                <Label>Ứng dụng cài tự động (Winget-Lite)</Label>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {(catalog?.winget_presets ?? []).map((p) => (
-                    <label
-                      key={p.id}
-                      className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-xs hover:bg-muted/40"
-                    >
-                      <Checkbox
-                        checked={(draft.post_install.winget_packages ?? []).includes(p.id)}
-                        onCheckedChange={() => toggleStringInPI("winget_packages", p.id)}
-                      />
-                      <span className="truncate font-medium">{p.name}</span>
-                    </label>
-                  ))}
-                </div>
-                <Input
-                  placeholder="Thêm Winget Package ID khác (VD: VideoLAN.VLC, 7zip.7zip)"
-                  value={wingetCustomText}
-                  onChange={(e) => {
-                    setDirty(true);
-                    setWingetCustomText(e.target.value);
-                  }}
-                />
-              </div>
+              <WingetAppPicker
+                label="Ứng dụng cài tự động (Winget-Lite)"
+                presets={catalog?.winget_presets ?? []}
+                selected={draft.post_install.winget_packages ?? []}
+                onToggle={(id) => toggleStringInPI("winget_packages", id)}
+                customValue={wingetCustomText}
+                onCustomChange={(value) => {
+                  setDirty(true);
+                  setWingetCustomText(value);
+                }}
+              />
 
-              {/* 30 Windows Utilities */}
-              <div className="space-y-2">
-                <Label>30 Tiện ích tối ưu Windows</Label>
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  {groupedUtilities.map((grp) => (
-                    <div key={grp.key} className="space-y-2 rounded-lg border border-border p-3">
-                      <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                        {grp.label}
-                      </div>
-                      <div className="space-y-1.5">
-                        {grp.items.map((t) => (
-                          <label key={t.id} className="flex cursor-pointer items-start gap-2 text-xs">
-                            <Checkbox
-                              checked={(draft.post_install.builtin_tasks ?? []).includes(t.id)}
-                              onCheckedChange={() => toggleStringInPI("builtin_tasks", t.id)}
-                              className="mt-0.5"
-                            />
-                            <span>{t.name}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <BuiltinTaskPicker
+                label="30 Tiện ích tối ưu Windows"
+                tasks={catalog?.builtin_tasks ?? []}
+                selected={draft.post_install.builtin_tasks ?? []}
+                onToggle={(id) => toggleStringInPI("builtin_tasks", id)}
+              />
 
               <div className="flex justify-end">
                 <Button onClick={handleSaveConfig} disabled={saving}>
@@ -1095,18 +1055,13 @@ export function PXEWorkflowView({
         </DialogContent>
       </Dialog>
 
-      {/* Client Log Dialog */}
-      <Dialog open={logModalOpen} onOpenChange={setLogModalOpen}>
-        <DialogContent className="max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>{logModalTitle}</DialogTitle>
-            <DialogDescription>Nhật ký bung ảnh / Post-Install chi tiết.</DialogDescription>
-          </DialogHeader>
-          <pre className="max-h-[60vh] overflow-auto rounded-md border border-border bg-black/90 p-3 font-mono text-xs text-zinc-200 whitespace-pre-wrap">
-            {logModalText}
-          </pre>
-        </DialogContent>
-      </Dialog>
+      <LogViewerDialog
+        open={logModalOpen}
+        onOpenChange={setLogModalOpen}
+        title={logModalTitle}
+        description="Nhật ký bung ảnh / Post-Install chi tiết."
+        content={logModalText}
+      />
     </div>
   );
 }

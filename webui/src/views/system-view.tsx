@@ -28,6 +28,8 @@ import {
   TabsTrigger,
   toast,
 } from "@/index";
+import { NativeSelect } from "@/components/native-select";
+import { SwitchField } from "@/components/switch-field";
 import { apiRequest, formatBytes, suggestStandalonePoolForIP } from "@/lib/api";
 import type {
   ConsoleLogEntry,
@@ -256,9 +258,8 @@ export function SystemView({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="sys-net-iface">Card mạng lắng nghe</Label>
-                <select
+                <NativeSelect
                   id="sys-net-iface"
-                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
                   value={netIface}
                   onChange={(e) => handleSelectIface(e.target.value)}
                 >
@@ -270,14 +271,13 @@ export function SystemView({
                   {!rt?.interfaces?.length && (
                     <option value={netIface}>{netIface || "--"}</option>
                   )}
-                </select>
+                </NativeSelect>
               </div>
 
               <div className="space-y-1.5">
                 <Label htmlFor="sys-net-mode">Chế độ DHCP</Label>
-                <select
+                <NativeSelect
                   id="sys-net-mode"
-                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
                   value={netMode}
                   onChange={(e) => {
                     setNetDirty(true);
@@ -286,7 +286,7 @@ export function SystemView({
                 >
                   <option value="proxy">ProxyDHCP (chạy chung mạng có sẵn Router)</option>
                   <option value="standalone">Standalone DHCP (mạng phòng máy cô lập, tự cấp IP)</option>
-                </select>
+                </NativeSelect>
               </div>
             </div>
 
@@ -331,21 +331,15 @@ export function SystemView({
               </div>
             )}
 
-            <div className="flex items-center justify-between rounded-lg border border-border p-3">
-              <div>
-                <div className="text-sm font-medium">Bật dịch vụ PXE / TFTP / DHCP</div>
-                <div className="text-xs text-muted-foreground">
-                  Tắt tạm nếu chỉ muốn dùng tính năng Quản lý phòng máy Windows Online.
-                </div>
-              </div>
-              <Switch
-                checked={netPxeEnabled}
-                onCheckedChange={(v) => {
-                  setNetDirty(true);
-                  setNetPxeEnabled(Boolean(v));
-                }}
-              />
-            </div>
+            <SwitchField
+              title="Bật dịch vụ PXE / TFTP / DHCP"
+              description="Tắt tạm nếu chỉ muốn dùng tính năng Quản lý phòng máy Windows Online."
+              checked={netPxeEnabled}
+              onCheckedChange={(v) => {
+                setNetDirty(true);
+                setNetPxeEnabled(v);
+              }}
+            />
 
             <div className="flex items-center gap-2">
               <Button onClick={handleApplyNetwork} disabled={netSaving || Boolean(rt?.busy)}>
@@ -487,8 +481,8 @@ export function SystemView({
                 onChange={(e) => setLogSearch(e.target.value)}
                 className="max-w-sm"
               />
-              <select
-                className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+              <NativeSelect
+                className="w-auto"
                 value={logLevel}
                 onChange={(e) => setLogLevel(e.target.value)}
               >
@@ -496,7 +490,7 @@ export function SystemView({
                 <option value="info">Info</option>
                 <option value="warn">Cảnh báo</option>
                 <option value="error">Lỗi</option>
-              </select>
+              </NativeSelect>
               <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
                 <Switch checked={autoScroll} onCheckedChange={(v) => setAutoScroll(Boolean(v))} />
                 Tự cuộn xuống cuối

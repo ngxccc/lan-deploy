@@ -8,7 +8,6 @@ import {
   MonitorCheck,
   Play,
   Radar,
-  ShieldCheck,
   Snowflake,
   Trash2,
   Wrench,
@@ -24,25 +23,25 @@ import {
   CardHeader,
   CardTitle,
   Checkbox,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
   Input,
   Label,
   Progress,
-  Switch,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
   toast,
 } from "@/index";
+import { BuiltinTaskPicker } from "@/components/builtin-task-picker";
+import { EmptyState } from "@/components/empty-state";
+import { LogViewerDialog } from "@/components/log-viewer-dialog";
+import { NativeSelect } from "@/components/native-select";
+import { ScriptDownloadGrid } from "@/components/script-download-grid";
+import { SwitchField } from "@/components/switch-field";
+import { WingetAppPicker } from "@/components/winget-app-picker";
 import {
   apiRequest,
   getUWFBadge,
-  groupBuiltinTasks,
   ipToNumber,
   naturalCompare,
 } from "@/lib/api";
@@ -98,10 +97,7 @@ export function WindowsLabView({
   const [sortAsc, setSortAsc] = useState(true);
   const [scanning, setScanning] = useState(false);
 
-  const groupedUtilities = useMemo(
-    () => groupBuiltinTasks(catalog?.builtin_tasks ?? []),
-    [catalog?.builtin_tasks]
-  );
+
 
   const onlineAgentIDs = useMemo(
     () => agents.filter((a) => a.state !== "offline").map((a) => a.id),
@@ -367,9 +363,9 @@ export function WindowsLabView({
             </CardHeader>
             <CardContent>
               {agents.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
+                <EmptyState>
                   Chưa có máy Windows nào kết nối. Chuyển sang tab <strong>Bộ cài Agent &amp; Script</strong> để tải file <code>lan-deploy-install-agent.cmd</code> chạy trên máy trạm.
-                </div>
+                </EmptyState>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">
@@ -522,41 +518,22 @@ export function WindowsLabView({
                 </TabsList>
 
                 <TabsContent value="apps" className="space-y-4">
-                  <div className="space-y-2">
-                    <Label>Ứng dụng cài nhanh (Winget-Lite Direct HTTPS)</Label>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                      {(catalog?.winget_presets ?? []).map((p) => (
-                        <label
-                          key={p.id}
-                          className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-xs hover:bg-muted/40"
-                        >
-                          <Checkbox
-                            checked={selWinget.includes(p.id)}
-                            onCheckedChange={() => toggleItem(selWinget, setSelWinget, p.id)}
-                          />
-                          <span className="truncate font-medium">{p.name}</span>
-                        </label>
-                      ))}
-                    </div>
-                    <Input
-                      placeholder="Thêm Winget Package ID khác (cách nhau dấu phẩy, VD: Git.Git, Python.Python.3.12)"
-                      value={customWinget}
-                      onChange={(e) => setCustomWinget(e.target.value)}
-                    />
-                  </div>
+                  <WingetAppPicker
+                    label="Ứng dụng cài nhanh (Winget-Lite Direct HTTPS)"
+                    presets={catalog?.winget_presets ?? []}
+                    selected={selWinget}
+                    onToggle={(id) => toggleItem(selWinget, setSelWinget, id)}
+                    customValue={customWinget}
+                    onCustomChange={setCustomWinget}
+                    customPlaceholder="Thêm Winget Package ID khác (cách nhau dấu phẩy, VD: Git.Git, Python.Python.3.12)"
+                  />
 
-                  <div className="flex items-center justify-between rounded-lg border border-border p-3">
-                    <div>
-                      <div className="text-sm font-medium">Cài đặt Microsoft Office 365 / Office Suite (LAN ODT)</div>
-                      <div className="text-xs text-muted-foreground">
-                        Dùng bộ cài đã tải sẵn ở phần cấu hình Office 365 trên Server.
-                      </div>
-                    </div>
-                    <Switch
-                      checked={includeOffice365}
-                      onCheckedChange={(v) => setIncludeOffice365(Boolean(v))}
-                    />
-                  </div>
+                  <SwitchField
+                    title="Cài đặt Microsoft Office 365 / Office Suite (LAN ODT)"
+                    description="Dùng bộ cài đã tải sẵn ở phần cấu hình Office 365 trên Server."
+                    checked={includeOffice365}
+                    onCheckedChange={setIncludeOffice365}
+                  />
 
                   {(catalog?.scripts?.length || 0) > 0 && (
                     <div className="space-y-2">
@@ -580,54 +557,27 @@ export function WindowsLabView({
                 </TabsContent>
 
                 <TabsContent value="utilities" className="space-y-4">
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    {groupedUtilities.map((grp) => (
-                      <div key={grp.key} className="space-y-2 rounded-lg border border-border p-3">
-                        <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                          {grp.label}
-                        </div>
-                        <div className="space-y-1.5">
-                          {grp.items.map((t) => (
-                            <label
-                              key={t.id}
-                              className="flex cursor-pointer items-start gap-2 text-xs"
-                            >
-                              <Checkbox
-                                checked={selUtilities.includes(t.id)}
-                                onCheckedChange={() =>
-                                  toggleItem(selUtilities, setSelUtilities, t.id)
-                                }
-                                className="mt-0.5"
-                              />
-                              <span>{t.name}</span>
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                  <BuiltinTaskPicker
+                    tasks={catalog?.builtin_tasks ?? []}
+                    selected={selUtilities}
+                    onToggle={(id) => toggleItem(selUtilities, setSelUtilities, id)}
+                  />
                 </TabsContent>
 
                 <TabsContent value="drivers" className="space-y-3">
-                  <div className="flex items-center justify-between rounded-lg border border-border p-3">
-                    <div>
-                      <div className="text-sm font-medium">Tự động cài Driver thiếu qua Windows Update Online</div>
-                      <div className="text-xs text-muted-foreground">
-                        Quét thiết bị thiếu driver và cài trực tiếp từ Microsoft Update Catalog.
-                      </div>
-                    </div>
-                    <Switch
-                      checked={onlineDrivers}
-                      onCheckedChange={(v) => setOnlineDrivers(Boolean(v))}
-                    />
-                  </div>
+                  <SwitchField
+                    title="Tự động cài Driver thiếu qua Windows Update Online"
+                    description="Quét thiết bị thiếu driver và cài trực tiếp từ Microsoft Update Catalog."
+                    checked={onlineDrivers}
+                    onCheckedChange={setOnlineDrivers}
+                  />
 
                   {(catalog?.drivers?.length || 0) > 0 && (
                     <div className="space-y-1.5">
                       <Label htmlFor="wa-driver-pack">Hoặc chọn gói Driver Offline (postinstall/drivers/)</Label>
-                      <select
+                      <NativeSelect
                         id="wa-driver-pack"
-                        className="flex h-9 w-full max-w-md rounded-md border border-input bg-background px-3 py-1 text-sm"
+                        className="max-w-md"
                         value={driverPack}
                         onChange={(e) => setDriverPack(e.target.value)}
                       >
@@ -637,19 +587,16 @@ export function WindowsLabView({
                             {d.name}
                           </option>
                         ))}
-                      </select>
+                      </NativeSelect>
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between rounded-lg border border-border p-3">
-                    <div>
-                      <div className="text-sm font-medium">Tự sửa mạng LAN &amp; Firewall (Public → Private, mở Ping &amp; SMB 445)</div>
-                      <div className="text-xs text-muted-foreground">
-                        Khắc phục tình trạng máy trạm bị Windows Firewall chặn Ping/SMB trong phòng máy.
-                      </div>
-                    </div>
-                    <Switch checked={lanFix} onCheckedChange={(v) => setLanFix(Boolean(v))} />
-                  </div>
+                  <SwitchField
+                    title="Tự sửa mạng LAN & Firewall (Public → Private, mở Ping & SMB 445)"
+                    description="Khắc phục tình trạng máy trạm bị Windows Firewall chặn Ping/SMB trong phòng máy."
+                    checked={lanFix}
+                    onCheckedChange={setLanFix}
+                  />
                 </TabsContent>
               </Tabs>
             </CardContent>
@@ -697,8 +644,8 @@ export function WindowsLabView({
                   onChange={(e) => setLanSearch(e.target.value)}
                   className="max-w-xs"
                 />
-                <select
-                  className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                <NativeSelect
+                  className="w-auto"
                   value={lanFilter}
                   onChange={(e) => setLanFilter(e.target.value)}
                 >
@@ -706,13 +653,13 @@ export function WindowsLabView({
                   <option value="online">Đang Online</option>
                   <option value="firewall">Nghi chặn Firewall</option>
                   <option value="agent">Đã có WinAgent</option>
-                </select>
+                </NativeSelect>
               </div>
 
               {filteredHosts.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
+                <EmptyState>
                   Chưa có dữ liệu quét — bấm <strong>Quét toàn mạng LAN</strong> để bắt đầu.
-                </div>
+                </EmptyState>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">
@@ -786,104 +733,17 @@ export function WindowsLabView({
 
         {/* Sub-tab 3: Bootstrap Scripts */}
         <TabsContent value="scripts" className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <ShieldCheck className="size-4" />
-                  Cài Agent + Tự sửa LAN (Khuyên dùng)
-                </CardTitle>
-                <CardDescription>
-                  Chạy 1 lần với quyền Administrator: tự động chuyển mạng Public → Private, mở Ping &amp; SMB 445, tải và cài LAN Deploy Windows Service.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <a
-                  href="/win/install-agent.cmd"
-                  download
-                  className="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-                >
-                  <Download className="size-4" />
-                  Tải lan-deploy-install-agent.cmd
-                </a>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <Wrench className="size-4" />
-                  Chỉ sửa mạng LAN &amp; Firewall
-                </CardTitle>
-                <CardDescription>
-                  Chẩn đoán 4 bước trước/sau khi sửa, xuất báo cáo chi tiết ra file text mà không cài thêm Service.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <a
-                  href="/lan/fix.cmd"
-                  download
-                  className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-accent"
-                >
-                  <Download className="size-4" />
-                  Tải lan-deploy-fix-lan.cmd
-                </a>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Chạy Post-Install 1 lần (One-shot)</CardTitle>
-                <CardDescription>
-                  Tải và chạy ngay các tác vụ Post-Install đã cấu hình trên Server mà không cài Service chạy nền.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <a
-                  href="/win/run.cmd"
-                  download
-                  className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-accent"
-                >
-                  <Download className="size-4" />
-                  Tải lan-deploy-run.cmd
-                </a>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Gỡ cài đặt Agent</CardTitle>
-                <CardDescription>
-                  Dừng Windows Service, gỡ sạch <code>LanDeployAgent</code> và xóa thư mục <code>C:\ProgramData\LanDeploy</code>.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <a
-                  href="/win/uninstall-agent.cmd"
-                  download
-                  className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-accent"
-                >
-                  <Download className="size-4" />
-                  Tải lan-deploy-uninstall-agent.cmd
-                </a>
-              </CardContent>
-            </Card>
-          </div>
+          <ScriptDownloadGrid variant="cards" />
         </TabsContent>
       </Tabs>
 
-      {/* Agent Log Dialog */}
-      <Dialog open={logModalOpen} onOpenChange={setLogModalOpen}>
-        <DialogContent className="max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>{logModalTitle}</DialogTitle>
-            <DialogDescription>Nhật ký thực thi tác vụ &amp; UWF gần nhất từ Windows Agent.</DialogDescription>
-          </DialogHeader>
-          <pre className="max-h-[60vh] overflow-auto rounded-md border border-border bg-black/90 p-3 font-mono text-xs text-zinc-200 whitespace-pre-wrap">
-            {logModalContent}
-          </pre>
-        </DialogContent>
-      </Dialog>
+      <LogViewerDialog
+        open={logModalOpen}
+        onOpenChange={setLogModalOpen}
+        title={logModalTitle}
+        description="Nhật ký thực thi tác vụ & UWF gần nhất từ Windows Agent."
+        content={logModalContent}
+      />
     </div>
   );
 }

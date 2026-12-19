@@ -1745,6 +1745,7 @@
     updAssetInfo: document.getElementById('upd-asset-info'),
     updReleaseLink: document.getElementById('upd-release-link'),
     updReleaseNone: document.getElementById('upd-release-none'),
+    updComponentsList: document.getElementById('upd-components-list'),
     updStatusBanner: document.getElementById('upd-status-banner'),
     btnUpdCheck: document.getElementById('btn-upd-check'),
     btnUpdApply: document.getElementById('btn-upd-apply'),
@@ -4637,6 +4638,39 @@
       } else {
         els.updReleaseLink.classList.add('hidden');
         els.updReleaseNone.classList.remove('hidden');
+      }
+    }
+    if (els.updComponentsList) {
+      const comps = Array.isArray(info.components) ? info.components : [];
+      if (comps.length === 0) {
+        els.updComponentsList.classList.add('hidden');
+        els.updComponentsList.replaceChildren();
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const c of comps) {
+          const row = document.createElement('div');
+          row.className = 'upd-comp-row';
+          const left = document.createElement('span');
+          left.className = 'mono small';
+          const sizeTxt = c.size_bytes ? ` (${formatBytes(c.size_bytes)})` : '';
+          left.textContent = `${c.target_rel_path || c.name}${sizeTxt}`;
+          const badgeEl = document.createElement('span');
+          if (c.updated) {
+            badgeEl.className = 'badge badge-ok';
+            badgeEl.textContent = 'Đã cập nhật';
+          } else if (c.update_available) {
+            badgeEl.className = 'badge badge-warn';
+            badgeEl.textContent = c.missing_locally ? 'Thiếu cục bộ' : 'Có bản mới';
+          } else {
+            badgeEl.className = 'badge badge-neutral';
+            badgeEl.textContent = 'Mới nhất';
+          }
+          row.appendChild(left);
+          row.appendChild(badgeEl);
+          frag.appendChild(row);
+        }
+        els.updComponentsList.replaceChildren(frag);
+        els.updComponentsList.classList.remove('hidden');
       }
     }
     if (els.updStatusBanner) {

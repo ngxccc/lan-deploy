@@ -37,11 +37,23 @@ type ServerUpdaterOptions struct {
 	Repo           string
 	APIBaseURL     string
 	GOOS           string
+	BootAssetsDir  string
 	ExecutablePath func() (string, error)
 	HTTPClient     *http.Client
 	DownloadClient *http.Client
 	IsBusy         func() string
 	OnChange       func()
+}
+
+type pendingUpdateAsset struct {
+	name            string
+	targetRelPath   string
+	targetPath      string
+	isBinary        bool
+	downloadURL     string
+	expectedSHA256  string
+	sizeBytes       int64
+	updateAvailable bool
 }
 
 // ServerUpdater checks GitHub Releases for newer lan-deploy binaries, verifies SHA256 against
@@ -50,6 +62,7 @@ type ServerUpdater struct {
 	repo           string
 	apiBaseURL     string
 	goos           string
+	bootAssetsDir  string
 	executablePath func() (string, error)
 	httpClient     *http.Client
 	downloadClient *http.Client
@@ -61,6 +74,7 @@ type ServerUpdater struct {
 	status          protocol.ServerUpdateStatus
 	assetURL        string
 	expectedSHA256  string
+	pendingAssets   []pendingUpdateAsset
 }
 
 type githubReleasePayload struct {
@@ -112,6 +126,7 @@ func NewServerUpdater(opts ServerUpdaterOptions) *ServerUpdater {
 		repo:           repo,
 		apiBaseURL:     apiBase,
 		goos:           goos,
+		bootAssetsDir:  strings.TrimSpace(opts.BootAssetsDir),
 		executablePath: exeFn,
 		httpClient:     httpClient,
 		downloadClient: downloadClient,
@@ -161,6 +176,9 @@ func cloneUpdateStatus(st protocol.ServerUpdateStatus) protocol.ServerUpdateStat
 		t := *st.LastCheckedAt
 		out.LastCheckedAt = &t
 	}
+	if len(st.Components) > 0 {
+		out.Components = append([]protocol.ServerUpdateComponent(nil), st.Components...)
+	}
 	return out
 }
 
@@ -199,17 +217,19 @@ func (u *ServerUpdater) Check(ctx context.Context) (protocol.ServerUpdateStatus,
 	}
 
 	assetName := expectedServerAssetName(u.goos)
-	var binAsset *githubReleaseAsset
+	assetsByLower := make(map[string]*githubReleaseAsset, len(rel.Assets))
 	var sumAsset *githubReleaseAsset
 	for i := range rel.Assets {
 		a := &rel.Assets[i]
-		switch {
-		case strings.EqualFold(a.Name, assetName):
-			binAsset = a
-		case strings.EqualFold(a.Name, "SHA256SUMS.txt") || strings.EqualFold(a.Name, "checksums.txt"):
+		lower := strings.ToLower(strings.TrimSpace(a.Name))
+		if lower != "" {
+			assetsByLower[lower] = a
+		}
+		if lower == "sha256sums.txt" || lower == "checksums.txt" {
 			sumAsset = a
 		}
 	}
+	binAsset := assetsByLower[strings.ToLower(assetName)]
 	if binAsset == nil || strings.TrimSpace(binAsset.BrowserDownloadURL) == "" {
 		return u.recordError(fmt.Errorf("release không có tệp %s", assetName))
 	}
@@ -227,12 +247,82 @@ func (u *ServerUpdater) Check(ctx context.Context) (protocol.ServerUpdateStatus,
 		return u.recordError(fmt.Errorf("không tìm thấy SHA256 của %s trong %s", assetName, sumAsset.Name))
 	}
 
+	exePath := ""
 	localSHA := ""
-	if exePath, err := u.executablePath(); err == nil && strings.TrimSpace(exePath) != "" {
-		if s, err := fileSHA256Hex(exePath); err == nil {
+	if p, err := u.executablePath(); err == nil && strings.TrimSpace(p) != "" {
+		exePath = p
+		if s, err := fileSHA256Hex(p); err == nil {
 			localSHA = s
 		}
 	}
+
+	binNeedsUpdate := localSHA == "" || !strings.EqualFold(localSHA, remoteSHA)
+	components := []protocol.ServerUpdateComponent{
+		{
+			Name:            binAsset.Name,
+			TargetRelPath:   binAsset.Name,
+			SizeBytes:       binAsset.Size,
+			LocalSHA256:     localSHA,
+			RemoteSHA256:    remoteSHA,
+			UpdateAvailable: binNeedsUpdate,
+			MissingLocally:  localSHA == "",
+		},
+	}
+	pending := []pendingUpdateAsset{
+		{
+			name:            binAsset.Name,
+			targetRelPath:   binAsset.Name,
+			targetPath:      exePath,
+			isBinary:        true,
+			downloadURL:     strings.TrimSpace(binAsset.BrowserDownloadURL),
+			expectedSHA256:  remoteSHA,
+			sizeBytes:       binAsset.Size,
+			updateAvailable: binNeedsUpdate,
+		},
+	}
+
+	// Also check PXE boot assets (initramfs.cpio.gz, vmlinuz) when BootAssetsDir is configured.
+	if u.bootAssetsDir != "" {
+		for _, bootName := range []string{"initramfs.cpio.gz", "vmlinuz"} {
+			ba := assetsByLower[strings.ToLower(bootName)]
+			baRemoteSHA := sums[strings.ToLower(bootName)]
+			if ba == nil || strings.TrimSpace(ba.BrowserDownloadURL) == "" || baRemoteSHA == "" {
+				continue
+			}
+			localPath := filepath.Join(u.bootAssetsDir, bootName)
+			baLocalSHA, shaErr := fileSHA256Hex(localPath)
+			missing := shaErr != nil
+			needs := missing || !strings.EqualFold(baLocalSHA, baRemoteSHA)
+			relPath := "bootassets/" + bootName
+			components = append(components, protocol.ServerUpdateComponent{
+				Name:            bootName,
+				TargetRelPath:   relPath,
+				SizeBytes:       ba.Size,
+				LocalSHA256:     baLocalSHA,
+				RemoteSHA256:    baRemoteSHA,
+				UpdateAvailable: needs,
+				MissingLocally:  missing,
+			})
+			pending = append(pending, pendingUpdateAsset{
+				name:            bootName,
+				targetRelPath:   relPath,
+				targetPath:      localPath,
+				isBinary:        false,
+				downloadURL:     strings.TrimSpace(ba.BrowserDownloadURL),
+				expectedSHA256:  baRemoteSHA,
+				sizeBytes:       ba.Size,
+				updateAvailable: needs,
+			})
+		}
+	}
+
+	var changedNames []string
+	for _, c := range components {
+		if c.UpdateAvailable {
+			changedNames = append(changedNames, c.Name)
+		}
+	}
+	updateAvail := len(changedNames) > 0
 
 	now := time.Now().UTC()
 	var pubAt *time.Time
@@ -246,11 +336,11 @@ func (u *ServerUpdater) Check(ctx context.Context) (protocol.ServerUpdateStatus,
 	if releaseName == "" {
 		releaseName = latestVer
 	}
-	updateAvail := localSHA == "" || !strings.EqualFold(localSHA, remoteSHA)
 
 	u.mu.Lock()
 	u.assetURL = strings.TrimSpace(binAsset.BrowserDownloadURL)
 	u.expectedSHA256 = remoteSHA
+	u.pendingAssets = pending
 	u.status.CurrentSHA256 = localSHA
 	u.status.LatestVersion = latestVer
 	u.status.LatestSHA256 = remoteSHA
@@ -259,20 +349,21 @@ func (u *ServerUpdater) Check(ctx context.Context) (protocol.ServerUpdateStatus,
 	u.status.PublishedAt = pubAt
 	u.status.AssetName = binAsset.Name
 	u.status.AssetSizeBytes = binAsset.Size
+	u.status.Components = components
 	u.status.LastCheckedAt = &now
 	u.status.LastError = ""
-	if u.status.RestartRequired && strings.EqualFold(localSHA, remoteSHA) {
+	if u.status.RestartRequired && !updateAvail {
 		u.status.UpdateAvailable = false
 		u.status.State = "updated"
 		u.status.Message = "Đã cập nhật xong — vui lòng khởi động lại server để áp dụng bản mới."
 	} else if updateAvail {
 		u.status.UpdateAvailable = true
 		u.status.State = "available"
-		u.status.Message = fmt.Sprintf("Có bản cập nhật mới (%s).", releaseName)
+		u.status.Message = fmt.Sprintf("Có bản cập nhật mới (%s): %s.", releaseName, strings.Join(changedNames, ", "))
 	} else {
 		u.status.UpdateAvailable = false
 		u.status.State = "up_to_date"
-		u.status.Message = "Server đang ở phiên bản mới nhất."
+		u.status.Message = "Server và bootassets đang ở phiên bản mới nhất."
 	}
 	st := cloneUpdateStatus(u.status)
 	u.mu.Unlock()
@@ -311,13 +402,11 @@ func (u *ServerUpdater) Apply(ctx context.Context) (protocol.ServerUpdateStatus,
 		u.mu.Unlock()
 		return st, nil
 	}
-	assetURL := u.assetURL
-	expectedSHA := u.expectedSHA256
-	assetName := u.status.AssetName
+	plan := append([]pendingUpdateAsset(nil), u.pendingAssets...)
 	u.opInProgress = true
 	u.status.State = "updating"
 	u.status.LastError = ""
-	u.status.Message = fmt.Sprintf("Đang tải và xác thực SHA256 cho %s...", assetName)
+	u.status.Message = "Đang chuẩn bị tải các tệp thay đổi..."
 	u.mu.Unlock()
 	u.notify()
 
@@ -327,38 +416,101 @@ func (u *ServerUpdater) Apply(ctx context.Context) (protocol.ServerUpdateStatus,
 		u.mu.Unlock()
 	}()
 
-	exePath, err := u.executablePath()
-	if err != nil || strings.TrimSpace(exePath) == "" {
-		return u.recordError(fmt.Errorf("không xác định được đường dẫn file thực thi: %w", err))
-	}
-	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
-		exePath = resolved
-	}
+	var updatedNames []string
+	updatedBinary := false
+	newBinSHA := ""
+	updatedSet := make(map[string]string)
 
-	tmpPath := exePath + ".update.tmp"
-	_ = os.Remove(tmpPath)
-	gotSHA, err := u.downloadAndHash(ctx, assetURL, tmpPath)
-	if err != nil {
-		_ = os.Remove(tmpPath)
-		return u.recordError(fmt.Errorf("tải bản cập nhật thất bại: %w", err))
-	}
-	if !strings.EqualFold(gotSHA, expectedSHA) {
-		_ = os.Remove(tmpPath)
-		return u.recordError(fmt.Errorf("xác thực SHA256 thất bại (kỳ vọng %s, nhận %s)", shortHex(expectedSHA), shortHex(gotSHA)))
-	}
+	for _, item := range plan {
+		if !item.updateAvailable {
+			continue
+		}
+		u.mu.Lock()
+		u.status.Message = fmt.Sprintf("Đang tải và xác thực SHA256 cho %s...", item.targetRelPath)
+		u.mu.Unlock()
+		u.notify()
 
-	if err := swapExecutable(exePath, tmpPath, u.goos); err != nil {
+		targetPath := item.targetPath
+		if item.isBinary {
+			p, err := u.executablePath()
+			if err != nil || strings.TrimSpace(p) == "" {
+				return u.recordError(fmt.Errorf("không xác định được đường dẫn file thực thi: %w", err))
+			}
+			if resolved, err := filepath.EvalSymlinks(p); err == nil && resolved != "" {
+				p = resolved
+			}
+			targetPath = p
+		} else {
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+				return u.recordError(fmt.Errorf("không thể tạo thư mục %s: %w", filepath.Dir(targetPath), err))
+			}
+		}
+
+		tmpPath := targetPath + ".update.tmp"
 		_ = os.Remove(tmpPath)
-		return u.recordError(fmt.Errorf("không thể thay thế file thực thi: %w", err))
+		gotSHA, err := u.downloadAndHash(ctx, item.downloadURL, tmpPath)
+		if err != nil {
+			_ = os.Remove(tmpPath)
+			return u.recordError(fmt.Errorf("tải %s thất bại: %w", item.name, err))
+		}
+		if !strings.EqualFold(gotSHA, item.expectedSHA256) {
+			_ = os.Remove(tmpPath)
+			return u.recordError(fmt.Errorf("xác thực SHA256 cho %s thất bại (kỳ vọng %s, nhận %s)", item.name, shortHex(item.expectedSHA256), shortHex(gotSHA)))
+		}
+
+		if item.isBinary {
+			if err := swapExecutable(targetPath, tmpPath, u.goos); err != nil {
+				_ = os.Remove(tmpPath)
+				return u.recordError(fmt.Errorf("không thể thay thế file thực thi: %w", err))
+			}
+			updatedBinary = true
+			newBinSHA = gotSHA
+		} else {
+			if err := os.Chmod(tmpPath, 0o644); err != nil && !strings.EqualFold(u.goos, "windows") {
+				_ = os.Remove(tmpPath)
+				return u.recordError(fmt.Errorf("không thể đặt quyền tệp %s: %w", item.name, err))
+			}
+			if err := os.Rename(tmpPath, targetPath); err != nil {
+				_ = os.Remove(tmpPath)
+				return u.recordError(fmt.Errorf("không thể thay thế %s: %w", item.targetRelPath, err))
+			}
+		}
+		updatedNames = append(updatedNames, item.targetRelPath)
+		updatedSet[strings.ToLower(item.name)] = gotSHA
 	}
 
 	u.mu.Lock()
-	u.status.CurrentSHA256 = gotSHA
+	if newBinSHA != "" {
+		u.status.CurrentSHA256 = newBinSHA
+	}
+	for i := range u.status.Components {
+		c := &u.status.Components[i]
+		if sha, ok := updatedSet[strings.ToLower(c.Name)]; ok {
+			c.LocalSHA256 = sha
+			c.UpdateAvailable = false
+			c.Updated = true
+			c.MissingLocally = false
+		}
+	}
+	for i := range u.pendingAssets {
+		if _, ok := updatedSet[strings.ToLower(u.pendingAssets[i].name)]; ok {
+			u.pendingAssets[i].updateAvailable = false
+		}
+	}
 	u.status.UpdateAvailable = false
-	u.status.RestartRequired = true
+	if updatedBinary {
+		u.status.RestartRequired = true
+	}
 	u.status.State = "updated"
 	u.status.LastError = ""
-	u.status.Message = "Cập nhật thành công (đã xác thực SHA256). Hãy khởi động lại lan-deploy để chạy phiên bản mới."
+	if updatedBinary {
+		u.status.Message = fmt.Sprintf("Cập nhật thành công (%s, đã xác thực SHA256). Hãy khởi động lại lan-deploy để chạy phiên bản mới.", strings.Join(updatedNames, ", "))
+	} else if len(updatedNames) > 0 {
+		u.status.Message = fmt.Sprintf("Đã cập nhật %s thành công (đã xác thực SHA256) — có hiệu lực ngay, không cần khởi động lại server.", strings.Join(updatedNames, ", "))
+	} else {
+		u.status.State = "up_to_date"
+		u.status.Message = "Tất cả tệp đã ở phiên bản mới nhất."
+	}
 	st := cloneUpdateStatus(u.status)
 	u.mu.Unlock()
 	u.notify()

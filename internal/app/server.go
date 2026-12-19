@@ -189,6 +189,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	var httpHandler *server.HTTPHandler
 	srvUpdater := server.NewServerUpdater(server.ServerUpdaterOptions{
 		CurrentVersion: version,
+		BootAssetsDir:  scanner.BootAssetsDir(),
 		IsBusy:         queueMgr.ActiveImagingBusyReason,
 		OnChange: func() {
 			if httpHandler != nil {

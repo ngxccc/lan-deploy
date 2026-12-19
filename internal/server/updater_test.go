@@ -163,3 +163,107 @@ func TestServerUpdaterCheckAndApply(t *testing.T) {
 		}
 	})
 }
+
+func TestServerUpdaterBootAssetsDeltaUpdate(t *testing.T) {
+	tmp := t.TempDir()
+	exePath := filepath.Join(tmp, "lan-deploy.exe")
+	bootDir := filepath.Join(tmp, "bootassets")
+	if err := os.MkdirAll(bootDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	binContent := []byte("current-exe-bytes")
+	oldInitramfs := []byte("old-initramfs-bytes")
+	newInitramfs := []byte("new-initramfs-bytes-v2")
+	vmlinuzContent := []byte("same-vmlinuz-bytes")
+
+	if err := os.WriteFile(exePath, binContent, 0o755); err != nil {
+		t.Fatalf("write exe: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bootDir, "initramfs.cpio.gz"), oldInitramfs, 0o644); err != nil {
+		t.Fatalf("write initramfs: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bootDir, "vmlinuz"), vmlinuzContent, 0o644); err != nil {
+		t.Fatalf("write vmlinuz: %v", err)
+	}
+
+	shaHex := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+	binSHA := shaHex(binContent)
+	newInitSHA := shaHex(newInitramfs)
+	vmlinuzSHA := shaHex(vmlinuzContent)
+
+	downloads := map[string]int{}
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/ngxccc/lan-deploy/releases/tags/latest":
+			_ = json.NewEncoder(w).Encode(githubReleasePayload{
+				TagName: "latest",
+				Name:    "latest-bootassets",
+				HTMLURL: "https://github.com/ngxccc/lan-deploy/releases/tag/latest",
+				Assets: []githubReleaseAsset{
+					{Name: "lan-deploy.exe", Size: int64(len(binContent)), BrowserDownloadURL: ts.URL + "/dl/lan-deploy.exe"},
+					{Name: "initramfs.cpio.gz", Size: int64(len(newInitramfs)), BrowserDownloadURL: ts.URL + "/dl/initramfs.cpio.gz"},
+					{Name: "vmlinuz", Size: int64(len(vmlinuzContent)), BrowserDownloadURL: ts.URL + "/dl/vmlinuz"},
+					{Name: "SHA256SUMS.txt", Size: 200, BrowserDownloadURL: ts.URL + "/dl/SHA256SUMS.txt"},
+				},
+			})
+		case "/dl/SHA256SUMS.txt":
+			fmt.Fprintf(w, "%s  lan-deploy.exe\n%s  initramfs.cpio.gz\n%s  vmlinuz\n", binSHA, newInitSHA, vmlinuzSHA)
+		case "/dl/lan-deploy.exe":
+			downloads["lan-deploy.exe"]++
+			_, _ = w.Write(binContent)
+		case "/dl/initramfs.cpio.gz":
+			downloads["initramfs.cpio.gz"]++
+			_, _ = w.Write(newInitramfs)
+		case "/dl/vmlinuz":
+			downloads["vmlinuz"]++
+			_, _ = w.Write(vmlinuzContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	upd := NewServerUpdater(ServerUpdaterOptions{
+		CurrentVersion: "v1.0.0",
+		APIBaseURL:     ts.URL,
+		GOOS:           "windows",
+		BootAssetsDir:  bootDir,
+		ExecutablePath: func() (string, error) { return exePath, nil },
+		HTTPClient:     ts.Client(),
+		DownloadClient: ts.Client(),
+	})
+
+	st, err := upd.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !st.UpdateAvailable || st.State != "available" {
+		t.Fatalf("expected UpdateAvailable=true for changed initramfs, got %+v", st)
+	}
+	if len(st.Components) != 3 {
+		t.Fatalf("expected 3 components, got %+v", st.Components)
+	}
+	if st.Components[0].UpdateAvailable || !st.Components[1].UpdateAvailable || st.Components[2].UpdateAvailable {
+		t.Fatalf("expected only initramfs.cpio.gz to need update, got %+v", st.Components)
+	}
+
+	applied, err := upd.Apply(context.Background())
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if applied.RestartRequired {
+		t.Fatalf("expected RestartRequired=false when only bootassets updated, got %+v", applied)
+	}
+	if downloads["initramfs.cpio.gz"] != 1 || downloads["lan-deploy.exe"] != 0 || downloads["vmlinuz"] != 0 {
+		t.Fatalf("expected delta download of only initramfs.cpio.gz, got downloads=%+v", downloads)
+	}
+	gotBytes, err := os.ReadFile(filepath.Join(bootDir, "initramfs.cpio.gz"))
+	if err != nil || string(gotBytes) != string(newInitramfs) {
+		t.Fatalf("expected updated initramfs content, got %q err=%v", string(gotBytes), err)
+	}
+}

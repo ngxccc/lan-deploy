@@ -1,0 +1,181 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"lan-deploy/internal/contract"
+	"lan-deploy/internal/protocol"
+)
+
+func TestWinAgentLifecycleTokenAuthAndFilteredDispatch(t *testing.T) {
+	cfg := protocol.DefaultDeployConfig()
+	cfg.PostInstall.DriverModelRules = []protocol.ModelDriverRule{
+		{ModelPattern: "OptiPlex 7010", DriverPack: "dell-7010.zip"},
+	}
+	cfg.PostInstall.WingetPackages = []string{"Google.Chrome"}
+	cfg.PostInstall.BuiltinTasks = []string{contract.BuiltinTaskEnableRDP}
+	cfgStore := NewConfigStore(protocol.DHCPModeProxy, cfg, nil)
+	token := cfgStore.AgentToken()
+	if token == "" {
+		t.Fatalf("expected auto-generated cluster AgentToken")
+	}
+
+	q := NewQueueManager(QueueOptions{
+		ConfigStore:   cfgStore,
+		ServerIP:      "192.168.50.1",
+		InterfaceName: "eth0",
+	})
+	h := NewHTTPHandler(q, nil, HTTPOptions{
+		ServerIP:      "192.168.50.1",
+		InterfaceName: "eth0",
+		HTTPPort:      8080,
+	})
+	defer h.Close()
+
+	// 1. Register without token -> 401 Unauthorized
+	regBody, _ := json.Marshal(contract.WinAgentRegistration{
+		ID:               "AA:BB:CC:DD:EE:01",
+		Hostname:         "LAB-PC01",
+		IP:               "192.168.50.101",
+		Model:            "Dell OptiPlex 7010",
+		RunningAsService: true,
+	})
+	reqUnauth := httptest.NewRequest(http.MethodPost, contract.RouteWinAgentsRegister, bytes.NewReader(regBody))
+	recUnauth := httptest.NewRecorder()
+	h.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for missing token, got %d", recUnauth.Code)
+	}
+
+	// 2. Register with valid token -> 200 OK
+	reqReg := httptest.NewRequest(http.MethodPost, contract.RouteWinAgentsRegister, bytes.NewReader(regBody))
+	reqReg.Header.Set(contract.HeaderAgentToken, token)
+	recReg := httptest.NewRecorder()
+	h.ServeHTTP(recReg, reqReg)
+	if recReg.Code != http.StatusOK {
+		t.Fatalf("expected 200 on register, got %d: %s", recReg.Code, recReg.Body.String())
+	}
+
+	// 3. Dispatch ONLY "drivers" group -> manifest must contain matched dell-7010.zip and NO winget/builtin tasks.
+	dispBody, _ := json.Marshal(contract.WinAgentDispatchRequest{
+		AgentIDs: []string{"aa:bb:cc:dd:ee:01"},
+		Action:   contract.WinAgentActionRunManifest,
+		Groups:   []string{contract.WinAgentGroupDrivers},
+	})
+	reqDisp := httptest.NewRequest(http.MethodPost, contract.RouteWinAgentsDispatch, bytes.NewReader(dispBody))
+	recDisp := httptest.NewRecorder()
+	h.ServeHTTP(recDisp, reqDisp)
+	if recDisp.Code != http.StatusOK {
+		t.Fatalf("expected 200 on dispatch, got %d: %s", recDisp.Code, recDisp.Body.String())
+	}
+
+	// 4. Poll -> receives job with filtered manifest
+	reqPoll := httptest.NewRequest(http.MethodGet, contract.RouteWinAgentsPrefix+"/aa:bb:cc:dd:ee:01/poll", nil)
+	reqPoll.Header.Set(contract.HeaderAgentToken, token)
+	recPoll := httptest.NewRecorder()
+	h.ServeHTTP(recPoll, reqPoll)
+	if recPoll.Code != http.StatusOK {
+		t.Fatalf("expected 200 on poll, got %d: %s", recPoll.Code, recPoll.Body.String())
+	}
+	var pollResp contract.WinAgentPollResponse
+	if err := json.Unmarshal(recPoll.Body.Bytes(), &pollResp); err != nil {
+		t.Fatalf("unmarshal poll: %v", err)
+	}
+	if pollResp.Job == nil || pollResp.Job.Manifest == nil {
+		t.Fatalf("expected dispatched job with manifest, got %+v", pollResp)
+	}
+	if pollResp.Job.Manifest.DriverPack != "dell-7010.zip" {
+		t.Fatalf("expected model-matched DriverPack dell-7010.zip, got %q", pollResp.Job.Manifest.DriverPack)
+	}
+	if len(pollResp.Job.Manifest.WingetPackages) != 0 || len(pollResp.Job.Manifest.BuiltinTasks) != 0 {
+		t.Fatalf("expected drivers-only manifest to exclude apps & utilities, got %+v", pollResp.Job.Manifest)
+	}
+
+	// 5. Report completion + verify 1-click scripts embed token
+	progBody, _ := json.Marshal(contract.WinAgentProgressUpdate{
+		JobID:           pollResp.Job.JobID,
+		State:           "completed",
+		ProgressPercent: 100,
+		CurrentStep:     "Hoàn tất cài driver",
+	})
+	reqProg := httptest.NewRequest(http.MethodPost, contract.RouteWinAgentsPrefix+"/aa:bb:cc:dd:ee:01/progress", bytes.NewReader(progBody))
+	reqProg.Header.Set(contract.HeaderAgentToken, token)
+	recProg := httptest.NewRecorder()
+	h.ServeHTTP(recProg, reqProg)
+	if recProg.Code != http.StatusOK {
+		t.Fatalf("expected 200 on progress, got %d", recProg.Code)
+	}
+
+	reqCmd := httptest.NewRequest(http.MethodGet, contract.RouteWinRunCmd, nil)
+	recCmd := httptest.NewRecorder()
+	h.ServeHTTP(recCmd, reqCmd)
+	if recCmd.Code != http.StatusOK || !strings.Contains(recCmd.Body.String(), token) || !strings.Contains(recCmd.Body.String(), "-oneshot") {
+		t.Fatalf("expected /win/run.cmd to contain cluster token and -oneshot, got code=%d", recCmd.Code)
+	}
+}
+
+func TestWinAgentDiscoveryUDPAuthRoundtrip(t *testing.T) {
+	token := "secret-lab-token-123456"
+	srv := NewWinAgentDiscoveryServer(WinAgentDiscoveryOptions{
+		Port:            0, // ephemeral port for test
+		GetServerIP:     func() string { return "192.168.50.1" },
+		HTTPPort:        8080,
+		Version:         "v1.2.3",
+		GetClusterToken: func() string { return token },
+	})
+	// Override Port=0 directly on struct since constructor defaults <=0 to 18088.
+	srv.opts.Port = 0
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Start discovery server: %v", err)
+	}
+	defer srv.Stop()
+
+	addr := srv.Addr().(*net.UDPAddr)
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: addr.Port})
+	if err != nil {
+		t.Fatalf("DialUDP: %v", err)
+	}
+	defer conn.Close()
+
+	// 1. Wrong token hash -> no reply (timeout)
+	badPayload, _ := json.Marshal(contract.WinAgentDiscoveryRequest{
+		Magic:     contract.WinAgentDiscoveryMagic,
+		TokenHash: contract.HashAgentToken("wrong-token"),
+	})
+	_, _ = conn.Write(badPayload)
+	_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	buf := make([]byte, 1024)
+	if n, err := conn.Read(buf); err == nil && n > 0 {
+		t.Fatalf("expected no reply for wrong token hash, got %q", string(buf[:n]))
+	}
+
+	// 2. Valid token hash -> returns ServerURL
+	goodPayload, _ := json.Marshal(contract.WinAgentDiscoveryRequest{
+		Magic:     contract.WinAgentDiscoveryMagic,
+		TokenHash: contract.HashAgentToken(token),
+	})
+	_, _ = conn.Write(goodPayload)
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatalf("expected discovery reply, got error: %v", err)
+	}
+	var resp contract.WinAgentDiscoveryResponse
+	if err := json.Unmarshal(buf[:n], &resp); err != nil {
+		t.Fatalf("unmarshal discovery reply: %v", err)
+	}
+	if resp.ServerURL != "http://192.168.50.1:8080" || resp.Version != "v1.2.3" {
+		t.Fatalf("unexpected discovery reply: %+v", resp)
+	}
+}

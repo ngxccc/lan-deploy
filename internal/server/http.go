@@ -31,6 +31,7 @@ type HTTPOptions struct {
 	GRUBGenerator     func() string
 	PXEActive         func() bool
 	RuntimeNetwork    RuntimeNetworkController
+	DiscoveryActive   func() bool
 	ConsoleLogs       *ConsoleLogHub
 }
 
@@ -57,6 +58,8 @@ type HTTPHandler struct {
 	smbProvisioner   *AutoSMBProvisioner
 	office365        *Office365Manager
 	lanScanner       *LANScanManager
+	winAgents        *WinAgentManager
+	discoveryActive  func() bool
 	winRunner        *WindowsRunnerResolver
 	wingetResolver   *wingetpkg.Resolver
 	consoleLogs      *ConsoleLogHub
@@ -88,6 +91,8 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		smbProvisioner: NewAutoSMBProvisioner(),
 		office365:      NewOffice365Manager(postInstallDir),
 		lanScanner:     NewLANScanManager(queue),
+		winAgents:      NewWinAgentManager(queue),
+		discoveryActive: opts.DiscoveryActive,
 		winRunner:      NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
 		wingetResolver: opts.WingetResolver,
 		consoleLogs:    opts.ConsoleLogs,
@@ -140,6 +145,13 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(protocol.RouteLANScan, h.handleLANScan)
 	h.mux.HandleFunc(protocol.RouteLANFixCmd, h.handleLANFixCmd)
 	h.mux.HandleFunc(protocol.RouteRuntimeNetwork, h.handleRuntimeNetwork)
+	h.mux.HandleFunc(contract.RouteWinAgents, h.handleWinAgentsList)
+	h.mux.HandleFunc(contract.RouteWinAgentsRegister, h.handleWinAgentRegister)
+	h.mux.HandleFunc(contract.RouteWinAgentsDispatch, h.handleWinAgentDispatch)
+	h.mux.HandleFunc(contract.RouteWinAgentsOneShotManifest, h.handleWinAgentOneShotManifest)
+	h.mux.HandleFunc(contract.RouteWinAgentsPrefix+"/", h.handleWinAgentSubroute)
+	h.mux.HandleFunc(contract.RouteWinRunCmd, h.handleWinRunCmd)
+	h.mux.HandleFunc(contract.RouteWinInstallAgentCmd, h.handleWinInstallAgentCmd)
 	h.mux.HandleFunc(protocol.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
@@ -258,6 +270,25 @@ func (h *HTTPHandler) buildSnapshot() protocol.ServerSnapshot {
 		snap.LANScan = &rep
 	}
 	snap.RuntimeNetwork = h.runtimeNetworkStatus()
+	if h.winAgents != nil {
+		agents, onlineCnt, busyCnt := h.winAgents.Snapshot()
+		snap.WinAgents = agents
+		token := h.agentToken()
+		discActive := h.discoveryActive != nil && h.discoveryActive()
+		srvURL := ""
+		if serverIP != "" && h.httpPort > 0 {
+			srvURL = fmt.Sprintf("http://%s:%d", serverIP, h.httpPort)
+		}
+		snap.WinAgent = &contract.WinAgentServerInfo{
+			ClusterToken:       token,
+			DiscoveryPort:      contract.WinAgentDiscoveryPort,
+			DiscoveryActive:    discActive,
+			OneShotCmdURL:      srvURL + contract.RouteWinRunCmd,
+			InstallAgentCmdURL: srvURL + contract.RouteWinInstallAgentCmd,
+			OnlineCount:        onlineCnt,
+			BusyCount:          busyCnt,
+		}
+	}
 	return snap
 }
 
@@ -1255,4 +1286,233 @@ func (h *HTTPHandler) handleRuntimeNetwork(w http.ResponseWriter, r *http.Reques
 	default:
 		writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodPost)
 	}
+}
+
+func (h *HTTPHandler) agentToken() string {
+	if h.queue == nil {
+		return ""
+	}
+	return strings.TrimSpace(h.queue.Config().AgentToken)
+}
+
+func (h *HTTPHandler) verifyAgentToken(r *http.Request) bool {
+	expected := h.agentToken()
+	if expected == "" {
+		return true
+	}
+	got := strings.TrimSpace(r.Header.Get(contract.HeaderAgentToken))
+	if got == "" {
+		got = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	return got != "" && got == expected
+}
+
+func (h *HTTPHandler) handleWinAgentsList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	agents, _, _ := h.winAgents.Snapshot()
+	writeJSON(w, http.StatusOK, agents)
+}
+
+func (h *HTTPHandler) handleWinAgentRegister(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if !h.verifyAgentToken(r) {
+		writeJSONError(w, http.StatusUnauthorized, "cluster token không hợp lệ")
+		return
+	}
+	var reg contract.WinAgentRegistration
+	if err := decodeJSONBody(r, &reg); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if reg.IP == "" {
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			reg.IP = host
+		}
+	}
+	st, err := h.winAgents.Register(reg)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.BroadcastSnapshot()
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *HTTPHandler) handleWinAgentDispatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	var req contract.WinAgentDispatchRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	serverIP, _ := h.currentServerNetwork()
+	srvURL := h.serverBaseURL(r)
+	postSMB := ""
+	var cfg protocol.DeployConfig
+	if h.queue != nil {
+		cfg = h.queue.Config()
+		postSMB = h.queue.PostInstallSMBShareURL(serverIP)
+	}
+	resp, err := h.winAgents.Dispatch(req, cfg, srvURL, postSMB)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.BroadcastSnapshot()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *HTTPHandler) handleWinAgentOneShotManifest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if !h.verifyAgentToken(r) {
+		writeJSONError(w, http.StatusUnauthorized, "cluster token không hợp lệ")
+		return
+	}
+	rawGroups := strings.TrimSpace(r.URL.Query().Get("groups"))
+	if rawGroups == "" {
+		rawGroups = "all"
+	}
+	model := strings.TrimSpace(r.URL.Query().Get("model"))
+	clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
+
+	serverIP, _ := h.currentServerNetwork()
+	srvURL := h.serverBaseURL(r)
+	postSMB := ""
+	var cfg protocol.DeployConfig
+	if h.queue != nil {
+		cfg = h.queue.Config()
+		postSMB = h.queue.PostInstallSMBShareURL(serverIP)
+	}
+	manifest := BuildFilteredWinAgentManifest([]string{rawGroups}, model, cfg, srvURL, postSMB, clientID)
+	writeJSON(w, http.StatusOK, manifest)
+}
+
+func (h *HTTPHandler) handleWinAgentSubroute(w http.ResponseWriter, r *http.Request) {
+	trimmed := strings.TrimPrefix(r.URL.Path, contract.RouteWinAgentsPrefix+"/")
+	parts := strings.Split(strings.Trim(trimmed, "/"), "/")
+	if len(parts) != 2 || parts[0] == "" {
+		writeJSONError(w, http.StatusNotFound, "đường dẫn win-agent không hợp lệ")
+		return
+	}
+	agentID, sub := parts[0], parts[1]
+
+	switch sub {
+	case "poll":
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		if !h.verifyAgentToken(r) {
+			writeJSONError(w, http.StatusUnauthorized, "cluster token không hợp lệ")
+			return
+		}
+		resp, ok := h.winAgents.Poll(agentID)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "máy Windows chưa đăng ký")
+			return
+		}
+		if resp.Job != nil {
+			h.BroadcastSnapshot()
+		}
+		writeJSON(w, http.StatusOK, resp)
+	case "progress":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		if !h.verifyAgentToken(r) {
+			writeJSONError(w, http.StatusUnauthorized, "cluster token không hợp lệ")
+			return
+		}
+		var upd contract.WinAgentProgressUpdate
+		if err := decodeJSONBody(r, &upd); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		st, ok := h.winAgents.ReportProgress(agentID, upd)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "máy Windows chưa đăng ký")
+			return
+		}
+		h.BroadcastSnapshot()
+		writeJSON(w, http.StatusOK, st)
+	case "logs":
+		switch r.Method {
+		case http.MethodGet:
+			content, ok := h.winAgents.GetLog(agentID)
+			if !ok {
+				writeJSONError(w, http.StatusNotFound, "không tìm thấy nhật ký máy Windows")
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, content)
+		case http.MethodPost:
+			if !h.verifyAgentToken(r) {
+				writeJSONError(w, http.StatusUnauthorized, "cluster token không hợp lệ")
+				return
+			}
+			body, err := io.ReadAll(io.LimitReader(r.Body, contract.MaxPostInstallLogBytes+1024))
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, "không thể đọc nội dung log")
+				return
+			}
+			if !h.winAgents.SaveLog(agentID, string(body)) {
+				writeJSONError(w, http.StatusNotFound, "máy Windows chưa đăng ký")
+				return
+			}
+			h.BroadcastSnapshot()
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		default:
+			writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodPost)
+		}
+	default:
+		writeJSONError(w, http.StatusNotFound, "tác vụ win-agent không hỗ trợ")
+	}
+}
+
+func (h *HTTPHandler) handleWinRunCmd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	script := RenderOneShotCmd(h.serverBaseURL(r), h.agentToken())
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="lan-deploy-run.cmd"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, script)
+}
+
+func (h *HTTPHandler) handleWinInstallAgentCmd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	script := RenderInstallAgentCmd(h.serverBaseURL(r), h.agentToken())
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="lan-deploy-install-agent.cmd"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, script)
+}
+
+func (h *HTTPHandler) serverBaseURL(r *http.Request) string {
+	serverIP, _ := h.currentServerNetwork()
+	if serverIP != "" && h.httpPort > 0 {
+		return fmt.Sprintf("http://%s:%d", serverIP, h.httpPort)
+	}
+	if r != nil && strings.TrimSpace(r.Host) != "" {
+		return "http://" + strings.TrimSpace(r.Host)
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", h.httpPort)
 }

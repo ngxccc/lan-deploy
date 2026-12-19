@@ -87,6 +87,13 @@ func (s *ConfigStore) Mode() protocol.DHCPMode {
 	return s.mode
 }
 
+// AgentToken returns the active shared cluster token for Windows Lab Agents.
+func (s *ConfigStore) AgentToken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.config.AgentToken
+}
+
 // SetMode updates the active DHCP operating mode in-place, enforcing ProxyDHCP's AutoApprove=false gate.
 func (s *ConfigStore) SetMode(mode protocol.DHCPMode) {
 	s.mu.Lock()
@@ -209,6 +216,9 @@ func (s *ConfigStore) Update(next protocol.DeployConfig, scanner *Scanner) (prev
 
 	if next.Network == nil && s.config.Network != nil {
 		next.Network = cloneRuntimeNetwork(s.config.Network)
+	}
+	if strings.TrimSpace(next.AgentToken) == "" && strings.TrimSpace(s.config.AgentToken) != "" {
+		next.AgentToken = s.config.AgentToken
 	}
 	next = normalizeConfig(next)
 	if s.mode == protocol.DHCPModeProxy {
@@ -389,6 +399,10 @@ func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	}
 	cfg.MulticastMaxBitrate = strings.TrimSpace(cfg.MulticastMaxBitrate)
 
+	cfg.AgentToken = strings.TrimSpace(cfg.AgentToken)
+	if cfg.AgentToken == "" {
+		cfg.AgentToken = contract.GenerateAgentToken()
+	}
 	cfg.PostInstall = cfg.PostInstall.Normalize()
 	return cloneConfig(cfg)
 }

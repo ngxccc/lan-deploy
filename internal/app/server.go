@@ -168,6 +168,20 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	// Start PXE gracefully (on error/standby, HTTP Web UI still opens so user can inspect and adjust NIC/mode).
 	rtNet.Start(runCtx)
 
+	discSvc := server.NewWinAgentDiscoveryServer(server.WinAgentDiscoveryOptions{
+		GetServerIP:     rtNet.CurrentServerIP,
+		HTTPPort:        *httpPortFlag,
+		Version:         version,
+		GetClusterToken: cfgStore.AgentToken,
+		Logf:            log.Printf,
+	})
+	if err := discSvc.Start(runCtx); err != nil {
+		log.Printf("[Discovery] Không thể mở UDP discovery cổng %d: %v (Windows Agent vẫn kết nối trực tiếp qua IP)", 18088, err)
+	} else {
+		log.Printf("[Discovery] Đã mở UDP Auto-Discovery cho Windows Agent (cổng 18088).")
+	}
+	defer discSvc.Stop()
+
 	httpHandler := server.NewHTTPHandler(queueMgr, scanner, server.HTTPOptions{
 		ServerIP:          rtNet.CurrentServerIP(),
 		InterfaceName:     rtNet.CurrentInterface(),
@@ -181,8 +195,9 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 			return pxe.GenerateGRUBConfig(rtNet.CurrentServerIP(), *httpPortFlag, scanner.ScanWinPEISOs())
 		},
 		PXEActive:      rtNet.IsPXEActive,
-		RuntimeNetwork: rtNet,
-		ConsoleLogs:    consoleLogs,
+		RuntimeNetwork:  rtNet,
+		DiscoveryActive: discSvc.IsRunning,
+		ConsoleLogs:     consoleLogs,
 	})
 	defer httpHandler.Close()
 

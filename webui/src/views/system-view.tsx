@@ -30,7 +30,8 @@ import {
 } from "@/index";
 import { NativeSelect } from "@/components/native-select";
 import { SwitchField } from "@/components/switch-field";
-import { apiRequest, formatBytes, suggestStandalonePoolForIP } from "@/lib/api";
+import { formatBytes, suggestStandalonePoolForIP } from "@/lib/api";
+import { runServerAction, serverClient } from "@/lib/server-client";
 import type {
   ConsoleLogEntry,
   DHCPMode,
@@ -121,10 +122,9 @@ export function SystemView({
 
   async function handleApplyNetwork() {
     setNetSaving(true);
-    try {
-      await apiRequest("/api/runtime/network", {
-        method: "POST",
-        body: JSON.stringify({
+    await runServerAction(
+      () =>
+        serverClient.applyRuntimeNetwork({
           mode: netMode,
           interface: netIface,
           ip: netIP,
@@ -134,15 +134,16 @@ export function SystemView({
           pxe_enabled: netPxeEnabled,
           persist: true,
         }),
-      });
-      setNetDirty(false);
-      toast.success("Đã áp dụng cấu hình Mạng & PXE và lưu vào config.json");
-      onRefreshSnapshot();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lỗi cập nhật mạng");
-    } finally {
-      setNetSaving(false);
-    }
+      {
+        successMessage: "Đã áp dụng cấu hình Mạng & PXE và lưu vào config.json",
+        errorMessage: "Lỗi cập nhật mạng",
+        onSuccess: () => {
+          setNetDirty(false);
+          onRefreshSnapshot();
+        },
+        onFinally: () => setNetSaving(false),
+      }
+    );
   }
 
   async function handleSavePin() {
@@ -152,35 +153,32 @@ export function SystemView({
       return;
     }
     setPinSaving(true);
-    try {
-      await apiRequest("/api/config", {
-        method: "POST",
-        body: JSON.stringify({
+    await runServerAction(
+      () =>
+        serverClient.saveConfig({
           ...snapshot.config,
           admin_pin: trimmed,
         }),
-      });
-      setNewPin("");
-      toast.success("Đã cập nhật mã PIN Admin (các phiên LAN cũ đã được đăng xuất)");
-      onRefreshSnapshot();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể đổi mã PIN");
-    } finally {
-      setPinSaving(false);
-    }
+      {
+        successMessage: "Đã cập nhật mã PIN Admin (các phiên LAN cũ đã được đăng xuất)",
+        errorMessage: "Không thể đổi mã PIN",
+        onSuccess: () => {
+          setNewPin("");
+          onRefreshSnapshot();
+        },
+        onFinally: () => setPinSaving(false),
+      }
+    );
   }
 
   async function handleCheckUpdate() {
     setCheckingUpd(true);
-    try {
-      await apiRequest("/api/server/update/check", { method: "POST" });
-      toast.success("Đã kiểm tra bản phát hành mới nhất trên GitHub");
-      onRefreshSnapshot();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lỗi kiểm tra cập nhật");
-    } finally {
-      setCheckingUpd(false);
-    }
+    await runServerAction(() => serverClient.checkServerUpdate(), {
+      successMessage: "Đã kiểm tra bản phát hành mới nhất trên GitHub",
+      errorMessage: "Lỗi kiểm tra cập nhật",
+      onSuccess: onRefreshSnapshot,
+      onFinally: () => setCheckingUpd(false),
+    });
   }
 
   async function handleApplyUpdate() {
@@ -192,15 +190,12 @@ export function SystemView({
       return;
     }
     setApplyingUpd(true);
-    try {
-      await apiRequest("/api/server/update/apply", { method: "POST" });
-      toast.success("Đang áp dụng bản cập nhật Server...");
-      onRefreshSnapshot();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lỗi cập nhật Server");
-    } finally {
-      setApplyingUpd(false);
-    }
+    await runServerAction(() => serverClient.applyServerUpdate(), {
+      successMessage: "Đang áp dụng bản cập nhật Server...",
+      errorMessage: "Lỗi cập nhật Server",
+      onSuccess: onRefreshSnapshot,
+      onFinally: () => setApplyingUpd(false),
+    });
   }
 
   const tabValue = ["network", "security", "logs"].includes(activeSubtab)

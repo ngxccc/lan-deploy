@@ -284,6 +284,10 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		r.runBuiltinTasks(ctx, manifest, reachable)
 	}
 
+	if manifest.InstallWinAgent {
+		r.runInstallWinAgent(ctx, manifest)
+	}
+
 	if len(r.errs) == 0 {
 		if !manifest.KeepStagedFiles {
 			r.writeLog("Cleaning up staged post-install payloads (preserving postinstall.log and lan-deploy.exe)")
@@ -791,4 +795,25 @@ func (r *runnerState) runScripts(ctx context.Context, manifest contract.PostInst
 			r.errs = append(r.errs, fmt.Sprintf("script %s exited with code %d", scriptName, res.ExitCode))
 		}
 	}
+}
+
+func (r *runnerState) runInstallWinAgent(ctx context.Context, manifest contract.PostInstallManifest) {
+	token := strings.TrimSpace(manifest.WinAgentToken)
+	if token == "" {
+		msg := "install_win_agent enabled but win_agent_token is missing"
+		r.writeLog("WinAgent install error: " + msg)
+		r.errs = append(r.errs, msg)
+		return
+	}
+	exePath := filepath.Join(r.baseDir, contract.PostInstallWindowsExeName)
+	r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: installing LanDeployAgent service", "")
+	r.writeLog("Installing LanDeployAgent Windows Service (opt-in) against " + manifest.ServerURL)
+	res := r.deps.RunCommand(ctx, r.baseDir, exePath, "winagent", "-install", "-server", manifest.ServerURL, "-token", token)
+	if res.Err != nil || res.ExitCode != 0 {
+		out := strings.ReplaceAll(strings.TrimSpace(res.Output), token, "[REDACTED]")
+		r.writeLog(fmt.Sprintf("LanDeployAgent install failed (code=%d, err=%v): %s", res.ExitCode, res.Err, out))
+		r.errs = append(r.errs, fmt.Sprintf("install LanDeployAgent failed (code=%d)", res.ExitCode))
+		return
+	}
+	r.writeLog("LanDeployAgent Windows Service installed and started successfully")
 }

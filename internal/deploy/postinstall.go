@@ -282,8 +282,12 @@ func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 		WingetPackages:   append([]string(nil), req.Config.WingetPackages...),
 		OnlineInstallers: append([]contract.OnlineInstaller(nil), req.Config.OnlineInstallers...),
 		BuiltinTasks:     append([]string(nil), req.Config.BuiltinTasks...),
+		InstallWinAgent:  req.Config.InstallWinAgent,
 		RebootAfter:      req.Config.RebootAfter,
 		KeepStagedFiles:  req.Config.KeepStagedFiles,
+	}
+	if req.Config.InstallWinAgent {
+		manifest.WinAgentToken = strings.TrimSpace(req.Config.WinAgentToken)
 	}
 	if req.Config.NICDriverPack != "" || req.NICDriverZipPath != "" {
 		manifest.NICDriversDir = PostInstallWindowsNICDriversDir

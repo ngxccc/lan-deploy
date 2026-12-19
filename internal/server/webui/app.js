@@ -15,6 +15,7 @@
   const NAV_TITLES = {
     all: 'Tổng quan triển khai',
     clients: 'Máy trạm PXE',
+    winagents: 'Máy Windows (Online)',
     config: 'Cấu hình bung ảnh',
     plugins: 'Engine & WinPE',
     logs: 'Nhật ký hoạt động',
@@ -462,11 +463,61 @@
     return {
       overviewSummary: tab === 'all',
       clients: tab === 'all' || tab === 'clients',
+      winagents: tab === 'winagents',
       config: tab === 'config',
       plugins: tab === 'plugins',
       logs: tab === 'all' || tab === 'logs',
       console: tab === 'console',
     };
+  }
+
+  const WINAGENT_VALID_ACTIONS = new Set(['run_manifest', 'reboot', 'shutdown', 'uninstall']);
+  const WINAGENT_VALID_GROUPS = new Set(['drivers', 'apps', 'utilities', 'lan_fix']);
+
+  function summarizeWinAgents(agents) {
+    const list = Array.isArray(agents) ? agents : [];
+    let online = 0;
+    let busy = 0;
+    let offline = 0;
+    for (const a of list) {
+      const st = String((a && a.state) || 'offline');
+      if (st === 'online') {
+        online += 1;
+      } else if (st === 'busy' || st === 'uninstalling') {
+        busy += 1;
+        online += 1;
+      } else {
+        offline += 1;
+      }
+    }
+    return { total: list.length, online, busy, offline };
+  }
+
+  function buildWinAgentDispatchPayload(selectedIds, action, groups) {
+    const act = String(action || '').trim();
+    if (!WINAGENT_VALID_ACTIONS.has(act)) {
+      return { payload: null, error: 'Tác vụ không hợp lệ.' };
+    }
+    const ids = Array.from(new Set(
+      (Array.isArray(selectedIds) ? selectedIds : [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    ));
+    if (ids.length === 0) {
+      return { payload: null, error: 'Vui lòng chọn ít nhất 1 máy Windows.' };
+    }
+    if (act === 'run_manifest') {
+      const normalizedGroups = Array.from(new Set(
+        (Array.isArray(groups) ? groups : [])
+          .map((g) => String(g || '').trim().toLowerCase())
+          .filter((g) => WINAGENT_VALID_GROUPS.has(g))
+      ));
+      if (normalizedGroups.length === 0) {
+        return { payload: null, error: 'Vui lòng tích chọn ít nhất 1 nhóm tác vụ (Driver, Phần mềm, Tiện ích hoặc Sửa mạng LAN).' };
+      }
+      return { payload: { agent_ids: ids, action: act, groups: normalizedGroups }, error: '' };
+    }
+    return { payload: { agent_ids: ids, action: act }, error: '' };
   }
 
   function appendConsoleEntry(entries, entry, maxEntries = 500) {
@@ -776,7 +827,7 @@
 
   function hasPostInstallItems(pi) {
     if (!pi || typeof pi !== 'object') return false;
-    if (Boolean(pi.online_drivers)) return true;
+    if (Boolean(pi.online_drivers) || Boolean(pi.install_win_agent)) return true;
     if (String(pi.nic_driver_pack || '').trim() !== '') return true;
     if (String(pi.driver_pack || '').trim() !== '') return true;
     if (String(pi.driver_tool || '').trim() !== '') return true;
@@ -1303,6 +1354,7 @@
         online_installers: onlineInstallersRes.installers,
         builtin_tasks: builtinTasks,
         office365: office365Res.office365 || undefined,
+        install_win_agent: Boolean(formState.pi_install_win_agent),
         reboot_after: Boolean(formState.pi_reboot_after),
         keep_staged_files: Boolean(formState.pi_keep_staged_files),
       },
@@ -1439,6 +1491,8 @@
     buildImageWarning,
     computeClientStats,
     resolveVisibleSections,
+    summarizeWinAgents,
+    buildWinAgentDispatchPayload,
     resolveConfigSubtab,
     shouldShowConfigNavDot,
     summarizeActiveConfig,
@@ -1510,6 +1564,7 @@
     consoleFilter: '',
     consoleAutoScroll: true,
     eventSource: null,
+    selectedWinAgentIds: new Set(),
   };
 
   const els = {
@@ -1674,6 +1729,26 @@
     cfgPiScripts: document.getElementById('cfg-pi-scripts'),
     cfgPiReboot: document.getElementById('cfg-pi-reboot'),
     cfgPiKeep: document.getElementById('cfg-pi-keep'),
+    cfgPiInstallWinAgent: document.getElementById('cfg-pi-install-winagent'),
+
+    secWinAgents: document.getElementById('section-winagents'),
+    navWinAgentsCount: document.getElementById('nav-winagents-count'),
+    winAgentDiscoveryBadge: document.getElementById('winagent-discovery-badge'),
+    btnCopyWinAgentToken: document.getElementById('btn-copy-winagent-token'),
+    btnDlWinAgentInstall: document.getElementById('btn-dl-winagent-install'),
+    btnDlWinAgentOneshot: document.getElementById('btn-dl-winagent-oneshot'),
+    waGrpDrivers: document.getElementById('wa-grp-drivers'),
+    waGrpApps: document.getElementById('wa-grp-apps'),
+    waGrpUtilities: document.getElementById('wa-grp-utilities'),
+    waGrpLanFix: document.getElementById('wa-grp-lan-fix'),
+    winAgentsSelectedCount: document.getElementById('winagents-selected-count'),
+    btnWaDispatchRun: document.getElementById('btn-wa-dispatch-run'),
+    btnWaDispatchReboot: document.getElementById('btn-wa-dispatch-reboot'),
+    btnWaDispatchShutdown: document.getElementById('btn-wa-dispatch-shutdown'),
+    btnWaDispatchUninstall: document.getElementById('btn-wa-dispatch-uninstall'),
+    winAgentsFeedback: document.getElementById('winagents-feedback'),
+    waSelectAll: document.getElementById('wa-select-all'),
+    winAgentsTbody: document.getElementById('winagents-tbody'),
     cfgO365Enabled: document.getElementById('cfg-o365-enabled'),
     o365CacheBadge: document.getElementById('o365-cache-badge'),
     o365StatusText: document.getElementById('o365-status-text'),
@@ -2525,6 +2600,7 @@
       els.btnAddOnlineInstaller,
       els.cfgPiReboot,
       els.cfgPiKeep,
+      els.cfgPiInstallWinAgent,
     ];
     for (const ctrl of controls) {
       if (ctrl) ctrl.disabled = !enabled;
@@ -2910,6 +2986,7 @@
       if (els.cfgPiOnlineDrivers) els.cfgPiOnlineDrivers.checked = Boolean(piCfg.online_drivers);
       els.cfgPiReboot.checked = Boolean(piCfg.reboot_after);
       els.cfgPiKeep.checked = Boolean(piCfg.keep_staged_files);
+      if (els.cfgPiInstallWinAgent) els.cfgPiInstallWinAgent.checked = Boolean(piCfg.install_win_agent);
     }
     renderOffice365Config(snap);
   }
@@ -3994,12 +4071,281 @@
     }
   }
 
+  const WINAGENT_STATE_LABELS = {
+    online: 'Online (Sẵn sàng)',
+    busy: 'Đang chạy tác vụ',
+    uninstalling: 'Đang gỡ Agent',
+    offline: 'Offline',
+  };
+
+  function getSelectedWinAgentGroups() {
+    const groups = [];
+    if (els.waGrpDrivers && els.waGrpDrivers.checked) groups.push('drivers');
+    if (els.waGrpApps && els.waGrpApps.checked) groups.push('apps');
+    if (els.waGrpUtilities && els.waGrpUtilities.checked) groups.push('utilities');
+    if (els.waGrpLanFix && els.waGrpLanFix.checked) groups.push('lan_fix');
+    return groups;
+  }
+
+  function syncWinAgentToolbarState() {
+    const count = state.selectedWinAgentIds.size;
+    if (els.winAgentsSelectedCount) {
+      els.winAgentsSelectedCount.textContent = `Đã chọn: ${count} máy`;
+    }
+    const disabled = count === 0;
+    if (els.btnWaDispatchRun) els.btnWaDispatchRun.disabled = disabled;
+    if (els.btnWaDispatchReboot) els.btnWaDispatchReboot.disabled = disabled;
+    if (els.btnWaDispatchShutdown) els.btnWaDispatchShutdown.disabled = disabled;
+    if (els.btnWaDispatchUninstall) els.btnWaDispatchUninstall.disabled = disabled;
+  }
+
+  async function openWinAgentLogModal(agentId, label) {
+    if (!els.logModal) return;
+    els.logModal.classList.remove('hidden');
+    if (els.logModalTitle) els.logModalTitle.textContent = `Log Windows Agent — ${label || agentId}`;
+    if (els.logModalMeta) els.logModalMeta.textContent = 'Đang tải...';
+    if (els.logModalNotice) els.logModalNotice.classList.add('hidden');
+    if (els.logModalBody) els.logModalBody.textContent = '';
+    try {
+      const res = await fetch(`/api/win-agents/${encodeURIComponent(agentId)}/logs`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const text = await res.text();
+      if (els.logModalMeta) els.logModalMeta.textContent = `${formatBytes(text.length)}`;
+      if (els.logModalBody) els.logModalBody.textContent = text || '(Chưa có log nào từ máy Windows này)';
+    } catch (err) {
+      if (els.logModalMeta) els.logModalMeta.textContent = 'Lỗi tải log';
+      if (els.logModalBody) els.logModalBody.textContent = `Không thể tải log: ${err.message}`;
+    }
+  }
+
+  async function dispatchWinAgentAction(action) {
+    const selectedIds = Array.from(state.selectedWinAgentIds);
+    const groups = getSelectedWinAgentGroups();
+    const { payload, error } = buildWinAgentDispatchPayload(selectedIds, action, groups);
+    if (error) {
+      if (els.winAgentsFeedback) {
+        els.winAgentsFeedback.textContent = error;
+        els.winAgentsFeedback.className = 'feedback-text error';
+      }
+      return;
+    }
+
+    if (action === 'reboot' && !window.confirm(`Khởi động lại ${payload.agent_ids.length} máy Windows đã chọn?`)) {
+      return;
+    }
+    if (action === 'shutdown' && !window.confirm(`Tắt nguồn ${payload.agent_ids.length} máy Windows đã chọn?`)) {
+      return;
+    }
+    if (action === 'uninstall' && !window.confirm(`Gỡ sạch LanDeployAgent (xóa Windows Service và thư mục cài đặt) trên ${payload.agent_ids.length} máy đã chọn?`)) {
+      return;
+    }
+
+    if (els.winAgentsFeedback) {
+      els.winAgentsFeedback.textContent = 'Đang gửi lệnh...';
+      els.winAgentsFeedback.className = 'feedback-text';
+    }
+    try {
+      const resp = await apiRequest('/api/win-agents/dispatch', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const queued = Number(resp && resp.dispatched) || payload.agent_ids.length;
+      if (els.winAgentsFeedback) {
+        els.winAgentsFeedback.textContent = `Đã đẩy lệnh (${action}) tới ${queued} máy Windows.`;
+        els.winAgentsFeedback.className = 'feedback-text ok';
+      }
+      logEvent(`Đã đẩy lệnh ${action} tới ${queued} máy Windows.`, 'ok');
+    } catch (err) {
+      if (els.winAgentsFeedback) {
+        els.winAgentsFeedback.textContent = `Lỗi đẩy lệnh: ${err.message}`;
+        els.winAgentsFeedback.className = 'feedback-text error';
+      }
+    }
+  }
+
+  function renderWinAgents(snap) {
+    const agents = Array.isArray(snap && snap.win_agents) ? snap.win_agents : [];
+    const info = (snap && snap.win_agent) || {};
+    const stats = summarizeWinAgents(agents);
+
+    if (els.navWinAgentsCount) {
+      els.navWinAgentsCount.textContent = String(stats.online);
+      els.navWinAgentsCount.classList.toggle('hidden', stats.online === 0);
+    }
+    if (els.winAgentDiscoveryBadge) {
+      const port = info.discovery_port || 18088;
+      if (info.discovery_active) {
+        els.winAgentDiscoveryBadge.textContent = `UDP Discovery :${port} — Hoạt động`;
+        els.winAgentDiscoveryBadge.className = 'badge badge-ok';
+      } else {
+        els.winAgentDiscoveryBadge.textContent = `UDP Discovery :${port} — Tắt`;
+        els.winAgentDiscoveryBadge.className = 'badge badge-neutral';
+      }
+    }
+    if (els.btnDlWinAgentInstall && info.install_agent_cmd_url) {
+      els.btnDlWinAgentInstall.href = info.install_agent_cmd_url;
+    }
+    if (els.btnDlWinAgentOneshot && info.oneshot_cmd_url) {
+      els.btnDlWinAgentOneshot.href = info.oneshot_cmd_url;
+    }
+
+    const validIds = new Set(agents.map((a) => String(a.id || '')));
+    for (const id of Array.from(state.selectedWinAgentIds)) {
+      if (!validIds.has(id)) {
+        state.selectedWinAgentIds.delete(id);
+      }
+    }
+
+    if (!els.winAgentsTbody) return;
+    if (agents.length === 0) {
+      const tr = document.createElement('tr');
+      tr.className = 'empty-row';
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.textContent = 'Chưa có máy Windows nào kết nối. Tải lan-deploy-install-agent.cmd ở trên và chạy bằng quyền Administrator trên máy phòng thực hành.';
+      tr.appendChild(td);
+      els.winAgentsTbody.replaceChildren(tr);
+      if (els.waSelectAll) els.waSelectAll.checked = false;
+      syncWinAgentToolbarState();
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const a of agents) {
+      const tr = document.createElement('tr');
+      const agentId = String(a.id || '');
+      const displayName = String(a.display_name || a.hostname || agentId);
+
+      // Col 1: Checkbox
+      const tdCheck = document.createElement('td');
+      tdCheck.className = 'col-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'wa-row-check';
+      cb.dataset.agentId = agentId;
+      cb.checked = state.selectedWinAgentIds.has(agentId);
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          state.selectedWinAgentIds.add(agentId);
+        } else {
+          state.selectedWinAgentIds.delete(agentId);
+        }
+        if (els.waSelectAll) {
+          els.waSelectAll.checked = agents.length > 0 && state.selectedWinAgentIds.size === agents.length;
+        }
+        syncWinAgentToolbarState();
+      });
+      tdCheck.appendChild(cb);
+      tr.appendChild(tdCheck);
+
+      // Col 2: DisplayName / Model / OS
+      const tdName = document.createElement('td');
+      const nameDiv = document.createElement('div');
+      nameDiv.className = 'client-name';
+      nameDiv.textContent = displayName;
+      tdName.appendChild(nameDiv);
+      const metaParts = [a.model, a.os_version].filter(Boolean);
+      if (metaParts.length > 0) {
+        const subDiv = document.createElement('div');
+        subDiv.className = 'muted small';
+        subDiv.textContent = metaParts.join(' • ');
+        tdName.appendChild(subDiv);
+      }
+      tr.appendChild(tdName);
+
+      // Col 3: IP / MAC
+      const tdNet = document.createElement('td');
+      const ipDiv = document.createElement('div');
+      ipDiv.className = 'mono';
+      ipDiv.textContent = a.ip || '--';
+      tdNet.appendChild(ipDiv);
+      if (a.mac) {
+        const macDiv = document.createElement('div');
+        macDiv.className = 'muted small mono';
+        macDiv.textContent = a.mac;
+        tdNet.appendChild(macDiv);
+      }
+      tr.appendChild(tdNet);
+
+      // Col 4: Version
+      const tdVer = document.createElement('td');
+      tdVer.className = 'mono small';
+      tdVer.textContent = a.agent_version || '--';
+      tr.appendChild(tdVer);
+
+      // Col 5: Status + progress + step/error
+      const tdStatus = document.createElement('td');
+      const stKey = String(a.state || 'offline');
+      const badge = document.createElement('span');
+      badge.className = stKey === 'online'
+        ? 'badge badge-ok'
+        : (stKey === 'busy' || stKey === 'uninstalling')
+          ? 'badge badge-warn'
+          : 'badge badge-neutral';
+      badge.textContent = WINAGENT_STATE_LABELS[stKey] || stKey;
+      tdStatus.appendChild(badge);
+
+      const pct = Math.max(0, Math.min(100, Number(a.progress) || 0));
+      if (stKey === 'busy' || pct > 0) {
+        const progWrap = document.createElement('div');
+        progWrap.className = 'winagent-progress-wrap';
+        const track = document.createElement('div');
+        track.className = 'winagent-progress-track';
+        const fill = document.createElement('div');
+        fill.className = 'winagent-progress-fill';
+        fill.style.width = `${pct}%`;
+        track.appendChild(fill);
+        const pctLabel = document.createElement('span');
+        pctLabel.className = 'muted small tabular-nums';
+        pctLabel.textContent = `${pct}%`;
+        progWrap.appendChild(track);
+        progWrap.appendChild(pctLabel);
+        tdStatus.appendChild(progWrap);
+      }
+      if (a.current_step) {
+        const stepDiv = document.createElement('div');
+        stepDiv.className = 'muted small';
+        stepDiv.textContent = a.current_step;
+        tdStatus.appendChild(stepDiv);
+      }
+      if (a.last_error) {
+        const errDiv = document.createElement('div');
+        errDiv.className = 'feedback-text error small';
+        errDiv.textContent = a.last_error;
+        tdStatus.appendChild(errDiv);
+      }
+      tr.appendChild(tdStatus);
+
+      // Col 6: Actions
+      const tdAct = document.createElement('td');
+      tdAct.className = 'col-actions';
+      const btnLog = document.createElement('button');
+      btnLog.type = 'button';
+      btnLog.className = 'btn btn-ghost btn-sm';
+      btnLog.textContent = 'Xem log';
+      btnLog.addEventListener('click', () => openWinAgentLogModal(agentId, displayName));
+      tdAct.appendChild(btnLog);
+      tr.appendChild(tdAct);
+
+      frag.appendChild(tr);
+    }
+
+    els.winAgentsTbody.replaceChildren(frag);
+    if (els.waSelectAll) {
+      els.waSelectAll.checked = agents.length > 0 && state.selectedWinAgentIds.size === agents.length;
+    }
+    syncWinAgentToolbarState();
+  }
+
   function applySnapshot(snap) {
     state.snapshot = snap;
     renderTopBar(snap);
     renderConfig(snap);
     renderNetworkHealth(snap);
     renderClients(snap);
+    renderWinAgents(snap);
     renderNetworkDiagModal(snap);
   }
 
@@ -4094,6 +4440,7 @@
       pi_online_installers: getEditedOnlineInstallers(),
       pi_builtin_tasks: getSelectedBuiltinTasks(),
       pi_office365: getEditedOffice365Config(),
+      pi_install_win_agent: Boolean(els.cfgPiInstallWinAgent && els.cfgPiInstallWinAgent.checked),
       pi_reboot_after: els.cfgPiReboot.checked,
       pi_keep_staged_files: els.cfgPiKeep.checked,
     }, state.snapshot);
@@ -4290,6 +4637,7 @@
     if (els.secOverviewSummary) els.secOverviewSummary.classList.toggle('hidden', !visible.overviewSummary);
     if (els.secNetworkHealth) els.secNetworkHealth.classList.toggle('hidden', !visible.clients);
     if (els.secClients) els.secClients.classList.toggle('hidden', !visible.clients);
+    if (els.secWinAgents) els.secWinAgents.classList.toggle('hidden', !visible.winagents);
     if (els.secConfig) els.secConfig.classList.toggle('hidden', !visible.config);
     if (els.secPlugins) els.secPlugins.classList.toggle('hidden', !visible.plugins);
     if (els.secLogs) els.secLogs.classList.toggle('hidden', !visible.logs);
@@ -4877,6 +5225,47 @@
     }
     if (els.btnClLayoutReset) {
       els.btnClLayoutReset.addEventListener('click', () => saveClientLayoutOverride(true));
+    }
+
+    if (els.waSelectAll) {
+      els.waSelectAll.addEventListener('change', () => {
+        const agents = Array.isArray(state.snapshot && state.snapshot.win_agents) ? state.snapshot.win_agents : [];
+        if (els.waSelectAll.checked) {
+          for (const a of agents) {
+            if (a && a.id) state.selectedWinAgentIds.add(String(a.id));
+          }
+        } else {
+          state.selectedWinAgentIds.clear();
+        }
+        if (state.snapshot) renderWinAgents(state.snapshot);
+      });
+    }
+    if (els.btnWaDispatchRun) {
+      els.btnWaDispatchRun.addEventListener('click', () => dispatchWinAgentAction('run_manifest'));
+    }
+    if (els.btnWaDispatchReboot) {
+      els.btnWaDispatchReboot.addEventListener('click', () => dispatchWinAgentAction('reboot'));
+    }
+    if (els.btnWaDispatchShutdown) {
+      els.btnWaDispatchShutdown.addEventListener('click', () => dispatchWinAgentAction('shutdown'));
+    }
+    if (els.btnWaDispatchUninstall) {
+      els.btnWaDispatchUninstall.addEventListener('click', () => dispatchWinAgentAction('uninstall'));
+    }
+    if (els.btnCopyWinAgentToken) {
+      els.btnCopyWinAgentToken.addEventListener('click', async () => {
+        const token = state.snapshot && state.snapshot.win_agent && state.snapshot.win_agent.cluster_token;
+        if (!token) return;
+        try {
+          await navigator.clipboard.writeText(token);
+          if (els.winAgentsFeedback) {
+            els.winAgentsFeedback.textContent = 'Đã sao chép Cluster Token vào clipboard.';
+            els.winAgentsFeedback.className = 'feedback-text ok';
+          }
+        } catch (_) {
+          window.prompt('Cluster Token:', token);
+        }
+      });
     }
 
     document.addEventListener('keydown', (ev) => {

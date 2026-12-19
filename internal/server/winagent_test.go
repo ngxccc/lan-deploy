@@ -179,3 +179,43 @@ func TestWinAgentDiscoveryUDPAuthRoundtrip(t *testing.T) {
 		t.Fatalf("unexpected discovery reply: %+v", resp)
 	}
 }
+
+func TestPXEOptInWinAgentTokenPropagation(t *testing.T) {
+	cfgStore := NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+	token := cfgStore.AgentToken()
+
+	cfg := cfgStore.Get()
+	cfg.PostInstall = protocol.PostInstallConfig{
+		Enabled:         true,
+		Hook:            protocol.PostInstallHookRunOnce,
+		InstallWinAgent: true,
+		WinAgentToken:   "should-not-be-persisted",
+	}
+	if !cfg.PostInstall.HasItems() {
+		t.Fatalf("expected InstallWinAgent=true to count as a PostInstall item")
+	}
+	_, saved, err := cfgStore.Update(cfg, nil)
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if saved.PostInstall.WinAgentToken != "" {
+		t.Fatalf("expected ConfigStore to strip PostInstall.WinAgentToken, got %q", saved.PostInstall.WinAgentToken)
+	}
+
+	qm := NewQueueManager(QueueOptions{
+		ConfigStore:   cfgStore,
+		ServerIP:      "10.0.0.1",
+		InterfaceName: "eth0",
+	})
+	resolvedOn := qm.resolveClientPostInstallLocked("OptiPlex 7010", "http://10.0.0.1:8080", saved)
+	if !resolvedOn.InstallWinAgent || resolvedOn.WinAgentToken != token {
+		t.Fatalf("expected active cluster token injected when InstallWinAgent=true, got %+v", resolvedOn)
+	}
+
+	savedOff := saved
+	savedOff.PostInstall.InstallWinAgent = false
+	resolvedOff := qm.resolveClientPostInstallLocked("OptiPlex 7010", "http://10.0.0.1:8080", savedOff)
+	if resolvedOff.WinAgentToken != "" {
+		t.Fatalf("expected empty WinAgentToken when InstallWinAgent=false, got %q", resolvedOff.WinAgentToken)
+	}
+}

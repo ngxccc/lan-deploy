@@ -267,3 +267,151 @@ func TestServerUpdaterBootAssetsDeltaUpdate(t *testing.T) {
 		t.Fatalf("expected updated initramfs content, got %q err=%v", string(gotBytes), err)
 	}
 }
+
+func TestServerUpdaterAllManagedBootAssetsDeltaUpdate(t *testing.T) {
+	tmp := t.TempDir()
+	exePath := filepath.Join(tmp, "lan-deploy.exe")
+	bootDir := filepath.Join(tmp, "bootassets")
+	if err := os.MkdirAll(bootDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	remoteFiles := map[string][]byte{
+		"lan-deploy.exe":      []byte("same-exe"),
+		"initramfs.cpio.gz":   []byte("new-initramfs-v2"),
+		"vmlinuz":             []byte("same-vmlinuz"),
+		"bcd_uefi.template":   []byte("new-bcd-uefi"),
+		"bcd_legacy.template": []byte("same-bcd-legacy"),
+		"shimx64.efi":         []byte("new-shimx64"),
+		"grubx64.efi":         []byte("same-grubx64"),
+		"undionly.kpxe":       []byte("same-undionly"),
+	}
+
+	// Write local state:
+	// - initramfs.cpio.gz & shimx64.efi are outdated
+	// - bcd/bcd_uefi.template is missing (bcd subdir exists only for bcd_legacy.template? test missing bcd/ subdir too by omitting bcd_legacy? Actually create bcd/ for legacy and omit uefi, or test both)
+	// Let's omit bcd/ completely so Apply must create bootassets/bcd/ for both templates, and write unchanged vmlinuz/grub/undionly/exe.
+	if err := os.WriteFile(exePath, remoteFiles["lan-deploy.exe"], 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bootDir, "initramfs.cpio.gz"), []byte("old-initramfs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bootDir, "vmlinuz"), remoteFiles["vmlinuz"], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bootDir, "shimx64.efi"), []byte("old-shimx64"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bootDir, "grubx64.efi"), remoteFiles["grubx64.efi"], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bootDir, "undionly.kpxe"), remoteFiles["undionly.kpxe"], 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	shaHex := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+
+	downloads := map[string]int{}
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/ngxccc/lan-deploy/releases/tags/latest":
+			assets := []githubReleaseAsset{
+				{Name: "SHA256SUMS.txt", Size: 600, BrowserDownloadURL: ts.URL + "/dl/SHA256SUMS.txt"},
+			}
+			for name, data := range remoteFiles {
+				assets = append(assets, githubReleaseAsset{
+					Name:               name,
+					Size:               int64(len(data)),
+					BrowserDownloadURL: ts.URL + "/dl/" + name,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(githubReleasePayload{
+				TagName: "latest",
+				Name:    "latest-full-bootassets",
+				HTMLURL: "https://github.com/ngxccc/lan-deploy/releases/tag/latest",
+				Assets:  assets,
+			})
+		case "/dl/SHA256SUMS.txt":
+			for name, data := range remoteFiles {
+				fmt.Fprintf(w, "%s  %s\n", shaHex(data), name)
+			}
+		default:
+			if strings.HasPrefix(r.URL.Path, "/dl/") {
+				name := strings.TrimPrefix(r.URL.Path, "/dl/")
+				if data, ok := remoteFiles[name]; ok {
+					downloads[name]++
+					_, _ = w.Write(data)
+					return
+				}
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	upd := NewServerUpdater(ServerUpdaterOptions{
+		CurrentVersion: "v1.0.0",
+		APIBaseURL:     ts.URL,
+		GOOS:           "windows",
+		BootAssetsDir:  bootDir,
+		ExecutablePath: func() (string, error) { return exePath, nil },
+		HTTPClient:     ts.Client(),
+		DownloadClient: ts.Client(),
+	})
+
+	st, err := upd.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !st.UpdateAvailable || len(st.Components) != 8 {
+		t.Fatalf("expected UpdateAvailable=true and 8 components (1 binary + 7 bootassets), got avail=%v len=%d", st.UpdateAvailable, len(st.Components))
+	}
+
+	compByName := make(map[string]int, len(st.Components))
+	for i, c := range st.Components {
+		compByName[c.Name] = i
+	}
+	if st.Components[compByName["bcd_uefi.template"]].TargetRelPath != "bootassets/bcd/bcd_uefi.template" {
+		t.Fatalf("unexpected bcd_uefi TargetRelPath: %q", st.Components[compByName["bcd_uefi.template"]].TargetRelPath)
+	}
+	if !st.Components[compByName["bcd_uefi.template"]].MissingLocally {
+		t.Fatalf("expected bcd_uefi.template MissingLocally=true")
+	}
+
+	applied, err := upd.Apply(context.Background())
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if applied.RestartRequired {
+		t.Fatalf("expected RestartRequired=false when only bootassets changed")
+	}
+
+	wantDownloaded := map[string]int{
+		"initramfs.cpio.gz":   1,
+		"bcd_uefi.template":   1,
+		"bcd_legacy.template": 1,
+		"shimx64.efi":         1,
+	}
+	for name := range remoteFiles {
+		if downloads[name] != wantDownloaded[name] {
+			t.Fatalf("asset %s download count=%d, want %d (all=%+v)", name, downloads[name], wantDownloaded[name], downloads)
+		}
+	}
+
+	checkFile := func(rel string, want []byte) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(bootDir, rel))
+		if err != nil || string(got) != string(want) {
+			t.Fatalf("file %s got %q (err=%v), want %q", rel, string(got), err, string(want))
+		}
+	}
+	checkFile("initramfs.cpio.gz", remoteFiles["initramfs.cpio.gz"])
+	checkFile("shimx64.efi", remoteFiles["shimx64.efi"])
+	checkFile(filepath.Join("bcd", "bcd_uefi.template"), remoteFiles["bcd_uefi.template"])
+	checkFile(filepath.Join("bcd", "bcd_legacy.template"), remoteFiles["bcd_legacy.template"])
+}

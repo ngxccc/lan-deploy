@@ -22,6 +22,7 @@ const (
 	RouteWinAgentsPrefix          = "/api/win-agents"
 	RouteWinRunCmd                = "/win/run.cmd"
 	RouteWinInstallAgentCmd       = "/win/install-agent.cmd"
+	RouteWinUninstallAgentCmd     = "/win/uninstall-agent.cmd"
 )
 
 // WinAgentState tracks the live connectivity/execution state of an existing Windows lab PC.
@@ -161,8 +162,9 @@ type WinAgentServerInfo struct {
 	ClusterToken       string `json:"cluster_token"`
 	DiscoveryPort      int    `json:"discovery_port"`
 	DiscoveryActive    bool   `json:"discovery_active"`
-	OneShotCmdURL      string `json:"oneshot_cmd_url,omitempty"`
-	InstallAgentCmdURL string `json:"install_agent_cmd_url,omitempty"`
+	OneShotCmdURL        string `json:"oneshot_cmd_url,omitempty"`
+	InstallAgentCmdURL   string `json:"install_agent_cmd_url,omitempty"`
+	UninstallAgentCmdURL string `json:"uninstall_agent_cmd_url,omitempty"`
 	OnlineCount        int    `json:"online_count"`
 	BusyCount          int    `json:"busy_count"`
 }

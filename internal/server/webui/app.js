@@ -474,6 +474,37 @@
   const WINAGENT_VALID_ACTIONS = new Set(['run_manifest', 'reboot', 'shutdown', 'uninstall']);
   const WINAGENT_VALID_GROUPS = new Set(['drivers', 'apps', 'utilities', 'lan_fix']);
 
+  function extractWinAgentViewModel(a) {
+    const rec = (a && typeof a === 'object') ? a : {};
+    const reg = (rec.registration && typeof rec.registration === 'object') ? rec.registration : {};
+    const id = String(rec.id || reg.id || '');
+    const hostname = String(reg.hostname || '');
+    const displayName = String(rec.display_name || hostname || id);
+    const ip = String(reg.ip || '');
+    const rawMac = String(reg.id || id || '');
+    const mac = (rawMac && rawMac.toLowerCase() !== hostname.toLowerCase()) ? rawMac : '';
+    const model = String(reg.model || '');
+    const osVersion = String(reg.os_version || '');
+    const arch = String(reg.arch || '');
+    const agentVersion = String(reg.agent_version || '');
+    const progress = Math.max(0, Math.min(100, Number(rec.progress_percent) || 0));
+    return {
+      id,
+      displayName,
+      hostname,
+      ip,
+      mac,
+      model,
+      osVersion,
+      arch,
+      agentVersion,
+      progress,
+      state: String(rec.state || 'offline'),
+      currentStep: String(rec.current_step || ''),
+      lastError: String(rec.last_error || ''),
+    };
+  }
+
   function summarizeWinAgents(agents) {
     const list = Array.isArray(agents) ? agents : [];
     let online = 0;
@@ -1612,6 +1643,7 @@
     buildImageWarning,
     computeClientStats,
     resolveVisibleSections,
+    extractWinAgentViewModel,
     summarizeWinAgents,
     buildWinAgentDispatchPayload,
     resolveConfigSubtab,
@@ -1879,6 +1911,7 @@
     btnCopyWinAgentToken: document.getElementById('btn-copy-winagent-token'),
     btnDlWinAgentInstall: document.getElementById('btn-dl-winagent-install'),
     btnDlWinAgentOneshot: document.getElementById('btn-dl-winagent-oneshot'),
+    btnDlWinAgentUninstall: document.getElementById('btn-dl-winagent-uninstall'),
     waGrpDrivers: document.getElementById('wa-grp-drivers'),
     waGrpApps: document.getElementById('wa-grp-apps'),
     waGrpUtilities: document.getElementById('wa-grp-utilities'),
@@ -4346,8 +4379,8 @@
     }
   }
 
-  async function dispatchWinAgentAction(action) {
-    const selectedIds = Array.from(state.selectedWinAgentIds);
+  async function dispatchWinAgentAction(action, overrideIds) {
+    const selectedIds = Array.isArray(overrideIds) ? overrideIds : Array.from(state.selectedWinAgentIds);
     const groups = getSelectedWinAgentGroups();
     const { payload, error } = buildWinAgentDispatchPayload(selectedIds, action, groups);
     if (error) {
@@ -4416,6 +4449,9 @@
     if (els.btnDlWinAgentOneshot && info.oneshot_cmd_url) {
       els.btnDlWinAgentOneshot.href = info.oneshot_cmd_url;
     }
+    if (els.btnDlWinAgentUninstall && info.uninstall_agent_cmd_url) {
+      els.btnDlWinAgentUninstall.href = info.uninstall_agent_cmd_url;
+    }
 
     const validIds = new Set(agents.map((a) => String(a.id || '')));
     for (const id of Array.from(state.selectedWinAgentIds)) {
@@ -4440,9 +4476,10 @@
 
     const frag = document.createDocumentFragment();
     for (const a of agents) {
+      const vm = extractWinAgentViewModel(a);
       const tr = document.createElement('tr');
-      const agentId = String(a.id || '');
-      const displayName = String(a.display_name || a.hostname || agentId);
+      const agentId = vm.id;
+      const displayName = vm.displayName;
 
       // Col 1: Checkbox
       const tdCheck = document.createElement('td');
@@ -4472,7 +4509,7 @@
       nameDiv.className = 'client-name';
       nameDiv.textContent = displayName;
       tdName.appendChild(nameDiv);
-      const metaParts = [a.model, a.os_version].filter(Boolean);
+      const metaParts = [vm.model, vm.osVersion, vm.arch].filter(Boolean);
       if (metaParts.length > 0) {
         const subDiv = document.createElement('div');
         subDiv.className = 'muted small';
@@ -4485,12 +4522,12 @@
       const tdNet = document.createElement('td');
       const ipDiv = document.createElement('div');
       ipDiv.className = 'mono';
-      ipDiv.textContent = a.ip || '--';
+      ipDiv.textContent = vm.ip || '--';
       tdNet.appendChild(ipDiv);
-      if (a.mac) {
+      if (vm.mac) {
         const macDiv = document.createElement('div');
         macDiv.className = 'muted small mono';
-        macDiv.textContent = a.mac;
+        macDiv.textContent = vm.mac;
         tdNet.appendChild(macDiv);
       }
       tr.appendChild(tdNet);
@@ -4498,12 +4535,12 @@
       // Col 4: Version
       const tdVer = document.createElement('td');
       tdVer.className = 'mono small';
-      tdVer.textContent = a.agent_version || '--';
+      tdVer.textContent = vm.agentVersion || '--';
       tr.appendChild(tdVer);
 
       // Col 5: Status + progress + step/error
       const tdStatus = document.createElement('td');
-      const stKey = String(a.state || 'offline');
+      const stKey = vm.state;
       const badge = document.createElement('span');
       badge.className = stKey === 'online'
         ? 'badge badge-ok'
@@ -4513,7 +4550,7 @@
       badge.textContent = WINAGENT_STATE_LABELS[stKey] || stKey;
       tdStatus.appendChild(badge);
 
-      const pct = Math.max(0, Math.min(100, Number(a.progress) || 0));
+      const pct = vm.progress;
       if (stKey === 'busy' || pct > 0) {
         const progWrap = document.createElement('div');
         progWrap.className = 'winagent-progress-wrap';
@@ -4530,16 +4567,16 @@
         progWrap.appendChild(pctLabel);
         tdStatus.appendChild(progWrap);
       }
-      if (a.current_step) {
+      if (vm.currentStep) {
         const stepDiv = document.createElement('div');
         stepDiv.className = 'muted small';
-        stepDiv.textContent = a.current_step;
+        stepDiv.textContent = vm.currentStep;
         tdStatus.appendChild(stepDiv);
       }
-      if (a.last_error) {
+      if (vm.lastError) {
         const errDiv = document.createElement('div');
         errDiv.className = 'feedback-text error small';
-        errDiv.textContent = a.last_error;
+        errDiv.textContent = vm.lastError;
         tdStatus.appendChild(errDiv);
       }
       tr.appendChild(tdStatus);
@@ -4547,12 +4584,23 @@
       // Col 6: Actions
       const tdAct = document.createElement('td');
       tdAct.className = 'col-actions';
+      const actWrap = document.createElement('div');
+      actWrap.className = 'winagent-row-actions';
       const btnLog = document.createElement('button');
       btnLog.type = 'button';
-      btnLog.className = 'btn btn-ghost btn-sm';
+      btnLog.className = 'btn btn-outline btn-sm';
       btnLog.textContent = 'Xem log';
       btnLog.addEventListener('click', () => openWinAgentLogModal(agentId, displayName));
-      tdAct.appendChild(btnLog);
+      actWrap.appendChild(btnLog);
+      const btnUninstall = document.createElement('button');
+      btnUninstall.type = 'button';
+      btnUninstall.className = 'btn btn-danger btn-sm';
+      btnUninstall.textContent = 'Gỡ Agent';
+      btnUninstall.title = 'Gỡ sạch LanDeployAgent khỏi máy Windows này';
+      btnUninstall.disabled = stKey === 'uninstalling';
+      btnUninstall.addEventListener('click', () => dispatchWinAgentAction('uninstall', [agentId]));
+      actWrap.appendChild(btnUninstall);
+      tdAct.appendChild(actWrap);
       tr.appendChild(tdAct);
 
       frag.appendChild(tr);

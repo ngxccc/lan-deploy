@@ -1274,3 +1274,41 @@ test('formatServerUpdateBadge covers all update lifecycle states and DOM invaria
   assert.match(html, /id="btn-upd-check"/);
   assert.match(html, /id="btn-upd-apply"/);
 });
+
+test('LAN Scanner supports numeric IP, natural name, ping, port, and status sorting plus status filter', () => {
+  const hosts = [
+    { ip: '192.168.1.100', mac: '18:60:24:e8:4d:1d', known_name: '', ping_ok: false, smb_open: false, firewall_suspected: true },
+    { ip: '192.168.1.9', mac: '18:60:24:ef:3b:20', known_name: 'PC-25', ping_ok: true, ping_rtt_ms: 2.5, smb_open: true },
+    { ip: '192.168.1.106', mac: '40:b0:34:fa:b2:fb', known_name: 'PC-5', ping_ok: true, ping_rtt_ms: 1.0, smb_open: true },
+    { ip: '192.168.1.1', mac: 'a8:29:48:20:6b:48', known_name: '', ping_ok: true, ping_rtt_ms: 0.8, smb_open: false },
+  ];
+
+  // Numeric IPv4 sort (192.168.1.9 comes before 192.168.1.100)
+  assert.deepEqual(
+    app.sortLANScanHosts(hosts, 'ip', 'asc').map((h) => h.ip),
+    ['192.168.1.1', '192.168.1.9', '192.168.1.100', '192.168.1.106']
+  );
+
+  // Natural name sort (PC-5 before PC-25, unnamed hosts always last)
+  assert.deepEqual(
+    app.sortLANScanHosts(hosts, 'name', 'asc').map((h) => h.known_name || h.ip),
+    ['PC-5', 'PC-25', '192.168.1.1', '192.168.1.100']
+  );
+
+  // Ping sort (fastest first, blocked/timeout always last)
+  assert.deepEqual(
+    app.sortLANScanHosts(hosts, 'ping', 'asc').map((h) => h.ip),
+    ['192.168.1.1', '192.168.1.106', '192.168.1.9', '192.168.1.100']
+  );
+
+  // Status sort (Firewall suspected first after server)
+  assert.equal(app.sortLANScanHosts(hosts, 'status', 'asc')[0].ip, '192.168.1.100');
+
+  // Status filter
+  assert.deepEqual(app.filterLANScanHosts(hosts, '', 'firewall').map((h) => h.ip), ['192.168.1.100']);
+  assert.deepEqual(app.filterLANScanHosts(hosts, '', 'ready').map((h) => h.ip), ['192.168.1.9', '192.168.1.106']);
+  assert.deepEqual(app.filterLANScanHosts(hosts, '', 'ping_only').map((h) => h.ip), ['192.168.1.1']);
+
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /id="lanscan-status-filter"/);
+});

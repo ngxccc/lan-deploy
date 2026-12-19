@@ -1219,6 +1219,14 @@
         <p id="lanscan-status-note" class="help-text mt-8">Bấm "Quét toàn mạng LAN" để quét nhanh dải /24 hiện tại (mất ~2-4 giây). Máy hiện trạng thái "Nghi chặn Firewall" có thể chạy file <code>lan-deploy-fix-lan.cmd</code> bằng quyền Admin để tự sửa mạng sang Private và mở Ping/SMB nội bộ.</p>
         <div class="lanscan-toolbar mt-8">
           <input id="lanscan-filter" type="search" placeholder="Lọc theo IP, MAC, tên máy hoặc danh bạ..." autocomplete="off">
+          <select id="lanscan-status-filter" aria-label="Lọc theo trạng thái máy">
+            <option value="all">Tất cả trạng thái</option>
+            <option value="firewall">Nghi chặn Firewall</option>
+            <option value="ready">Sẵn sàng LAN/SMB</option>
+            <option value="ping_only">Online (Ping OK, chưa mở SMB)</option>
+            <option value="pxe">Đang kết nối PXE</option>
+            <option value="unknown">Chưa có tên / danh bạ</option>
+          </select>
         </div>
         <div id="lanscan-table" class="netdiag-table-wrap mt-8"></div>
       </div>

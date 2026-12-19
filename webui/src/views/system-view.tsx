@@ -521,9 +521,9 @@ export function SystemView({
               )}
 
               {upd?.components && upd.components.length > 0 && (
-                <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
+                <div className="divide-y divide-border/60 border-t border-border pt-1 text-xs">
                   {upd.components.map((comp) => (
-                    <div key={comp.name} className="flex items-center justify-between gap-2">
+                    <div key={comp.name} className="flex items-center justify-between gap-2 py-1.5">
                       <span className="font-mono">{comp.target_rel_path || comp.name}</span>
                       <Badge
                         variant={

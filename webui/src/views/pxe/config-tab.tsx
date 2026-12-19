@@ -10,6 +10,7 @@ import {
   Checkbox,
   Input,
   Label,
+  Separator,
   Switch,
 } from "@/index";
 import { NativeSelect } from "@/components/native-select";
@@ -125,7 +126,7 @@ export function PXEConfigTab({
         )}
 
         {draft.layout_mode === "custom" && (
-          <div className="space-y-2 rounded-lg border border-border p-3">
+          <div className="space-y-2.5 border-t border-border pt-4">
             <div className="flex items-center justify-between">
               <span className="text-sm font-medium">Danh sách phân vùng tùy chỉnh (tối đa 4)</span>
               <Button
@@ -219,8 +220,10 @@ export function PXEConfigTab({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="space-y-3 rounded-lg border border-border p-4">
+        <Separator />
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold">Truyền ảnh nhanh qua SMB</span>
               <Button size="sm" variant="outline" onClick={onAutoShareSMB}>
@@ -261,7 +264,7 @@ export function PXEConfigTab({
             )}
           </div>
 
-          <div className="space-y-3 rounded-lg border border-border p-4">
+          <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-sm font-semibold">Phát sóng Multicast (1 luồng cho cả phòng)</div>
@@ -292,11 +295,11 @@ export function PXEConfigTab({
           </div>
         </div>
 
-        <div className="rounded-lg border border-border">
+        <div className="border-t border-border pt-2">
           <button
             type="button"
             onClick={() => setShowAdvanced(!showAdvanced)}
-            className="flex w-full items-center justify-between px-4 py-3 text-sm font-medium hover:bg-muted/40"
+            className="flex w-full items-center justify-between py-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
             <span>
               Tùy chọn kỹ thuật nâng cao (Multicast bitrate, UDP port, Scale-down, Auto-Tune)
@@ -304,7 +307,7 @@ export function PXEConfigTab({
             {showAdvanced ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
           </button>
           {showAdvanced && (
-            <div className="grid grid-cols-1 gap-4 border-t border-border p-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 pt-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1.5">
                 <Label>Số máy tối thiểu Multicast</Label>
                 <Input

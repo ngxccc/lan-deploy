@@ -24,7 +24,7 @@ export function SwitchField({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3",
+        "flex flex-wrap items-center justify-between gap-3 py-1.5",
         className
       )}
     >

@@ -320,7 +320,7 @@ export function PXEWorkflowView({
           </DialogHeader>
           {hwClient && (
             <div className="space-y-3 text-sm">
-              <div className="grid grid-cols-2 gap-2 rounded-lg border border-border p-3 text-xs">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-y border-border py-3 text-xs">
                 <div><strong>IP:</strong> {hwClient.registration.ip}</div>
                 <div><strong>MAC:</strong> {hwClient.registration.mac}</div>
                 <div><strong>CPU:</strong> {hwClient.registration.cpu_model || "--"}</div>
@@ -332,11 +332,13 @@ export function PXEWorkflowView({
                 <div className="text-xs font-semibold uppercase text-muted-foreground">
                   Ổ đĩa phát hiện
                 </div>
-                {(hwClient.registration.disks ?? []).map((d) => (
-                  <div key={d.path} className="rounded-md border border-border p-2 font-mono text-xs">
-                    {d.path} · {formatBytes(d.size_bytes)} · {d.model || d.transport} ({d.part_table})
-                  </div>
-                ))}
+                <div className="divide-y divide-border/60">
+                  {(hwClient.registration.disks ?? []).map((d) => (
+                    <div key={d.path} className="py-1.5 font-mono text-xs">
+                      {d.path} · {formatBytes(d.size_bytes)} · {d.model || d.transport} ({d.part_table})
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )}

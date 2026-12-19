@@ -83,7 +83,13 @@ func TestLANScanManagerEnrichmentAndHTTPRoutes(t *testing.T) {
 		"Set-NetConnectionProfile -NetworkCategory Private",
 		"LanDeploy-LAN-ICMPv4-In",
 		"LanDeploy-LAN-SMB-In",
-		"http://192.168.50.10:8080/api/snapshot",
+		"http://192.168.50.10:8080",
+		"/api/snapshot",
+		"CHAN DOAN NGUYEN NHAN TRUOC KHI SUA",
+		"KIEM TRA LAI SAU KHI SUA",
+		"LanmanServer",
+		"FirewallProduct",
+		"lan-deploy-fix-lan-report.txt",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET /lan/fix.cmd missing %q", want)

@@ -4,7 +4,9 @@ import type {
   AutoShareSMBResponse,
   DeployConfig,
   DHCPMode,
+  ClientLogResponse,
   LANScanReport,
+  MulticastProbeReport,
   Office365Status,
   RuntimeNetworkStatus,
   ServerUpdateStatus,
@@ -52,8 +54,17 @@ export const serverClient = {
     });
   },
   async fetchClientLogs(id: string): Promise<string> {
-    const res = await apiRequest<string>(`/api/clients/${encodeURIComponent(id)}/logs`);
-    return typeof res === "string" ? res : JSON.stringify(res, null, 2);
+    const res = await apiRequest<ClientLogResponse | string>(
+      `/api/clients/${encodeURIComponent(id)}/logs`
+    );
+    if (typeof res === "string") return res;
+    if (res && typeof res === "object" && typeof res.log === "string") {
+      const header = res.truncated
+        ? `[Lưu ý: Nhật ký bị cắt bớt do vượt giới hạn dung lượng (${res.size_bytes} bytes)]\n\n`
+        : "";
+      return `${header}${res.log}`;
+    }
+    return JSON.stringify(res, null, 2);
   },
   autoShareSMB() {
     return apiRequest<AutoShareSMBResponse>("/api/smb/auto-share", {
@@ -65,6 +76,9 @@ export const serverClient = {
   },
   multicastAction(endpoint: "/api/multicast/start" | "/api/multicast/cancel" | "/api/multicast/probe") {
     return apiRequest<Record<string, unknown>>(endpoint, { method: "POST" });
+  },
+  probeMulticast() {
+    return apiRequest<MulticastProbeReport>("/api/multicast/probe", { method: "POST" });
   },
   dispatchWinAgents(
     agentIDs: string[],

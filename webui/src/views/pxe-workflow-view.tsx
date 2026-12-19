@@ -67,6 +67,7 @@ export function PXEWorkflowView({
 
   const [selectedDisks, setSelectedDisks] = useState<Record<string, string>>({});
   const [hwClient, setHwClient] = useState<ClientStatus | null>(null);
+  const [probingMulticast, setProbingMulticast] = useState(false);
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [logModalTitle, setLogModalTitle] = useState("");
   const [logModalText, setLogModalText] = useState("");
@@ -183,10 +184,38 @@ export function PXEWorkflowView({
     });
   }
 
-  function handleMulticastAction(
+  async function handleMulticastAction(
     endpoint: "/api/multicast/start" | "/api/multicast/cancel" | "/api/multicast/probe",
     label: string
   ) {
+    if (endpoint === "/api/multicast/probe") {
+      setProbingMulticast(true);
+      try {
+        const report = await serverClient.probeMulticast();
+        onRefreshSnapshot();
+        const detail = report.summary || report.socket_error || label;
+        switch (report.status) {
+          case "good":
+            toast.success(detail);
+            break;
+          case "degraded":
+            toast.warning(detail);
+            break;
+          case "unsupported":
+            toast.error(detail);
+            break;
+          default:
+            toast.info(detail);
+            break;
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Lỗi đo Multicast");
+      } finally {
+        setProbingMulticast(false);
+      }
+      return;
+    }
+
     void runServerAction(() => serverClient.multicastAction(endpoint), {
       successMessage: (res) => {
         if (endpoint === "/api/multicast/start" && typeof res?.clients === "number") {
@@ -246,6 +275,7 @@ export function PXEWorkflowView({
           <PXEQueueTab
             snapshot={snapshot}
             selectedDisks={selectedDisks}
+            probingMulticast={probingMulticast}
             onSelectDisk={(id, path) =>
               setSelectedDisks((prev) => ({ ...prev, [id]: path }))
             }

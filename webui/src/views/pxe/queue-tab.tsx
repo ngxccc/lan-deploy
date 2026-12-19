@@ -1,4 +1,4 @@
-import { CheckCircle2, Cpu, FileText, Radio, XCircle } from "lucide-react";
+import { CheckCircle2, Cpu, FileText, Loader2, Radio, XCircle } from "lucide-react";
 import {
   Alert,
   AlertDescription,
@@ -14,11 +14,17 @@ import {
 import { EmptyState } from "@/components/empty-state";
 import { CLIENT_STATE_LABELS, formatBytes } from "@/lib/api";
 import type { PXEClientAction } from "@/lib/server-client";
-import type { ClientStatus, ServerSnapshot } from "@/types/api";
+import type {
+  ClientStatus,
+  MulticastProbeReport,
+  MulticastProbeStatus,
+  ServerSnapshot,
+} from "@/types/api";
 
 interface PXEQueueTabProps {
   snapshot: ServerSnapshot;
   selectedDisks: Record<string, string>;
+  probingMulticast?: boolean;
   onSelectDisk: (clientId: string, diskPath: string) => void;
   onApproveClient: (client: ClientStatus) => void;
   onApproveAll: () => void;
@@ -31,9 +37,39 @@ interface PXEQueueTabProps {
   ) => void;
 }
 
+const PROBE_STATUS_META: Record<
+  MulticastProbeStatus,
+  { label: string; variant: "default" | "secondary" | "destructive" | "outline" }
+> = {
+  good: { label: "Tốt · Sẵn sàng", variant: "default" },
+  degraded: { label: "Hạn chế", variant: "secondary" },
+  unsupported: { label: "Bị chặn / Không hỗ trợ", variant: "destructive" },
+  running: { label: "Đang đo...", variant: "outline" },
+  unknown: { label: "Chưa đo được trên máy trạm", variant: "outline" },
+};
+
+function hasProbeResult(probe?: MulticastProbeReport): probe is MulticastProbeReport {
+  if (!probe) return false;
+  return Boolean(
+    probe.checked_at ||
+      (probe.status && probe.status !== "unknown") ||
+      probe.summary ||
+      probe.socket_error ||
+      (probe.clients && probe.clients.length > 0)
+  );
+}
+
+function formatProbeTime(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString("vi-VN", { hour12: false });
+}
+
 export function PXEQueueTab({
   snapshot,
   selectedDisks,
+  probingMulticast = false,
   onSelectDisk,
   onApproveClient,
   onApproveAll,
@@ -44,6 +80,12 @@ export function PXEQueueTab({
 }: PXEQueueTabProps) {
   const clients = snapshot.clients ?? [];
   const mc = snapshot.multicast;
+  const mcProbe = snapshot.network?.multicast_probe;
+  const isProbing = probingMulticast || mcProbe?.status === "running";
+  const showProbeReport = hasProbeResult(mcProbe);
+  const probeMeta = mcProbe
+    ? (PROBE_STATUS_META[mcProbe.status] ?? { label: mcProbe.status, variant: "outline" as const })
+    : null;
   const pendingCount = clients.filter((c) => c.state === "pending_approval").length;
 
   return (
@@ -85,6 +127,117 @@ export function PXEQueueTab({
         </Alert>
       )}
 
+      {showProbeReport && probeMeta && (
+        <Alert variant={mcProbe.status === "unsupported" ? "destructive" : "default"}>
+          {mcProbe.status === "running" ? (
+            <Loader2 className="size-4 animate-spin" />
+          ) : (
+            <Radio className="size-4" />
+          )}
+          <AlertDescription className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-foreground">Kết quả đo Multicast</span>
+                <Badge variant={probeMeta.variant}>{probeMeta.label}</Badge>
+                {mcProbe.checked_at && (
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {formatProbeTime(mcProbe.checked_at)}
+                  </span>
+                )}
+              </div>
+              {(mcProbe.total_clients ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-muted-foreground">
+                  <span>
+                    Nhận gói: {mcProbe.reachable_clients ?? 0}/{mcProbe.total_clients} máy
+                  </span>
+                  <span>Mất gói TB: {(mcProbe.avg_loss_percent ?? 0).toFixed(1)}%</span>
+                  {(mcProbe.min_throughput_mbps ?? 0) > 0 && (
+                    <span>
+                      Tốc độ thấp nhất: {(mcProbe.min_throughput_mbps ?? 0).toFixed(1)} MB/s
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {mcProbe.summary && (
+              <div className="text-sm text-foreground break-words">{mcProbe.summary}</div>
+            )}
+
+            {mcProbe.socket_error && (
+              <div className="font-mono text-xs text-destructive break-words">
+                Lỗi socket: {mcProbe.socket_error}
+              </div>
+            )}
+
+            {mcProbe.recommendation && (
+              <div className="text-xs text-muted-foreground break-words">
+                Khuyến nghị: {mcProbe.recommendation}
+              </div>
+            )}
+
+            {mcProbe.clients && mcProbe.clients.length > 0 && (
+              <div className="overflow-x-auto border-t border-border pt-2">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="text-muted-foreground">
+                      <th className="py-1 pr-3 font-medium">Máy trạm</th>
+                      <th className="py-1 pr-3 font-medium">Link</th>
+                      <th className="py-1 pr-3 font-medium">Gói nhận</th>
+                      <th className="py-1 pr-3 font-medium">Mất gói</th>
+                      <th className="py-1 pr-3 font-medium">Tốc độ</th>
+                      <th className="py-1 pr-3 font-medium">RTT</th>
+                      <th className="py-1 font-medium">Kết quả</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {mcProbe.clients.map((pc) => {
+                      const cMeta = pc.status
+                        ? PROBE_STATUS_META[pc.status]
+                        : { label: "Chờ", variant: "outline" as const };
+                      return (
+                        <tr key={pc.client_id}>
+                          <td className="py-1.5 pr-3 font-medium text-foreground">
+                            {pc.display_name || pc.client_id}
+                          </td>
+                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                            {pc.link_speed_mbps ? `${pc.link_speed_mbps} Mbps` : "--"}
+                          </td>
+                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                            {pc.packets_sent
+                              ? `${pc.packets_received ?? 0}/${pc.packets_sent}`
+                              : "--"}
+                          </td>
+                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                            {pc.loss_percent.toFixed(1)}%
+                          </td>
+                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                            {pc.throughput_mbps ? `${pc.throughput_mbps.toFixed(1)} MB/s` : "--"}
+                          </td>
+                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                            {pc.rtt_ms ? `${pc.rtt_ms.toFixed(1)} ms` : "--"}
+                          </td>
+                          <td className="py-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant={cMeta.variant} className="text-[10px]">
+                                {cMeta.label}
+                              </Badge>
+                              {pc.error && (
+                                <span className="text-destructive break-words">{pc.error}</span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -102,14 +255,18 @@ export function PXEQueueTab({
             <Button
               size="sm"
               variant="outline"
-              disabled={!mc.available}
+              disabled={!mc.available || isProbing}
               title={!mc.available ? mc.notes || "Multicast chưa sẵn sàng trên máy chủ này" : undefined}
               onClick={() =>
                 onMulticastAction("/api/multicast/probe", "Đã chạy kiểm tra sẵn sàng Multicast")
               }
             >
-              <Radio className="mr-1.5 size-3.5" />
-              Đo Multicast
+              {isProbing ? (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              ) : (
+                <Radio className="mr-1.5 size-3.5" />
+              )}
+              {isProbing ? "Đang đo Multicast..." : "Đo Multicast"}
             </Button>
             <Button size="sm" disabled={pendingCount === 0} onClick={onApproveAll}>
               <CheckCircle2 className="mr-1.5 size-4" />
@@ -201,7 +358,7 @@ export function PXEQueueTab({
                             </div>
                           )}
                           {c.current_step && (
-                            <div className="mt-0.5 max-w-[260px] truncate text-xs text-muted-foreground">
+                            <div className="mt-0.5 max-w-lg break-words whitespace-pre-wrap text-xs text-muted-foreground">
                               {c.current_step}
                             </div>
                           )}
@@ -218,7 +375,7 @@ export function PXEQueueTab({
                           {c.error_message && (
                             <div
                               title={c.error_message}
-                              className="mt-0.5 max-w-md break-words text-xs text-destructive"
+                              className="mt-0.5 max-w-lg break-words whitespace-pre-wrap text-xs text-destructive"
                             >
                               {c.error_message}
                             </div>

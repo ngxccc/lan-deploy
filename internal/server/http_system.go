@@ -5,6 +5,7 @@ import (
 	"lan-deploy/internal/contract"
 	"net/http"
 	"strings"
+	"time"
 )
 
 func (h *HTTPHandler) handleConsoleLogs(w http.ResponseWriter, r *http.Request) {
@@ -142,4 +143,14 @@ func (h *HTTPHandler) handleServerUpdateApply(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	if st.RestartRequired && h.onRestartRequested != nil {
+		trigger := h.onRestartRequested
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			trigger()
+		}()
+	}
 }

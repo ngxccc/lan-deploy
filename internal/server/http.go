@@ -27,8 +27,9 @@ type HTTPOptions struct {
 	PXEActive         func() bool
 	RuntimeNetwork    RuntimeNetworkController
 	DiscoveryActive   func() bool
-	ServerUpdater     *ServerUpdater
-	ConsoleLogs       *ConsoleLogHub
+	ServerUpdater      *ServerUpdater
+	OnRestartRequested func()
+	ConsoleLogs        *ConsoleLogHub
 }
 
 // RuntimeNetworkController manages live NIC/DHCP/PXE configuration and hot-restarts.
@@ -57,8 +58,9 @@ type HTTPHandler struct {
 	lanScanner       *LANScanManager
 	winAgents        *WinAgentManager
 	discoveryActive  func() bool
-	serverUpdater    *ServerUpdater
-	winRunner        *WindowsRunnerResolver
+	serverUpdater      *ServerUpdater
+	onRestartRequested func()
+	winRunner          *WindowsRunnerResolver
 	wingetResolver   *wingetpkg.Resolver
 	consoleLogs      *ConsoleLogHub
 	sseMu            sync.Mutex
@@ -92,8 +94,9 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		lanScanner:      NewLANScanManager(queue),
 		winAgents:       NewWinAgentManager(queue),
 		discoveryActive: opts.DiscoveryActive,
-		serverUpdater:   opts.ServerUpdater,
-		winRunner:       NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
+		serverUpdater:      opts.ServerUpdater,
+		onRestartRequested: opts.OnRestartRequested,
+		winRunner:          NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
 		wingetResolver:  opts.WingetResolver,
 		consoleLogs:     opts.ConsoleLogs,
 		sseClients:      make(map[chan []byte]struct{}),

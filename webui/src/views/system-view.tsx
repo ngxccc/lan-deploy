@@ -86,6 +86,39 @@ export function SystemView({
   const [pinSaving, setPinSaving] = useState(false);
   const [checkingUpd, setCheckingUpd] = useState(false);
   const [applyingUpd, setApplyingUpd] = useState(false);
+  const [restartingUpd, setRestartingUpd] = useState(false);
+  const restartTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (restartTimerRef.current !== null) {
+        window.clearTimeout(restartTimerRef.current);
+      }
+    };
+  }, []);
+
+  function waitForRestartAndReload() {
+    setRestartingUpd(true);
+    const deadline = Date.now() + 45_000;
+    const poll = async () => {
+      if (Date.now() > deadline) {
+        setRestartingUpd(false);
+        toast.error("Không kết nối lại được sau khi khởi động lại. Vui lòng mở lại LAN Deploy thủ công.");
+        return;
+      }
+      try {
+        const res = await fetch("/api/auth/status", { cache: "no-store" });
+        if (res.ok) {
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // Server is still restarting.
+      }
+      restartTimerRef.current = window.setTimeout(poll, 1000);
+    };
+    restartTimerRef.current = window.setTimeout(poll, 1500);
+  }
 
   const [logSearch, setLogSearch] = useState("");
   const [logLevel, setLogLevel] = useState("all");
@@ -174,7 +207,7 @@ export function SystemView({
   async function handleCheckUpdate() {
     setCheckingUpd(true);
     await runServerAction(() => serverClient.checkServerUpdate(), {
-      successMessage: "Đã kiểm tra bản phát hành mới nhất trên GitHub",
+      successMessage: (st) => st?.message || "Đã kiểm tra bản phát hành mới nhất trên GitHub",
       errorMessage: "Lỗi kiểm tra cập nhật",
       onSuccess: onRefreshSnapshot,
       onFinally: () => setCheckingUpd(false),
@@ -191,9 +224,19 @@ export function SystemView({
     }
     setApplyingUpd(true);
     await runServerAction(() => serverClient.applyServerUpdate(), {
-      successMessage: "Đang áp dụng bản cập nhật Server...",
+      successMessage: (st) =>
+        st?.message ||
+        (st?.restart_required
+          ? "Cập nhật thành công. Server đang tự khởi động lại..."
+          : "Đã cập nhật thành công"),
       errorMessage: "Lỗi cập nhật Server",
-      onSuccess: onRefreshSnapshot,
+      onSuccess: (st) => {
+        if (st?.restart_required) {
+          waitForRestartAndReload();
+        } else {
+          onRefreshSnapshot();
+        }
+      },
       onFinally: () => setApplyingUpd(false),
     });
   }
@@ -402,11 +445,13 @@ export function SystemView({
                     upd?.restart_required || upd?.update_available ? "default" : "secondary"
                   }
                 >
-                  {upd?.restart_required
-                    ? "Cần khởi động lại"
-                    : upd?.update_available
-                      ? "Có bản cập nhật mới"
-                      : "Đang ở bản mới nhất"}
+                  {restartingUpd
+                    ? "Đang khởi động lại..."
+                    : upd?.restart_required
+                      ? "Cần khởi động lại"
+                      : upd?.update_available
+                        ? "Có bản cập nhật mới"
+                        : "Đang ở bản mới nhất"}
                 </Badge>
               </div>
               <CardDescription>
@@ -456,12 +501,16 @@ export function SystemView({
               )}
 
               <div className="flex flex-wrap items-center gap-2">
-                <Button variant="outline" onClick={handleCheckUpdate} disabled={checkingUpd}>
+                <Button
+                  variant="outline"
+                  onClick={handleCheckUpdate}
+                  disabled={checkingUpd || applyingUpd || restartingUpd}
+                >
                   <RefreshCw className={`mr-1.5 size-4 ${checkingUpd ? "animate-spin" : ""}`} />
                   {checkingUpd ? "Đang kiểm tra..." : "Kiểm tra bản mới"}
                 </Button>
                 {upd?.update_available && (
-                  <Button onClick={handleApplyUpdate} disabled={applyingUpd}>
+                  <Button onClick={handleApplyUpdate} disabled={applyingUpd || restartingUpd}>
                     <CheckCircle2 className="mr-1.5 size-4" />
                     {applyingUpd
                       ? "Đang cập nhật..."

@@ -269,8 +269,8 @@ func (p *dhcpPacket) macKey() string {
 // bootfile provided in the reply while still accepting port 4011 PXE requests.
 func buildPXEVendorOptions() []byte {
 	return []byte{
-		6, 1, 0x08, // PXE_DISCOVERY_CONTROL: USE_BOOTFILE
-		255,        // PXE_END
+		6, 1, 0x0b, // PXE_DISCOVERY_CONTROL: USE_BOOTFILE | DISABLE_MCAST | DISABLE_BCAST
+		255, // PXE_END
 	}
 }
 

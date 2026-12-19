@@ -37,7 +37,7 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
   const activePXE = clients.filter((c) =>
     ["deploying", "post_deploy", "post_install", "queued"].includes(c.state)
   ).length;
-  const onlineWin = winAgents.filter((a) => a.state !== "offline").length;
+  const onlineWin = snapshot.win_agent?.online_count ?? winAgents.filter((a) => a.state !== "offline").length;
   const frozenWin = winAgents.filter((a) => a.registration?.uwf_state === "enabled").length;
   const rtNet = snapshot.runtime_network;
   const pxeRunning = Boolean(snapshot.pxe_active);
@@ -106,8 +106,22 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
           icon={<Network className="size-4" />}
           value={
             <div className="flex items-center gap-2 text-base font-normal">
-              <Badge variant={pxeRunning ? "default" : "destructive"}>
-                {pxeRunning ? "Đang chạy" : "Tạm dừng"}
+              <Badge
+                variant={
+                  snapshot.runtime_network?.pxe_state === "error"
+                    ? "destructive"
+                    : pxeRunning
+                      ? "default"
+                      : "secondary"
+                }
+              >
+                {snapshot.runtime_network?.pxe_state === "error"
+                  ? "Lỗi PXE"
+                  : snapshot.runtime_network?.pxe_state === "disabled"
+                    ? "Đang tắt"
+                    : pxeRunning
+                      ? "Đang chạy"
+                      : "Tạm dừng"}
               </Badge>
               <span className="font-mono text-xs text-muted-foreground">
                 {snapshot.server_ip}:{snapshot.http_port}
@@ -175,7 +189,7 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
             </div>
             <CardTitle className="mt-2 text-lg">Quản lý phòng máy Windows</CardTitle>
             <CardDescription>
-              Quét LAN tìm máy lỗi firewall, cài đặt WinAgent, đẩy phần mềm/Office/30 tiện ích/driver từ xa và bật/tắt đóng băng ổ C: (UWF) 1-click.
+              Quét LAN tìm máy lỗi firewall, cài đặt WinAgent, đẩy phần mềm/Office/{snapshot.post_install?.builtin_tasks?.length ?? 0} tiện ích/driver từ xa và bật/tắt đóng băng ổ C: (UWF) 1-click.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">

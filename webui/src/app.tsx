@@ -121,12 +121,26 @@ function AppSidebar({
             {snapshot?.server_ip || "--"}
           </span>
           <Badge
-            variant={snapshot?.pxe_active ? "default" : "destructive"}
+            variant={
+              snapshot?.runtime_network?.pxe_state === "error"
+                ? "destructive"
+                : snapshot?.pxe_active
+                  ? "default"
+                  : "secondary"
+            }
             className="shrink-0 text-[10px] group-data-[collapsible=icon]/sidebar:px-1"
-            title={snapshot?.pxe_active ? "PXE đang hoạt động" : "PXE đang tắt"}
+            title={
+              snapshot?.runtime_network?.pxe_error ||
+              snapshot?.runtime_network?.standby_reason ||
+              (snapshot?.pxe_active ? "PXE đang hoạt động" : "PXE đang dừng")
+            }
           >
             <span className="group-data-[collapsible=icon]/sidebar:hidden">
-              {snapshot?.pxe_active ? "PXE ON" : "PXE OFF"}
+              {snapshot?.runtime_network?.pxe_state
+                ? `PXE ${snapshot.runtime_network.pxe_state.toUpperCase()}`
+                : snapshot?.pxe_active
+                  ? "PXE ON"
+                  : "PXE OFF"}
             </span>
             <span className="hidden group-data-[collapsible=icon]/sidebar:inline">
               {snapshot?.pxe_active ? "ON" : "OFF"}
@@ -140,8 +154,10 @@ function AppSidebar({
 
 export function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<ServerSnapshot | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLogEntry[]>([]);
+  const [maxConsoleEntries, setMaxConsoleEntries] = useState(500);
   const [section, setSection] = useState<NavSection>("overview");
   const [subtabs, setSubtabs] = useState<Record<NavSection, string>>({
     overview: "",
@@ -166,7 +182,12 @@ export function App() {
 
   const loadConsoleLogs = useCallback(async () => {
     try {
-      const data = await apiRequest<{ entries?: ConsoleLogEntry[] }>("/api/console/logs");
+      const data = await apiRequest<{ entries?: ConsoleLogEntry[]; max_entries?: number }>(
+        "/api/console/logs"
+      );
+      if (typeof data?.max_entries === "number" && data.max_entries > 0) {
+        setMaxConsoleEntries(data.max_entries);
+      }
       if (Array.isArray(data?.entries)) {
         setConsoleLogs(data.entries);
       }
@@ -185,21 +206,26 @@ export function App() {
     }
   }, []);
 
-  // Check Admin Auth on initial load
-  useEffect(() => {
-    let active = true;
-    fetch("/api/auth/status", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : { authenticated: true, is_loopback: true, has_admin_pin: false }))
-      .then((st: AuthStatus) => {
-        if (active) setAuth(st);
-      })
-      .catch(() => {
-        if (active) setAuth({ authenticated: true, is_loopback: true, has_admin_pin: false });
-      });
-    return () => {
-      active = false;
-    };
+  const checkAuthStatus = useCallback(async () => {
+    setAuthError(null);
+    try {
+      const r = await fetch("/api/auth/status", { cache: "no-store" });
+      if (!r.ok) {
+        throw new Error(`HTTP ${r.status}`);
+      }
+      const st = (await r.json()) as AuthStatus;
+      setAuth(st);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : "Không thể kết nối máy chủ LAN Deploy"
+      );
+    }
   }, []);
+
+  // Check Admin Auth on initial load (fail-closed on network/server error)
+  useEffect(() => {
+    void checkAuthStatus();
+  }, [checkAuthStatus]);
 
   // Start Snapshot + SSE only when authenticated
   useEffect(() => {
@@ -230,7 +256,7 @@ export function App() {
     es.addEventListener("console", (ev) => {
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as ConsoleLogEntry;
-        setConsoleLogs((prev) => [...prev.slice(-999), entry]);
+        setConsoleLogs((prev) => [...prev.slice(-(maxConsoleEntries - 1)), entry]);
       } catch {
         // ignore
       }
@@ -239,7 +265,7 @@ export function App() {
     return () => {
       es.close();
     };
-  }, [auth?.authenticated, loadSnapshot, loadConsoleLogs]);
+  }, [auth?.authenticated, loadSnapshot, loadConsoleLogs, maxConsoleEntries]);
 
   async function handleLogout() {
     try {
@@ -259,8 +285,17 @@ export function App() {
 
   if (auth === null) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
-        Đang kết nối máy chủ LAN Deploy...
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background text-sm text-muted-foreground">
+        {authError ? (
+          <>
+            <p className="text-destructive">Không thể kiểm tra trạng thái xác thực: {authError}</p>
+            <Button variant="outline" size="sm" onClick={() => void checkAuthStatus()}>
+              Thử kết nối lại
+            </Button>
+          </>
+        ) : (
+          "Đang kết nối máy chủ LAN Deploy..."
+        )}
       </div>
     );
   }
@@ -279,7 +314,7 @@ export function App() {
   }
 
   const pendingPXE = (snapshot?.clients ?? []).filter((c) => c.state === "pending_approval").length;
-  const onlineWin = (snapshot?.win_agents ?? []).filter((a) => a.state !== "offline").length;
+  const onlineWin = snapshot?.win_agent?.online_count ?? (snapshot?.win_agents ?? []).filter((a) => a.state !== "offline").length;
   const activeNav = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
 
   return (

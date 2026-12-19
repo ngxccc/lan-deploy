@@ -57,7 +57,7 @@ export function PXEQueueTab({
               <strong>{mc.active ? mc.active_clients : mc.waiting_clients}</strong> máy tham gia ·{" "}
               {!mc.active
                 ? `Đang chờ gom máy (${mc.waiting_clients} máy chờ)`
-                : `${(mc.total_bytes ?? 0) > 0 ? Math.round(((mc.bytes_sent ?? 0) / (mc.total_bytes ?? 1)) * 100) : 0}% (${(mc.speed_mbps || 0).toFixed(1)} MB/s)`}
+                : `${(mc.total_bytes ?? 0) > 0 ? Math.round(((mc.bytes_sent ?? 0) / (mc.total_bytes ?? 1)) * 100) : 0}% (${(mc.speed_mbps || 0).toFixed(1)} MB/s${(mc.retransmit_rate_pct ?? 0) > 0 ? ` · retransmit ${mc.retransmit_rate_pct?.toFixed(1)}%` : ""})`}
               {mc.last_error ? ` · Lỗi: ${mc.last_error}` : ""}
             </span>
             <div className="flex gap-2">
@@ -102,6 +102,8 @@ export function PXEQueueTab({
             <Button
               size="sm"
               variant="outline"
+              disabled={!mc.available}
+              title={!mc.available ? mc.notes || "Multicast chưa sẵn sàng trên máy chủ này" : undefined}
               onClick={() =>
                 onMulticastAction("/api/multicast/probe", "Đã chạy kiểm tra sẵn sàng Multicast")
               }
@@ -150,6 +152,11 @@ export function PXEQueueTab({
                             <Badge variant="outline" className="text-[10px]">
                               {c.registration.firmware?.toUpperCase() || "PXE"}
                             </Badge>
+                            {c.short_code && (
+                              <Badge variant="secondary" className="font-mono text-[10px]">
+                                #{c.short_code}
+                              </Badge>
+                            )}
                           </div>
                           <div className="font-mono text-xs text-muted-foreground">
                             {c.registration.ip} · {c.registration.mac}
@@ -196,6 +203,16 @@ export function PXEQueueTab({
                           {c.current_step && (
                             <div className="mt-0.5 max-w-[260px] truncate text-xs text-muted-foreground">
                               {c.current_step}
+                            </div>
+                          )}
+                          {c.capacity_error && (
+                            <div className="mt-0.5 text-xs text-destructive">
+                              {c.capacity_error}
+                            </div>
+                          )}
+                          {c.warnings && c.warnings.length > 0 && (
+                            <div className="mt-0.5 text-xs text-amber-500">
+                              {c.warnings.join(" · ")}
                             </div>
                           )}
                           {c.error_message && (

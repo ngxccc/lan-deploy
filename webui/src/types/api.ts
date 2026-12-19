@@ -14,6 +14,22 @@ export type ClientState =
   | "failed"
   | "rejected";
 export type WinAgentState = "online" | "busy" | "offline" | "uninstalling";
+export type WinAgentAction =
+  | "run_manifest"
+  | "reboot"
+  | "shutdown"
+  | "uninstall"
+  | "uwf_freeze"
+  | "uwf_unfreeze";
+export type UWFState =
+  | ""
+  | "unsupported"
+  | "not_installed"
+  | "disabled"
+  | "enabled"
+  | "pending_enable"
+  | "pending_disable";
+export type ConsoleLogLevel = "info" | "ok" | "warn" | "err";
 
 export interface CustomPartitionSpec {
   label: string;
@@ -349,6 +365,8 @@ export interface NetworkInterfaceOption {
   ip: string;
   netmask?: string;
   mac?: string;
+  suggested_pool_start?: string;
+  suggested_pool_end?: string;
 }
 
 export interface RuntimeNetworkStatus {
@@ -380,7 +398,7 @@ export interface WinAgentRegistration {
   model?: string;
   agent_version?: string;
   agent_sha256?: string;
-  uwf_state?: string;
+  uwf_state?: UWFState;
   missing_drivers_count?: number;
   running_as_service?: boolean;
 }
@@ -410,6 +428,36 @@ export interface WinAgentCustomSelection {
   include_office365?: boolean;
   builtin_tasks?: string[];
   lan_fix?: boolean;
+}
+
+export interface WinAgentDispatchRequest {
+  agent_ids: string[];
+  action: WinAgentAction;
+  groups?: string[];
+  custom?: WinAgentCustomSelection;
+}
+
+export interface WinAgentDispatchResponse {
+  dispatched: number;
+  skipped?: string[];
+}
+
+export interface WinAgentServerInfo {
+  cluster_token: string;
+  discovery_port: number;
+  discovery_active: boolean;
+  oneshot_cmd_url?: string;
+  install_agent_cmd_url?: string;
+  uninstall_agent_cmd_url?: string;
+  online_count: number;
+  busy_count: number;
+}
+
+export interface AutoShareSMBResponse {
+  share_url: string;
+  username?: string;
+  share_name?: string;
+  config?: DeployConfig;
 }
 
 export interface ServerUpdateComponent {
@@ -478,7 +526,7 @@ export interface ServerSnapshot {
   pxe_active: boolean;
   config: DeployConfig;
   images: ImageFile[];
-  winpe_isos?: unknown[];
+  winpe_isos?: string[];
   plugins: PluginStatus[];
   post_install?: PostInstallCatalog;
   office365?: Office365Status;
@@ -492,7 +540,7 @@ export interface ServerSnapshot {
   lan_scan?: LANScanReport;
   runtime_network?: RuntimeNetworkStatus;
   win_agents?: WinAgentStatus[];
-  win_agent?: Record<string, unknown>;
+  win_agent?: WinAgentServerInfo;
   server_update?: ServerUpdateStatus;
   config_persisted?: boolean;
   config_restored?: boolean;
@@ -508,6 +556,6 @@ export interface AuthStatus {
 export interface ConsoleLogEntry {
   seq: number;
   timestamp: string;
-  level: string;
+  level: ConsoleLogLevel | string;
   message: string;
 }

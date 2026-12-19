@@ -20,12 +20,15 @@ import type {
   ImageFile,
   LayoutMode,
   PostAction,
+  SMBDetectionInfo,
 } from "@/types/api";
 
 interface PXEConfigTabProps {
   draft: DeployConfig;
   images: ImageFile[];
   isProxy: boolean;
+  serverIP?: string;
+  smbDetection?: SMBDetectionInfo;
   saving: boolean;
   smbPasswordInput: string;
   clearSmbPassword: boolean;
@@ -43,6 +46,8 @@ export function PXEConfigTab({
   draft,
   images,
   isProxy,
+  serverIP,
+  smbDetection,
   saving,
   smbPasswordInput,
   clearSmbPassword,
@@ -224,7 +229,7 @@ export function PXEConfigTab({
               </Button>
             </div>
             <Input
-              placeholder="//192.168.1.182/images"
+              placeholder={smbDetection?.suggested_url || smbDetection?.detected_url || (serverIP ? `//${serverIP}/images` : "//<server-ip>/images")}
               value={draft.smb_share_url || ""}
               onChange={(e) => onPatchDraft({ smb_share_url: e.target.value })}
             />

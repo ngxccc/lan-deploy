@@ -39,7 +39,7 @@ export function useDraftConfig(source: DeployConfig) {
     const next: CustomPartitionSpec[] = [
       ...cur.map((p) => ({ ...p, fill_remaining: false })),
       {
-        label: cur.length === 0 ? "Windows" : `Data${cur.length}`,
+        label: (["Windows", "Data", "Apps", "Backup"] as const)[cur.length] ?? `Data${cur.length}`,
         size_gb: 100,
         fill_remaining: true,
       },

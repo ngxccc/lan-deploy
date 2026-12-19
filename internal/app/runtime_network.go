@@ -407,11 +407,14 @@ func (m *RuntimeNetworkManager) buildStatusLocked(nics []pxe.NetworkInterfaceInf
 
 	ifaceOpts := make([]contract.NetworkInterfaceOption, 0, len(nics))
 	for _, n := range nics {
+		poolStart, poolEnd := suggestPoolForCIDR(n.IP, n.CIDR)
 		ifaceOpts = append(ifaceOpts, contract.NetworkInterfaceOption{
-			Name:    n.Name,
-			IP:      n.IP,
-			Netmask: cidrToNetmask(n.CIDR),
-			MAC:     n.MAC,
+			Name:               n.Name,
+			IP:                 n.IP,
+			Netmask:            cidrToNetmask(n.CIDR),
+			MAC:                n.MAC,
+			SuggestedPoolStart: poolStart,
+			SuggestedPoolEnd:   poolEnd,
 		})
 	}
 
@@ -563,6 +566,42 @@ func cidrToNetmask(cidr string) string {
 		return "255.255.255.0"
 	}
 	return net.IP(ipNet.Mask).String()
+}
+
+func suggestPoolForCIDR(ipStr, cidr string) (string, string) {
+	ip := net.ParseIP(strings.TrimSpace(ipStr)).To4()
+	_, ipNet, err := net.ParseCIDR(strings.TrimSpace(cidr))
+	if err == nil && ipNet != nil && len(ipNet.Mask) == 4 && len(ipNet.IP) == 4 {
+		mask := uint32(ipNet.Mask[0])<<24 | uint32(ipNet.Mask[1])<<16 | uint32(ipNet.Mask[2])<<8 | uint32(ipNet.Mask[3])
+		netAddr := uint32(ipNet.IP[0])<<24 | uint32(ipNet.IP[1])<<16 | uint32(ipNet.IP[2])<<8 | uint32(ipNet.IP[3])
+		bcast := netAddr | ^mask
+		if bcast > netAddr+3 {
+			usable := bcast - netAddr - 1
+			start := netAddr + 2
+			end := bcast - 1
+			if usable >= 210 {
+				start = netAddr + 50
+				end = netAddr + 200
+			} else if usable >= 20 {
+				start = netAddr + 10
+				end = bcast - 2
+			}
+			if end > bcast-1 {
+				end = bcast - 1
+			}
+			if start <= end {
+				return uint32ToIPv4(start), uint32ToIPv4(end)
+			}
+		}
+	}
+	if ip == nil {
+		return "", ""
+	}
+	return net.IPv4(ip[0], ip[1], ip[2], 50).String(), net.IPv4(ip[0], ip[1], ip[2], 200).String()
+}
+
+func uint32ToIPv4(v uint32) string {
+	return net.IPv4(byte(v>>24), byte(v>>16), byte(v>>8), byte(v)).String()
 }
 
 func nonEmptyOr(val, fallback string) string {

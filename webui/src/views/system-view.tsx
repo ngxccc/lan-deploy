@@ -147,7 +147,10 @@ export function SystemView({
     if (opt) {
       setNetIP(opt.ip);
       if (opt.netmask) setNetMask(opt.netmask);
-      const pool = suggestStandalonePoolForIP(opt.ip);
+      const pool =
+        opt.suggested_pool_start && opt.suggested_pool_end
+          ? { start: opt.suggested_pool_start, end: opt.suggested_pool_end }
+          : suggestStandalonePoolForIP(opt.ip);
       if (pool.start) setNetPoolStart(pool.start);
       if (pool.end) setNetPoolEnd(pool.end);
     }
@@ -168,9 +171,18 @@ export function SystemView({
           persist: true,
         }),
       {
-        successMessage: "Đã áp dụng cấu hình mạng PXE và lưu vào config.json",
+        successMessage: (res) => {
+          if (res?.pxe_state === "error" || res?.pxe_error) return "";
+          if (res?.pxe_state === "standby" && res?.standby_reason) return "";
+          return "Đã áp dụng cấu hình mạng PXE và lưu vào config.json";
+        },
         errorMessage: "Lỗi cập nhật mạng",
-        onSuccess: () => {
+        onSuccess: (res) => {
+          if (res?.pxe_state === "error" || res?.pxe_error) {
+            toast.error(res.pxe_error || "PXE gặp lỗi khi khởi chạy lại");
+          } else if (res?.pxe_state === "standby" && res?.standby_reason) {
+            toast.warning(`Đã lưu cấu hình nhưng PXE đang tạm dừng: ${res.standby_reason}`);
+          }
           setNetDirty(false);
           onRefreshSnapshot();
         },
@@ -283,6 +295,18 @@ export function SystemView({
             {rt?.pxe_error && (
               <Alert variant="destructive">
                 <AlertDescription>{rt.pxe_error}</AlertDescription>
+              </Alert>
+            )}
+            {rt?.standby_reason && !rt?.pxe_error && (
+              <Alert>
+                <AlertDescription>Tạm dừng PXE: {rt.standby_reason}</AlertDescription>
+              </Alert>
+            )}
+            {rt?.cli_overridden && (
+              <Alert>
+                <AlertDescription>
+                  Cấu hình mạng hiện đang được ghi đè bởi tham số dòng lệnh (CLI) lúc khởi động.
+                </AlertDescription>
               </Alert>
             )}
             {rt?.busy && (
@@ -449,14 +473,38 @@ export function SystemView({
                     ? "Đang khởi động lại..."
                     : upd?.restart_required
                       ? "Cần khởi động lại"
-                      : upd?.update_available
-                        ? "Có bản cập nhật mới"
-                        : "Đang ở bản mới nhất"}
+                      : upd?.state === "checking"
+                        ? "Đang kiểm tra..."
+                        : upd?.state === "updating"
+                          ? "Đang cập nhật..."
+                          : upd?.state === "error"
+                            ? "Lỗi kiểm tra"
+                            : upd?.update_available
+                              ? "Có bản cập nhật mới"
+                              : upd?.state === "up_to_date" || upd?.state === "updated"
+                                ? "Đang ở bản mới nhất"
+                                : "Chưa kiểm tra"}
                 </Badge>
               </div>
               <CardDescription>
-                Phiên bản hiện tại: <code className="font-mono">{upd?.current_version || "dev"}</code>
-                {upd?.release_name ? ` · Mới nhất: ${upd.release_name}` : ""}
+                Phiên bản hiện tại: <code className="font-mono">{upd?.current_version || "--"}</code>
+                {upd?.release_name ? (
+                  <>
+                    {" · Mới nhất: "}
+                    {upd.release_url ? (
+                      <a
+                        href={upd.release_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline underline-offset-2 hover:text-foreground"
+                      >
+                        {upd.release_name}
+                      </a>
+                    ) : (
+                      upd.release_name
+                    )}
+                  </>
+                ) : null}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -566,8 +614,9 @@ export function SystemView({
               >
                 <option value="all">Tất cả mức độ</option>
                 <option value="info">Info</option>
+                <option value="ok">Thành công</option>
                 <option value="warn">Cảnh báo</option>
-                <option value="error">Lỗi</option>
+                <option value="err">Lỗi</option>
               </NativeSelect>
               <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
                 <Switch checked={autoScroll} onCheckedChange={(v) => setAutoScroll(Boolean(v))} />
@@ -585,11 +634,13 @@ export function SystemView({
                   <div
                     key={entry.seq}
                     className={`whitespace-pre-wrap break-all py-0.5 leading-relaxed ${
-                      entry.level === "error"
+                      entry.level === "err" || entry.level === "error"
                         ? "text-red-400"
                         : entry.level === "warn"
                           ? "text-amber-300"
-                          : "text-zinc-200"
+                          : entry.level === "ok"
+                            ? "text-emerald-400"
+                            : "text-zinc-200"
                     }`}
                   >
                     <span className="mr-2 text-zinc-500">{entry.timestamp}</span>

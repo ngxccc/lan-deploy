@@ -59,10 +59,14 @@ func TestTypeScriptWireKeyParity(t *testing.T) {
 		{tsInterface: "NetworkHealthSnapshot", goType: reflect.TypeOf(NetworkHealthSnapshot{})},
 		{tsInterface: "LANScanHost", goType: reflect.TypeOf(LANScanHost{})},
 		{tsInterface: "LANScanReport", goType: reflect.TypeOf(LANScanReport{})},
+		{tsInterface: "NetworkInterfaceOption", goType: reflect.TypeOf(NetworkInterfaceOption{})},
 		{tsInterface: "RuntimeNetworkStatus", goType: reflect.TypeOf(RuntimeNetworkStatus{})},
 		{tsInterface: "WinAgentRegistration", goType: reflect.TypeOf(WinAgentRegistration{})},
 		{tsInterface: "WinAgentStatus", goType: reflect.TypeOf(WinAgentStatus{})},
 		{tsInterface: "WinAgentCustomSelection", goType: reflect.TypeOf(WinAgentCustomSelection{})},
+		{tsInterface: "WinAgentServerInfo", goType: reflect.TypeOf(WinAgentServerInfo{})},
+		{tsInterface: "WinAgentDispatchRequest", goType: reflect.TypeOf(WinAgentDispatchRequest{})},
+		{tsInterface: "WinAgentDispatchResponse", goType: reflect.TypeOf(WinAgentDispatchResponse{})},
 		{tsInterface: "ServerUpdateComponent", goType: reflect.TypeOf(ServerUpdateComponent{})},
 		{tsInterface: "ServerUpdateStatus", goType: reflect.TypeOf(ServerUpdateStatus{})},
 		{tsInterface: "Office365Status", goType: reflect.TypeOf(Office365Status{})},
@@ -157,6 +161,29 @@ func TestTypeScriptEnumUnionParity(t *testing.T) {
 				string(WinAgentStateBusy),
 				string(WinAgentStateOffline),
 				string(WinAgentStateUninstalling),
+			},
+		},
+		{
+			tsType: "WinAgentAction",
+			values: []string{
+				WinAgentActionRunManifest,
+				WinAgentActionReboot,
+				WinAgentActionShutdown,
+				WinAgentActionUninstall,
+				WinAgentActionUWFFreeze,
+				WinAgentActionUWFUnfreeze,
+			},
+		},
+		{
+			tsType: "UWFState",
+			values: []string{
+				UWFStateUnknown,
+				UWFStateUnsupported,
+				UWFStateNotInstalled,
+				UWFStateDisabled,
+				UWFStateEnabled,
+				UWFStatePendingEnable,
+				UWFStatePendingDisable,
 			},
 		},
 	}
@@ -430,7 +457,7 @@ func extractTSStringUnion(t *testing.T, src, name string) map[string]bool {
 		t.Fatalf("TS union type %q not found in webui/src/types/api.ts", name)
 	}
 	out := make(map[string]bool)
-	litRe := regexp.MustCompile(`"([^"]+)"`)
+	litRe := regexp.MustCompile(`"([^"]*)"`)
 	for _, lm := range litRe.FindAllStringSubmatch(m[1], -1) {
 		out[lm[1]] = true
 	}

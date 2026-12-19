@@ -623,10 +623,12 @@ type RuntimeNetworkConfig struct {
 
 // NetworkInterfaceOption describes an active IPv4 NIC selectable on the Control Server.
 type NetworkInterfaceOption struct {
-	Name    string `json:"name"`
-	IP      string `json:"ip"`
-	Netmask string `json:"netmask,omitempty"`
-	MAC     string `json:"mac,omitempty"`
+	Name               string `json:"name"`
+	IP                 string `json:"ip"`
+	Netmask            string `json:"netmask,omitempty"`
+	MAC                string `json:"mac,omitempty"`
+	SuggestedPoolStart string `json:"suggested_pool_start,omitempty"`
+	SuggestedPoolEnd   string `json:"suggested_pool_end,omitempty"`
 }
 
 // RuntimeNetworkStatus reports live server NIC, DHCP/PXE state, and available interfaces for Web UI control.

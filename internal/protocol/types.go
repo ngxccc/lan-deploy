@@ -26,6 +26,7 @@ const (
 	RouteNetworkProbeAll   = "/api/network/probe"
 	RouteLANScan           = "/api/lan/scan"
 	RouteLANFixCmd         = "/lan/fix.cmd"
+	RouteRuntimeNetwork    = "/api/runtime/network"
 	TeraBytePluginRelPath  = "plugins/terabyte/imagel"
 	TeraBytePluginRoute    = "/plugins/terabyte/imagel"
 )
@@ -359,7 +360,8 @@ type DeployConfig struct {
 	MulticastPortBase   int                 `json:"multicast_port_base"`             // even UDP port base for native multicast (default 9000)
 	MulticastMaxBitrate string              `json:"multicast_max_bitrate,omitempty"` // optional rate cap e.g. "80m" or "800m"
 	NetworkAutoTune     bool                `json:"network_auto_tune"`               // enable AIMD multicast pacing & smart unicast concurrency throttle (default true)
-	PostInstall         PostInstallConfig   `json:"post_install"`                    // optional Windows first-boot driver/tool/script runner
+	PostInstall         PostInstallConfig     `json:"post_install"`                    // optional Windows first-boot driver/tool/script runner
+	Network             *RuntimeNetworkConfig `json:"network,omitempty"`               // persisted server NIC/DHCP/PXE runtime settings
 }
 
 // DefaultDeployConfig returns safe, production defaults aligned with the Final Decision Spec.
@@ -536,6 +538,7 @@ type ServerSnapshot struct {
 	Multicast       MulticastStatus             `json:"multicast"`
 	Network         NetworkHealthSnapshot       `json:"network"`
 	LANScan         *LANScanReport              `json:"lan_scan,omitempty"`
+	RuntimeNetwork  *RuntimeNetworkStatus       `json:"runtime_network,omitempty"`
 	ConfigPersisted bool                        `json:"config_persisted,omitempty"`
 	ConfigRestored  bool                        `json:"config_restored,omitempty"`
 	ServerTime      time.Time                   `json:"server_time"`
@@ -605,4 +608,56 @@ type LANScanReport struct {
 	Error                  string        `json:"error,omitempty"`
 	FixCmdURL              string        `json:"fix_cmd_url,omitempty"`
 	Hosts                  []LANScanHost `json:"hosts"`
+}
+
+// RuntimeNetworkConfig stores persisted server NIC, DHCP mode, pool, and PXE toggle settings in config.json.
+type RuntimeNetworkConfig struct {
+	Mode       DHCPMode `json:"mode,omitempty"`
+	Interface  string   `json:"interface,omitempty"`
+	IP         string   `json:"ip,omitempty"`
+	PoolStart  string   `json:"pool_start,omitempty"`
+	PoolEnd    string   `json:"pool_end,omitempty"`
+	Mask       string   `json:"mask,omitempty"`
+	PXEEnabled *bool    `json:"pxe_enabled,omitempty"`
+}
+
+// NetworkInterfaceOption describes an active IPv4 NIC selectable on the Control Server.
+type NetworkInterfaceOption struct {
+	Name    string `json:"name"`
+	IP      string `json:"ip"`
+	Netmask string `json:"netmask,omitempty"`
+	MAC     string `json:"mac,omitempty"`
+}
+
+// RuntimeNetworkStatus reports live server NIC, DHCP/PXE state, and available interfaces for Web UI control.
+type RuntimeNetworkStatus struct {
+	Mode          DHCPMode                 `json:"mode"`
+	Interface     string                   `json:"interface"`
+	IP            string                   `json:"ip"`
+	PoolStart     string                   `json:"pool_start,omitempty"`
+	PoolEnd       string                   `json:"pool_end,omitempty"`
+	Mask          string                   `json:"mask,omitempty"`
+	HTTPPort      int                      `json:"http_port"`
+	RootDir       string                   `json:"root_dir,omitempty"`
+	PXEEnabled    bool                     `json:"pxe_enabled"`
+	PXEActive     bool                     `json:"pxe_active"`
+	PXEState      string                   `json:"pxe_state"` // "running", "standby", "disabled", "error"
+	PXEError      string                   `json:"pxe_error,omitempty"`
+	StandbyReason string                   `json:"standby_reason,omitempty"`
+	CLIOverridden bool                     `json:"cli_overridden,omitempty"`
+	Busy          bool                     `json:"busy,omitempty"`
+	BusyReason    string                   `json:"busy_reason,omitempty"`
+	Interfaces    []NetworkInterfaceOption `json:"interfaces"`
+}
+
+// RuntimeNetworkUpdateRequest is sent by POST /api/runtime/network to hot-restart PXE/NIC settings.
+type RuntimeNetworkUpdateRequest struct {
+	Mode       DHCPMode `json:"mode"`
+	Interface  string   `json:"interface"`
+	IP         string   `json:"ip"`
+	PoolStart  string   `json:"pool_start"`
+	PoolEnd    string   `json:"pool_end"`
+	Mask       string   `json:"mask"`
+	PXEEnabled bool     `json:"pxe_enabled"`
+	Persist    *bool    `json:"persist,omitempty"`
 }

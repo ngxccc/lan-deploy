@@ -21,7 +21,7 @@
     console: 'Console Server',
   };
 
-  const CONFIG_SUBTABS = ['general', 'network', 'postinstall', 'utilities'];
+  const CONFIG_SUBTABS = ['servernet', 'general', 'network', 'postinstall', 'utilities'];
 
   const EMPTY_MESSAGES = {
     clientsHTML: 'Chưa có máy trạm nào kết nối PXE. Khởi động máy phòng thực hành và bấm <strong>F12 / Network Boot</strong>.',
@@ -1404,6 +1404,30 @@
     };
   }
 
+  function suggestStandalonePoolForIP(ip) {
+    const parts = String(ip || '').trim().split('.');
+    if (parts.length !== 4 || parts.some((p) => !/^\d+$/.test(p) || Number(p) < 0 || Number(p) > 255)) {
+      return { start: '', end: '' };
+    }
+    const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`;
+    return { start: `${prefix}.100`, end: `${prefix}.200` };
+  }
+
+  function formatRuntimeNetworkBadge(rtNet, snapshot) {
+    const ip = (rtNet && rtNet.ip) || (snapshot && snapshot.server_ip) || '--';
+    const state = (rtNet && rtNet.pxe_state) || ((snapshot && snapshot.pxe_active) ? 'running' : 'disabled');
+    if (state === 'running') {
+      return { label: `${ip} · PXE Đang chạy`, dotClass: 'dot-on', stateText: 'Đang chạy' };
+    }
+    if (state === 'standby') {
+      return { label: `${ip} · PXE Tạm dừng`, dotClass: 'dot-warn', stateText: 'Tạm dừng (Standby)' };
+    }
+    if (state === 'error') {
+      return { label: `${ip} · PXE Lỗi`, dotClass: 'dot-off', stateText: 'Lỗi khởi chạy' };
+    }
+    return { label: `${ip} · PXE Tắt`, dotClass: 'dot-muted', stateText: 'Đang tắt' };
+  }
+
   const exportedHelpers = {
     STATE_LABELS,
     NAV_TITLES,
@@ -1437,6 +1461,8 @@
     defaultOfficeChannelForProduct,
     filterLANScanHosts,
     formatLANScanHostStatus,
+    suggestStandalonePoolForIP,
+    formatRuntimeNetworkBadge,
     formatLogModalContent,
     createLogModalController,
     appendConsoleEntry,
@@ -1491,6 +1517,29 @@
     dhcpBadge: document.getElementById('dhcp-badge'),
     pxeDot: document.getElementById('pxe-dot'),
     pxeStatus: document.getElementById('pxe-status'),
+    btnRuntimeNetBadge: document.getElementById('btn-runtime-net-badge'),
+    rtBadgeDot: document.getElementById('rt-badge-dot'),
+    rtBadgeText: document.getElementById('rt-badge-text'),
+    runtimePxeBanner: document.getElementById('runtime-pxe-banner'),
+    runtimePxeBannerTitle: document.getElementById('runtime-pxe-banner-title'),
+    runtimePxeBannerMsg: document.getElementById('runtime-pxe-banner-msg'),
+    btnRuntimeBannerOpen: document.getElementById('btn-runtime-banner-open'),
+    cfgServernetBadge: document.getElementById('cfg-servernet-badge'),
+    rtNetStateLabel: document.getElementById('rt-net-state-label'),
+    rtNetActiveBind: document.getElementById('rt-net-active-bind'),
+    rtNetBootstrapInfo: document.getElementById('rt-net-bootstrap-info'),
+    rtNetAlert: document.getElementById('rt-net-alert'),
+    rtNetCliNote: document.getElementById('rt-net-cli-note'),
+    rtNetNic: document.getElementById('rt-net-nic'),
+    btnRtNetRefresh: document.getElementById('btn-rt-net-refresh'),
+    rtNetMode: document.getElementById('rt-net-mode'),
+    rtNetPoolGroup: document.getElementById('rt-net-pool-group'),
+    rtNetPoolStart: document.getElementById('rt-net-pool-start'),
+    rtNetPoolEnd: document.getElementById('rt-net-pool-end'),
+    rtNetMask: document.getElementById('rt-net-mask'),
+    rtNetPxeEnabled: document.getElementById('rt-net-pxe-enabled'),
+    btnRtNetApply: document.getElementById('btn-rt-net-apply'),
+    rtNetFeedback: document.getElementById('rt-net-feedback'),
     sseDot: document.getElementById('sse-dot'),
     sseStatus: document.getElementById('sse-status'),
 
@@ -3191,6 +3240,7 @@
     renderSMBAndMulticast(snap);
     renderPostInstallConfig(snap);
     if (els.lanScanModal && !els.lanScanModal.classList.contains('hidden')) { renderLANScanModal(snap); }
+    renderRuntimeNetwork(snap);
     syncLayoutInputs();
     syncHostnameInputs();
     syncSMBInputs();
@@ -4223,6 +4273,9 @@
     for (const panel of els.configTabPanels) {
       panel.classList.toggle('hidden', panel.dataset.configPanel !== state.activeConfigTab);
     }
+    if (els.configActionBar) {
+      els.configActionBar.classList.toggle('hidden', state.activeConfigTab === 'servernet');
+    }
   }
 
   function selectNavTab(tab) {
@@ -4871,4 +4924,188 @@
   }
 
   bootstrap();
+
+  let runtimeNetFormDirty = false;
+
+  function openServerNetSubtab() {
+    selectNavTab('config');
+    selectConfigSubtab('servernet');
+  }
+
+  function syncRtNetPoolVisibility() {
+    if (!els.rtNetPoolGroup || !els.rtNetMode) return;
+    els.rtNetPoolGroup.classList.toggle('hidden', els.rtNetMode.value !== 'standalone');
+  }
+
+  function renderRuntimeNetwork(snapshot) {
+    const rt = snapshot && snapshot.runtime_network;
+    const badge = formatRuntimeNetworkBadge(rt, snapshot);
+    if (els.rtBadgeDot) {
+      els.rtBadgeDot.className = `status-dot ${badge.dotClass}`;
+    }
+    if (els.rtBadgeText) {
+      els.rtBadgeText.textContent = badge.label;
+    }
+    if (els.cfgServernetBadge) {
+      els.cfgServernetBadge.textContent = badge.stateText;
+    }
+    if (els.runtimePxeBanner) {
+      const showBanner = Boolean(rt && (rt.pxe_state === 'standby' || rt.pxe_state === 'error'));
+      els.runtimePxeBanner.classList.toggle('hidden', !showBanner);
+      if (showBanner) {
+        els.runtimePxeBanner.className = `alert ${rt.pxe_state === 'error' ? 'alert-danger' : 'alert-warn'} runtime-pxe-banner`;
+        if (els.runtimePxeBannerTitle) {
+          els.runtimePxeBannerTitle.textContent = rt.pxe_state === 'error'
+            ? 'Không thể khởi chạy dịch vụ PXE'
+            : 'PXE đang tạm dừng (Standby) để bảo vệ mạng LAN';
+        }
+        if (els.runtimePxeBannerMsg) {
+          els.runtimePxeBannerMsg.textContent = rt.pxe_error || rt.standby_reason || '';
+        }
+      }
+    }
+    if (!rt) return;
+
+    if (els.rtNetStateLabel) els.rtNetStateLabel.textContent = badge.stateText;
+    if (els.rtNetActiveBind) {
+      els.rtNetActiveBind.textContent = `${rt.interface || 'NIC'} (${rt.ip || '--'}) · ${rt.mode === 'standalone' ? 'Standalone' : 'ProxyDHCP'}`;
+    }
+    if (els.rtNetBootstrapInfo) {
+      els.rtNetBootstrapInfo.textContent = `:${rt.http_port || 8080} · ${rt.root_dir || '.'}`;
+    }
+    if (els.rtNetCliNote) {
+      els.rtNetCliNote.classList.toggle('hidden', !rt.cli_overridden);
+    }
+    if (els.rtNetAlert) {
+      const msg = rt.busy_reason || rt.pxe_error || rt.standby_reason || '';
+      els.rtNetAlert.classList.toggle('hidden', !msg);
+      if (msg) {
+        els.rtNetAlert.className = `alert ${(rt.pxe_error || rt.busy_reason) ? 'alert-danger' : 'alert-warn'} mt-8`;
+        els.rtNetAlert.textContent = msg;
+      }
+    }
+    if (els.btnRtNetApply) {
+      els.btnRtNetApply.disabled = Boolean(rt.busy);
+    }
+
+    if (!runtimeNetFormDirty) {
+      if (els.rtNetNic) {
+        const list = Array.isArray(rt.interfaces) ? rt.interfaces.slice() : [];
+        if (rt.ip && !list.some((n) => n.ip === rt.ip)) {
+          list.unshift({ name: rt.interface || 'Hiện tại', ip: rt.ip, netmask: rt.mask || '255.255.255.0', mac: '' });
+        }
+        els.rtNetNic.replaceChildren();
+        list.forEach((n) => {
+          const opt = document.createElement('option');
+          opt.value = `${n.name}|${n.ip}`;
+          opt.dataset.iface = n.name || '';
+          opt.dataset.ip = n.ip || '';
+          opt.dataset.mask = n.netmask || '255.255.255.0';
+          opt.textContent = `${n.name || 'NIC'} — ${n.ip}${n.mac ? ` (${n.mac})` : ''}`;
+          if (n.ip === rt.ip && (!rt.interface || n.name === rt.interface)) {
+            opt.selected = true;
+          }
+          els.rtNetNic.appendChild(opt);
+        });
+      }
+      if (els.rtNetMode) els.rtNetMode.value = rt.mode === 'standalone' ? 'standalone' : 'proxy';
+      if (els.rtNetPoolStart) els.rtNetPoolStart.value = rt.pool_start || '';
+      if (els.rtNetPoolEnd) els.rtNetPoolEnd.value = rt.pool_end || '';
+      if (els.rtNetMask) els.rtNetMask.value = rt.mask || '255.255.255.0';
+      if (els.rtNetPxeEnabled) els.rtNetPxeEnabled.checked = Boolean(rt.pxe_enabled || rt.pxe_active);
+      syncRtNetPoolVisibility();
+    }
+  }
+
+  async function refreshRuntimeNetwork() {
+    try {
+      const res = await fetch('/api/runtime/network', { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+      runtimeNetFormDirty = false;
+      if (state.snapshot) {
+        state.snapshot.runtime_network = data;
+        renderRuntimeNetwork(state.snapshot);
+      }
+    } catch (err) {
+      if (els.rtNetFeedback) els.rtNetFeedback.textContent = `Lỗi tải NIC: ${err.message}`;
+    }
+  }
+
+  async function applyRuntimeNetwork() {
+    if (!els.rtNetNic || !els.rtNetMode) return;
+    const selectedOpt = els.rtNetNic.options[els.rtNetNic.selectedIndex];
+    const iface = (selectedOpt && selectedOpt.dataset.iface) || '';
+    const ip = (selectedOpt && selectedOpt.dataset.ip) || '';
+    const payload = {
+      mode: els.rtNetMode.value,
+      interface: iface,
+      ip,
+      pool_start: els.rtNetPoolStart ? els.rtNetPoolStart.value.trim() : '',
+      pool_end: els.rtNetPoolEnd ? els.rtNetPoolEnd.value.trim() : '',
+      mask: els.rtNetMask ? els.rtNetMask.value.trim() : '255.255.255.0',
+      pxe_enabled: els.rtNetPxeEnabled ? els.rtNetPxeEnabled.checked : true,
+      persist: true,
+    };
+    if (els.btnRtNetApply) els.btnRtNetApply.disabled = true;
+    if (els.rtNetFeedback) els.rtNetFeedback.textContent = 'Đang áp dụng & khởi động lại PXE...';
+    try {
+      const res = await fetch('/api/runtime/network', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error((data && data.error) || `HTTP ${res.status}`);
+      }
+      runtimeNetFormDirty = false;
+      if (state.snapshot) {
+        state.snapshot.runtime_network = data;
+        state.snapshot.server_ip = data.ip;
+        state.snapshot.interface_name = data.interface;
+        state.snapshot.dhcp_mode = data.mode;
+        state.snapshot.pxe_active = data.pxe_active;
+        renderRuntimeNetwork(state.snapshot);
+      }
+      if (els.rtNetFeedback) {
+        els.rtNetFeedback.textContent = data.pxe_error
+          ? `Đã lưu nhưng PXE báo lỗi: ${data.pxe_error}`
+          : 'Đã áp dụng & lưu vào config.json.';
+      }
+    } catch (err) {
+      if (els.rtNetFeedback) els.rtNetFeedback.textContent = `Lỗi: ${err.message}`;
+    } finally {
+      if (els.btnRtNetApply) {
+        els.btnRtNetApply.disabled = Boolean(state.snapshot && state.snapshot.runtime_network && state.snapshot.runtime_network.busy);
+      }
+    }
+  }
+
+  if (els.btnRuntimeNetBadge) els.btnRuntimeNetBadge.addEventListener('click', openServerNetSubtab);
+  if (els.btnRuntimeBannerOpen) els.btnRuntimeBannerOpen.addEventListener('click', openServerNetSubtab);
+  if (els.btnRtNetRefresh) els.btnRtNetRefresh.addEventListener('click', refreshRuntimeNetwork);
+  if (els.btnRtNetApply) els.btnRtNetApply.addEventListener('click', applyRuntimeNetwork);
+  if (els.rtNetMode) {
+    els.rtNetMode.addEventListener('change', () => {
+      runtimeNetFormDirty = true;
+      syncRtNetPoolVisibility();
+    });
+  }
+  if (els.rtNetNic) {
+    els.rtNetNic.addEventListener('change', () => {
+      runtimeNetFormDirty = true;
+      const opt = els.rtNetNic.options[els.rtNetNic.selectedIndex];
+      const ip = (opt && opt.dataset.ip) || '';
+      const mask = (opt && opt.dataset.mask) || '255.255.255.0';
+      const pool = suggestStandalonePoolForIP(ip);
+      if (els.rtNetPoolStart && pool.start) els.rtNetPoolStart.value = pool.start;
+      if (els.rtNetPoolEnd && pool.end) els.rtNetPoolEnd.value = pool.end;
+      if (els.rtNetMask && mask) els.rtNetMask.value = mask;
+    });
+  }
+  [els.rtNetPoolStart, els.rtNetPoolEnd, els.rtNetMask, els.rtNetPxeEnabled].forEach((node) => {
+    if (node) node.addEventListener('change', () => { runtimeNetFormDirty = true; });
+  });
+
 })();

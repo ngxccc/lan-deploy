@@ -30,19 +30,28 @@ type HTTPOptions struct {
 	IPXEGenerator     func() string
 	GRUBGenerator     func() string
 	PXEActive         func() bool
+	RuntimeNetwork    RuntimeNetworkController
 	ConsoleLogs       *ConsoleLogHub
+}
+
+// RuntimeNetworkController manages live NIC/DHCP/PXE configuration and hot-restarts.
+type RuntimeNetworkController interface {
+	Status() protocol.RuntimeNetworkStatus
+	Apply(req protocol.RuntimeNetworkUpdateRequest) (protocol.RuntimeNetworkStatus, error)
 }
 
 // HTTPHandler serves the embedded Web UI, REST/SSE control API, and PXE boot/image files.
 type HTTPHandler struct {
 	queue         *QueueManager
 	scanner       *Scanner
+	netMu         sync.RWMutex
 	serverIP      string
 	ifaceName     string
 	httpPort      int
 	ipxeGenerator func() string
 	grubGenerator func() string
 	pxeActive     func() bool
+	runtimeNet    RuntimeNetworkController
 
 	mux              *http.ServeMux
 	smbProvisioner   *AutoSMBProvisioner
@@ -74,6 +83,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		ipxeGenerator:  opts.IPXEGenerator,
 		grubGenerator:  opts.GRUBGenerator,
 		pxeActive:      opts.PXEActive,
+		runtimeNet:     opts.RuntimeNetwork,
 		mux:            http.NewServeMux(),
 		smbProvisioner: NewAutoSMBProvisioner(),
 		office365:      NewOffice365Manager(postInstallDir),
@@ -129,6 +139,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(protocol.RouteNetworkProbeAll, h.handleNetworkProbeAll)
 	h.mux.HandleFunc(protocol.RouteLANScan, h.handleLANScan)
 	h.mux.HandleFunc(protocol.RouteLANFixCmd, h.handleLANFixCmd)
+	h.mux.HandleFunc(protocol.RouteRuntimeNetwork, h.handleRuntimeNetwork)
 	h.mux.HandleFunc(protocol.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
@@ -193,6 +204,20 @@ func hasTraversalAttempt(r *http.Request) bool {
 		strings.Contains(raw, "%00")
 }
 
+// SetServerNetwork updates the active server IP and interface name used by HTTP handlers and snapshots.
+func (h *HTTPHandler) SetServerNetwork(serverIP, ifaceName string) {
+	h.netMu.Lock()
+	h.serverIP = strings.TrimSpace(serverIP)
+	h.ifaceName = strings.TrimSpace(ifaceName)
+	h.netMu.Unlock()
+}
+
+func (h *HTTPHandler) currentServerNetwork() (string, string) {
+	h.netMu.RLock()
+	defer h.netMu.RUnlock()
+	return h.serverIP, h.ifaceName
+}
+
 func (h *HTTPHandler) isPXEActive() bool {
 	if h.pxeActive == nil {
 		return false
@@ -200,23 +225,39 @@ func (h *HTTPHandler) isPXEActive() bool {
 	return h.pxeActive()
 }
 
+func (h *HTTPHandler) runtimeNetworkStatus() *protocol.RuntimeNetworkStatus {
+	if h.runtimeNet == nil {
+		return nil
+	}
+	st := h.runtimeNet.Status()
+	if h.queue != nil {
+		if reason := h.queue.ActiveImagingBusyReason(); reason != "" {
+			st.Busy = true
+			st.BusyReason = reason
+		}
+	}
+	return &st
+}
+
 func (h *HTTPHandler) buildSnapshot() protocol.ServerSnapshot {
-	snap := h.queue.Snapshot(h.serverIP, h.ifaceName, h.httpPort, h.isPXEActive())
+	serverIP, ifaceName := h.currentServerNetwork()
+	snap := h.queue.Snapshot(serverIP, ifaceName, h.httpPort, h.isPXEActive())
 	if h.winRunner != nil {
 		_, snap.WindowsRunner = h.winRunner.Resolve()
 	}
 	if h.office365 != nil {
 		postSMB := ""
 		if h.queue != nil {
-			postSMB = h.queue.PostInstallSMBShareURL(h.serverIP)
+			postSMB = h.queue.PostInstallSMBShareURL(serverIP)
 		}
-		st := h.office365.Status(h.serverIP, h.httpPort, postSMB)
+		st := h.office365.Status(serverIP, h.httpPort, postSMB)
 		snap.Office365 = &st
 	}
 	if h.lanScanner != nil {
-		rep := h.lanScanner.Status(h.serverIP, h.httpPort)
+		rep := h.lanScanner.Status(serverIP, h.httpPort)
 		snap.LANScan = &rep
 	}
+	snap.RuntimeNetwork = h.runtimeNetworkStatus()
 	return snap
 }
 
@@ -391,7 +432,8 @@ func (h *HTTPHandler) handleSMBAutoShare(w http.ResponseWriter, r *http.Request)
 	if provisioner == nil {
 		provisioner = NewAutoSMBProvisioner()
 	}
-	res, err := provisioner.Provision(r.Context(), h.serverIP, h.scanner.ImagesDir())
+	serverIP, _ := h.currentServerNetwork()
+	res, err := provisioner.Provision(r.Context(), serverIP, h.scanner.ImagesDir())
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, errAutoSMBUnsupportedOS) {
@@ -932,8 +974,9 @@ func (h *HTTPHandler) serveSafeFile(w http.ResponseWriter, r *http.Request, base
 	http.ServeFile(w, r, target)
 }
 func (h *HTTPHandler) resolveBaseURL(r *http.Request) string {
-	if h.serverIP != "" && h.httpPort > 0 {
-		return fmt.Sprintf("http://%s:%d", h.serverIP, h.httpPort)
+	serverIP, _ := h.currentServerNetwork()
+	if serverIP != "" && h.httpPort > 0 {
+		return fmt.Sprintf("http://%s:%d", serverIP, h.httpPort)
 	}
 	if r != nil && r.Host != "" {
 		return "http://" + r.Host
@@ -1000,7 +1043,8 @@ func (h *HTTPHandler) handleSMBAutoSharePostInstall(w http.ResponseWriter, r *ht
 		provisioner = NewAutoSMBProvisioner()
 	}
 	cfg := h.queue.Config()
-	res, err := provisioner.ProvisionPostInstall(r.Context(), h.serverIP, h.scanner.PostInstallDir(), cfg.SMBPassword)
+	serverIP, _ := h.currentServerNetwork()
+	res, err := provisioner.ProvisionPostInstall(r.Context(), serverIP, h.scanner.PostInstallDir(), cfg.SMBPassword)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, errAutoSMBUnsupportedOS) {
@@ -1059,9 +1103,11 @@ func (h *HTTPHandler) handleOffice365Download(w http.ResponseWriter, r *http.Req
 	}
 	postSMB := ""
 	if h.queue != nil {
-		postSMB = h.queue.PostInstallSMBShareURL(h.serverIP)
+		serverIP, _ := h.currentServerNetwork()
+		postSMB = h.queue.PostInstallSMBShareURL(serverIP)
 	}
-	writeJSON(w, http.StatusAccepted, h.office365.Status(h.serverIP, h.httpPort, postSMB))
+	serverIP, _ := h.currentServerNetwork()
+	writeJSON(w, http.StatusAccepted, h.office365.Status(serverIP, h.httpPort, postSMB))
 }
 
 func (h *HTTPHandler) handleOffice365ConfigXML(w http.ResponseWriter, r *http.Request) {
@@ -1104,10 +1150,12 @@ func (h *HTTPHandler) handleOffice365InstallCmd(w http.ResponseWriter, r *http.R
 		cfg = dc.PostInstall.Office365
 		smbUser = strings.TrimSpace(dc.SMBUsername)
 		smbPass = dc.SMBPassword
-		postSMB = h.queue.PostInstallSMBShareURL(h.serverIP)
+		serverIP, _ := h.currentServerNetwork()
+		postSMB = h.queue.PostInstallSMBShareURL(serverIP)
 	}
-	serverURL := fmt.Sprintf("http://%s:%d", h.serverIP, h.httpPort)
-	if host := strings.TrimSpace(r.Host); host != "" && h.serverIP == "" {
+	serverIP, _ := h.currentServerNetwork()
+	serverURL := fmt.Sprintf("http://%s:%d", serverIP, h.httpPort)
+	if host := strings.TrimSpace(r.Host); host != "" && serverIP == "" {
 		serverURL = "http://" + host
 	}
 	script, err := RenderOffice365InstallCmd(mode, serverURL, postSMB, smbUser, smbPass, cfg)
@@ -1133,9 +1181,11 @@ func (h *HTTPHandler) handleLANScan(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, h.lanScanner.Status(h.serverIP, h.httpPort))
+		serverIP, _ := h.currentServerNetwork()
+		writeJSON(w, http.StatusOK, h.lanScanner.Status(serverIP, h.httpPort))
 	case http.MethodPost:
-		rep, err := h.lanScanner.StartScan(h.serverIP, h.httpPort, h.BroadcastSnapshot)
+		serverIP, _ := h.currentServerNetwork()
+		rep, err := h.lanScanner.StartScan(serverIP, h.httpPort, h.BroadcastSnapshot)
 		if err != nil {
 			status := http.StatusBadRequest
 			if errors.Is(err, errLANScanInProgress) {
@@ -1155,8 +1205,9 @@ func (h *HTTPHandler) handleLANFixCmd(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	serverURL := fmt.Sprintf("http://%s:%d", h.serverIP, h.httpPort)
-	if host := strings.TrimSpace(r.Host); host != "" && h.serverIP == "" {
+	serverIP, _ := h.currentServerNetwork()
+	serverURL := fmt.Sprintf("http://%s:%d", serverIP, h.httpPort)
+	if host := strings.TrimSpace(r.Host); host != "" && serverIP == "" {
 		serverURL = "http://" + host
 	}
 	script := RenderLANFixCmd(serverURL)
@@ -1165,4 +1216,43 @@ func (h *HTTPHandler) handleLANFixCmd(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, script)
+}
+
+func (h *HTTPHandler) handleRuntimeNetwork(w http.ResponseWriter, r *http.Request) {
+	if h.runtimeNet == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "trình quản lý cấu hình mạng/PXE chưa được kích hoạt")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, h.runtimeNetworkStatus())
+	case http.MethodPost:
+		if h.queue != nil {
+			if reason := h.queue.ActiveImagingBusyReason(); reason != "" {
+				writeJSONError(w, http.StatusConflict, reason)
+				return
+			}
+		}
+		var req protocol.RuntimeNetworkUpdateRequest
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		st, err := h.runtimeNet.Apply(req)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		h.SetServerNetwork(st.IP, st.Interface)
+		if h.queue != nil {
+			if reason := h.queue.ActiveImagingBusyReason(); reason != "" {
+				st.Busy = true
+				st.BusyReason = reason
+			}
+		}
+		h.BroadcastSnapshot()
+		writeJSON(w, http.StatusOK, st)
+	default:
+		writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodPost)
+	}
 }

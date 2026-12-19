@@ -1,0 +1,573 @@
+package app
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"strings"
+	"sync"
+
+	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/pxe"
+	"lan-deploy/internal/server"
+)
+
+// CLIStartupNetwork carries CLI flags parsed by RunServer along with explicit-presence markers (via fs.Visit).
+type CLIStartupNetwork struct {
+	Mode         protocol.DHCPMode
+	IP           string
+	Interface    string
+	PoolStart    string
+	PoolEnd      string
+	Mask         string
+	NoPXE        bool
+	SetMode      bool
+	SetIP        bool
+	SetInterface bool
+	SetPoolStart bool
+	SetPoolEnd   bool
+	SetMask      bool
+	SetNoPXE     bool
+}
+
+func (c CLIStartupNetwork) HasAnyOverride() bool {
+	return c.SetMode || c.SetIP || c.SetInterface || c.SetPoolStart || c.SetPoolEnd || c.SetMask || c.SetNoPXE
+}
+
+type pxeServiceHandle interface {
+	Start(ctx context.Context) error
+	Stop() error
+	IsRunning() bool
+}
+
+// RuntimeNetworkOptions configures RuntimeNetworkManager dependencies.
+type RuntimeNetworkOptions struct {
+	HTTPPort      int
+	RootDir       string
+	BootAssetsDir string
+	WinPEISOs     func() []string
+	ConfigStore   *server.ConfigStore
+	QueueManager  *server.QueueManager
+	ListNICs      func() ([]pxe.NetworkInterfaceInfo, error)
+	NewPXEService func(cfg pxe.Config, logf func(string)) pxeServiceHandle
+	Logf          func(format string, args ...any)
+}
+
+// RuntimeNetworkManager owns the live NIC/DHCP/PXE configuration and hot-restarts pxe.Service safely.
+type RuntimeNetworkManager struct {
+	mu            sync.Mutex
+	runCtx        context.Context
+	opts          RuntimeNetworkOptions
+	pxeSvc        pxeServiceHandle
+	mode          protocol.DHCPMode
+	ifaceName     string
+	serverIP      string
+	poolStart     string
+	poolEnd       string
+	mask          string
+	pxeEnabled    bool
+	pxeState      string // "running", "standby", "disabled", "error"
+	pxeError      string
+	standbyReason string
+	cliOverridden bool
+}
+
+// NewRuntimeNetworkManager resolves startup network settings (CLI > saved config.json > auto-detect)
+// with Rogue-DHCP protection when restoring a saved Standalone configuration on a different network.
+func NewRuntimeNetworkManager(cli CLIStartupNetwork, opts RuntimeNetworkOptions) (*RuntimeNetworkManager, error) {
+	if opts.ListNICs == nil {
+		opts.ListNICs = pxe.ListActiveIPv4Interfaces
+	}
+	if opts.NewPXEService == nil {
+		opts.NewPXEService = func(cfg pxe.Config, logf func(string)) pxeServiceHandle {
+			return pxe.NewService(cfg, logf)
+		}
+	}
+	if opts.Logf == nil {
+		opts.Logf = log.Printf
+	}
+
+	nics, _ := opts.ListNICs()
+	var saved *protocol.RuntimeNetworkConfig
+	if opts.ConfigStore != nil {
+		saved = opts.ConfigStore.RuntimeNetwork()
+	}
+
+	resolved, err := resolveStartupNetwork(cli, saved, nics)
+	if err != nil {
+		return nil, err
+	}
+
+	return &RuntimeNetworkManager{
+		opts:          opts,
+		mode:          resolved.mode,
+		ifaceName:     resolved.ifaceName,
+		serverIP:      resolved.serverIP,
+		poolStart:     resolved.poolStart,
+		poolEnd:       resolved.poolEnd,
+		mask:          resolved.mask,
+		pxeEnabled:    resolved.pxeEnabled,
+		pxeState:      resolved.initialState,
+		standbyReason: resolved.standbyReason,
+		cliOverridden: resolved.cliOverridden,
+	}, nil
+}
+
+type resolvedStartup struct {
+	mode          protocol.DHCPMode
+	ifaceName     string
+	serverIP      string
+	poolStart     string
+	poolEnd       string
+	mask          string
+	pxeEnabled    bool
+	initialState  string
+	standbyReason string
+	cliOverridden bool
+}
+
+func resolveStartupNetwork(cli CLIStartupNetwork, saved *protocol.RuntimeNetworkConfig, nics []pxe.NetworkInterfaceInfo) (resolvedStartup, error) {
+	out := resolvedStartup{
+		mode:          protocol.DHCPModeProxy,
+		mask:          "255.255.255.0",
+		pxeEnabled:    true,
+		initialState:  "disabled",
+		cliOverridden: cli.HasAnyOverride(),
+	}
+
+	// Start from saved config.json Network settings when available.
+	if saved != nil {
+		if saved.Mode == protocol.DHCPModeStandalone || saved.Mode == protocol.DHCPModeProxy {
+			out.mode = saved.Mode
+		}
+		out.ifaceName = strings.TrimSpace(saved.Interface)
+		out.serverIP = strings.TrimSpace(saved.IP)
+		out.poolStart = strings.TrimSpace(saved.PoolStart)
+		out.poolEnd = strings.TrimSpace(saved.PoolEnd)
+		if strings.TrimSpace(saved.Mask) != "" {
+			out.mask = strings.TrimSpace(saved.Mask)
+		}
+		if saved.PXEEnabled != nil {
+			out.pxeEnabled = *saved.PXEEnabled
+		}
+	}
+
+	// Apply explicit CLI overrides (session-only; does not mutate config.json).
+	if cli.SetMode {
+		out.mode = cli.Mode
+	}
+	if cli.SetIP {
+		out.serverIP = strings.TrimSpace(cli.IP)
+		if !cli.SetInterface {
+			out.ifaceName = ""
+		}
+	}
+	if cli.SetInterface {
+		out.ifaceName = strings.TrimSpace(cli.Interface)
+		if !cli.SetIP {
+			out.serverIP = ""
+		}
+	}
+	if cli.SetPoolStart {
+		out.poolStart = strings.TrimSpace(cli.PoolStart)
+	}
+	if cli.SetPoolEnd {
+		out.poolEnd = strings.TrimSpace(cli.PoolEnd)
+	}
+	if cli.SetMask && strings.TrimSpace(cli.Mask) != "" {
+		out.mask = strings.TrimSpace(cli.Mask)
+	}
+	if cli.SetNoPXE {
+		out.pxeEnabled = !cli.NoPXE
+	}
+
+	// Rogue-DHCP guard: if restoring saved Standalone without explicit CLI override,
+	// verify the saved NIC + IPv4 still exist on this machine.
+	if !out.cliOverridden && saved != nil && out.mode == protocol.DHCPModeStandalone && out.pxeEnabled {
+		if !matchesActiveNIC(nics, out.ifaceName, out.serverIP) {
+			fallbackIP, fallbackIface := pickDefaultNIC(nics)
+			out.standbyReason = fmt.Sprintf(
+				"Cấu hình Standalone đã lưu dùng %s (%s) nhưng hiện không còn khớp card mạng đang hoạt động — tạm dừng PXE để tránh phát DHCP nhầm mạng (Rogue DHCP). Hãy chọn lại card mạng trong Mạng & PXE rồi bấm Khởi chạy.",
+				nonEmptyOr(out.ifaceName, "NIC cũ"),
+				nonEmptyOr(out.serverIP, "IP cũ"),
+			)
+			out.serverIP = fallbackIP
+			out.ifaceName = fallbackIface
+			out.pxeEnabled = false
+			out.initialState = "standby"
+			ps, pe := resolveStandalonePool(net.ParseIP(out.serverIP).To4(), out.poolStart, out.poolEnd)
+			if ps != nil {
+				out.poolStart = ps.String()
+			}
+			if pe != nil {
+				out.poolEnd = pe.String()
+			}
+			return out, nil
+		}
+	}
+
+	// Resolve active IP/NIC.
+	if cli.SetIP || cli.SetInterface {
+		ipStr, ifaceStr, err := resolveServerNetworkFromNICs(out.serverIP, out.ifaceName, nics)
+		if err != nil {
+			return resolvedStartup{}, err
+		}
+		out.serverIP = ipStr
+		out.ifaceName = ifaceStr
+	} else if out.serverIP != "" || out.ifaceName != "" {
+		// Saved Proxy or matched Standalone: prefer exact match, else fall back to active NIC cleanly.
+		if ipStr, ifaceStr, err := resolveServerNetworkFromNICs(out.serverIP, out.ifaceName, nics); err == nil {
+			out.serverIP = ipStr
+			out.ifaceName = ifaceStr
+		} else {
+			out.serverIP, out.ifaceName = pickDefaultNIC(nics)
+		}
+	} else {
+		out.serverIP, out.ifaceName = pickDefaultNIC(nics)
+	}
+
+	ps, pe := resolveStandalonePool(net.ParseIP(out.serverIP).To4(), out.poolStart, out.poolEnd)
+	if ps != nil {
+		out.poolStart = ps.String()
+	}
+	if pe != nil {
+		out.poolEnd = pe.String()
+	}
+	if !out.pxeEnabled {
+		out.initialState = "disabled"
+	}
+	return out, nil
+}
+
+// Start launches the PXE service according to the resolved startup state.
+// Startup PXE failures are recorded cleanly (PXEState="error") instead of aborting the HTTP Web UI.
+func (m *RuntimeNetworkManager) Start(ctx context.Context) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runCtx = ctx
+
+	if !m.pxeEnabled {
+		if m.standbyReason != "" {
+			m.pxeState = "standby"
+			m.opts.Logf("[PXE] %s", m.standbyReason)
+		} else {
+			m.pxeState = "disabled"
+		}
+		return
+	}
+
+	if err := m.startPXELocked(); err != nil {
+		m.pxeState = "error"
+		m.pxeError = err.Error()
+		m.opts.Logf("[Cảnh báo] Không thể khởi chạy dịch vụ PXE: %v (Web UI vẫn mở để bạn kiểm tra hoặc đổi cấu hình trong Mạng & PXE)", err)
+		return
+	}
+	m.pxeState = "running"
+	m.pxeError = ""
+}
+
+// Stop stops any active PXE service cleanly.
+func (m *RuntimeNetworkManager) Stop() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopPXELocked()
+}
+
+// Apply validates, hot-restarts PXE (or stops it), updates QueueManager and ConfigStore, and returns live status.
+func (m *RuntimeNetworkManager) Apply(req protocol.RuntimeNetworkUpdateRequest) (protocol.RuntimeNetworkStatus, error) {
+	mode := protocol.DHCPMode(strings.ToLower(strings.TrimSpace(string(req.Mode))))
+	if mode != protocol.DHCPModeProxy && mode != protocol.DHCPModeStandalone {
+		return protocol.RuntimeNetworkStatus{}, fmt.Errorf("chế độ DHCP không hợp lệ (%q): chỉ hỗ trợ 'proxy' hoặc 'standalone'", req.Mode)
+	}
+
+	nics, _ := m.opts.ListNICs()
+	ipStr := strings.TrimSpace(req.IP)
+	ifaceStr := strings.TrimSpace(req.Interface)
+	if ipStr == "" && ifaceStr == "" {
+		return protocol.RuntimeNetworkStatus{}, errors.New("vui lòng chọn card mạng hoặc nhập địa chỉ IPv4 máy chủ")
+	}
+
+	resolvedIP, resolvedIface, err := resolveServerNetworkFromNICs(ipStr, ifaceStr, nics)
+	if err != nil {
+		return protocol.RuntimeNetworkStatus{}, err
+	}
+	ip4 := net.ParseIP(resolvedIP).To4()
+	if ip4 == nil {
+		return protocol.RuntimeNetworkStatus{}, fmt.Errorf("địa chỉ IPv4 không hợp lệ: %s", resolvedIP)
+	}
+
+	maskStr := strings.TrimSpace(req.Mask)
+	if maskStr == "" {
+		maskStr = "255.255.255.0"
+	}
+	if net.ParseIP(maskStr).To4() == nil {
+		return protocol.RuntimeNetworkStatus{}, fmt.Errorf("subnet mask không hợp lệ: %s", maskStr)
+	}
+
+	poolStartStr := strings.TrimSpace(req.PoolStart)
+	poolEndStr := strings.TrimSpace(req.PoolEnd)
+	if mode == protocol.DHCPModeStandalone {
+		ps, pe := resolveStandalonePool(ip4, poolStartStr, poolEndStr)
+		if ps == nil || pe == nil {
+			return protocol.RuntimeNetworkStatus{}, errors.New("dải IP cấp phát (Pool Start / Pool End) không hợp lệ")
+		}
+		if binary.BigEndian.Uint32(ps) > binary.BigEndian.Uint32(pe) {
+			return protocol.RuntimeNetworkStatus{}, fmt.Errorf("Pool Start (%s) phải nhỏ hơn hoặc bằng Pool End (%s)", ps.String(), pe.String())
+		}
+		poolStartStr = ps.String()
+		poolEndStr = pe.String()
+	} else {
+		ps, pe := resolveStandalonePool(ip4, poolStartStr, poolEndStr)
+		if ps != nil {
+			poolStartStr = ps.String()
+		}
+		if pe != nil {
+			poolEndStr = pe.String()
+		}
+	}
+
+	persist := true
+	if req.Persist != nil {
+		persist = *req.Persist
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.stopPXELocked(); err != nil {
+		m.opts.Logf("[PXE] Cảnh báo dừng dịch vụ PXE cũ: %v", err)
+	}
+
+	m.mode = mode
+	m.serverIP = resolvedIP
+	m.ifaceName = resolvedIface
+	m.poolStart = poolStartStr
+	m.poolEnd = poolEndStr
+	m.mask = maskStr
+	m.pxeEnabled = req.PXEEnabled
+	m.standbyReason = ""
+	m.pxeError = ""
+
+	if m.pxeEnabled {
+		if err := m.startPXELocked(); err != nil {
+			m.pxeState = "error"
+			m.pxeError = err.Error()
+			m.opts.Logf("[PXE] Lỗi khởi chạy lại PXE sau khi đổi cấu hình: %v", err)
+		} else {
+			m.pxeState = "running"
+		}
+	} else {
+		m.pxeState = "disabled"
+	}
+
+	if m.opts.QueueManager != nil {
+		m.opts.QueueManager.SetServerNetwork(m.serverIP, m.ifaceName, m.mode)
+	}
+	if m.opts.ConfigStore != nil {
+		pxeOn := m.pxeEnabled
+		netCfg := &protocol.RuntimeNetworkConfig{
+			Mode:       m.mode,
+			Interface:  m.ifaceName,
+			IP:         m.serverIP,
+			PoolStart:  m.poolStart,
+			PoolEnd:    m.poolEnd,
+			Mask:       m.mask,
+			PXEEnabled: &pxeOn,
+		}
+		if err := m.opts.ConfigStore.SetRuntimeNetwork(netCfg, persist); err != nil {
+			m.opts.Logf("[Config] Cảnh báo không thể lưu cấu hình mạng vào config.json: %v", err)
+		} else if persist {
+			m.cliOverridden = false
+		}
+	}
+
+	m.opts.Logf("[Network] Đã áp dụng cấu hình: mode=%s, nic=%s (%s), pxe=%s", m.mode, m.ifaceName, m.serverIP, m.pxeState)
+	return m.buildStatusLocked(nics), nil
+}
+
+// Status returns a live snapshot of the server's runtime network configuration and selectable NICs.
+func (m *RuntimeNetworkManager) Status() protocol.RuntimeNetworkStatus {
+	nics, _ := m.opts.ListNICs()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.buildStatusLocked(nics)
+}
+
+func (m *RuntimeNetworkManager) buildStatusLocked(nics []pxe.NetworkInterfaceInfo) protocol.RuntimeNetworkStatus {
+	active := m.pxeSvc != nil && m.pxeSvc.IsRunning()
+	state := m.pxeState
+	if active {
+		state = "running"
+	} else if state == "running" {
+		state = "disabled"
+	}
+
+	ifaceOpts := make([]protocol.NetworkInterfaceOption, 0, len(nics))
+	for _, n := range nics {
+		ifaceOpts = append(ifaceOpts, protocol.NetworkInterfaceOption{
+			Name:    n.Name,
+			IP:      n.IP,
+			Netmask: cidrToNetmask(n.CIDR),
+			MAC:     n.MAC,
+		})
+	}
+
+	return protocol.RuntimeNetworkStatus{
+		Mode:          m.mode,
+		Interface:     m.ifaceName,
+		IP:            m.serverIP,
+		PoolStart:     m.poolStart,
+		PoolEnd:       m.poolEnd,
+		Mask:          m.mask,
+		HTTPPort:      m.opts.HTTPPort,
+		RootDir:       m.opts.RootDir,
+		PXEEnabled:    m.pxeEnabled,
+		PXEActive:     active,
+		PXEState:      state,
+		PXEError:      m.pxeError,
+		StandbyReason: m.standbyReason,
+		CLIOverridden: m.cliOverridden,
+		Interfaces:    ifaceOpts,
+	}
+}
+
+func (m *RuntimeNetworkManager) CurrentServerIP() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.serverIP
+}
+
+func (m *RuntimeNetworkManager) CurrentInterface() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ifaceName
+}
+
+func (m *RuntimeNetworkManager) CurrentMode() protocol.DHCPMode {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.mode
+}
+
+func (m *RuntimeNetworkManager) IsPXEActive() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pxeSvc != nil && m.pxeSvc.IsRunning()
+}
+
+func (m *RuntimeNetworkManager) startPXELocked() error {
+	ip4 := net.ParseIP(m.serverIP).To4()
+	if ip4 == nil {
+		return fmt.Errorf("địa chỉ IPv4 máy chủ không hợp lệ: %s", m.serverIP)
+	}
+	poolStart, poolEnd := resolveStandalonePool(ip4, m.poolStart, m.poolEnd)
+	subnetMask := net.ParseIP(m.mask).To4()
+	if subnetMask == nil {
+		subnetMask = net.IPv4(255, 255, 255, 0)
+	}
+	ctx := m.runCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	pxeCfg := pxe.Config{
+		Mode:          m.mode,
+		ServerIP:      ip4,
+		HTTPPort:      m.opts.HTTPPort,
+		BootAssetsDir: m.opts.BootAssetsDir,
+		PoolStart:     poolStart,
+		PoolEnd:       poolEnd,
+		SubnetMask:    subnetMask,
+		Gateway:       ip4,
+		DNS:           ip4,
+		WinPEISOs:     m.opts.WinPEISOs,
+	}
+	svc := m.opts.NewPXEService(pxeCfg, func(msg string) {
+		m.opts.Logf("[PXE] %s", msg)
+	})
+	if err := svc.Start(ctx); err != nil {
+		return err
+	}
+	m.pxeSvc = svc
+	return nil
+}
+
+func (m *RuntimeNetworkManager) stopPXELocked() error {
+	if m.pxeSvc == nil {
+		return nil
+	}
+	svc := m.pxeSvc
+	m.pxeSvc = nil
+	return svc.Stop()
+}
+
+func resolveServerNetworkFromNICs(ipFlag, ifaceFlag string, nics []pxe.NetworkInterfaceInfo) (string, string, error) {
+	ipFlag = strings.TrimSpace(ipFlag)
+	ifaceFlag = strings.TrimSpace(ifaceFlag)
+
+	if ipFlag != "" {
+		if net.ParseIP(ipFlag).To4() == nil {
+			return "", "", fmt.Errorf("địa chỉ IP không phải IPv4 hợp lệ: %s", ipFlag)
+		}
+		if ifaceFlag == "" {
+			for _, nic := range nics {
+				if nic.IP == ipFlag {
+					ifaceFlag = nic.Name
+					break
+				}
+			}
+		}
+		return ipFlag, ifaceFlag, nil
+	}
+
+	if ifaceFlag != "" {
+		for _, nic := range nics {
+			if nic.Name == ifaceFlag {
+				return nic.IP, nic.Name, nil
+			}
+		}
+		return "", "", fmt.Errorf("không tìm thấy card mạng IPv4 đang hoạt động tên %q", ifaceFlag)
+	}
+
+	ip, iface := pickDefaultNIC(nics)
+	return ip, iface, nil
+}
+
+func pickDefaultNIC(nics []pxe.NetworkInterfaceInfo) (string, string) {
+	if len(nics) > 0 {
+		return nics[0].IP, nics[0].Name
+	}
+	return "127.0.0.1", "lo"
+}
+
+func matchesActiveNIC(nics []pxe.NetworkInterfaceInfo, ifaceName, ip string) bool {
+	ip = strings.TrimSpace(ip)
+	ifaceName = strings.TrimSpace(ifaceName)
+	if ip == "" {
+		return false
+	}
+	for _, n := range nics {
+		if n.IP == ip && (ifaceName == "" || n.Name == ifaceName) {
+			return true
+		}
+	}
+	return false
+}
+
+func cidrToNetmask(cidr string) string {
+	_, ipNet, err := net.ParseCIDR(strings.TrimSpace(cidr))
+	if err != nil || ipNet == nil || len(ipNet.Mask) != 4 {
+		return "255.255.255.0"
+	}
+	return net.IP(ipNet.Mask).String()
+}
+
+func nonEmptyOr(val, fallback string) string {
+	if strings.TrimSpace(val) != "" {
+		return strings.TrimSpace(val)
+	}
+	return fallback
+}

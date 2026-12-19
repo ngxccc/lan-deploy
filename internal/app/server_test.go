@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-func TestRunServerRejectsInvalidUIFlag(t *testing.T) {
-	var out, errBuf bytes.Buffer
-	err := RunServer(context.Background(), "test", []string{"-no-pxe", "-no-firewall", "-ui", "invalid"}, &out, &errBuf)
+func TestRunServerRejectsInvalidModeFlag(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	err := RunServer(context.Background(), "test", []string{"-mode", "invalid"}, &stdout, &stderr)
 	if err == nil {
-		t.Fatal("expected error for invalid -ui flag")
+		t.Fatalf("expected error for invalid -mode flag")
 	}
-	if !strings.Contains(err.Error(), "-ui") {
-		t.Fatalf("unexpected error: %v", err)
+	if !strings.Contains(err.Error(), "-mode") {
+		t.Fatalf("expected -mode in error, got %v", err)
 	}
 }

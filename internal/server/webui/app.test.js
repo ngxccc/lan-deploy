@@ -1137,3 +1137,26 @@ test('LAN Scanner helpers filter hosts and classify server, ready, PXE, and fire
   assert.match(html, /id="lan-scan-modal"/);
   assert.match(html, /href="\/lan\/fix\.cmd"/);
 });
+
+test('Runtime Network & PXE helpers suggest standalone pools, format badges, and keep DOM invariants', () => {
+  const pool = app.suggestStandalonePoolForIP('192.168.50.1');
+  assert.deepEqual(pool, { start: '192.168.50.100', end: '192.168.50.200' });
+  assert.deepEqual(app.suggestStandalonePoolForIP('invalid'), { start: '', end: '' });
+
+  const running = app.formatRuntimeNetworkBadge({ ip: '192.168.50.1', pxe_state: 'running' }, null);
+  assert.equal(running.dotClass, 'dot-on');
+  assert.match(running.label, /192\.168\.50\.1/);
+
+  const standby = app.formatRuntimeNetworkBadge({ ip: '10.0.0.5', pxe_state: 'standby' }, null);
+  assert.equal(standby.dotClass, 'dot-warn');
+
+  const errBadge = app.formatRuntimeNetworkBadge({ ip: '10.0.0.5', pxe_state: 'error' }, null);
+  assert.equal(errBadge.dotClass, 'dot-off');
+
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /id="btn-runtime-net-badge"/);
+  assert.match(html, /id="runtime-pxe-banner"/);
+  assert.match(html, /data-config-tab="servernet"/);
+  assert.match(html, /id="cfg-pane-servernet"/);
+  assert.match(html, /id="btn-rt-net-apply"/);
+});

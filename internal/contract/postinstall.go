@@ -75,8 +75,16 @@ const (
 	BuiltinTaskExplorerShowTypeOverlay    = "explorer_show_type_overlay"
 	BuiltinTaskExplorerFolderSizeTips     = "explorer_folder_size_tips"
 	BuiltinTaskExplorerShowFullPath       = "explorer_show_full_path"
-	BuiltinTaskExplorerShowEmptyDrives    = "explorer_show_empty_drives"
-	BuiltinTaskExplorerShowMergeConflicts = "explorer_show_merge_conflicts"
+	BuiltinTaskExplorerShowEmptyDrives          = "explorer_show_empty_drives"
+	BuiltinTaskExplorerShowMergeConflicts       = "explorer_show_merge_conflicts"
+	BuiltinTaskExplorerDisableSyncNotifications = "explorer_disable_sync_notifications"
+	BuiltinTaskExplorerDisableSharingWizard     = "explorer_disable_sharing_wizard"
+	BuiltinTaskExplorerSeparateProcess          = "explorer_separate_process"
+	BuiltinTaskExplorerNavExpandCurrent         = "explorer_nav_expand_current"
+	BuiltinTaskExplorerNavShowAllFolders        = "explorer_nav_show_all_folders"
+	BuiltinTaskExplorerShowProtectedOSFiles     = "explorer_show_protected_os_files"
+	BuiltinTaskExplorerEnableCheckboxSelect     = "explorer_enable_checkbox_select"
+	BuiltinTaskExplorerRestorePreviousFolders   = "explorer_restore_previous_folders"
 
 	// Group 3: ui_input (Taskbar, Giao diện & Chuột/Phím)
 	BuiltinTaskTaskbarAlignLeft         = "taskbar_align_left"
@@ -266,6 +274,54 @@ var builtinTaskCatalog = []BuiltinTaskSpec{
 		ID:          BuiltinTaskExplorerShowMergeConflicts,
 		Title:       "Hiện cảnh báo trùng lặp khi gộp thư mục (Merge Conflicts)",
 		Description: "Đặt HideMergeConflicts=0 để Windows luôn hỏi xác nhận khi gộp thư mục trùng tên.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerDisableSyncNotifications,
+		Title:       "Tắt thông báo / quảng cáo OneDrive trong File Explorer",
+		Description: "Đặt ShowSyncProviderNotifications=0 (tắt Show sync provider notifications).",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerDisableSharingWizard,
+		Title:       "Tắt Sharing Wizard (dùng chia sẻ LAN & phân quyền nâng cao)",
+		Description: "Đặt SharingWizardOn=0 để mở thẳng tab Advanced Sharing & NTFS Security.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerSeparateProcess,
+		Title:       "Chạy cửa sổ Explorer ở tiến trình riêng (chống treo Taskbar)",
+		Description: "Đặt SeparateProcess=1 (Launch folder windows in a separate process).",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerNavExpandCurrent,
+		Title:       "Tự mở rộng cây thư mục hiện tại bên thanh trái (Expand to open folder)",
+		Description: "Đặt NavPaneExpandToCurrentFolder=1 trên thanh điều hướng File Explorer.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerNavShowAllFolders,
+		Title:       "Hiện tất cả thư mục trên thanh điều hướng trái (Show all folders)",
+		Description: "Đặt NavPaneShowAllFolders=1 để hiển thị đầy đủ cây thư mục ở Navigation pane.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerShowProtectedOSFiles,
+		Title:       "Hiện file hệ thống được bảo vệ (bỏ ẩn Protected OS Files)",
+		Description: "Đặt ShowSuperHidden=1 (dành cho kỹ thuật viên cần xem bootmgr, pagefile, desktop.ini).",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerEnableCheckboxSelect,
+		Title:       "Bật ô tick chọn nhiều tệp (Use check boxes to select items)",
+		Description: "Đặt AutoCheckSelect=1 để chọn nhiều tệp/thư mục nhanh bằng ô tích.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerRestorePreviousFolders,
+		Title:       "Khôi phục các cửa sổ thư mục cũ khi đăng nhập lại",
+		Description: "Đặt PersistBrowsers=1 (Restore previous folder windows at logon).",
 		Category:    "explorer",
 	},
 

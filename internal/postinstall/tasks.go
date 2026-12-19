@@ -79,6 +79,22 @@ func (r *runnerState) executeBuiltinTask(ctx context.Context, taskID string) err
 		return r.taskExplorerShowEmptyDrives()
 	case contract.BuiltinTaskExplorerShowMergeConflicts:
 		return r.taskExplorerShowMergeConflicts()
+	case contract.BuiltinTaskExplorerDisableSyncNotifications:
+		return r.taskExplorerDisableSyncNotifications()
+	case contract.BuiltinTaskExplorerDisableSharingWizard:
+		return r.taskExplorerDisableSharingWizard()
+	case contract.BuiltinTaskExplorerSeparateProcess:
+		return r.taskExplorerSeparateProcess()
+	case contract.BuiltinTaskExplorerNavExpandCurrent:
+		return r.taskExplorerNavExpandCurrent()
+	case contract.BuiltinTaskExplorerNavShowAllFolders:
+		return r.taskExplorerNavShowAllFolders()
+	case contract.BuiltinTaskExplorerShowProtectedOSFiles:
+		return r.taskExplorerShowProtectedOSFiles()
+	case contract.BuiltinTaskExplorerEnableCheckboxSelect:
+		return r.taskExplorerEnableCheckboxSelect()
+	case contract.BuiltinTaskExplorerRestorePreviousFolders:
+		return r.taskExplorerRestorePreviousFolders()
 	case contract.BuiltinTaskTaskbarAlignLeft:
 		return r.taskTaskbarAlignLeft()
 	case contract.BuiltinTaskTaskbarCleanClutter:
@@ -648,5 +664,77 @@ func (r *runnerState) taskExplorerShowMergeConflicts() error {
 		return fmt.Errorf("explorer show merge conflicts registry write: %w", err)
 	}
 	r.writeLog(`Set HKCU\` + subKey + `\HideMergeConflicts = 0 (Show folder merge conflicts)`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerDisableSyncNotifications() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "ShowSyncProviderNotifications", 0); err != nil {
+		return fmt.Errorf("explorer disable sync notifications registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\ShowSyncProviderNotifications = 0`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerDisableSharingWizard() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "SharingWizardOn", 0); err != nil {
+		return fmt.Errorf("explorer disable sharing wizard registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\SharingWizardOn = 0`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerSeparateProcess() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "SeparateProcess", 1); err != nil {
+		return fmt.Errorf("explorer separate process registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\SeparateProcess = 1`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerNavExpandCurrent() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "NavPaneExpandToCurrentFolder", 1); err != nil {
+		return fmt.Errorf("explorer nav expand current folder registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\NavPaneExpandToCurrentFolder = 1`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerNavShowAllFolders() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "NavPaneShowAllFolders", 1); err != nil {
+		return fmt.Errorf("explorer nav show all folders registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\NavPaneShowAllFolders = 1`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerShowProtectedOSFiles() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "ShowSuperHidden", 1); err != nil {
+		return fmt.Errorf("explorer show protected OS files registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\ShowSuperHidden = 1`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerEnableCheckboxSelect() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "AutoCheckSelect", 1); err != nil {
+		return fmt.Errorf("explorer enable checkbox select registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\AutoCheckSelect = 1`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerRestorePreviousFolders() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "PersistBrowsers", 1); err != nil {
+		return fmt.Errorf("explorer restore previous folders registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\PersistBrowsers = 1`)
 	return nil
 }

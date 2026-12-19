@@ -91,10 +91,50 @@ func clientIPFromRequest(r *http.Request) string {
 	return strings.Trim(raw, "[]")
 }
 
-// isLoopbackRequest returns true when the TCP peer is a loopback address (127.0.0.1 / ::1).
+var (
+	localIPCacheMu  sync.Mutex
+	localIPCacheExp time.Time
+	localIPCacheSet map[string]struct{}
+)
+
+func isLocalInterfaceIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	now := time.Now()
+	localIPCacheMu.Lock()
+	defer localIPCacheMu.Unlock()
+	if localIPCacheSet == nil || now.After(localIPCacheExp) {
+		next := make(map[string]struct{})
+		if addrs, err := net.InterfaceAddrs(); err == nil {
+			for _, addr := range addrs {
+				var ifaceIP net.IP
+				switch v := addr.(type) {
+				case *net.IPNet:
+					ifaceIP = v.IP
+				case *net.IPAddr:
+					ifaceIP = v.IP
+				}
+				if ifaceIP != nil {
+					next[ifaceIP.String()] = struct{}{}
+				}
+			}
+		}
+		localIPCacheSet = next
+		localIPCacheExp = now.Add(5 * time.Second)
+	}
+	_, ok := localIPCacheSet[ip.String()]
+	return ok
+}
+
+// isLoopbackRequest returns true when the TCP peer is loopback (127.0.0.1 / ::1)
+// or one of this host's own local network interface IPs (local browser/CLI hitting server LAN IP).
 func isLoopbackRequest(r *http.Request) bool {
 	ip := net.ParseIP(clientIPFromRequest(r))
-	return ip != nil && ip.IsLoopback()
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || isLocalInterfaceIP(ip)
 }
 
 func (m *adminAuthManager) isAuthenticated(r *http.Request) (authenticated bool, isLoopback bool) {

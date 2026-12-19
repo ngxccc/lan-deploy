@@ -219,3 +219,35 @@ func TestPXEOptInWinAgentTokenPropagation(t *testing.T) {
 		t.Fatalf("expected empty WinAgentToken when InstallWinAgent=false, got %q", resolvedOff.WinAgentToken)
 	}
 }
+
+func TestGeneratedCmdScriptsEscapeAmpersand(t *testing.T) {
+	officeCmd, err := RenderOffice365InstallCmd("http", "http://192.168.1.182:8080", "", "", "", nil)
+	if err != nil {
+		t.Fatalf("RenderOffice365InstallCmd: %v", err)
+	}
+	scripts := map[string]string{
+		"RenderInstallAgentCmd":     RenderInstallAgentCmd("http://192.168.1.182:8080", "tok"),
+		"RenderOneShotCmd":          RenderOneShotCmd("http://192.168.1.182:8080", "tok"),
+		"RenderLANFixCmd":           RenderLANFixCmd("http://192.168.1.182:8080"),
+		"RenderOffice365InstallCmd": officeCmd,
+	}
+	for name, body := range scripts {
+		for lineNo, raw := range strings.Split(body, "\n") {
+			line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+			lower := strings.ToLower(line)
+			if !strings.HasPrefix(lower, "echo ") && !strings.HasPrefix(lower, "title ") {
+				continue
+			}
+			for i := 0; i < len(line); i++ {
+				if line[i] != '&' {
+					continue
+				}
+				escaped := i > 0 && (line[i-1] == '^' || line[i-1] == '>')
+				chained := (i > 0 && line[i-1] == '&') || (i+1 < len(line) && line[i+1] == '&')
+				if !escaped && !chained {
+					t.Errorf("%s line %d has unescaped '&' in cmd.exe echo/title: %q", name, lineNo+1, line)
+				}
+			}
+		}
+	}
+}

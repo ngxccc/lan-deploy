@@ -421,7 +421,7 @@ func RenderOffice365InstallCmd(mode, serverURL, smbShareURL, smbUser, smbPass st
 	w("    exit /b 1")
 	w(")")
 	w("")
-	w("echo === LAN Deploy: Tu dong sua mang LAN & Firewall (Private + Ping/SMB noi bo) ===")
+	w("echo === LAN Deploy: Tu dong sua mang LAN ^& Firewall (Private + Ping/SMB noi bo) ===")
 	w("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"Get-NetConnectionProfile | Where-Object {$_.NetworkCategory -eq 'Public'} | Set-NetConnectionProfile -NetworkCategory Private\" >nul 2>&1")
 	w("netsh advfirewall firewall delete rule name=\"LanDeploy-LAN-ICMPv4-In\" >nul 2>&1")
 	w("netsh advfirewall firewall add rule name=\"LanDeploy-LAN-ICMPv4-In\" dir=in action=allow protocol=icmpv4:8,any remoteip=localsubnet profile=any >nul 2>&1")

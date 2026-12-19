@@ -258,8 +258,14 @@ func (m *WinAgentManager) Dispatch(
 	}
 
 	groups := normalizeWinAgentGroups(req.Groups)
-	if action == contract.WinAgentActionRunManifest && len(groups) == 0 {
-		return contract.WinAgentDispatchResponse{}, fmt.Errorf("vui lòng chọn ít nhất 1 nhóm tác vụ (drivers, apps, utilities, lan_fix)")
+	if action == contract.WinAgentActionRunManifest {
+		if req.Custom != nil {
+			if !req.Custom.HasItems() {
+				return contract.WinAgentDispatchResponse{}, fmt.Errorf("vui lòng chọn ít nhất 1 tính năng/tác vụ để đẩy xuống máy Windows")
+			}
+		} else if len(groups) == 0 {
+			return contract.WinAgentDispatchResponse{}, fmt.Errorf("vui lòng chọn ít nhất 1 nhóm tác vụ (drivers, apps, utilities, lan_fix)")
+		}
 	}
 
 	now := m.now()
@@ -298,7 +304,12 @@ func (m *WinAgentManager) Dispatch(
 			CreatedAt: now,
 		}
 		if action == contract.WinAgentActionRunManifest {
-			manifest := BuildFilteredWinAgentManifest(groups, rec.status.Registration.Model, cfg, serverURL, postSMBURL, id)
+			var manifest contract.PostInstallManifest
+			if req.Custom != nil {
+				manifest = BuildCustomWinAgentManifest(req.Custom, rec.status.Registration.Model, cfg, serverURL, postSMBURL, id)
+			} else {
+				manifest = BuildFilteredWinAgentManifest(groups, rec.status.Registration.Model, cfg, serverURL, postSMBURL, id)
+			}
 			job.Manifest = &manifest
 		}
 		rec.pendingJob = job
@@ -343,6 +354,90 @@ func (m *WinAgentManager) Snapshot() (agents []contract.WinAgentStatus, onlineCo
 		return strings.ToLower(agents[i].DisplayName) < strings.ToLower(agents[j].DisplayName)
 	})
 	return agents, onlineCount, busyCount
+}
+
+// BuildCustomWinAgentManifest builds a PostInstallManifest directly from explicit per-item selections
+// chosen in the "Máy Windows (Online)" tab without altering the saved PXE post-install config.
+func BuildCustomWinAgentManifest(
+	sel *contract.WinAgentCustomSelection,
+	model string,
+	cfg protocol.DeployConfig,
+	serverURL string,
+	postSMBURL string,
+	clientID string,
+) contract.PostInstallManifest {
+	pi := cfg.PostInstall.Normalize()
+	m := contract.PostInstallManifest{
+		SchemaVersion:   contract.ManifestSchemaVersion,
+		ClientID:        strings.TrimSpace(clientID),
+		ServerURL:       strings.TrimRight(strings.TrimSpace(serverURL), "/"),
+		KeepStagedFiles: false,
+		RebootAfter:     false,
+	}
+	if sel == nil {
+		return m
+	}
+
+	if sel.OnlineDrivers {
+		m.OnlineDrivers = true
+	}
+	if pack := strings.TrimSpace(sel.DriverPack); pack != "" {
+		m.DriverPack = pack
+	} else if sel.UseConfigDrivers {
+		m.DriverPack = deploy.ResolveDriverPackForModel(model, pi)
+		m.DriverTool = pi.DriverTool
+	}
+
+	seenWg := make(map[string]bool)
+	for _, raw := range sel.WingetPackages {
+		id := strings.TrimSpace(raw)
+		key := strings.ToLower(id)
+		if id == "" || seenWg[key] {
+			continue
+		}
+		seenWg[key] = true
+		m.WingetPackages = append(m.WingetPackages, id)
+	}
+
+	seenScr := make(map[string]bool)
+	for _, raw := range sel.Scripts {
+		sc := strings.TrimSpace(raw)
+		if sc == "" || seenScr[sc] {
+			continue
+		}
+		seenScr[sc] = true
+		m.Scripts = append(m.Scripts, sc)
+	}
+
+	if sel.IncludeOffice365 {
+		var copyO365 contract.Office365Config
+		if pi.Office365 != nil {
+			copyO365 = *pi.Office365
+		}
+		copyO365.Enabled = true
+		if postSMBURL != "" {
+			if unc := smbURLToUNC(postSMBURL); unc != "" {
+				copyO365.SMBSourcePath = unc + `\` + contract.Office365Subdir
+				copyO365.SMBUsername = strings.TrimSpace(cfg.SMBUsername)
+				copyO365.SMBPassword = cfg.SMBPassword
+			}
+		}
+		m.Office365 = &copyO365
+	}
+
+	seenTask := make(map[string]bool)
+	for _, raw := range sel.BuiltinTasks {
+		t := strings.TrimSpace(raw)
+		if t == "" || seenTask[t] {
+			continue
+		}
+		seenTask[t] = true
+		m.BuiltinTasks = append(m.BuiltinTasks, t)
+	}
+	if sel.LANFix && !seenTask[contract.BuiltinTaskLANNetworkFix] {
+		m.BuiltinTasks = append(m.BuiltinTasks, contract.BuiltinTaskLANNetworkFix)
+	}
+	return m
 }
 
 // BuildFilteredWinAgentManifest converts the server's active DeployConfig into a PostInstallManifest

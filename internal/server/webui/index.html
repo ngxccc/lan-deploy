@@ -322,26 +322,73 @@
 
           <div class="card winagent-toolbar">
             <div class="winagent-toolbar-top">
-              <div class="winagent-group-checks" role="group" aria-label="Nhóm tác vụ đẩy xuống máy Windows">
-                <span class="winagent-toolbar-label">Nhóm tác vụ:</span>
-                <label class="checkbox-row compact">
-                  <input id="wa-grp-drivers" type="checkbox" value="drivers" checked>
-                  <span>Driver</span>
-                </label>
-                <label class="checkbox-row compact">
-                  <input id="wa-grp-apps" type="checkbox" value="apps" checked>
-                  <span>Phần mềm / Script / Office</span>
-                </label>
-                <label class="checkbox-row compact">
-                  <input id="wa-grp-utilities" type="checkbox" value="utilities">
-                  <span>Tiện ích Windows</span>
-                </label>
-                <label class="checkbox-row compact">
-                  <input id="wa-grp-lan-fix" type="checkbox" value="lan_fix">
-                  <span>Sửa mạng LAN &amp; Firewall</span>
-                </label>
+              <div class="wa-picker-header-left">
+                <span class="winagent-toolbar-label">Chọn tính năng đẩy xuống máy Windows</span>
+                <span id="wa-selection-summary" class="badge badge-neutral">Chưa chọn tính năng nào</span>
+                <button type="button" id="btn-wa-clear-selection" class="btn btn-ghost btn-sm">Bỏ chọn tất cả</button>
               </div>
               <span id="winagents-selected-count" class="muted tabular-nums">Đã chọn: 0 máy</span>
+            </div>
+
+            <div class="wa-picker-tabs" role="tablist" aria-label="Nhóm tính năng đẩy xuống máy Windows">
+              <button type="button" class="wa-picker-tab is-active" data-wa-tab="apps" role="tab" aria-selected="true">Phần mềm, Office &amp; Script</button>
+              <button type="button" class="wa-picker-tab" data-wa-tab="utilities" role="tab" aria-selected="false">Tiện ích Windows (30)</button>
+              <button type="button" class="wa-picker-tab" data-wa-tab="system" role="tab" aria-selected="false">Driver &amp; Mạng LAN</button>
+            </div>
+
+            <div id="wa-pane-apps" class="wa-picker-pane" data-wa-pane="apps">
+              <div class="wa-picker-block">
+                <div class="wa-picker-subhead">Phần mềm cài trực tuyến (Winget-Lite — tải trực tiếp không cần cài Winget):</div>
+                <div id="wa-winget-presets" class="wa-picker-grid">
+                  <span class="muted small">Đang tải danh sách phần mềm...</span>
+                </div>
+                <div class="wa-inline-field">
+                  <label for="wa-winget-custom" class="muted small">Hoặc nhập thêm Winget ID (phân cách dấu phẩy):</label>
+                  <input id="wa-winget-custom" type="text" class="input input-sm" placeholder="Ví dụ: Google.Chrome, 7zip.7zip, UniKey.UniKey">
+                </div>
+              </div>
+              <div class="wa-picker-block">
+                <div class="wa-picker-subhead">Office 365 / Office Suite (qua LAN):</div>
+                <label class="checkbox-row compact">
+                  <input id="wa-opt-office365" type="checkbox">
+                  <span>Cài đặt Office 365 / Office Suite từ máy chủ LAN</span>
+                </label>
+                <div id="wa-office365-note" class="muted small"></div>
+              </div>
+              <div class="wa-picker-block">
+                <div class="wa-picker-subhead">Script / bộ cài cục bộ (postinstall/scripts/):</div>
+                <div id="wa-scripts-list" class="wa-picker-grid">
+                  <span class="muted small">Chưa có file .msi, .ps1, .cmd hoặc .bat trong postinstall/scripts/</span>
+                </div>
+              </div>
+            </div>
+
+            <div id="wa-pane-utilities" class="wa-picker-pane hidden" data-wa-pane="utilities">
+              <div id="wa-builtin-tasks" class="wa-builtin-tasks-wrap">
+                <span class="muted small">Đang tải danh sách tiện ích Windows...</span>
+              </div>
+            </div>
+
+            <div id="wa-pane-system" class="wa-picker-pane hidden" data-wa-pane="system">
+              <div class="wa-picker-block">
+                <label class="checkbox-row compact">
+                  <input id="wa-opt-online-drivers" type="checkbox">
+                  <span>Tự động cài Driver Online (Windows Update + quét thiết bị thiếu driver)</span>
+                </label>
+                <div class="wa-inline-field">
+                  <label class="checkbox-row compact">
+                    <input id="wa-opt-config-drivers" type="checkbox">
+                    <span>Dùng gói Driver offline / SDIO:</span>
+                  </label>
+                  <select id="wa-driver-pack" class="input input-sm">
+                    <option value="">-- Tự khớp theo Model (từ Cấu hình) --</option>
+                  </select>
+                </div>
+                <label class="checkbox-row compact">
+                  <input id="wa-opt-lan-fix" type="checkbox">
+                  <span>Sửa mạng LAN &amp; Firewall (chuyển Private + mở Ping/SMB nội bộ)</span>
+                </label>
+              </div>
             </div>
 
             <div class="winagent-actions">

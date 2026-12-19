@@ -1204,6 +1204,20 @@ test('Windows Online Agents tab helpers, dispatch validation, PXE opt-in, and DO
   assert.equal(uninstRes.error, '');
   assert.deepEqual(uninstRes.payload, { agent_ids: ['a1'], action: 'uninstall' });
 
+  // Custom per-item selection validation and summary
+  assert.notEqual(app.buildWinAgentDispatchPayload(['a1'], 'run_manifest', null, {}).error, '');
+  const customRes = app.buildWinAgentDispatchPayload(['a1'], 'run_manifest', null, {
+    online_drivers: true,
+    winget_packages: ['Google.Chrome', 'google.chrome', '7zip.7zip'],
+    builtin_tasks: ['disable_windows_update'],
+    lan_fix: true,
+  });
+  assert.equal(customRes.error, '');
+  assert.deepEqual(customRes.payload.custom.winget_packages, ['Google.Chrome', '7zip.7zip']);
+  assert.equal(customRes.payload.custom.online_drivers, true);
+  assert.equal(customRes.payload.custom.lan_fix, true);
+  assert.equal(app.summarizeWinAgentCustomSelection(customRes.payload.custom).total, 5);
+
   // PXE opt-in install_win_agent
   assert.equal(app.hasPostInstallItems({ install_win_agent: true }), true);
   const cfgRes = app.buildConfigPayload({
@@ -1249,6 +1263,11 @@ test('Windows Online Agents tab helpers, dispatch validation, PXE opt-in, and DO
   assert.match(html, /href="\/win\/uninstall-agent\.cmd"/);
   assert.match(html, /id="btn-dl-winagent-uninstall"/);
   assert.match(html, /id="btn-wa-dispatch-uninstall"/);
+  assert.match(html, /id="wa-pane-apps"/);
+  assert.match(html, /id="wa-pane-utilities"/);
+  assert.match(html, /id="wa-pane-system"/);
+  assert.match(html, /id="wa-winget-presets"/);
+  assert.match(html, /id="wa-builtin-tasks"/);
   assert.match(html, /id="cfg-pi-install-winagent"/);
   assert.doesNotMatch(html, /\bbtn-secondary\b/);
 });

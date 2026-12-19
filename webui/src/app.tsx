@@ -3,14 +3,33 @@ import {
   HardDrive,
   LayoutDashboard,
   LogOut,
-  Menu,
   MonitorCheck,
   Moon,
   Settings,
   Sun,
-  X,
 } from "lucide-react";
-import { Badge, Button, Toaster, toast } from "@/index";
+import {
+  Badge,
+  Button,
+  Separator,
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarTrigger,
+  Toaster,
+  toast,
+  useSidebar,
+} from "@/index";
 import { ClientPortal } from "@/components/client-portal";
 import { apiRequest } from "@/lib/api";
 import type { AuthStatus, ConsoleLogEntry, ServerSnapshot } from "@/types/api";
@@ -22,14 +41,102 @@ import { WindowsLabView } from "@/views/windows-lab-view";
 const NAV_ITEMS: Array<{
   id: NavSection;
   label: string;
-  sub: string;
   icon: typeof LayoutDashboard;
 }> = [
-  { id: "overview", label: "Tổng quan", sub: "Trạng thái & sẵn sàng", icon: LayoutDashboard },
-  { id: "pxe", label: "Bung ảnh PXE", sub: "Cài mới phòng máy", icon: HardDrive },
-  { id: "windows", label: "Phòng máy Windows", sub: "Tác vụ, LAN & UWF", icon: MonitorCheck },
-  { id: "system", label: "Hệ thống", sub: "Mạng, PIN & Console", icon: Settings },
+  { id: "overview", label: "Tổng quan", icon: LayoutDashboard },
+  { id: "pxe", label: "Bung ảnh PXE", icon: HardDrive },
+  { id: "windows", label: "Phòng máy Windows", icon: MonitorCheck },
+  { id: "system", label: "Hệ thống", icon: Settings },
 ];
+
+function AppSidebar({
+  section,
+  snapshot,
+  pendingPXE,
+  onlineWin,
+  onNavigate,
+}: {
+  section: NavSection;
+  snapshot: ServerSnapshot | null;
+  pendingPXE: number;
+  onlineWin: number;
+  onNavigate: (nextSection: NavSection, nextSubtab?: string) => void;
+}) {
+  const { setOpenMobile } = useSidebar();
+
+  return (
+    <Sidebar collapsible="icon">
+      <SidebarHeader>
+        <div className="flex h-10 items-center gap-2.5 px-1.5 group-data-[collapsible=icon]/sidebar:justify-center group-data-[collapsible=icon]/sidebar:px-0">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
+            <HardDrive className="size-4" />
+          </div>
+          <div className="min-w-0 leading-tight group-data-[collapsible=icon]/sidebar:hidden">
+            <div className="truncate text-sm font-semibold tracking-tight">LAN Deploy</div>
+            <div className="truncate text-[11px] text-sidebar-foreground/60">
+              Quản trị phòng máy
+            </div>
+          </div>
+        </div>
+      </SidebarHeader>
+
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarGroupLabel>Điều hướng</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isActive = section === item.id;
+                const badgeCount =
+                  item.id === "pxe" ? pendingPXE : item.id === "windows" ? onlineWin : 0;
+
+                return (
+                  <SidebarMenuItem key={item.id}>
+                    <SidebarMenuButton
+                      isActive={isActive}
+                      tooltip={item.label}
+                      onClick={() => {
+                        onNavigate(item.id);
+                        setOpenMobile(false);
+                      }}
+                    >
+                      <Icon />
+                      <span className="truncate group-data-[collapsible=icon]/sidebar:hidden">
+                        {item.label}
+                      </span>
+                      {badgeCount > 0 && <SidebarMenuBadge>{badgeCount}</SidebarMenuBadge>}
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                );
+              })}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </SidebarContent>
+
+      <SidebarFooter>
+        <div className="flex items-center justify-between gap-2 px-1.5 py-1 text-xs text-sidebar-foreground/70 group-data-[collapsible=icon]/sidebar:justify-center group-data-[collapsible=icon]/sidebar:px-0">
+          <span className="truncate font-mono group-data-[collapsible=icon]/sidebar:hidden">
+            {snapshot?.server_ip || "--"}
+          </span>
+          <Badge
+            variant={snapshot?.pxe_active ? "default" : "destructive"}
+            className="shrink-0 text-[10px] group-data-[collapsible=icon]/sidebar:px-1"
+            title={snapshot?.pxe_active ? "PXE đang hoạt động" : "PXE đang tắt"}
+          >
+            <span className="group-data-[collapsible=icon]/sidebar:hidden">
+              {snapshot?.pxe_active ? "PXE ON" : "PXE OFF"}
+            </span>
+            <span className="hidden group-data-[collapsible=icon]/sidebar:inline">
+              {snapshot?.pxe_active ? "ON" : "OFF"}
+            </span>
+          </Badge>
+        </div>
+      </SidebarFooter>
+    </Sidebar>
+  );
+}
 
 export function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
@@ -42,7 +149,6 @@ export function App() {
     windows: "online",
     system: "network",
   });
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dark, setDark] = useState(true);
 
   useEffect(() => {
@@ -149,7 +255,6 @@ export function App() {
     if (nextSubtab) {
       setSubtabs((prev) => ({ ...prev, [nextSection]: nextSubtab }));
     }
-    setMobileMenuOpen(false);
   }
 
   if (auth === null) {
@@ -178,122 +283,21 @@ export function App() {
   const activeNav = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground">
-      {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-border bg-card md:flex">
-        <div className="flex h-14 items-center gap-2.5 border-b border-border px-4">
-          <div className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <HardDrive className="size-4" />
-          </div>
-          <div className="leading-tight">
-            <div className="text-sm font-bold tracking-tight">LAN Deploy</div>
-            <div className="text-[11px] text-muted-foreground">PXE &amp; Lab Studio</div>
-          </div>
-        </div>
+    <SidebarProvider>
+      <AppSidebar
+        section={section}
+        snapshot={snapshot}
+        pendingPXE={pendingPXE}
+        onlineWin={onlineWin}
+        onNavigate={handleNavigate}
+      />
 
-        <nav className="flex-1 space-y-1 p-3">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavigate(item.id)}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition ${
-                  isActive
-                    ? "bg-primary text-primary-foreground"
-                    : "text-foreground/80 hover:bg-accent hover:text-foreground"
-                }`}
-              >
-                <Icon className="size-4 shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium">{item.label}</div>
-                  <div
-                    className={`truncate text-[11px] ${
-                      isActive ? "text-primary-foreground/75" : "text-muted-foreground"
-                    }`}
-                  >
-                    {item.sub}
-                  </div>
-                </div>
-                {item.id === "pxe" && pendingPXE > 0 && (
-                  <Badge variant={isActive ? "secondary" : "default"} className="text-[11px]">
-                    {pendingPXE}
-                  </Badge>
-                )}
-                {item.id === "windows" && onlineWin > 0 && (
-                  <Badge variant={isActive ? "secondary" : "outline"} className="text-[11px]">
-                    {onlineWin}
-                  </Badge>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="border-t border-border p-3 text-xs text-muted-foreground">
-          <div className="flex items-center justify-between">
-            <span className="font-mono">{snapshot?.server_ip || "--"}</span>
-            <Badge variant={snapshot?.pxe_active ? "default" : "destructive"} className="text-[10px]">
-              {snapshot?.pxe_active ? "PXE ON" : "PXE OFF"}
-            </Badge>
-          </div>
-        </div>
-      </aside>
-
-      {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden">
-          <div
-            className="fixed inset-0 bg-black/60"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <aside className="relative z-10 flex w-64 flex-col bg-card p-3 shadow-xl">
-            <div className="mb-3 flex items-center justify-between px-2">
-              <span className="font-bold">LAN Deploy</span>
-              <Button size="icon" variant="ghost" onClick={() => setMobileMenuOpen(false)}>
-                <X className="size-4" />
-              </Button>
-            </div>
-            <nav className="space-y-1">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const isActive = section === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleNavigate(item.id)}
-                    className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium ${
-                      isActive
-                        ? "bg-primary text-primary-foreground"
-                        : "text-foreground/80 hover:bg-accent"
-                    }`}
-                  >
-                    <Icon className="size-4" />
-                    {item.label}
-                  </button>
-                );
-              })}
-            </nav>
-          </aside>
-        </div>
-      )}
-
-      {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-border bg-background/95 px-4 backdrop-blur">
-          <div className="flex items-center gap-3">
-            <Button
-              size="icon"
-              variant="ghost"
-              className="md:hidden"
-              onClick={() => setMobileMenuOpen(true)}
-            >
-              <Menu className="size-5" />
-            </Button>
-            <h1 className="text-base font-semibold">{activeNav.label}</h1>
+      <SidebarInset>
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between border-b border-border bg-background/95 px-4 backdrop-blur">
+          <div className="flex items-center gap-2.5">
+            <SidebarTrigger />
+            <Separator orientation="vertical" className="h-4" />
+            <h1 className="text-sm font-semibold">{activeNav.label}</h1>
             {snapshot && (
               <Badge variant="outline" className="hidden font-mono text-xs sm:inline-flex">
                 {snapshot.dhcp_mode === "standalone" ? "Standalone DHCP" : "ProxyDHCP"} ·{" "}
@@ -353,9 +357,9 @@ export function App() {
             />
           )}
         </main>
-      </div>
+      </SidebarInset>
 
       <Toaster position="bottom-right" />
-    </div>
+    </SidebarProvider>
   );
 }

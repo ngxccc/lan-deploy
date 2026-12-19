@@ -36,7 +36,7 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
       expect(task.title.trim().length).toBeGreaterThan(0);
       expect(decoded).toContain(task.title);
     }
-    expect(html).toContain("Giao diện, Bàn phím &amp; Trải nghiệm");
+    expect(html).toContain("Giao diện, Bàn phím, Trải nghiệm");
     expect(html).not.toContain(">ui_input<");
     expect(html).not.toContain(">UI_INPUT<");
   });

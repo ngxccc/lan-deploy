@@ -102,11 +102,11 @@ export function getUWFBadge(state?: string): UWFBadgeMeta {
 }
 
 export const UTILITY_GROUP_LABELS: Record<string, string> = {
-  performance: "Hiệu năng & Nguồn điện",
-  privacy: "Quyền riêng tư & Gỡ Bloatware",
-  explorer: "Giao diện & File Explorer",
-  ui_input: "Giao diện, Bàn phím & Trải nghiệm",
-  system: "Hệ thống & Mạng phòng máy",
+  performance: "Hiệu năng, Nguồn điện",
+  privacy: "Quyền riêng tư, Gỡ Bloatware",
+  explorer: "Giao diện File Explorer",
+  ui_input: "Giao diện, Bàn phím, Trải nghiệm",
+  system: "Hệ thống, Mạng phòng máy",
 };
 
 export function groupBuiltinTasks(

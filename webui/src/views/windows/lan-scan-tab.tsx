@@ -104,7 +104,7 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
     <Card>
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <CardTitle className="text-base">Quét toàn mạng LAN &amp; Chẩn đoán Firewall</CardTitle>
+          <CardTitle className="text-base">Quét toàn mạng LAN, chẩn đoán Firewall</CardTitle>
           <CardDescription>
             {lanScan?.subnet
               ? `Subnet ${lanScan.subnet} · ${lanScan.online_count} online · ${lanScan.firewall_suspected_count} nghi chặn Firewall`

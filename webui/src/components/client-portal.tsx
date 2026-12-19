@@ -59,7 +59,7 @@ export function ClientPortal({ onLoginSuccess }: ClientPortalProps) {
             <div>
               <CardTitle className="text-xl">LAN Deploy — Cổng máy trạm</CardTitle>
               <CardDescription>
-                Tải công cụ cài đặt &amp; sửa mạng LAN cho máy Windows. Chức năng quản trị đã được bảo vệ.
+                Tải công cụ cài đặt, sửa mạng LAN cho máy Windows. Chức năng quản trị đã được bảo vệ.
               </CardDescription>
             </div>
           </div>

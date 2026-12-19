@@ -60,7 +60,7 @@ export function PXEConfigTab({
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Cấu hình bung ảnh &amp; chia ổ đĩa</CardTitle>
+        <CardTitle className="text-base">Cấu hình bung ảnh, chia ổ đĩa</CardTitle>
         <CardDescription>
           Chọn ảnh hệ điều hành, kiểu phân vùng và hành động sau khi bung xong.
         </CardDescription>

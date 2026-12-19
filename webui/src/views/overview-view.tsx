@@ -45,7 +45,7 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
 
   const checklist = [
     {
-      label: "Mạng & Dịch vụ PXE",
+      label: "Mạng PXE",
       ok: pxeRunning,
       detail: pxeRunning
         ? `${snapshot.interface_name || "NIC"} · ${snapshot.server_ip}:${snapshot.http_port} (${snapshot.dhcp_mode === "standalone" ? "Standalone DHCP" : "ProxyDHCP"})`
@@ -102,7 +102,7 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
         />
 
         <StatCard
-          label="Trạng thái PXE & Mạng"
+          label="Trạng thái PXE"
           icon={<Network className="size-4" />}
           value={
             <div className="flex items-center gap-2 text-base font-normal">
@@ -153,7 +153,7 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
             </div>
             <CardTitle className="mt-2 text-lg">Bung ảnh PXE hàng loạt</CardTitle>
             <CardDescription>
-              Chọn ảnh hệ điều hành, cấu hình chia ổ cứng &amp; Post-Install, sau đó duyệt máy trạm boot PXE để bung đồng loạt (HTTP / SMB / Multicast).
+              Chọn ảnh hệ điều hành, cấu hình chia ổ cứng, Post-Install, sau đó duyệt máy trạm boot PXE để bung đồng loạt (HTTP / SMB / Multicast).
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
@@ -162,7 +162,7 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
               <ArrowRight className="ml-1.5 size-4" />
             </Button>
             <Button variant="outline" onClick={() => onNavigate("pxe", "config")}>
-              Cấu hình ảnh &amp; phân vùng
+              Cấu hình bung ảnh
             </Button>
           </CardContent>
         </Card>

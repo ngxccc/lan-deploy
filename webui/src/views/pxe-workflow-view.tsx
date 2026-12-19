@@ -193,11 +193,11 @@ export function PXEWorkflowView({
           <TabsList>
             <TabsTrigger value="queue">
               <Play className="mr-1.5 size-4" />
-              1. Hàng đợi &amp; Triển khai ({clients.length})
+              1. Hàng đợi ({clients.length})
             </TabsTrigger>
             <TabsTrigger value="config">
               <Settings2 className="mr-1.5 size-4" />
-              2. Ảnh &amp; Phân vùng
+              2. Cấu hình bung ảnh
             </TabsTrigger>
             <TabsTrigger value="postinstall">
               <Layers className="mr-1.5 size-4" />
@@ -205,7 +205,7 @@ export function PXEWorkflowView({
             </TabsTrigger>
             <TabsTrigger value="images">
               <FolderArchive className="mr-1.5 size-4" />
-              4. Kho ảnh &amp; Engine ({images.length})
+              4. Kho ảnh ({images.length})
             </TabsTrigger>
           </TabsList>
 

@@ -135,7 +135,7 @@ export function SystemView({
           persist: true,
         }),
       {
-        successMessage: "Đã áp dụng cấu hình Mạng & PXE và lưu vào config.json",
+        successMessage: "Đã áp dụng cấu hình mạng PXE và lưu vào config.json",
         errorMessage: "Lỗi cập nhật mạng",
         onSuccess: () => {
           setNetDirty(false);
@@ -207,15 +207,15 @@ export function SystemView({
       <TabsList>
         <TabsTrigger value="network">
           <Network className="mr-1.5 size-4" />
-          Mạng &amp; PXE Server
+          Mạng PXE
         </TabsTrigger>
         <TabsTrigger value="security">
           <Shield className="mr-1.5 size-4" />
-          Bảo mật &amp; Cập nhật
+          Bảo mật, Cập nhật
         </TabsTrigger>
         <TabsTrigger value="logs">
           <ScrollText className="mr-1.5 size-4" />
-          Nhật ký &amp; Console
+          Nhật ký Console
         </TabsTrigger>
       </TabsList>
 
@@ -225,7 +225,7 @@ export function SystemView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <CardTitle className="text-base">
-                  Card mạng &amp; Dịch vụ PXE (Đổi nóng không cần tắt server)
+                  Card mạng, dịch vụ PXE (Đổi nóng không cần tắt server)
                 </CardTitle>
                 <CardDescription>
                   Chuyển đổi card mạng LAN, chế độ ProxyDHCP / Standalone DHCP hoặc bật/tắt PXE trực tiếp.
@@ -338,7 +338,7 @@ export function SystemView({
 
             <div className="flex items-center gap-2">
               <Button onClick={handleApplyNetwork} disabled={netSaving || Boolean(rt?.busy)}>
-                {netSaving ? "Đang áp dụng..." : "Áp dụng & Lưu cấu hình mạng"}
+                {netSaving ? "Đang áp dụng..." : "Áp dụng, lưu cấu hình mạng"}
               </Button>
               <Button
                 variant="outline"
@@ -486,7 +486,7 @@ export function SystemView({
         <Card>
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <CardTitle className="text-base">Console Server &amp; Nhật ký hệ thống</CardTitle>
+              <CardTitle className="text-base">Console Server, nhật ký hệ thống</CardTitle>
               <CardDescription>
                 Theo dõi trực tiếp log DHCP/PXE, Auth PIN, SMB, Multicast và WinAgent theo thời gian thực.
               </CardDescription>

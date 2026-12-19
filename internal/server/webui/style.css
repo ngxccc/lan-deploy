@@ -2365,6 +2365,12 @@ input:disabled, select:disabled {
   width: 38px;
   text-align: center;
 }
+.winagent-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
 .winagent-progress-wrap {
   margin-top: 4px;
   display: flex;

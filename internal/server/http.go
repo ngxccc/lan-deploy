@@ -167,6 +167,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.RouteWinAgentsPrefix+"/", h.handleWinAgentSubroute)
 	h.mux.HandleFunc(contract.RouteWinRunCmd, h.handleWinRunCmd)
 	h.mux.HandleFunc(contract.RouteWinInstallAgentCmd, h.handleWinInstallAgentCmd)
+	h.mux.HandleFunc(contract.RouteWinUninstallAgentCmd, h.handleWinUninstallAgentCmd)
 	h.mux.HandleFunc("/api/server/update", h.handleServerUpdateStatus)
 	h.mux.HandleFunc("/api/server/update/check", h.handleServerUpdateCheck)
 	h.mux.HandleFunc("/api/server/update/apply", h.handleServerUpdateApply)
@@ -305,8 +306,9 @@ func (h *HTTPHandler) buildSnapshot() protocol.ServerSnapshot {
 			ClusterToken:       token,
 			DiscoveryPort:      contract.WinAgentDiscoveryPort,
 			DiscoveryActive:    discActive,
-			OneShotCmdURL:      srvURL + contract.RouteWinRunCmd,
-			InstallAgentCmdURL: srvURL + contract.RouteWinInstallAgentCmd,
+			OneShotCmdURL:        srvURL + contract.RouteWinRunCmd,
+			InstallAgentCmdURL:   srvURL + contract.RouteWinInstallAgentCmd,
+			UninstallAgentCmdURL: srvURL + contract.RouteWinUninstallAgentCmd,
 			OnlineCount:        onlineCnt,
 			BusyCount:          busyCnt,
 		}
@@ -1524,6 +1526,18 @@ func (h *HTTPHandler) handleWinInstallAgentCmd(w http.ResponseWriter, r *http.Re
 	script := RenderInstallAgentCmd(h.serverBaseURL(r), h.agentToken())
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="lan-deploy-install-agent.cmd"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, script)
+}
+
+func (h *HTTPHandler) handleWinUninstallAgentCmd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	script := RenderUninstallAgentCmd()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="lan-deploy-uninstall-agent.cmd"`)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, script)
 }

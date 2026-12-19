@@ -227,6 +227,7 @@ func TestGeneratedCmdScriptsEscapeAmpersand(t *testing.T) {
 	}
 	scripts := map[string]string{
 		"RenderInstallAgentCmd":     RenderInstallAgentCmd("http://192.168.1.182:8080", "tok"),
+		"RenderUninstallAgentCmd":   RenderUninstallAgentCmd(),
 		"RenderOneShotCmd":          RenderOneShotCmd("http://192.168.1.182:8080", "tok"),
 		"RenderLANFixCmd":           RenderLANFixCmd("http://192.168.1.182:8080"),
 		"RenderOffice365InstallCmd": officeCmd,
@@ -248,6 +249,35 @@ func TestGeneratedCmdScriptsEscapeAmpersand(t *testing.T) {
 					t.Errorf("%s line %d has unescaped '&' in cmd.exe echo/title: %q", name, lineNo+1, line)
 				}
 			}
+		}
+	}
+}
+
+func TestWinUninstallAgentCmdEndpoint(t *testing.T) {
+	handler := NewHTTPHandler(nil, nil, HTTPOptions{
+		ServerIP: "192.168.1.182",
+		HTTPPort: 8080,
+	})
+	req := httptest.NewRequest(http.MethodGet, contract.RouteWinUninstallAgentCmd, nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "lan-deploy-uninstall-agent.cmd") {
+		t.Fatalf("unexpected Content-Disposition: %q", cd)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"winagent -uninstall",
+		"sc stop " + contract.WinAgentServiceName,
+		"sc delete " + contract.WinAgentServiceName,
+		"taskkill /F /IM lan-deploy.exe",
+		contract.PostInstallWindowsBaseDir,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("uninstall script missing %q", want)
 		}
 	}
 }

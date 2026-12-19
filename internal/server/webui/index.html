@@ -315,7 +315,8 @@
             </div>
             <div class="winagent-onboard-actions">
               <a id="btn-dl-winagent-install" class="btn btn-primary btn-sm" href="/win/install-agent.cmd" download="lan-deploy-install-agent.cmd">Tải script cài Agent (.cmd)</a>
-              <a id="btn-dl-winagent-oneshot" class="btn btn-secondary btn-sm" href="/win/run.cmd" download="lan-deploy-run.cmd">Tải script chạy 1 lần - 0 Service (.cmd)</a>
+              <a id="btn-dl-winagent-oneshot" class="btn btn-outline btn-sm" href="/win/run.cmd" download="lan-deploy-run.cmd">Tải script chạy 1 lần (.cmd)</a>
+              <a id="btn-dl-winagent-uninstall" class="btn btn-danger btn-sm" href="/win/uninstall-agent.cmd" download="lan-deploy-uninstall-agent.cmd">Tải script gỡ sạch Agent (.cmd)</a>
             </div>
           </div>
 
@@ -345,8 +346,8 @@
 
             <div class="winagent-actions">
               <button type="button" id="btn-wa-dispatch-run" class="btn btn-primary btn-sm" disabled>Đẩy tác vụ cho máy đã chọn</button>
-              <button type="button" id="btn-wa-dispatch-reboot" class="btn btn-secondary btn-sm" disabled>Khởi động lại</button>
-              <button type="button" id="btn-wa-dispatch-shutdown" class="btn btn-secondary btn-sm" disabled>Tắt máy</button>
+              <button type="button" id="btn-wa-dispatch-reboot" class="btn btn-outline btn-sm" disabled>Khởi động lại</button>
+              <button type="button" id="btn-wa-dispatch-shutdown" class="btn btn-outline btn-sm" disabled>Tắt máy</button>
               <button type="button" id="btn-wa-dispatch-uninstall" class="btn btn-danger btn-sm" disabled>Gỡ sạch Agent (1-click)</button>
               <span id="winagents-feedback" class="feedback-text"></span>
             </div>
@@ -1256,7 +1257,7 @@
         </div>
         <div id="upd-status-banner" class="upd-status-banner">Nhấn "Kiểm tra cập nhật" để kiểm tra bản mới từ GitHub.</div>
         <div class="upd-modal-footer">
-          <button id="btn-upd-check" class="btn btn-secondary btn-sm" type="button">Kiểm tra cập nhật</button>
+          <button id="btn-upd-check" class="btn btn-outline btn-sm" type="button">Kiểm tra cập nhật</button>
           <button id="btn-upd-apply" class="btn btn-primary btn-sm" type="button" disabled>Cập nhật ngay</button>
         </div>
       </div>

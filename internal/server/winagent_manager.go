@@ -554,3 +554,42 @@ func RenderInstallAgentCmd(serverURL, token string) string {
 	b.WriteString("pause\r\n")
 	return b.String()
 }
+
+// RenderUninstallAgentCmd generates a standalone Windows Administrator .cmd script that stops,
+// removes the LanDeployAgent Windows Service, terminates any lingering process, and deletes
+// C:\ProgramData\LanDeploy cleanly (works even if the machine is offline or half-installed).
+func RenderUninstallAgentCmd() string {
+	var b strings.Builder
+	b.WriteString("@echo off\r\n")
+	b.WriteString("setlocal EnableExtensions\r\n")
+	b.WriteString("chcp 65001 >nul\r\n")
+	b.WriteString("title LAN Deploy - Go sach Windows Lab Agent\r\n")
+	b.WriteString("\r\n")
+	b.WriteString("net session >nul 2>&1\r\n")
+	b.WriteString("if %errorlevel% neq 0 (\r\n")
+	b.WriteString("  echo [LOI] Vui long nhap chuot phai chon \"Run as administrator\".\r\n")
+	b.WriteString("  pause\r\n")
+	b.WriteString("  exit /b 1\r\n")
+	b.WriteString(")\r\n\r\n")
+	b.WriteString("set \"INSTALL_DIR=" + contract.PostInstallWindowsBaseDir + "\"\r\n")
+	b.WriteString("echo [1/3] Dang dung ^& go Windows Service " + contract.WinAgentServiceName + "...\r\n")
+	b.WriteString("if exist \"%INSTALL_DIR%\\lan-deploy.exe\" (\r\n")
+	b.WriteString("  \"%INSTALL_DIR%\\lan-deploy.exe\" winagent -uninstall\r\n")
+	b.WriteString(")\r\n")
+	b.WriteString("sc stop " + contract.WinAgentServiceName + " >nul 2>&1\r\n")
+	b.WriteString("timeout /t 2 /nobreak >nul\r\n")
+	b.WriteString("sc delete " + contract.WinAgentServiceName + " >nul 2>&1\r\n")
+	b.WriteString("taskkill /F /IM lan-deploy.exe >nul 2>&1\r\n")
+	b.WriteString("timeout /t 1 /nobreak >nul\r\n\r\n")
+	b.WriteString("echo [2/3] Dang xoa thu muc cai dat %INSTALL_DIR%...\r\n")
+	b.WriteString("if exist \"%INSTALL_DIR%\" rmdir /S /Q \"%INSTALL_DIR%\" >nul 2>&1\r\n\r\n")
+	b.WriteString("echo [3/3] Dang kiem tra ket qua...\r\n")
+	b.WriteString("sc query " + contract.WinAgentServiceName + " >nul 2>&1\r\n")
+	b.WriteString("if %errorlevel% equ 0 (\r\n")
+	b.WriteString("  echo [CANH BAO] Service " + contract.WinAgentServiceName + " dang cho Windows xoa khi khoi dong lai.\r\n")
+	b.WriteString(") else (\r\n")
+	b.WriteString("  echo [OK] Da go sach hoan toan Windows Service " + contract.WinAgentServiceName + " va thu muc cai dat.\r\n")
+	b.WriteString(")\r\n")
+	b.WriteString("pause\r\n")
+	return b.String()
+}

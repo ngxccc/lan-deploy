@@ -1214,14 +1214,43 @@ test('Windows Online Agents tab helpers, dispatch validation, PXE opt-in, and DO
   assert.equal(cfgRes.error, '');
   assert.equal(cfgRes.payload.post_install.install_win_agent, true);
 
+  // Nested registration view model extraction
+  const vm = app.extractWinAgentViewModel({
+    id: '18:60:24:ef:3b:20',
+    display_name: 'PC-05',
+    state: 'busy',
+    progress_percent: 42,
+    current_step: 'Cài driver',
+    registration: {
+      id: '18:60:24:ef:3b:20',
+      hostname: 'PC-05',
+      ip: '192.168.1.106',
+      model: 'HP ProDesk 400 G5',
+      os_version: 'Windows 10 Pro',
+      arch: 'amd64',
+      agent_version: 'v1.4.0',
+    },
+  });
+  assert.equal(vm.displayName, 'PC-05');
+  assert.equal(vm.ip, '192.168.1.106');
+  assert.equal(vm.mac, '18:60:24:ef:3b:20');
+  assert.equal(vm.model, 'HP ProDesk 400 G5');
+  assert.equal(vm.osVersion, 'Windows 10 Pro');
+  assert.equal(vm.arch, 'amd64');
+  assert.equal(vm.agentVersion, 'v1.4.0');
+  assert.equal(vm.progress, 42);
+
   // DOM invariants
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   assert.match(html, /data-nav="winagents"/);
   assert.match(html, /id="section-winagents"/);
   assert.match(html, /href="\/win\/install-agent\.cmd"/);
   assert.match(html, /href="\/win\/run\.cmd"/);
+  assert.match(html, /href="\/win\/uninstall-agent\.cmd"/);
+  assert.match(html, /id="btn-dl-winagent-uninstall"/);
   assert.match(html, /id="btn-wa-dispatch-uninstall"/);
   assert.match(html, /id="cfg-pi-install-winagent"/);
+  assert.doesNotMatch(html, /\bbtn-secondary\b/);
 });
 
 test('formatServerUpdateBadge covers all update lifecycle states and DOM invariants hold', () => {

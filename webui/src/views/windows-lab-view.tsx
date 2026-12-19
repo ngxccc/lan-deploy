@@ -21,6 +21,11 @@ import {
   Checkbox,
   Label,
   Progress,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Separator,
   Tabs,
   TabsContent,
@@ -31,7 +36,6 @@ import {
 import { BuiltinTaskPicker } from "@/components/builtin-task-picker";
 import { EmptyState } from "@/components/empty-state";
 import { LogViewerDialog } from "@/components/log-viewer-dialog";
-import { NativeSelect } from "@/components/native-select";
 import { ScriptDownloadGrid } from "@/components/script-download-grid";
 import { SwitchField } from "@/components/switch-field";
 import { WingetAppPicker } from "@/components/winget-app-picker";
@@ -515,19 +519,24 @@ export function WindowsLabView({
                       <Separator />
                       <div className="space-y-1.5">
                       <Label htmlFor="wa-driver-pack">Hoặc chọn gói Driver Offline (postinstall/drivers/)</Label>
-                      <NativeSelect
-                        id="wa-driver-pack"
-                        className="max-w-md"
-                        value={driverPack}
-                        onChange={(e) => setDriverPack(e.target.value)}
+                      <Select
+                        value={driverPack || "__none__"}
+                        onValueChange={(v) => setDriverPack(!v || v === "__none__" ? "" : v)}
                       >
-                        <option value="">-- Không dùng gói offline --</option>
-                        {(catalog?.drivers ?? []).map((d) => (
-                          <option key={d.name} value={d.name}>
-                            {d.name}
-                          </option>
-                        ))}
-                      </NativeSelect>
+                        <SelectTrigger id="wa-driver-pack" className="max-w-md">
+                          <SelectValue>
+                            {driverPack || "-- Không dùng gói offline --"}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__">-- Không dùng gói offline --</SelectItem>
+                          {(catalog?.drivers ?? []).map((d) => (
+                            <SelectItem key={d.name} value={d.name}>
+                              {d.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                       </div>
                     </>
                   )}

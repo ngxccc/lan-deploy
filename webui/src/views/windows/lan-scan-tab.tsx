@@ -11,10 +11,14 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   toast,
 } from "@/index";
 import { EmptyState } from "@/components/empty-state";
-import { NativeSelect } from "@/components/native-select";
 import { ipToNumber, naturalCompare } from "@/lib/api";
 import { runServerAction, serverClient } from "@/lib/server-client";
 import type { LANScanHost, LANScanReport } from "@/types/api";
@@ -147,16 +151,30 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
             onChange={(e) => setLanSearch(e.target.value)}
             className="max-w-xs"
           />
-          <NativeSelect
-            className="w-auto"
+          <Select
             value={lanFilter}
-            onChange={(e) => setLanFilter(e.target.value)}
+            onValueChange={(v) => {
+              if (v) setLanFilter(v);
+            }}
           >
-            <option value="all">Tất cả trạng thái</option>
-            <option value="online">Đang Online</option>
-            <option value="firewall">Nghi chặn Firewall</option>
-            <option value="smb">Mở SMB 445</option>
-          </NativeSelect>
+            <SelectTrigger className="w-[190px]">
+              <SelectValue>
+                {lanFilter === "online"
+                  ? "Đang Online"
+                  : lanFilter === "firewall"
+                    ? "Nghi chặn Firewall"
+                    : lanFilter === "smb"
+                      ? "Mở SMB 445"
+                      : "Tất cả trạng thái"}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả trạng thái</SelectItem>
+              <SelectItem value="online">Đang Online</SelectItem>
+              <SelectItem value="firewall">Nghi chặn Firewall</SelectItem>
+              <SelectItem value="smb">Mở SMB 445</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
 
         {filteredHosts.length === 0 ? (

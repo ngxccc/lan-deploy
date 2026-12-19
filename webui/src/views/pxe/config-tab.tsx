@@ -10,10 +10,14 @@ import {
   Checkbox,
   Input,
   Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Separator,
   Switch,
 } from "@/index";
-import { NativeSelect } from "@/components/native-select";
 import { formatBytes } from "@/lib/api";
 import type {
   CustomPartitionSpec,
@@ -75,37 +79,62 @@ export function PXEConfigTab({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="pxe-image">File ảnh hệ điều hành</Label>
-            <NativeSelect
-              id="pxe-image"
-              value={draft.image_name}
-              onChange={(e) => {
-                const img = images.find((i) => i.name === e.target.value);
-                onPatchDraft({
-                  image_name: e.target.value,
-                  ...(img ? { engine: img.engine } : {}),
-                });
-              }}
-            >
-              <option value="">-- Chọn file ảnh trong images/ --</option>
-              {images.map((img) => (
-                <option key={img.name} value={img.name}>
-                  {img.name} ({formatBytes(img.size_bytes)} · {img.engine})
-                </option>
-              ))}
-            </NativeSelect>
+            {(() => {
+              const selectedImg = images.find((i) => i.name === draft.image_name);
+              const imgLabel = selectedImg
+                ? `${selectedImg.name} (${formatBytes(selectedImg.size_bytes)} · ${selectedImg.engine})`
+                : draft.image_name || "-- Chọn file ảnh trong images/ --";
+              return (
+                <Select
+                  value={draft.image_name || "__none__"}
+                  onValueChange={(v) => {
+                    const nextName = !v || v === "__none__" ? "" : v;
+                    const img = images.find((i) => i.name === nextName);
+                    onPatchDraft({
+                      image_name: nextName,
+                      ...(img ? { engine: img.engine } : {}),
+                    });
+                  }}
+                >
+                  <SelectTrigger id="pxe-image">
+                    <SelectValue>{imgLabel}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">-- Chọn file ảnh trong images/ --</SelectItem>
+                    {images.map((img) => (
+                      <SelectItem key={img.name} value={img.name}>
+                        {img.name} ({formatBytes(img.size_bytes)} · {img.engine})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              );
+            })()}
           </div>
 
           <div className="space-y-1.5">
             <Label htmlFor="pxe-layout">Kiểu chia phân vùng</Label>
-            <NativeSelect
-              id="pxe-layout"
+            <Select
               value={draft.layout_mode}
-              onChange={(e) => onPatchDraft({ layout_mode: e.target.value as LayoutMode })}
+              onValueChange={(v) => {
+                if (v) onPatchDraft({ layout_mode: v as LayoutMode });
+              }}
             >
-              <option value="split_cd">Chia 2 ổ C: (Windows) + D: (Data)</option>
-              <option value="full_c">Gộp 1 ổ C: duy nhất (toàn bộ đĩa)</option>
-              <option value="custom">Tùy chỉnh nhiều phân vùng (1–4 ổ)</option>
-            </NativeSelect>
+              <SelectTrigger id="pxe-layout">
+                <SelectValue>
+                  {draft.layout_mode === "split_cd"
+                    ? "Chia 2 ổ C: (Windows) + D: (Data)"
+                    : draft.layout_mode === "full_c"
+                      ? "Gộp 1 ổ C: duy nhất (toàn bộ đĩa)"
+                      : "Tùy chỉnh nhiều phân vùng (1–4 ổ)"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="split_cd">Chia 2 ổ C: (Windows) + D: (Data)</SelectItem>
+                <SelectItem value="full_c">Gộp 1 ổ C: duy nhất (toàn bộ đĩa)</SelectItem>
+                <SelectItem value="custom">Tùy chỉnh nhiều phân vùng (1–4 ổ)</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
 
@@ -188,15 +217,27 @@ export function PXEConfigTab({
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="pxe-post-act">Sau khi bung xong</Label>
-            <NativeSelect
-              id="pxe-post-act"
+            <Select
               value={draft.post_action}
-              onChange={(e) => onPatchDraft({ post_action: e.target.value as PostAction })}
+              onValueChange={(v) => {
+                if (v) onPatchDraft({ post_action: v as PostAction });
+              }}
             >
-              <option value="reboot">Khởi động lại vào Windows</option>
-              <option value="shutdown">Tắt máy</option>
-              <option value="idle">Giữ nguyên màn hình chờ</option>
-            </NativeSelect>
+              <SelectTrigger id="pxe-post-act">
+                <SelectValue>
+                  {draft.post_action === "reboot"
+                    ? "Khởi động lại vào Windows"
+                    : draft.post_action === "shutdown"
+                      ? "Tắt máy"
+                      : "Giữ nguyên màn hình chờ"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="reboot">Khởi động lại vào Windows</SelectItem>
+                <SelectItem value="shutdown">Tắt máy</SelectItem>
+                <SelectItem value="idle">Giữ nguyên màn hình chờ</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="pxe-prefix">Tiền tố đặt tên máy (VD: PC-)</Label>

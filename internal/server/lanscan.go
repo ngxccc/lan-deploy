@@ -210,7 +210,7 @@ func RenderLANFixCmd(serverURL string) string {
 	w("@echo off")
 	w("setlocal EnableExtensions")
 	w("chcp 65001 >nul 2>&1")
-	w("title LAN Deploy - Chan doan & Tu dong sua mang LAN / Firewall phong may")
+	w("title LAN Deploy - Chan doan ^& Tu dong sua mang LAN / Firewall phong may")
 	w("")
 	w("net session >nul 2>&1")
 	w("if not %errorlevel%==0 (")
@@ -223,7 +223,7 @@ func RenderLANFixCmd(serverURL string) string {
 	w("set \"PS1=%TEMP%\\lan-deploy-fix-lan.ps1\"")
 	w("if exist \"%REPORT%\" del /f /q \"%REPORT%\" >nul 2>&1")
 	w("")
-	w("echo Dang chay chan doan & sua mang LAN (bao cao se luu tai %REPORT%)...")
+	w("echo Dang chay chan doan ^& sua mang LAN (bao cao se luu tai %REPORT%)...")
 	w("")
 	w("> \"%PS1%\" (")
 	psLines := []string{

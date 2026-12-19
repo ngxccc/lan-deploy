@@ -133,12 +133,12 @@ export const CLIENT_STATE_LABELS: Record<
   string,
   { label: string; variant: "default" | "secondary" | "destructive" | "outline" }
 > = {
-  pending: { label: "Chờ duyệt", variant: "secondary" },
+  pending_approval: { label: "Chờ duyệt", variant: "secondary" },
   queued: { label: "Trong hàng đợi", variant: "secondary" },
-  multicast_waiting: { label: "Chờ đợt Multicast", variant: "secondary" },
   deploying: { label: "Đang bung ảnh", variant: "default" },
-  postinstall: { label: "Đang chạy Post-Install", variant: "default" },
+  post_deploy: { label: "Đang hoàn thiện ổ đĩa", variant: "default" },
+  post_install: { label: "Đang chạy Post-Install", variant: "default" },
   completed: { label: "Hoàn tất", variant: "outline" },
   failed: { label: "Lỗi", variant: "destructive" },
-  cancelled: { label: "Đã hủy", variant: "outline" },
+  rejected: { label: "Đã từ chối", variant: "outline" },
 };

@@ -33,9 +33,9 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
   const clients = snapshot.clients ?? [];
   const winAgents = snapshot.win_agents ?? [];
   const images = snapshot.images ?? [];
-  const pendingPXE = clients.filter((c) => c.state === "pending").length;
+  const pendingPXE = clients.filter((c) => c.state === "pending_approval").length;
   const activePXE = clients.filter((c) =>
-    ["deploying", "postinstall", "queued", "multicast_waiting"].includes(c.state)
+    ["deploying", "post_deploy", "post_install", "queued"].includes(c.state)
   ).length;
   const onlineWin = winAgents.filter((a) => a.state !== "offline").length;
   const frozenWin = winAgents.filter((a) => a.registration?.uwf_state === "enabled").length;

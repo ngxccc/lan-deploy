@@ -144,11 +144,51 @@ type WinAgentStatus struct {
 	LastSeen            time.Time            `json:"last_seen"`
 }
 
-// WinAgentDispatchRequest dispatches a batch action or post-install groups to selected Windows agents.
+// WinAgentCustomSelection lets the Web UI pick exact ad-hoc items to push to online Windows PCs
+// without modifying the saved PXE post-install configuration.
+type WinAgentCustomSelection struct {
+	OnlineDrivers    bool     `json:"online_drivers,omitempty"`
+	UseConfigDrivers bool     `json:"use_config_drivers,omitempty"`
+	DriverPack       string   `json:"driver_pack,omitempty"`
+	WingetPackages   []string `json:"winget_packages,omitempty"`
+	Scripts          []string `json:"scripts,omitempty"`
+	IncludeOffice365 bool     `json:"include_office365,omitempty"`
+	BuiltinTasks     []string `json:"builtin_tasks,omitempty"`
+	LANFix           bool     `json:"lan_fix,omitempty"`
+}
+
+// HasItems reports whether at least one concrete task is selected.
+func (s *WinAgentCustomSelection) HasItems() bool {
+	if s == nil {
+		return false
+	}
+	if s.OnlineDrivers || s.UseConfigDrivers || strings.TrimSpace(s.DriverPack) != "" || s.IncludeOffice365 || s.LANFix {
+		return true
+	}
+	for _, w := range s.WingetPackages {
+		if strings.TrimSpace(w) != "" {
+			return true
+		}
+	}
+	for _, sc := range s.Scripts {
+		if strings.TrimSpace(sc) != "" {
+			return true
+		}
+	}
+	for _, t := range s.BuiltinTasks {
+		if strings.TrimSpace(t) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// WinAgentDispatchRequest dispatches a batch action or post-install groups/custom items to selected Windows agents.
 type WinAgentDispatchRequest struct {
-	AgentIDs []string `json:"agent_ids"`
-	Action   string   `json:"action"`           // run_manifest (default), reboot, shutdown, uninstall
-	Groups   []string `json:"groups,omitempty"` // drivers, apps, utilities, lan_fix
+	AgentIDs []string                 `json:"agent_ids"`
+	Action   string                   `json:"action"`           // run_manifest (default), reboot, shutdown, uninstall
+	Groups   []string                 `json:"groups,omitempty"` // drivers, apps, utilities, lan_fix
+	Custom   *WinAgentCustomSelection `json:"custom,omitempty"` // explicit per-item selection from Web UI
 }
 
 // WinAgentDispatchResponse summarizes a batch dispatch call.

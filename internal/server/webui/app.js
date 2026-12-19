@@ -524,7 +524,54 @@
     return { total: list.length, online, busy, offline };
   }
 
-  function buildWinAgentDispatchPayload(selectedIds, action, groups) {
+  function normalizeWinAgentCustomSelection(raw) {
+    const src = (raw && typeof raw === 'object') ? raw : {};
+    const dedup = (arr, ci) => {
+      const seen = new Set();
+      const out = [];
+      for (const item of (Array.isArray(arr) ? arr : [])) {
+        const v = String(item || '').trim();
+        const k = ci ? v.toLowerCase() : v;
+        if (!v || seen.has(k)) continue;
+        seen.add(k);
+        out.push(v);
+      }
+      return out;
+    };
+    const custom = {
+      online_drivers: Boolean(src.online_drivers),
+      use_config_drivers: Boolean(src.use_config_drivers),
+      driver_pack: String(src.driver_pack || '').trim(),
+      winget_packages: dedup(src.winget_packages, true),
+      scripts: dedup(src.scripts, false),
+      include_office365: Boolean(src.include_office365),
+      builtin_tasks: dedup(src.builtin_tasks, false),
+      lan_fix: Boolean(src.lan_fix),
+    };
+    const total =
+      (custom.online_drivers ? 1 : 0) +
+      (custom.use_config_drivers || custom.driver_pack ? 1 : 0) +
+      custom.winget_packages.length +
+      custom.scripts.length +
+      (custom.include_office365 ? 1 : 0) +
+      custom.builtin_tasks.length +
+      (custom.lan_fix ? 1 : 0);
+    return { custom, total };
+  }
+
+  function summarizeWinAgentCustomSelection(raw) {
+    const { custom, total } = normalizeWinAgentCustomSelection(raw);
+    if (total === 0) return { total: 0, label: 'Chưa chọn tính năng nào' };
+    const parts = [];
+    const appCount = custom.winget_packages.length + custom.scripts.length + (custom.include_office365 ? 1 : 0);
+    if (appCount > 0) parts.push(`${appCount} phần mềm/script`);
+    if (custom.builtin_tasks.length > 0) parts.push(`${custom.builtin_tasks.length} tiện ích`);
+    if (custom.online_drivers || custom.use_config_drivers || custom.driver_pack) parts.push('Driver');
+    if (custom.lan_fix) parts.push('Sửa mạng LAN');
+    return { total, label: `Đã chọn ${total} mục (${parts.join(', ')})` };
+  }
+
+  function buildWinAgentDispatchPayload(selectedIds, action, groups, customSelection) {
     const act = String(action || '').trim();
     if (!WINAGENT_VALID_ACTIONS.has(act)) {
       return { payload: null, error: 'Tác vụ không hợp lệ.' };
@@ -538,6 +585,13 @@
       return { payload: null, error: 'Vui lòng chọn ít nhất 1 máy Windows.' };
     }
     if (act === 'run_manifest') {
+      if (customSelection !== undefined && customSelection !== null) {
+        const { custom, total } = normalizeWinAgentCustomSelection(customSelection);
+        if (total === 0) {
+          return { payload: null, error: 'Vui lòng tích chọn ít nhất 1 tính năng (phần mềm, tiện ích, driver hoặc sửa mạng LAN).' };
+        }
+        return { payload: { agent_ids: ids, action: act, custom }, error: '' };
+      }
       const normalizedGroups = Array.from(new Set(
         (Array.isArray(groups) ? groups : [])
           .map((g) => String(g || '').trim().toLowerCase())
@@ -1645,6 +1699,8 @@
     resolveVisibleSections,
     extractWinAgentViewModel,
     summarizeWinAgents,
+    normalizeWinAgentCustomSelection,
+    summarizeWinAgentCustomSelection,
     buildWinAgentDispatchPayload,
     resolveConfigSubtab,
     shouldShowConfigNavDot,
@@ -1721,6 +1777,8 @@
     consoleAutoScroll: true,
     eventSource: null,
     selectedWinAgentIds: new Set(),
+    lastWinAgentCatalogKey: '',
+    activeWinAgentPickerTab: 'apps',
     lanScanSortKey: 'ip',
     lanScanSortDir: 'asc',
   };
@@ -1912,10 +1970,18 @@
     btnDlWinAgentInstall: document.getElementById('btn-dl-winagent-install'),
     btnDlWinAgentOneshot: document.getElementById('btn-dl-winagent-oneshot'),
     btnDlWinAgentUninstall: document.getElementById('btn-dl-winagent-uninstall'),
-    waGrpDrivers: document.getElementById('wa-grp-drivers'),
-    waGrpApps: document.getElementById('wa-grp-apps'),
-    waGrpUtilities: document.getElementById('wa-grp-utilities'),
-    waGrpLanFix: document.getElementById('wa-grp-lan-fix'),
+    waSelectionSummary: document.getElementById('wa-selection-summary'),
+    btnWaClearSelection: document.getElementById('btn-wa-clear-selection'),
+    waWingetPresets: document.getElementById('wa-winget-presets'),
+    waWingetCustom: document.getElementById('wa-winget-custom'),
+    waOptOffice365: document.getElementById('wa-opt-office365'),
+    waOffice365Note: document.getElementById('wa-office365-note'),
+    waScriptsList: document.getElementById('wa-scripts-list'),
+    waBuiltinTasks: document.getElementById('wa-builtin-tasks'),
+    waOptOnlineDrivers: document.getElementById('wa-opt-online-drivers'),
+    waOptConfigDrivers: document.getElementById('wa-opt-config-drivers'),
+    waDriverPack: document.getElementById('wa-driver-pack'),
+    waOptLanFix: document.getElementById('wa-opt-lan-fix'),
     winAgentsSelectedCount: document.getElementById('winagents-selected-count'),
     btnWaDispatchRun: document.getElementById('btn-wa-dispatch-run'),
     btnWaDispatchReboot: document.getElementById('btn-wa-dispatch-reboot'),
@@ -4337,13 +4403,232 @@
     offline: 'Offline',
   };
 
-  function getSelectedWinAgentGroups() {
-    const groups = [];
-    if (els.waGrpDrivers && els.waGrpDrivers.checked) groups.push('drivers');
-    if (els.waGrpApps && els.waGrpApps.checked) groups.push('apps');
-    if (els.waGrpUtilities && els.waGrpUtilities.checked) groups.push('utilities');
-    if (els.waGrpLanFix && els.waGrpLanFix.checked) groups.push('lan_fix');
-    return groups;
+  function getWinAgentCustomSelection() {
+    const presetWinget = els.waWingetPresets
+      ? Array.from(els.waWingetPresets.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value)
+      : [];
+    const customWingetRaw = els.waWingetCustom ? els.waWingetCustom.value : '';
+    const wingetRes = parseWingetPackages(presetWinget, customWingetRaw);
+    const scripts = els.waScriptsList
+      ? Array.from(els.waScriptsList.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value)
+      : [];
+    const builtinTasks = els.waBuiltinTasks
+      ? Array.from(els.waBuiltinTasks.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value)
+      : [];
+    const useConfigDrivers = Boolean(els.waOptConfigDrivers && els.waOptConfigDrivers.checked);
+    const driverPack = (useConfigDrivers && els.waDriverPack) ? String(els.waDriverPack.value || '').trim() : '';
+    return {
+      online_drivers: Boolean(els.waOptOnlineDrivers && els.waOptOnlineDrivers.checked),
+      use_config_drivers: useConfigDrivers,
+      driver_pack: driverPack,
+      winget_packages: wingetRes.packages,
+      scripts,
+      include_office365: Boolean(els.waOptOffice365 && els.waOptOffice365.checked),
+      builtin_tasks: builtinTasks,
+      lan_fix: Boolean(els.waOptLanFix && els.waOptLanFix.checked),
+    };
+  }
+
+  function syncWinAgentSelectionSummary() {
+    const summary = summarizeWinAgentCustomSelection(getWinAgentCustomSelection());
+    if (els.waSelectionSummary) {
+      els.waSelectionSummary.textContent = summary.label;
+      els.waSelectionSummary.className = summary.total > 0 ? 'badge badge-ok' : 'badge badge-neutral';
+    }
+    return summary;
+  }
+
+  function clearWinAgentSelection() {
+    [els.waWingetPresets, els.waScriptsList, els.waBuiltinTasks].forEach((container) => {
+      if (!container) return;
+      container.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.checked = false; });
+    });
+    if (els.waWingetCustom) els.waWingetCustom.value = '';
+    if (els.waOptOffice365) els.waOptOffice365.checked = false;
+    if (els.waOptOnlineDrivers) els.waOptOnlineDrivers.checked = false;
+    if (els.waOptConfigDrivers) els.waOptConfigDrivers.checked = false;
+    if (els.waDriverPack) els.waDriverPack.value = '';
+    if (els.waOptLanFix) els.waOptLanFix.checked = false;
+    syncWinAgentSelectionSummary();
+  }
+
+  function switchWinAgentPickerTab(tabKey) {
+    const key = String(tabKey || 'apps');
+    state.activeWinAgentPickerTab = key;
+    document.querySelectorAll('.wa-picker-tab[data-wa-tab]').forEach((btn) => {
+      const active = btn.dataset.waTab === key;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('.wa-picker-pane[data-wa-pane]').forEach((pane) => {
+      pane.classList.toggle('hidden', pane.dataset.waPane !== key);
+    });
+  }
+
+  function renderWinAgentTaskCatalog(snap) {
+    const catalog = (snap && snap.post_install) || { drivers: [], scripts: [], builtin_tasks: [], winget_presets: [] };
+    const drivers = catalog.drivers || [];
+    const scripts = catalog.scripts || [];
+    const builtinTasks = catalog.builtin_tasks || [];
+    const wingetPresets = catalog.winget_presets || [];
+    const o365 = (snap && snap.office365_status) || null;
+
+    if (els.waOffice365Note) {
+      if (o365 && o365.ready) {
+        els.waOffice365Note.textContent = `Bộ cài Office sẵn sàng (${formatBytes(o365.total_bytes || 0)}, ${o365.file_count || 0} tệp).`;
+      } else {
+        els.waOffice365Note.textContent = 'Chưa có bộ cài Office trong postinstall/office365/ (tải tại tab Cấu hình bung ảnh → Phần mềm).';
+      }
+    }
+
+    const key = JSON.stringify({ drivers, scripts, builtinTasks, wingetPresets });
+    if (key === state.lastWinAgentCatalogKey) return;
+    state.lastWinAgentCatalogKey = key;
+
+    // Preserve any checked values if catalog refreshes
+    const prevSel = getWinAgentCustomSelection();
+    const prevWg = new Set(prevSel.winget_packages.map((x) => x.toLowerCase()));
+    const prevScr = new Set(prevSel.scripts);
+    const prevTasks = new Set(prevSel.builtin_tasks);
+
+    if (els.waWingetPresets) {
+      const frag = document.createDocumentFragment();
+      if (wingetPresets.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'muted small';
+        empty.textContent = 'Chưa có danh sách phần mềm gợi ý.';
+        frag.appendChild(empty);
+      } else {
+        for (const p of wingetPresets) {
+          const lbl = document.createElement('label');
+          lbl.className = 'checkbox-row compact';
+          if (p.description) lbl.title = p.description;
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.value = String(p.id || '');
+          cb.checked = prevWg.has(cb.value.toLowerCase());
+          cb.addEventListener('change', syncWinAgentSelectionSummary);
+          const sp = document.createElement('span');
+          sp.textContent = String(p.title || p.id || '');
+          lbl.appendChild(cb);
+          lbl.appendChild(sp);
+          frag.appendChild(lbl);
+        }
+      }
+      els.waWingetPresets.replaceChildren(frag);
+    }
+
+    if (els.waScriptsList) {
+      const frag = document.createDocumentFragment();
+      if (scripts.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'muted small';
+        empty.textContent = EMPTY_MESSAGES.scriptsText;
+        frag.appendChild(empty);
+      } else {
+        for (const sc of scripts) {
+          const name = String((sc && sc.name) || sc || '');
+          if (!name) continue;
+          const lbl = document.createElement('label');
+          lbl.className = 'checkbox-row compact';
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.value = name;
+          cb.checked = prevScr.has(name);
+          cb.addEventListener('change', syncWinAgentSelectionSummary);
+          const sp = document.createElement('span');
+          sp.className = 'mono small';
+          sp.textContent = name;
+          lbl.appendChild(cb);
+          lbl.appendChild(sp);
+          frag.appendChild(lbl);
+        }
+      }
+      els.waScriptsList.replaceChildren(frag);
+    }
+
+    if (els.waBuiltinTasks) {
+      const frag = document.createDocumentFragment();
+      const groups = groupBuiltinTasks(builtinTasks);
+      if (groups.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'muted small';
+        empty.textContent = 'Chưa có tiện ích Windows nào.';
+        frag.appendChild(empty);
+      } else {
+        for (const g of groups) {
+          const box = document.createElement('div');
+          box.className = 'pi-task-group';
+          const head = document.createElement('div');
+          head.className = 'pi-task-group-head';
+          const title = document.createElement('span');
+          title.className = 'pi-task-group-title';
+          title.textContent = g.label;
+          const actions = document.createElement('div');
+          actions.className = 'pi-task-group-actions';
+          const btnAll = document.createElement('button');
+          btnAll.type = 'button';
+          btnAll.className = 'btn btn-ghost btn-sm';
+          btnAll.textContent = 'Chọn nhóm';
+          btnAll.addEventListener('click', () => {
+            box.querySelectorAll('input[type="checkbox"]').forEach((c) => { c.checked = true; });
+            syncWinAgentSelectionSummary();
+          });
+          const btnNone = document.createElement('button');
+          btnNone.type = 'button';
+          btnNone.className = 'btn btn-ghost btn-sm';
+          btnNone.textContent = 'Bỏ';
+          btnNone.addEventListener('click', () => {
+            box.querySelectorAll('input[type="checkbox"]').forEach((c) => { c.checked = false; });
+            syncWinAgentSelectionSummary();
+          });
+          actions.appendChild(btnAll);
+          actions.appendChild(btnNone);
+          head.appendChild(title);
+          head.appendChild(actions);
+          box.appendChild(head);
+
+          for (const t of g.tasks) {
+            const lbl = document.createElement('label');
+            lbl.className = 'checkbox-row compact';
+            if (t.description) lbl.title = t.description;
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.value = String(t.id || '');
+            cb.checked = prevTasks.has(cb.value);
+            cb.addEventListener('change', syncWinAgentSelectionSummary);
+            const sp = document.createElement('span');
+            sp.textContent = String(t.title || t.id || '');
+            lbl.appendChild(cb);
+            lbl.appendChild(sp);
+            box.appendChild(lbl);
+          }
+          frag.appendChild(box);
+        }
+      }
+      els.waBuiltinTasks.replaceChildren(frag);
+    }
+
+    if (els.waDriverPack) {
+      const prevPack = els.waDriverPack.value;
+      const frag = document.createDocumentFragment();
+      const optDef = document.createElement('option');
+      optDef.value = '';
+      optDef.textContent = '-- Tự khớp theo Model (từ Cấu hình) --';
+      frag.appendChild(optDef);
+      for (const d of drivers) {
+        const name = String((d && d.name) || d || '');
+        if (!name) continue;
+        const opt = document.createElement('option');
+        opt.value = name;
+        opt.textContent = name;
+        frag.appendChild(opt);
+      }
+      els.waDriverPack.replaceChildren(frag);
+      els.waDriverPack.value = prevPack;
+    }
+
+    syncWinAgentSelectionSummary();
   }
 
   function syncWinAgentToolbarState() {
@@ -4381,8 +4666,8 @@
 
   async function dispatchWinAgentAction(action, overrideIds) {
     const selectedIds = Array.isArray(overrideIds) ? overrideIds : Array.from(state.selectedWinAgentIds);
-    const groups = getSelectedWinAgentGroups();
-    const { payload, error } = buildWinAgentDispatchPayload(selectedIds, action, groups);
+    const custom = action === 'run_manifest' ? getWinAgentCustomSelection() : null;
+    const { payload, error } = buildWinAgentDispatchPayload(selectedIds, action, null, custom);
     if (error) {
       if (els.winAgentsFeedback) {
         els.winAgentsFeedback.textContent = error;
@@ -4425,6 +4710,7 @@
   }
 
   function renderWinAgents(snap) {
+    renderWinAgentTaskCatalog(snap);
     const agents = Array.isArray(snap && snap.win_agents) ? snap.win_agents : [];
     const info = (snap && snap.win_agent) || {};
     const stats = summarizeWinAgents(agents);
@@ -5614,6 +5900,19 @@
     if (els.btnWaDispatchUninstall) {
       els.btnWaDispatchUninstall.addEventListener('click', () => dispatchWinAgentAction('uninstall'));
     }
+    document.querySelectorAll('.wa-picker-tab[data-wa-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchWinAgentPickerTab(btn.dataset.waTab));
+    });
+    if (els.btnWaClearSelection) {
+      els.btnWaClearSelection.addEventListener('click', clearWinAgentSelection);
+    }
+    [els.waWingetCustom, els.waOptOffice365, els.waOptOnlineDrivers, els.waOptConfigDrivers, els.waDriverPack, els.waOptLanFix].forEach((el) => {
+      if (!el) return;
+      el.addEventListener('change', syncWinAgentSelectionSummary);
+      if (el.tagName === 'INPUT' && el.type === 'text') {
+        el.addEventListener('input', syncWinAgentSelectionSummary);
+      }
+    });
     if (els.btnServerUpdatePill && els.serverUpdateModal) {
       els.btnServerUpdatePill.addEventListener('click', () => {
         els.serverUpdateModal.classList.remove('hidden');

@@ -281,3 +281,62 @@ func TestWinUninstallAgentCmdEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchCustomSelection(t *testing.T) {
+	mgr := NewWinAgentManager(nil)
+	_, err := mgr.Register(contract.WinAgentRegistration{
+		ID:       "18:60:24:ef:3b:20",
+		Hostname: "PC-05",
+		IP:       "192.168.1.106",
+		Model:    "HP ProDesk 400 G5",
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	// Empty custom selection must be rejected
+	if _, err := mgr.Dispatch(contract.WinAgentDispatchRequest{
+		AgentIDs: []string{"18:60:24:ef:3b:20"},
+		Action:   contract.WinAgentActionRunManifest,
+		Custom:   &contract.WinAgentCustomSelection{},
+	}, protocol.DefaultDeployConfig(), "http://192.168.1.182:8080", ""); err == nil {
+		t.Fatalf("expected error for empty custom selection")
+	}
+
+	// Explicit per-item selection builds exact manifest without touching saved config
+	resp, err := mgr.Dispatch(contract.WinAgentDispatchRequest{
+		AgentIDs: []string{"18:60:24:ef:3b:20"},
+		Action:   contract.WinAgentActionRunManifest,
+		Custom: &contract.WinAgentCustomSelection{
+			OnlineDrivers:  true,
+			WingetPackages: []string{"Google.Chrome", "7zip.7zip", "google.chrome"},
+			Scripts:        []string{"setup-lab.ps1"},
+			BuiltinTasks:   []string{"disable_windows_update"},
+			LANFix:         true,
+		},
+	}, protocol.DefaultDeployConfig(), "http://192.168.1.182:8080", "")
+	if err != nil {
+		t.Fatalf("Dispatch custom: %v", err)
+	}
+	if resp.Dispatched != 1 {
+		t.Fatalf("expected 1 dispatched, got %+v", resp)
+	}
+
+	poll, ok := mgr.Poll("18:60:24:ef:3b:20")
+	if !ok || poll.Job == nil || poll.Job.Manifest == nil {
+		t.Fatalf("expected polled manifest job, got %+v", poll)
+	}
+	m := poll.Job.Manifest
+	if !m.OnlineDrivers {
+		t.Errorf("expected OnlineDrivers=true")
+	}
+	if len(m.WingetPackages) != 2 || m.WingetPackages[0] != "Google.Chrome" || m.WingetPackages[1] != "7zip.7zip" {
+		t.Errorf("unexpected WingetPackages: %+v", m.WingetPackages)
+	}
+	if len(m.Scripts) != 1 || m.Scripts[0] != "setup-lab.ps1" {
+		t.Errorf("unexpected Scripts: %+v", m.Scripts)
+	}
+	if len(m.BuiltinTasks) != 2 || m.BuiltinTasks[0] != "disable_windows_update" || m.BuiltinTasks[1] != contract.BuiltinTaskLANNetworkFix {
+		t.Errorf("unexpected BuiltinTasks: %+v", m.BuiltinTasks)
+	}
+}

@@ -206,6 +206,7 @@
             <div class="net-health-actions">
               <button id="btn-net-mc-probe" class="btn btn-outline btn-sm" type="button">Kiểm tra Multicast</button>
               <button id="btn-net-diag-open" class="btn btn-outline btn-sm" type="button">Chẩn đoán mạng</button>
+              <button id="btn-lan-scan-open" class="btn btn-outline btn-sm" type="button">Quét phòng máy (LAN)</button>
             </div>
           </div>
           <div id="net-alert-strip" class="net-alert-strip hidden"></div>
@@ -1002,6 +1003,37 @@
           <h4 class="detail-section-title">Thông số mạng từng máy trạm</h4>
           <div id="netdiag-clients-table" class="netdiag-table-wrap"></div>
         </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- LAN Scanner Modal -->
+  <div id="lan-scan-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lanscan-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="lanscan-title">Quét toàn phòng máy (LAN Scanner)</h2>
+          <div id="lanscan-subtitle" class="client-meta">Quét ARP + Ping + SMB/RDP toàn dải LAN để nhận diện máy đang bật, khớp danh bạ và phát hiện máy bị chặn Firewall.</div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-lanscan-run" class="btn btn-primary btn-sm" type="button">Quét toàn mạng LAN</button>
+          <a id="link-lanscan-fix" class="btn btn-outline btn-sm" href="/lan/fix.cmd" download="lan-deploy-fix-lan.cmd">Tải script sửa LAN (.cmd)</a>
+          <button id="btn-lanscan-close" class="btn btn-ghost btn-sm" type="button">Đóng</button>
+        </div>
+      </div>
+      <div class="modal-scroll-body">
+        <div id="lanscan-summary" class="lanscan-summary-strip">
+          <div class="kpi-cell"><span class="kpi-label">Dải mạng</span><strong id="lanscan-subnet" class="kpi-value mono">--</strong></div>
+          <div class="kpi-cell"><span class="kpi-label">Máy đang bật</span><strong id="lanscan-online" class="kpi-value tabular-nums">0</strong></div>
+          <div class="kpi-cell"><span class="kpi-label">Khớp danh bạ</span><strong id="lanscan-known" class="kpi-value tabular-nums">0</strong></div>
+          <div class="kpi-cell"><span class="kpi-label">Nghi chặn Firewall</span><strong id="lanscan-fw" class="kpi-value tabular-nums">0</strong></div>
+        </div>
+        <p id="lanscan-status-note" class="help-text mt-8">Bấm "Quét toàn mạng LAN" để quét nhanh dải /24 hiện tại (mất ~2-4 giây). Máy hiện trạng thái "Nghi chặn Firewall" có thể chạy file <code>lan-deploy-fix-lan.cmd</code> bằng quyền Admin để tự sửa mạng sang Private và mở Ping/SMB nội bộ.</p>
+        <div class="lanscan-toolbar mt-8">
+          <input id="lanscan-filter" type="search" placeholder="Lọc theo IP, MAC, tên máy hoặc danh bạ..." autocomplete="off">
+        </div>
+        <div id="lanscan-table" class="netdiag-table-wrap mt-8"></div>
       </div>
     </div>
   </div>

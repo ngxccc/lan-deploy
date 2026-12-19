@@ -1,0 +1,404 @@
+package netdiag
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// LANHostProbe holds raw L2/L3 discovery metrics for one IPv4 host on the local subnet.
+type LANHostProbe struct {
+	IP                string
+	MAC               string
+	Hostname          string
+	PingOK            bool
+	PingRTTMs         float64
+	SMBOpen           bool
+	RDPOpen           bool
+	FirewallSuspected bool
+	IsServer          bool
+}
+
+// LANScanOptions configures pure-Go subnet discovery with injectable hooks for deterministic tests.
+type LANScanOptions struct {
+	ServerIP    string
+	MaxWorkers  int
+	DialTimeout time.Duration
+	PingTimeout time.Duration
+	ProbeHost   func(ctx context.Context, ip string) (pingOK bool, rttMs float64, smbOpen bool, rdpOpen bool)
+	ReadARP     func(ctx context.Context) map[string]string
+	LookupName  func(ctx context.Context, ip string) string
+}
+
+// LANScanResult summarizes one completed subnet scan.
+type LANScanResult struct {
+	Subnet       string
+	ScannedHosts int
+	Hosts        []LANHostProbe
+}
+
+var (
+	pingRTTRe = regexp.MustCompile(`(?i)(?:time|temps|zeit)[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms`)
+)
+
+// EnumerateLocalSubnetIPs returns the /24 CIDR string and up to 254 host IPv4 addresses
+// in the local subnet containing serverIP (clamping masks wider than /24 to the /24 block
+// around serverIP so scanning a /16 or /8 corporate network remains fast and bounded).
+func EnumerateLocalSubnetIPs(serverIP string) (string, []string, error) {
+	ip := net.ParseIP(strings.TrimSpace(serverIP)).To4()
+	if ip == nil {
+		return "", nil, fmt.Errorf("địa chỉ IPv4 máy chủ không hợp lệ: %q", serverIP)
+	}
+
+	// Default to /24; if a narrower local interface mask (/25.. /30) is found, use it.
+	ones := 24
+	mask := net.CIDRMask(24, 32)
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, iface := range ifaces {
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				ipNet, ok := a.(*net.IPNet)
+				if !ok || ipNet.IP == nil {
+					continue
+				}
+				if ip4 := ipNet.IP.To4(); ip4 != nil && ip4.Equal(ip) {
+					mOnes, bits := ipNet.Mask.Size()
+					if bits == 32 && mOnes >= 24 && mOnes <= 30 {
+						ones = mOnes
+						mask = ipNet.Mask
+					}
+					break
+				}
+			}
+		}
+	}
+
+	netIP := ip.Mask(mask).To4()
+	start := binary.BigEndian.Uint32(netIP)
+	hostBits := uint32(32 - ones)
+	total := uint32(1) << hostBits
+	if total <= 2 {
+		return fmt.Sprintf("%s/%d", netIP.String(), ones), []string{ip.String()}, nil
+	}
+
+	ips := make([]string, 0, total-2)
+	for offset := uint32(1); offset < total-1; offset++ {
+		var b [4]byte
+		binary.BigEndian.PutUint32(b[:], start+offset)
+		ips = append(ips, net.IPv4(b[0], b[1], b[2], b[3]).String())
+	}
+	return fmt.Sprintf("%s/%d", netIP.String(), ones), ips, nil
+}
+
+// ScanLocalSubnet probes all hosts in the server's local subnet using concurrent ICMP ping +
+// TCP 445/3389 probes (which also prime the OS ARP cache) and merges the OS ARP table to detect
+// powered-on Windows PCs even when Windows Firewall blocks ICMP & SMB.
+func ScanLocalSubnet(ctx context.Context, opts LANScanOptions) (LANScanResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	serverIP := strings.TrimSpace(opts.ServerIP)
+	subnet, ips, err := EnumerateLocalSubnetIPs(serverIP)
+	if err != nil {
+		return LANScanResult{}, err
+	}
+
+	workers := opts.MaxWorkers
+	if workers <= 0 {
+		workers = 48
+	}
+	if workers > len(ips) {
+		workers = len(ips)
+	}
+	dialTimeout := opts.DialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = 350 * time.Millisecond
+	}
+	pingTimeout := opts.PingTimeout
+	if pingTimeout <= 0 {
+		pingTimeout = 450 * time.Millisecond
+	}
+	probeFn := opts.ProbeHost
+	if probeFn == nil {
+		probeFn = func(pCtx context.Context, ip string) (bool, float64, bool, bool) {
+			return defaultProbeHost(pCtx, ip, dialTimeout, pingTimeout)
+		}
+	}
+	arpFn := opts.ReadARP
+	if arpFn == nil {
+		arpFn = readOSARPTable
+	}
+	lookupFn := opts.LookupName
+	if lookupFn == nil {
+		lookupFn = defaultLookupHostname
+	}
+
+	type probeOutcome struct {
+		ip      string
+		pingOK  bool
+		rttMs   float64
+		smbOpen bool
+		rdpOpen bool
+	}
+
+	ipCh := make(chan string, len(ips))
+	for _, ip := range ips {
+		ipCh <- ip
+	}
+	close(ipCh)
+
+	var mu sync.Mutex
+	outcomes := make(map[string]probeOutcome, 32)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ip := range ipCh {
+				if ctx.Err() != nil {
+					return
+				}
+				if ip == serverIP {
+					continue
+				}
+				pingOK, rttMs, smbOpen, rdpOpen := probeFn(ctx, ip)
+				if pingOK || smbOpen || rdpOpen {
+					mu.Lock()
+					outcomes[ip] = probeOutcome{
+						ip:      ip,
+						pingOK:  pingOK,
+						rttMs:   rttMs,
+						smbOpen: smbOpen,
+						rdpOpen: rdpOpen,
+					}
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Read OS ARP table right after probes so L2-reachable hosts whose firewall dropped ICMP/TCP appear.
+	arpTable := arpFn(ctx)
+	ipSet := make(map[string]struct{}, len(ips))
+	for _, ip := range ips {
+		ipSet[ip] = struct{}{}
+	}
+
+	mergedIPs := make(map[string]struct{}, len(outcomes)+len(arpTable)+1)
+	mergedIPs[serverIP] = struct{}{}
+	for ip := range outcomes {
+		mergedIPs[ip] = struct{}{}
+	}
+	for ip, mac := range arpTable {
+		if _, inSubnet := ipSet[ip]; !inSubnet {
+			continue
+		}
+		if normalizeMAC(mac) == "" {
+			continue
+		}
+		mergedIPs[ip] = struct{}{}
+	}
+
+	hosts := make([]LANHostProbe, 0, len(mergedIPs))
+	for ip := range mergedIPs {
+		out := outcomes[ip]
+		mac := normalizeMAC(arpTable[ip])
+		isSrv := ip == serverIP
+		if isSrv {
+			out.pingOK = true
+		}
+		fwSuspected := !isSrv && mac != "" && !out.pingOK && !out.smbOpen
+		hosts = append(hosts, LANHostProbe{
+			IP:                ip,
+			MAC:               mac,
+			PingOK:            out.pingOK,
+			PingRTTMs:         out.rttMs,
+			SMBOpen:           out.smbOpen,
+			RDPOpen:           out.rdpOpen,
+			FirewallSuspected: fwSuspected,
+			IsServer:          isSrv,
+		})
+	}
+
+	// Best-effort concurrent reverse DNS lookup for discovered hosts only.
+	var nameWG sync.WaitGroup
+	sem := make(chan struct{}, 16)
+	for i := range hosts {
+		nameWG.Add(1)
+		sem <- struct{}{}
+		go func(idx int) {
+			defer nameWG.Done()
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			hosts[idx].Hostname = lookupFn(ctx, hosts[idx].IP)
+		}(i)
+	}
+	nameWG.Wait()
+
+	sort.Slice(hosts, func(i, j int) bool {
+		return ipv4ToUint32(hosts[i].IP) < ipv4ToUint32(hosts[j].IP)
+	})
+
+	return LANScanResult{
+		Subnet:       subnet,
+		ScannedHosts: len(ips),
+		Hosts:        hosts,
+	}, nil
+}
+
+func defaultProbeHost(ctx context.Context, ip string, dialTimeout, pingTimeout time.Duration) (bool, float64, bool, bool) {
+	var wg sync.WaitGroup
+	var pingOK, smbOpen, rdpOpen bool
+	var rttMs float64
+
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		pingOK, rttMs = pingHostOnce(ctx, ip, pingTimeout)
+	}()
+	go func() {
+		defer wg.Done()
+		smbOpen = probeTCPPort(ctx, ip, 445, dialTimeout)
+	}()
+	go func() {
+		defer wg.Done()
+		rdpOpen = probeTCPPort(ctx, ip, 3389, dialTimeout)
+	}()
+	wg.Wait()
+	return pingOK, rttMs, smbOpen, rdpOpen
+}
+
+func probeTCPPort(ctx context.Context, ip string, port int, timeout time.Duration) bool {
+	d := net.Dialer{Timeout: timeout}
+	conn, err := d.DialContext(ctx, "tcp4", net.JoinHostPort(ip, strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func pingHostOnce(ctx context.Context, ip string, timeout time.Duration) (bool, float64) {
+	ms := int(timeout / time.Millisecond)
+	if ms < 200 {
+		ms = 200
+	}
+	pCtx, cancel := context.WithTimeout(ctx, timeout+600*time.Millisecond)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(pCtx, "ping", "-n", "1", "-w", strconv.Itoa(ms), ip)
+	} else {
+		sec := int((timeout + time.Second - 1) / time.Second)
+		if sec < 1 {
+			sec = 1
+		}
+		cmd = exec.CommandContext(pCtx, "ping", "-c", "1", "-W", strconv.Itoa(sec), ip)
+	}
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	elapsed := float64(time.Since(start).Microseconds()) / 1000.0
+	if err != nil {
+		return false, 0
+	}
+	if m := pingRTTRe.FindSubmatch(out); len(m) == 2 {
+		if v, pErr := strconv.ParseFloat(string(m[1]), 64); pErr == nil {
+			return true, v
+		}
+	}
+	return true, elapsed
+}
+
+func defaultLookupHostname(ctx context.Context, ip string) string {
+	lCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	names, err := net.DefaultResolver.LookupAddr(lCtx, ip)
+	if err != nil || len(names) == 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimSpace(names[0]), ".")
+}
+
+// ParseWindowsARPOutput parses `arp -a` stdout into an IPv4 -> normalized lowercase MAC map.
+func ParseWindowsARPOutput(raw string) map[string]string {
+	out := make(map[string]string)
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		ip := net.ParseIP(fields[0]).To4()
+		if ip == nil {
+			continue
+		}
+		if mac := normalizeMAC(fields[1]); mac != "" {
+			out[ip.String()] = mac
+		}
+	}
+	return out
+}
+
+// ParseLinuxProcARP parses `/proc/net/arp` content into an IPv4 -> normalized lowercase MAC map.
+func ParseLinuxProcARP(raw string) map[string]string {
+	out := make(map[string]string)
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		if i == 0 {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		if fields[2] == "0x0" {
+			continue
+		}
+		ip := net.ParseIP(fields[0]).To4()
+		if ip == nil {
+			continue
+		}
+		if mac := normalizeMAC(fields[3]); mac != "" {
+			out[ip.String()] = mac
+		}
+	}
+	return out
+}
+
+func normalizeMAC(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "-", ":")
+	hw, err := net.ParseMAC(s)
+	if err != nil || len(hw) != 6 {
+		return ""
+	}
+	norm := hw.String()
+	// Filter incomplete (00:00:00:00:00:00), broadcast (ff:ff:ff:ff:ff:ff), and IPv4 multicast (01:00:5e:...)
+	if norm == "00:00:00:00:00:00" || norm == "ff:ff:ff:ff:ff:ff" || strings.HasPrefix(norm, "01:00:5e:") {
+		return ""
+	}
+	return norm
+}
+
+func ipv4ToUint32(ipStr string) uint32 {
+	ip := net.ParseIP(ipStr).To4()
+	if ip == nil {
+		return 0
+	}
+	return binary.BigEndian.Uint32(ip)
+}

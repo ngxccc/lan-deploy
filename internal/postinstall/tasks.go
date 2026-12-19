@@ -67,6 +67,18 @@ func (r *runnerState) executeBuiltinTask(ctx context.Context, taskID string) err
 		return r.taskExplorerCompactView()
 	case contract.BuiltinTaskExplorerDisableRecentFiles:
 		return r.taskExplorerDisableRecentFiles()
+	case contract.BuiltinTaskExplorerIconsOnly:
+		return r.taskExplorerIconsOnly()
+	case contract.BuiltinTaskExplorerShowTypeOverlay:
+		return r.taskExplorerShowTypeOverlay()
+	case contract.BuiltinTaskExplorerFolderSizeTips:
+		return r.taskExplorerFolderSizeTips()
+	case contract.BuiltinTaskExplorerShowFullPath:
+		return r.taskExplorerShowFullPath()
+	case contract.BuiltinTaskExplorerShowEmptyDrives:
+		return r.taskExplorerShowEmptyDrives()
+	case contract.BuiltinTaskExplorerShowMergeConflicts:
+		return r.taskExplorerShowMergeConflicts()
 	case contract.BuiltinTaskTaskbarAlignLeft:
 		return r.taskTaskbarAlignLeft()
 	case contract.BuiltinTaskTaskbarCleanClutter:
@@ -582,5 +594,59 @@ func (r *runnerState) taskLANNetworkFix(ctx context.Context) error {
 			return fmt.Errorf("netsh add rule %s exited with code %d", rule.name, res.ExitCode)
 		}
 	}
+	return nil
+}
+
+func (r *runnerState) taskExplorerIconsOnly() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "IconsOnly", 1); err != nil {
+		return fmt.Errorf("explorer icons only registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\IconsOnly = 1 (Always show icons, never thumbnails)`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerShowTypeOverlay() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "ShowTypeOverlay", 1); err != nil {
+		return fmt.Errorf("explorer show type overlay registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\ShowTypeOverlay = 1 (Display file icon on thumbnails)`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerFolderSizeTips() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "FolderContentsInfoTip", 1); err != nil {
+		return fmt.Errorf("explorer folder size tips registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\FolderContentsInfoTip = 1 (Display file size information in folder tips)`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerShowFullPath() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "FullPath", 1); err != nil {
+		return fmt.Errorf("explorer full path registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\FullPath = 1 (Display the full path in the title bar)`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerShowEmptyDrives() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "HideDrivesWithNoMedia", 0); err != nil {
+		return fmt.Errorf("explorer show empty drives registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\HideDrivesWithNoMedia = 0 (Show empty drives)`)
+	return nil
+}
+
+func (r *runnerState) taskExplorerShowMergeConflicts() error {
+	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "HideMergeConflicts", 0); err != nil {
+		return fmt.Errorf("explorer show merge conflicts registry write: %w", err)
+	}
+	r.writeLog(`Set HKCU\` + subKey + `\HideMergeConflicts = 0 (Show folder merge conflicts)`)
 	return nil
 }

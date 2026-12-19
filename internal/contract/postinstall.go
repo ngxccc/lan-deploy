@@ -71,6 +71,12 @@ const (
 	BuiltinTaskExplorerShowDesktopIcons   = "explorer_show_desktop_icons"
 	BuiltinTaskExplorerCompactView        = "explorer_compact_view"
 	BuiltinTaskExplorerDisableRecentFiles = "explorer_disable_recent_files"
+	BuiltinTaskExplorerIconsOnly          = "explorer_icons_only"
+	BuiltinTaskExplorerShowTypeOverlay    = "explorer_show_type_overlay"
+	BuiltinTaskExplorerFolderSizeTips     = "explorer_folder_size_tips"
+	BuiltinTaskExplorerShowFullPath       = "explorer_show_full_path"
+	BuiltinTaskExplorerShowEmptyDrives    = "explorer_show_empty_drives"
+	BuiltinTaskExplorerShowMergeConflicts = "explorer_show_merge_conflicts"
 
 	// Group 3: ui_input (Taskbar, Giao diện & Chuột/Phím)
 	BuiltinTaskTaskbarAlignLeft         = "taskbar_align_left"
@@ -224,6 +230,42 @@ var builtinTaskCatalog = []BuiltinTaskSpec{
 		ID:          BuiltinTaskExplorerDisableRecentFiles,
 		Title:       "Tắt lưu lịch sử File/Thư mục mở gần đây (Quick Access)",
 		Description: "Đặt ShowRecent=0 và ShowFrequent=0 để giữ File Explorer gọn gàng, riêng tư cho máy dùng chung.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerIconsOnly,
+		Title:       "Luôn hiện icon, tắt xem trước ảnh thu nhỏ (Icons Only)",
+		Description: "Đặt IconsOnly=1 (Always show icons, never thumbnails) để mở thư mục ảnh/video nhanh hơn.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerShowTypeOverlay,
+		Title:       "Hiện biểu tượng loại tệp trên ảnh thu nhỏ (Thumbnail Icon)",
+		Description: "Đặt ShowTypeOverlay=1 (Display file icon on thumbnails) trong Folder Options.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerFolderSizeTips,
+		Title:       "Hiện dung lượng tệp khi rê chuột vào thư mục (Folder Tips)",
+		Description: "Đặt FolderContentsInfoTip=1 (Display file size information in folder tips).",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerShowFullPath,
+		Title:       "Hiển thị đường dẫn đầy đủ trên thanh tiêu đề Explorer",
+		Description: "Đặt FullPath=1 trong CabinetState (Display the full path in the title bar).",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerShowEmptyDrives,
+		Title:       "Hiện cả các ổ đĩa trống (bỏ ẩn Empty Drives)",
+		Description: "Đặt HideDrivesWithNoMedia=0 để luôn hiển thị đầu đọc thẻ/ổ đĩa chưa có thiết bị.",
+		Category:    "explorer",
+	},
+	{
+		ID:          BuiltinTaskExplorerShowMergeConflicts,
+		Title:       "Hiện cảnh báo trùng lặp khi gộp thư mục (Merge Conflicts)",
+		Description: "Đặt HideMergeConflicts=0 để Windows luôn hỏi xác nhận khi gộp thư mục trùng tên.",
 		Category:    "explorer",
 	},
 

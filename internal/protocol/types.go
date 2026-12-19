@@ -668,21 +668,34 @@ type RuntimeNetworkUpdateRequest struct {
 	Persist    *bool    `json:"persist,omitempty"`
 }
 
+// ServerUpdateComponent describes one tracked release artifact (server binary or PXE boot asset).
+type ServerUpdateComponent struct {
+	Name            string `json:"name"`
+	TargetRelPath   string `json:"target_rel_path,omitempty"`
+	SizeBytes       int64  `json:"size_bytes,omitempty"`
+	LocalSHA256     string `json:"local_sha256,omitempty"`
+	RemoteSHA256    string `json:"remote_sha256,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	Updated         bool   `json:"updated,omitempty"`
+	MissingLocally  bool   `json:"missing_locally,omitempty"`
+}
+
 // ServerUpdateStatus reports the server's self-update check and apply state against GitHub Releases.
 type ServerUpdateStatus struct {
-	CurrentVersion  string     `json:"current_version"`
-	CurrentSHA256   string     `json:"current_sha256,omitempty"`
-	LatestVersion   string     `json:"latest_version,omitempty"`
-	LatestSHA256    string     `json:"latest_sha256,omitempty"`
-	ReleaseName     string     `json:"release_name,omitempty"`
-	ReleaseURL      string     `json:"release_url,omitempty"`
-	PublishedAt     *time.Time `json:"published_at,omitempty"`
-	AssetName       string     `json:"asset_name,omitempty"`
-	AssetSizeBytes  int64      `json:"asset_size_bytes,omitempty"`
-	UpdateAvailable bool       `json:"update_available"`
-	State           string     `json:"state"` // idle, checking, available, up_to_date, updating, updated, error
-	Message         string     `json:"message,omitempty"`
-	LastError       string     `json:"last_error,omitempty"`
-	LastCheckedAt   *time.Time `json:"last_checked_at,omitempty"`
-	RestartRequired bool       `json:"restart_required,omitempty"`
+	CurrentVersion  string                  `json:"current_version"`
+	CurrentSHA256   string                  `json:"current_sha256,omitempty"`
+	LatestVersion   string                  `json:"latest_version,omitempty"`
+	LatestSHA256    string                  `json:"latest_sha256,omitempty"`
+	ReleaseName     string                  `json:"release_name,omitempty"`
+	ReleaseURL      string                  `json:"release_url,omitempty"`
+	PublishedAt     *time.Time              `json:"published_at,omitempty"`
+	AssetName       string                  `json:"asset_name,omitempty"`
+	AssetSizeBytes  int64                   `json:"asset_size_bytes,omitempty"`
+	Components      []ServerUpdateComponent `json:"components,omitempty"`
+	UpdateAvailable bool                    `json:"update_available"`
+	State           string                  `json:"state"` // idle, checking, available, up_to_date, updating, updated, error
+	Message         string                  `json:"message,omitempty"`
+	LastError       string                  `json:"last_error,omitempty"`
+	LastCheckedAt   *time.Time              `json:"last_checked_at,omitempty"`
+	RestartRequired bool                    `json:"restart_required,omitempty"`
 }

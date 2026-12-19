@@ -487,7 +487,27 @@ func (r *runnerState) taskDisableWindowsTelemetry() error {
 	if err := r.deps.SetRegistryDWORD("HKCU", `Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo`, "Enabled", 0); err != nil {
 		return fmt.Errorf("disable AdvertisingInfo registry write: %w", err)
 	}
-	r.writeLog("Disabled Windows Telemetry (AllowTelemetry=0) and Advertising ID (Enabled=0)")
+	extraPrivacy := []struct {
+		root, key, name string
+		val             uint32
+	}{
+		{"HKLM", `SOFTWARE\Policies\Microsoft\Windows\DataCollection`, "DoNotShowFeedbackNotifications", 1},
+		{"HKCU", `Software\Microsoft\Personalization\Settings`, "AcceptedPrivacyPolicy", 0},
+		{"HKCU", `Software\Microsoft\InputPersonalization`, "RestrictImplicitInkCollection", 1},
+		{"HKCU", `Software\Microsoft\InputPersonalization`, "RestrictImplicitTextCollection", 1},
+		{"HKCU", `Software\Microsoft\Windows\CurrentVersion\Privacy`, "TailoredExperiencesWithDiagnosticDataEnabled", 0},
+		{"HKLM", `SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors`, "DisableLocation", 1},
+		{"HKLM", `SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting`, "Disabled", 1},
+		{"HKLM", `SOFTWARE\Microsoft\WcmSvc\wifinetworkmanager\config`, "AutoConnectAllowedOEM", 0},
+		{"HKLM", `SOFTWARE\Policies\Microsoft\Windows\System`, "EnableActivityFeed", 0},
+		{"HKLM", `SOFTWARE\Policies\Microsoft\Windows\System`, "PublishUserActivities", 0},
+	}
+	for _, entry := range extraPrivacy {
+		if err := r.deps.SetRegistryDWORD(entry.root, entry.key, entry.name, entry.val); err != nil {
+			r.writeLog(fmt.Sprintf("Warning: optional privacy key %s\\%s\\%s failed: %v", entry.root, entry.key, entry.name, err))
+		}
+	}
+	r.writeLog("Disabled Windows Telemetry, Advertising ID, Location, Typing/Inking, Error Reporting, Wi-Fi Sense, and Activity History")
 	return nil
 }
 

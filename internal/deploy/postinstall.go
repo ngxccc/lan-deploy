@@ -494,6 +494,12 @@ func StagePostInstallOnWindows(ctx context.Context, runner CommandRunner, winMou
 		return fmt.Errorf("stage post-install: write manifest.json: %w", err)
 	}
 
+	if req.Config.SkipOOBE {
+		if err := InstallUnattendXML(winMount, req.Config.OOBEUsername); err != nil {
+			return fmt.Errorf("stage post-install: %w", err)
+		}
+	}
+
 	hook := req.Config.Hook
 	if hook == "" {
 		hook = contract.PostInstallHookRunOnce

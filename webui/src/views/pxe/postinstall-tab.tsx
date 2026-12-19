@@ -6,6 +6,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Input,
   Label,
   Separator,
   Switch,
@@ -82,6 +83,29 @@ export function PXEPostInstallTab({
             checked={Boolean(draft.post_install.reboot_after)}
             onCheckedChange={(v) => onPatchPostInstall({ reboot_after: v })}
           />
+        </div>
+
+        <Separator />
+
+        <div className="space-y-3">
+          <SwitchField
+            title="Bỏ qua màn hình thiết lập Windows (OOBE) & tắt thu thập dữ liệu"
+            description="Chèn C:\Windows\Panther\unattend.xml để bỏ qua chọn vùng, EULA, tắt toàn bộ tùy chọn Privacy/Telemetry (ProtectYourPC=3), tạo tài khoản Administrator cục bộ và tự đăng nhập vào Desktop."
+            checked={Boolean(draft.post_install.skip_oobe)}
+            onCheckedChange={(v) => onPatchPostInstall({ skip_oobe: v })}
+          />
+          {draft.post_install.skip_oobe && (
+            <div className="max-w-xs space-y-1.5">
+              <Label htmlFor="pi-oobe-user">Tên tài khoản Administrator tự tạo</Label>
+              <Input
+                id="pi-oobe-user"
+                placeholder="Admin"
+                maxLength={20}
+                value={draft.post_install.oobe_username ?? ""}
+                onChange={(e) => onPatchPostInstall({ oobe_username: e.target.value })}
+              />
+            </div>
+          )}
         </div>
 
         <Separator />

@@ -51,15 +51,25 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
     }
   }
 
+  const isHostOnline = (h: LANScanHost) => Boolean(h.ping_ok || h.smb_open || h.rdp_open);
+  const hostStatusText = (h: LANScanHost) =>
+    h.is_server
+      ? "Server"
+      : h.firewall_suspected
+        ? "Nghi chặn Firewall"
+        : isHostOnline(h)
+          ? "Online"
+          : "Offline";
+
   const filteredHosts = useMemo(() => {
     const hosts = lanScan?.hosts ?? [];
     const q = lanSearch.trim().toLowerCase();
     const list = hosts.filter((h: LANScanHost) => {
-      if (lanFilter === "online" && !h.online) return false;
-      if (lanFilter === "firewall" && h.status !== "firewall_suspected") return false;
-      if (lanFilter === "agent" && !h.win_agent_online) return false;
+      if (lanFilter === "online" && !isHostOnline(h)) return false;
+      if (lanFilter === "firewall" && !h.firewall_suspected) return false;
+      if (lanFilter === "smb" && !h.smb_open) return false;
       if (q) {
-        const hay = `${h.ip} ${h.mac || ""} ${h.hostname || ""} ${h.label || ""}`.toLowerCase();
+        const hay = `${h.ip} ${h.mac || ""} ${h.hostname || ""} ${h.known_name || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -71,16 +81,19 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
           cmp = ipToNumber(a.ip) - ipToNumber(b.ip);
           break;
         case "name":
-          cmp = naturalCompare(a.label || a.hostname || "", b.label || b.hostname || "");
+          cmp = naturalCompare(
+            a.known_name || a.hostname || "",
+            b.known_name || b.hostname || ""
+          );
           break;
         case "ping":
-          cmp = (a.ping_ms ?? 99999) - (b.ping_ms ?? 99999);
+          cmp = (a.ping_ok ? (a.ping_rtt_ms ?? 0) : 99999) - (b.ping_ok ? (b.ping_rtt_ms ?? 0) : 99999);
           break;
         case "smb":
           cmp = Number(Boolean(b.smb_open)) - Number(Boolean(a.smb_open));
           break;
         case "status":
-          cmp = naturalCompare(a.status || "", b.status || "");
+          cmp = naturalCompare(hostStatusText(a), hostStatusText(b));
           break;
       }
       return sortAsc ? cmp : -cmp;
@@ -135,7 +148,7 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
             <option value="all">Tất cả trạng thái</option>
             <option value="online">Đang Online</option>
             <option value="firewall">Nghi chặn Firewall</option>
-            <option value="agent">Đã có WinAgent</option>
+            <option value="smb">Mở SMB 445</option>
           </NativeSelect>
         </div>
 
@@ -176,14 +189,14 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
                     <td className="py-2 pr-3 font-mono text-xs">{h.ip}</td>
                     <td className="py-2 pr-3">
                       <div className="text-xs font-medium">
-                        {h.label || h.hostname || "--"}
+                        {h.known_name || h.hostname || "--"}
                       </div>
                       <div className="font-mono text-[11px] text-muted-foreground">
                         {h.mac || "--"}
                       </div>
                     </td>
                     <td className="py-2 pr-3 font-mono text-xs">
-                      {h.ping_ms != null ? `${h.ping_ms} ms` : "--"}
+                      {h.ping_ok ? `${h.ping_rtt_ms} ms` : "--"}
                     </td>
                     <td className="py-2 pr-3">
                       <Badge variant={h.smb_open ? "default" : "outline"} className="text-[11px]">
@@ -193,17 +206,15 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
                     <td className="py-2 pr-3">
                       <div className="flex flex-wrap gap-1">
                         {h.is_server && <Badge>Server</Badge>}
-                        {h.win_agent_online && <Badge variant="default">WinAgent</Badge>}
-                        {h.status === "firewall_suspected" && (
+                        {h.rdp_open && <Badge variant="outline">RDP 3389</Badge>}
+                        {h.firewall_suspected && (
                           <Badge variant="destructive">Nghi chặn Firewall</Badge>
                         )}
-                        {!h.is_server &&
-                          !h.win_agent_online &&
-                          h.status !== "firewall_suspected" && (
-                            <Badge variant="secondary">
-                              {h.status || (h.online ? "Online" : "Offline")}
-                            </Badge>
-                          )}
+                        {!h.is_server && !h.firewall_suspected && (
+                          <Badge variant="secondary">
+                            {isHostOnline(h) ? "Online" : "Offline"}
+                          </Badge>
+                        )}
                       </div>
                     </td>
                   </tr>

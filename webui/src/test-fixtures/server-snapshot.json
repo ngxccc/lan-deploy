@@ -1,0 +1,498 @@
+{
+  "dhcp_mode": "proxy",
+  "server_ip": "192.168.1.126",
+  "interface_name": "Ethernet",
+  "http_port": 8080,
+  "pxe_active": true,
+  "config": {
+    "image_name": "Win11_Lab.wim",
+    "engine": "wimlib",
+    "layout_mode": "full_c",
+    "c_size_gb": 120,
+    "allow_scale_down": false,
+    "max_concurrency": 4,
+    "auto_approve": false,
+    "sync_rtc": false,
+    "assign_hostname": false,
+    "hostname_prefix": "PC",
+    "hostname_start_num": 1,
+    "post_action": "reboot",
+    "tbi_image_part_id": "",
+    "smb_share_url": "",
+    "multicast_enabled": false,
+    "multicast_min_clients": 0,
+    "multicast_wait_sec": 0,
+    "multicast_port_base": 0,
+    "network_auto_tune": false,
+    "post_install": {
+      "enabled": true,
+      "hook": "runonce",
+      "online_drivers": true,
+      "winget_packages": [
+        "Google.Chrome"
+      ],
+      "builtin_tasks": [
+        "enable_rdp",
+        "disable_fast_startup"
+      ],
+      "office365": {
+        "enabled": true,
+        "remove_msi": false,
+        "update_enabled": false
+      },
+      "install_win_agent": true,
+      "reboot_after": true,
+      "keep_staged_files": false
+    }
+  },
+  "images": [
+    {
+      "name": "Win11_Lab.wim",
+      "size_bytes": 8589934592,
+      "engine": "wimlib",
+      "engine_ready": false,
+      "mod_time": "2026-12-19T10:00:00Z"
+    }
+  ],
+  "winpe_isos": [
+    "WinPE_x64.iso"
+  ],
+  "plugins": [
+    {
+      "engine": "wimlib",
+      "display_name": "wimlib-imagex",
+      "available": true,
+      "notes": "Native WIM/ESD apply"
+    }
+  ],
+  "post_install": {
+    "drivers": [
+      {
+        "name": "realtek-lan.zip",
+        "kind": "driver",
+        "is_archive": true,
+        "size_bytes": 15728640,
+        "available": true
+      }
+    ],
+    "tools": null,
+    "scripts": [
+      {
+        "name": "activate-lab.ps1",
+        "kind": "script",
+        "is_archive": false,
+        "size_bytes": 2048,
+        "available": true
+      }
+    ],
+    "builtin_tasks": [
+      {
+        "id": "power_lab_no_sleep",
+        "title": "Tắt Sleep \u0026 Hibernate (Phòng máy)",
+        "description": "Tắt tự ngủ (standby/hibernate) và tắt ổ cứng qua powercfg để máy phòng thực hành chạy ổn định.",
+        "category": "system"
+      },
+      {
+        "id": "power_high_performance",
+        "title": "Bật gói nguồn High Performance",
+        "description": "Chuyển kế hoạch nguồn Windows sang High Performance qua powercfg để máy chạy mượt tối đa.",
+        "category": "system"
+      },
+      {
+        "id": "disable_fast_startup",
+        "title": "Tắt Fast Startup (An toàn PXE/NTFS)",
+        "description": "Đặt HiberbootEnabled=0 qua Win32 Registry để phân vùng C: tắt sạch, tránh lỗi NTFS dirty khi bung ảnh lại.",
+        "category": "system"
+      },
+      {
+        "id": "timezone_vn_ntp",
+        "title": "Múi giờ Việt Nam (UTC+7) \u0026 đồng bộ giờ",
+        "description": "Đặt múi giờ SE Asia Standard Time bằng tzutil và thử đồng bộ w32tm (không báo lỗi nếu mất mạng ngoài).",
+        "category": "system"
+      },
+      {
+        "id": "enable_rdp",
+        "title": "Bật Remote Desktop (RDP + Firewall TCP 3389)",
+        "description": "Đặt fDenyTSConnections=0 qua Win32 Registry và mở Firewall TCP 3389 (LanDeploy-RDP) để điều khiển từ xa.",
+        "category": "system"
+      },
+      {
+        "id": "enable_long_paths",
+        "title": "Bật đường dẫn dài \u003e260 ký tự (Long Paths)",
+        "description": "Đặt LongPathsEnabled=1 giúp Git, Node.js, Python, Java không bị lỗi MAX_PATH khi giải nén/build dự án sâu.",
+        "category": "system"
+      },
+      {
+        "id": "enable_numlock_startup",
+        "title": "Tự động bật NumLock khi khởi động",
+        "description": "Đặt InitialKeyboardIndicators=2 để cụm phím số luôn bật sẵn khi vào Windows.",
+        "category": "system"
+      },
+      {
+        "id": "disable_autoplay",
+        "title": "Tắt tự chạy USB / ổ đĩa ngoài (AutoPlay/AutoRun)",
+        "description": "Đặt NoDriveTypeAutoRun=0xFF giúp hạn chế lây nhiễm virus tự chạy từ USB trong phòng máy.",
+        "category": "system"
+      },
+      {
+        "id": "cleanup_temp",
+        "title": "Dọn tệp tạm Windows (%TEMP%)",
+        "description": "Xóa tệp tạm trong C:\\Windows\\Temp và %TEMP% sau khi cài xong driver/phần mềm (bỏ qua tệp đang khóa).",
+        "category": "system"
+      },
+      {
+        "id": "lan_network_fix",
+        "title": "Tự sửa mạng LAN \u0026 Firewall (Private + Ping/SMB nội bộ)",
+        "description": "Chuyển cấu hình mạng Public sang Private và mở Firewall Ping (ICMPv4) + SMB (TCP 445) chỉ trong mạng LAN nội bộ (LocalSubnet).",
+        "category": "system"
+      },
+      {
+        "id": "explorer_show_file_ext",
+        "title": "Bật hiện đuôi file (.exe, .txt, .docx...)",
+        "description": "Đặt HideFileExt=0 trong File Explorer để hiển thị đầy đủ phần mở rộng tên tệp.",
+        "category": "explorer"
+      },
+      {
+        "id": "explorer_disable_group_by_date",
+        "title": "Bỏ nhóm theo ngày (Group by Date) trong Downloads",
+        "description": "Tắt tự động gom nhóm theo ngày (Today/Last week) trong thư mục Downloads và xóa cache giao diện thư mục cũ.",
+        "category": "explorer"
+      },
+      {
+        "id": "explorer_show_hidden_files",
+        "title": "Bật hiện file \u0026 thư mục ẩn",
+        "description": "Đặt Hidden=1 trong File Explorer để nhìn thấy tệp/thư mục ẩn như AppData, .git, .env.",
+        "category": "explorer"
+      },
+      {
+        "id": "explorer_open_this_pc",
+        "title": "Mở File Explorer vào thẳng This PC",
+        "description": "Đặt LaunchTo=1 để mở File Explorer vào This PC thay vì Home / Quick Access.",
+        "category": "explorer"
+      },
+      {
+        "id": "explorer_classic_context_menu",
+        "title": "Bật menu chuột phải đầy đủ (Windows 11 Classic)",
+        "description": "Khôi phục menu chuột phải đầy đủ như Windows 10 trên Windows 11 (không cần bấm Show more options).",
+        "category": "explorer"
+      },
+      {
+        "id": "explorer_show_desktop_icons",
+        "title": "Hiện icon This PC, Network, Control Panel trên Desktop",
+        "description": "Bật sẵn các biểu tượng hệ thống quen thuộc trên màn hình Desktop cho người dùng mới.",
+        "category": "explorer"
+      },
+      {
+        "id": "explorer_compact_view",
+        "title": "Bật chế độ thu gọn Compact View (Explorer Win 11)",
+        "description": "Giảm khoảng cách thừa giữa các dòng tệp/thư mục trong File Explorer Windows 11.",
+        "category": "explorer"
+      },
+      {
+        "id": "explorer_disable_recent_files",
+        "title": "Tắt lưu lịch sử File/Thư mục mở gần đây (Quick Access)",
+        "description": "Đặt ShowRecent=0 và ShowFrequent=0 để giữ File Explorer gọn gàng, riêng tư cho máy dùng chung.",
+        "category": "explorer"
+      },
+      {
+        "id": "taskbar_align_left",
+        "title": "Căn lề trái thanh Taskbar (Windows 11)",
+        "description": "Đặt TaskbarAl=0 để đưa nút Start và biểu tượng Taskbar về góc trái quen thuộc như Windows 10.",
+        "category": "ui_input"
+      },
+      {
+        "id": "taskbar_clean_clutter",
+        "title": "Gọn thanh Taskbar (ẩn Search, Task View, Widgets \u0026 Chat)",
+        "description": "Ẩn các biểu tượng thừa trên thanh Taskbar (SearchboxTaskbarMode=0, ShowTaskViewButton=0, TaskbarDa=0, TaskbarMn=0).",
+        "category": "ui_input"
+      },
+      {
+        "id": "taskbar_end_task",
+        "title": "Bật nút End Task khi chuột phải ứng dụng trên Taskbar (Win 11)",
+        "description": "Đặt TaskbarEndTask=1 để đóng nhanh ứng dụng treo ngay từ thanh Taskbar không cần mở Task Manager.",
+        "category": "ui_input"
+      },
+      {
+        "id": "taskbar_show_seconds",
+        "title": "Hiển thị giây trên đồng hồ Taskbar",
+        "description": "Đặt ShowSecondsInSystemClock=1 để xem giờ:phút:giây trực tiếp ở góc khay hệ thống.",
+        "category": "ui_input"
+      },
+      {
+        "id": "enable_dark_mode",
+        "title": "Bật giao diện tối (Dark Mode cho Windows \u0026 ứng dụng)",
+        "description": "Đặt AppsUseLightTheme=0 và SystemUsesLightTheme=0 để bật Dark Mode toàn hệ thống.",
+        "category": "ui_input"
+      },
+      {
+        "id": "enable_clipboard_history",
+        "title": "Bật lịch sử bộ nhớ tạm Clipboard History (Win + V)",
+        "description": "Đặt EnableClipboardHistory=1 để lưu nhiều mục sao chép và dán lại nhanh bằng tổ hợp Win + V.",
+        "category": "ui_input"
+      },
+      {
+        "id": "disable_mouse_acceleration",
+        "title": "Tắt gia tốc chuột (Enhance Pointer Precision)",
+        "description": "Đặt MouseSpeed/MouseThreshold1/MouseThreshold2 về 0 để con trỏ chuột di chuyển chính xác 1:1.",
+        "category": "ui_input"
+      },
+      {
+        "id": "disable_sticky_keys",
+        "title": "Tắt cảnh báo phím dính (Sticky Keys khi nhấn Shift 5 lần)",
+        "description": "Tắt hộp thoại Sticky Keys gây phiền khi gõ phím hoặc chơi/thực hành bấm Shift liên tiếp.",
+        "category": "ui_input"
+      },
+      {
+        "id": "disable_start_web_search",
+        "title": "Tắt tìm kiếm web Bing trong Start Menu",
+        "description": "Đặt DisableSearchBoxSuggestions=1 để Start Menu chỉ tìm app/tệp nội bộ nhanh hơn, không gợi ý Bing.",
+        "category": "privacy"
+      },
+      {
+        "id": "disable_windows_telemetry",
+        "title": "Tắt Windows Telemetry \u0026 Advertising ID",
+        "description": "Đặt AllowTelemetry=0 và AdvertisingInfo\\Enabled=0 để giảm thu thập dữ liệu chẩn đoán và quảng cáo.",
+        "category": "privacy"
+      },
+      {
+        "id": "disable_windows_ads_tips",
+        "title": "Tắt quảng cáo, ứng dụng gợi ý \u0026 mẹo phiền Windows",
+        "description": "Tắt ContentDeliveryManager (ứng dụng cài ngầm, gợi ý Start/Settings, mẹo màn hình khóa).",
+        "category": "privacy"
+      },
+      {
+        "id": "disable_game_dvr",
+        "title": "Tắt Xbox Game Bar \u0026 quay nền Game DVR",
+        "description": "Đặt AppCaptureEnabled=0, GameDVR_Enabled=0 và AllowGameDVR=0 để giảm tốn RAM/GPU chạy nền.",
+        "category": "privacy"
+      }
+    ],
+    "winget_presets": [
+      {
+        "id": "Google.Chrome",
+        "title": "Google Chrome",
+        "description": "Trình duyệt web Google Chrome (cài silent qua winget)"
+      },
+      {
+        "id": "7zip.7zip",
+        "title": "7-Zip",
+        "description": "Công cụ nén và giải nén nhẹ (7z, zip, rar)"
+      },
+      {
+        "id": "VideoLAN.VLC",
+        "title": "VLC Media Player",
+        "description": "Trình phát video/âm thanh đa định dạng"
+      },
+      {
+        "id": "Microsoft.VisualStudioCode",
+        "title": "Visual Studio Code",
+        "description": "Trình soạn thảo mã nguồn cho phòng thực hành lập trình"
+      },
+      {
+        "id": "Notepad++.Notepad++",
+        "title": "Notepad++",
+        "description": "Trình soạn thảo văn bản/code nhẹ cho Windows"
+      },
+      {
+        "id": "Git.Git",
+        "title": "Git for Windows",
+        "description": "Bộ công cụ quản lý mã nguồn Git + Git Bash"
+      }
+    ]
+  },
+  "office365": {
+    "ready": true,
+    "has_setup_exe": true,
+    "has_office_data": true,
+    "file_count": 42,
+    "total_bytes": 3221225472,
+    "can_auto_download": true,
+    "downloading": false
+  },
+  "windows_runner": {
+    "os": "",
+    "arch": "",
+    "version": "",
+    "available": true,
+    "size_bytes": 12582912,
+    "sha256": "",
+    "download_path": ""
+  },
+  "clients": [
+    {
+      "id": "client-pending-1",
+      "display_name": "PC-01",
+      "registration": {
+        "mac": "04:d9:f5:ca:cf:01",
+        "ip": "192.168.1.181",
+        "model": "ASUS PRIME H610M-K",
+        "vendor": "",
+        "serial": "",
+        "board_name": "PRIME H610M-K D4",
+        "cpu_model": "Intel Core i5-12400",
+        "nic": {
+          "name": "eth0",
+          "speed_mbps": 1000
+        },
+        "ram_bytes": 17179869184,
+        "firmware": "uefi",
+        "secure_boot": false,
+        "arch": "",
+        "disks": [
+          {
+            "path": "/dev/nvme0n1",
+            "model": "Samsung SSD 980",
+            "size_bytes": 549755813888,
+            "transport": "nvme",
+            "removable": false,
+            "part_table": "gpt"
+          }
+        ]
+      },
+      "state": "pending_approval",
+      "target_disk": "/dev/nvme0n1",
+      "assigned_hostname": "PC-01",
+      "queue_position": 0,
+      "progress_percent": 0,
+      "speed_mbps": 0,
+      "current_step": "",
+      "first_seen": "0001-01-01T00:00:00Z",
+      "last_seen": "0001-01-01T00:00:00Z"
+    },
+    {
+      "id": "client-failed-2",
+      "display_name": "PC-29",
+      "registration": {
+        "mac": "04:d9:f5:ca:cf:09",
+        "ip": "192.168.1.189",
+        "model": "Gigabyte H510M",
+        "vendor": "",
+        "serial": "",
+        "board_name": "H510M H",
+        "cpu_model": "Intel Core i3-10105",
+        "nic": {
+          "name": "eth0",
+          "speed_mbps": 1000
+        },
+        "ram_bytes": 8589934592,
+        "firmware": "uefi",
+        "secure_boot": false,
+        "arch": "",
+        "disks": [
+          {
+            "path": "/dev/sda",
+            "model": "WDC WD5000AAKX",
+            "size_bytes": 536870912000,
+            "transport": "sata",
+            "removable": false,
+            "part_table": "gpt"
+          }
+        ]
+      },
+      "state": "failed",
+      "target_disk": "/dev/sda",
+      "assigned_hostname": "PC-29",
+      "queue_position": 0,
+      "progress_percent": 0,
+      "speed_mbps": 0,
+      "current_step": "Failed",
+      "error_message": "image restore failed: stage 1 (/tmp/lan-deploy/bin/imagel): exit status 127",
+      "first_seen": "0001-01-01T00:00:00Z",
+      "last_seen": "0001-01-01T00:00:00Z",
+      "has_postinstall_log": true
+    }
+  ],
+  "active_slots": 0,
+  "max_slots": 4,
+  "smb_detection": {},
+  "multicast": {
+    "available": true,
+    "active": false,
+    "image_name": "Win11_Lab.wim",
+    "waiting_clients": 3,
+    "active_clients": 0
+  },
+  "network": {
+    "server": {},
+    "auto_tune_enabled": false,
+    "total_throughput_mbps": 0,
+    "link_utilization_pct": 0,
+    "multicast_probe": {
+      "status": "",
+      "socket_ok": false
+    },
+    "alerts": null
+  },
+  "lan_scan": {
+    "scanning": false,
+    "subnet": "192.168.1.0/24",
+    "scanned_hosts": 2,
+    "online_count": 2,
+    "known_count": 0,
+    "firewall_suspected_count": 1,
+    "hosts": [
+      {
+        "ip": "192.168.1.126",
+        "mac": "aa:bb:cc:dd:ee:01",
+        "hostname": "SERVER-LAB",
+        "known_name": "May-Chu",
+        "ping_ok": true,
+        "ping_rtt_ms": 1.2,
+        "smb_open": true,
+        "rdp_open": true,
+        "is_server": true
+      },
+      {
+        "ip": "192.168.1.150",
+        "mac": "aa:bb:cc:dd:ee:50",
+        "hostname": "PC-15",
+        "known_name": "PC-15",
+        "ping_ok": false,
+        "smb_open": false,
+        "rdp_open": false,
+        "firewall_suspected": true
+      }
+    ]
+  },
+  "win_agents": [
+    {
+      "id": "agent-1",
+      "display_name": "PC-10",
+      "registration": {
+        "id": "11:22:33:44:55:10",
+        "hostname": "PC-10",
+        "ip": "192.168.1.110",
+        "os_version": "Windows 11 Pro 24H2",
+        "running_as_service": false,
+        "uwf_state": "enabled"
+      },
+      "state": "busy",
+      "progress_percent": 65,
+      "current_step": "Installing Google.Chrome",
+      "has_log": true,
+      "first_seen": "0001-01-01T00:00:00Z",
+      "last_seen": "0001-01-01T00:00:00Z"
+    }
+  ],
+  "server_update": {
+    "current_version": "v1.0.0",
+    "latest_version": "LAN Deploy Latest Bundle (8e37f71)",
+    "components": [
+      {
+        "name": "lan-deploy.exe",
+        "local_sha256": "abc",
+        "remote_sha256": "abc",
+        "update_available": false
+      },
+      {
+        "name": "bootassets/initramfs.cpio.gz",
+        "local_sha256": "old",
+        "remote_sha256": "new",
+        "update_available": true
+      }
+    ],
+    "update_available": true,
+    "state": ""
+  },
+  "server_time": "2026-12-19T10:00:00Z"
+}

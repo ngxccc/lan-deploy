@@ -336,14 +336,20 @@ export function WindowsLabView({
                               <div className="flex items-center gap-2">
                                 <Badge
                                   variant={
-                                    a.state === "running"
+                                    a.state === "busy"
                                       ? "default"
-                                      : a.state === "failed"
+                                      : a.last_error
                                         ? "destructive"
                                         : "outline"
                                   }
                                 >
-                                  {a.state}
+                                  {a.state === "busy"
+                                    ? "Đang chạy"
+                                    : a.state === "online"
+                                      ? "Sẵn sàng"
+                                      : a.state === "uninstalling"
+                                        ? "Đang gỡ"
+                                        : "Offline"}
                                 </Badge>
                                 {a.current_step && (
                                   <span className="max-w-[220px] truncate text-xs text-muted-foreground">
@@ -351,14 +357,17 @@ export function WindowsLabView({
                                   </span>
                                 )}
                               </div>
-                              {a.state === "running" && (
+                              {a.state === "busy" && (
                                 <Progress
                                   value={Math.round(a.progress_percent || 0)}
                                   className="mt-1.5 h-1.5 w-40"
                                 />
                               )}
                               {a.last_error && (
-                                <div className="mt-1 max-w-[260px] truncate text-xs text-destructive">
+                                <div
+                                  title={a.last_error}
+                                  className="mt-1 max-w-md break-words text-xs text-destructive"
+                                >
                                   {a.last_error}
                                 </div>
                               )}
@@ -446,7 +455,7 @@ export function WindowsLabView({
                     <div className="space-y-2">
                       <Label>Scripts tùy chỉnh trong postinstall/scripts/</Label>
                       <div className="flex flex-wrap gap-2">
-                        {catalog.scripts.map((s) => (
+                        {(catalog?.scripts ?? []).map((s) => (
                           <label
                             key={s.name}
                             className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-1.5 font-mono text-xs hover:bg-muted/40"
@@ -489,7 +498,7 @@ export function WindowsLabView({
                         onChange={(e) => setDriverPack(e.target.value)}
                       >
                         <option value="">-- Không dùng gói offline --</option>
-                        {catalog.drivers.map((d) => (
+                        {(catalog?.drivers ?? []).map((d) => (
                           <option key={d.name} value={d.name}>
                             {d.name}
                           </option>

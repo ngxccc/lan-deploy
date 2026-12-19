@@ -38,10 +38,11 @@ describe("webui/lib/api helpers", () => {
 
   test("groupBuiltinTasks groups tasks by category in stable order", () => {
     const groups = groupBuiltinTasks([
-      { id: "a", name: "Task A", category: "explorer" },
-      { id: "b", name: "Task B", category: "performance" },
-      { id: "c", name: "Task C", category: "system" },
+      { id: "a", title: "Task A", category: "explorer" },
+      { id: "b", title: "Task B", category: "ui_input" },
+      { id: "c", title: "Task C", category: "system" },
     ]);
-    expect(groups.map((g) => g.key)).toEqual(["performance", "system", "explorer"]);
+    expect(groups.map((g) => g.key)).toEqual(["system", "explorer", "ui_input"]);
+    expect(groups[2].label).toBe("Giao diện, Bàn phím & Trải nghiệm");
   });
 });

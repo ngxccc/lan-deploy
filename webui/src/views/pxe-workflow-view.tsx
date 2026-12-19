@@ -293,8 +293,8 @@ export function PXEWorkflowView({
               Thông số phần cứng — {hwClient?.display_name || hwClient?.id}
             </DialogTitle>
             <DialogDescription>
-              {hwClient?.registration.system_model ||
-                hwClient?.registration.board_product ||
+              {hwClient?.registration.model ||
+                hwClient?.registration.board_name ||
                 "Máy trạm PXE"}
             </DialogDescription>
           </DialogHeader>
@@ -306,7 +306,7 @@ export function PXEWorkflowView({
                 <div><strong>CPU:</strong> {hwClient.registration.cpu_model || "--"}</div>
                 <div><strong>RAM:</strong> {formatRAM(hwClient.registration.ram_bytes)}</div>
                 <div><strong>Firmware:</strong> {hwClient.registration.firmware}</div>
-                <div><strong>NIC Link:</strong> {hwClient.registration.nic_link_mbps || "--"} Mbps</div>
+                <div><strong>NIC Link:</strong> {hwClient.registration.nic?.speed_mbps || "--"} Mbps</div>
               </div>
               <div className="space-y-1.5">
                 <div className="text-xs font-semibold uppercase text-muted-foreground">

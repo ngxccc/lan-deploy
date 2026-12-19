@@ -86,11 +86,13 @@ export function PXEPostInstallTab({
         <SwitchField
           title="Cài Microsoft Office 365 / Suite qua LAN (ODT)"
           description={
-            snapshot.office365?.payload_ready
-              ? `Bộ cài sẵn sàng (${formatBytes(snapshot.office365.payload_size_bytes)})`
+            snapshot.office365?.ready
+              ? `Bộ cài sẵn sàng (${formatBytes(snapshot.office365.total_bytes)})`
               : snapshot.office365?.downloading
-                ? `Đang tải: ${snapshot.office365.progress || "..."}`
-                : "Chưa tải bộ cài Office về Server"
+                ? `Đang tải: ${snapshot.office365.download_stage || "..."}`
+                : snapshot.office365?.download_error
+                  ? `Lỗi tải Office: ${snapshot.office365.download_error}`
+                  : "Chưa tải bộ cài Office về Server"
           }
           checked={Boolean(draft.post_install.office365?.enabled)}
           onCheckedChange={(v) =>

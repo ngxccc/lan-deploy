@@ -1,13 +1,24 @@
 export type DHCPMode = "proxy" | "standalone";
-export type LayoutMode = "split_cd" | "single_c" | "custom";
+export type LayoutMode = "split_cd" | "full_c" | "custom";
 export type PostAction = "reboot" | "shutdown" | "idle";
+export type PostInstallHook = "runonce" | "setupcomplete";
+export type FirmwareMode = "legacy" | "uefi";
 export type EngineType = "terabyte" | "partclone" | "wimlib";
+export type ClientState =
+  | "pending_approval"
+  | "queued"
+  | "deploying"
+  | "post_deploy"
+  | "post_install"
+  | "completed"
+  | "failed"
+  | "rejected";
+export type WinAgentState = "online" | "busy" | "offline" | "uninstalling";
 
 export interface CustomPartitionSpec {
   label: string;
   size_gb: number;
   fill_remaining?: boolean;
-  fs_type?: string;
 }
 
 export interface ModelDriverRule {
@@ -19,44 +30,40 @@ export interface OnlineInstaller {
   name: string;
   url: string;
   silent_args?: string;
+  sha256?: string;
 }
 
 export interface Office365Config {
   enabled: boolean;
   channel?: string;
   product_id?: string;
-  language?: string;
-  arch?: string;
   extra_products?: string[];
   languages?: string[];
+  arch?: string;
   apps?: string[];
-  exclude_apps?: string[];
   shared_computer_licensing?: boolean;
   remove_msi?: boolean;
   update_enabled?: boolean;
   pin_icons_to_taskbar?: boolean;
   pid_key?: string;
   smb_source_path?: string;
-  smb_share_url?: string;
   smb_username?: string;
   smb_password?: string;
 }
 
 export interface PostInstallConfig {
   enabled: boolean;
-  hook?: string;
-  hook_mode?: string;
+  hook?: PostInstallHook;
   driver_pack?: string;
   nic_driver_pack?: string;
   driver_tool?: string;
-  tool_pack?: string;
   online_drivers?: boolean;
   driver_model_rules?: ModelDriverRule[];
   scripts?: string[];
   winget_packages?: string[];
   online_installers?: OnlineInstaller[];
   builtin_tasks?: string[];
-  office365?: Office365Config | null;
+  office365?: Office365Config;
   install_win_agent?: boolean;
   win_agent_token?: string;
   reboot_after?: boolean;
@@ -64,9 +71,9 @@ export interface PostInstallConfig {
 }
 
 export interface RuntimeNetworkConfig {
-  mode?: DHCPMode;
-  interface?: string;
-  ip?: string;
+  mode: DHCPMode;
+  interface: string;
+  ip: string;
   pool_start?: string;
   pool_end?: string;
   mask?: string;
@@ -82,7 +89,7 @@ export interface DeployConfig {
   allow_scale_down: boolean;
   max_concurrency: number;
   auto_approve: boolean;
-  sync_rtc?: boolean;
+  sync_rtc: boolean;
   assign_hostname: boolean;
   hostname_prefix: string;
   hostname_start_num: number;
@@ -100,7 +107,7 @@ export interface DeployConfig {
   multicast_max_bitrate?: string;
   network_auto_tune: boolean;
   post_install: PostInstallConfig;
-  network?: RuntimeNetworkConfig | null;
+  network?: RuntimeNetworkConfig;
   agent_token?: string;
   admin_pin?: string;
   has_admin_pin?: boolean;
@@ -110,8 +117,8 @@ export interface ImageFile {
   name: string;
   size_bytes: number;
   engine: EngineType;
-  format?: string;
-  ready?: boolean;
+  engine_ready: boolean;
+  mod_time?: string;
 }
 
 export interface PluginStatus {
@@ -125,22 +132,22 @@ export interface PluginStatus {
 export interface PostInstallItem {
   name: string;
   size_bytes?: number;
-  is_dir?: boolean;
+  is_archive?: boolean;
   kind?: string;
+  available?: boolean;
+  notes?: string;
 }
 
 export interface BuiltinTaskSpec {
   id: string;
-  name: string;
-  category?: string;
+  title: string;
+  category: string;
   description?: string;
-  reboot_recommended?: boolean;
 }
 
 export interface WingetPresetSpec {
   id: string;
-  name: string;
-  category?: string;
+  title: string;
   description?: string;
 }
 
@@ -171,34 +178,62 @@ export interface DiskInfo {
   partitions?: DiskPartitionInfo[];
 }
 
+export interface GPUInfo {
+  vendor_id?: string;
+  device_id?: string;
+  name?: string;
+}
+
+export interface NICInfo {
+  name?: string;
+  speed_mbps?: number;
+  duplex?: string;
+  mtu?: number;
+  link_up?: boolean;
+  is_wireless?: boolean;
+  driver?: string;
+  rx_errors?: number;
+  tx_errors?: number;
+  rx_dropped?: number;
+  tx_dropped?: number;
+}
+
 export interface ClientRegistration {
   mac: string;
   ip: string;
-  firmware: string;
-  arch?: string;
+  model?: string;
+  vendor?: string;
+  serial?: string;
+  asset_tag?: string;
+  board_vendor?: string;
+  board_name?: string;
+  bios_version?: string;
   cpu_model?: string;
   cpu_cores?: number;
-  ram_bytes?: number;
-  board_vendor?: string;
-  board_product?: string;
-  system_model?: string;
-  serial_number?: string;
-  nic_link_mbps?: number;
+  cpu_threads?: number;
+  gpus?: GPUInfo[];
+  nic?: NICInfo;
+  existing_hostname?: string;
+  ram_bytes: number;
+  firmware: FirmwareMode;
+  secure_boot?: boolean;
+  cifs_supported?: boolean;
+  arch: string;
   disks: DiskInfo[];
 }
 
 export interface ClientLayoutOverride {
-  layout_mode: LayoutMode;
+  layout_mode?: LayoutMode;
   c_size_gb?: number;
   custom_partitions?: CustomPartitionSpec[];
-  allow_scale_down?: boolean;
 }
 
 export interface ClientNetworkProbe {
-  download_mbps?: number;
+  measured_at?: string;
   rtt_ms?: number;
-  link_mbps?: number;
-  probed_at?: string;
+  throughput_mbps?: number;
+  probe_bytes?: number;
+  error?: string;
 }
 
 export interface ClientStatus {
@@ -209,26 +244,26 @@ export interface ClientStatus {
   machine_notes?: string;
   short_code?: string;
   registration: ClientRegistration;
-  state: string;
-  target_disk: string;
+  state: ClientState;
+  target_disk?: string;
   allow_removable_disk?: boolean;
-  layout_override?: ClientLayoutOverride | null;
+  layout_override?: ClientLayoutOverride;
   capacity_error?: string;
   usable_disk_gib?: number;
-  assigned_hostname: string;
-  queue_position: number;
+  assigned_hostname?: string;
+  queue_position?: number;
   progress_percent: number;
   speed_mbps: number;
   current_step: string;
   error_message?: string;
   warnings?: string[];
-  network_probe?: ClientNetworkProbe | null;
+  network_probe?: ClientNetworkProbe;
   network_warnings?: string[];
   bottleneck?: string;
   force_unicast?: boolean;
   multicast_kicked?: boolean;
-  first_seen: string;
-  last_seen: string;
+  first_seen?: string;
+  last_seen?: string;
   started_at?: string;
   finished_at?: string;
   has_postinstall_log?: boolean;
@@ -245,50 +280,54 @@ export interface SMBDetectionInfo {
 
 export interface MulticastStatus {
   available: boolean;
+  binary_path?: string;
   notes?: string;
   active: boolean;
   session_id?: string;
   image_name?: string;
-  port?: number;
-  group_ip?: string;
-  joined_clients?: number;
-  min_clients?: number;
-  wait_remaining_sec?: number;
-  rate_mbps?: number;
-  progress_percent?: number;
-  phase?: string;
+  waiting_clients: number;
+  active_clients: number;
+  port_base?: number;
+  last_error?: string;
+  speed_mbps?: number;
+  target_bitrate_mbps?: number;
+  ceiling_bitrate_mbps?: number;
+  adaptive_enabled?: boolean;
+  retransmit_rate_pct?: number;
+  retransmissions?: number;
+  bytes_sent?: number;
+  total_bytes?: number;
+  evicted_clients?: number;
+  top_nack_client_id?: string;
+  top_nack_client_name?: string;
+  top_nack_count?: number;
 }
 
 export interface NetworkHealthSnapshot {
-  server_link_mbps?: number;
-  server_nic?: string;
+  server?: Record<string, unknown>;
   auto_tune_enabled?: boolean;
-  recommended_concurrency?: number;
-  multicast_readiness?: string;
-  multicast_readiness_notes?: string;
-  warnings?: string[];
+  total_throughput_mbps?: number;
+  link_utilization_pct?: number;
+  concurrency_throttled?: boolean;
+  concurrency_throttle_reason?: string;
+  active_probe_client_id?: string;
+  multicast_probe?: Record<string, unknown>;
+  alerts?: Array<Record<string, unknown>>;
 }
 
 export interface LANScanHost {
   ip: string;
   mac?: string;
   hostname?: string;
-  label?: string;
-  online: boolean;
   known_name?: string;
   known_model?: string;
-  known_pxe_state?: string;
-  ping_ok?: boolean;
-  ping_ms?: number;
+  known_pxe_state?: ClientState;
+  ping_ok: boolean;
   ping_rtt_ms?: number;
-  smb_open?: boolean;
-  rdp_open?: boolean;
+  smb_open: boolean;
+  rdp_open: boolean;
   firewall_suspected?: boolean;
-  pxe_registered?: boolean;
-  win_agent_online?: boolean;
   is_server?: boolean;
-  status?: string;
-  notes?: string;
 }
 
 export interface LANScanReport {
@@ -335,21 +374,22 @@ export interface RuntimeNetworkStatus {
 export interface WinAgentRegistration {
   id: string;
   hostname: string;
-  ip: string;
-  os_version: string;
-  arch: string;
+  ip?: string;
+  os_version?: string;
+  arch?: string;
   model?: string;
-  agent_version: string;
-  binary_sha256?: string;
+  agent_version?: string;
+  agent_sha256?: string;
   uwf_state?: string;
-  is_service?: boolean;
+  missing_drivers_count?: number;
+  running_as_service?: boolean;
 }
 
 export interface WinAgentStatus {
   id: string;
   display_name?: string;
   registration: WinAgentRegistration;
-  state: string;
+  state: WinAgentState;
   current_job_id?: string;
   current_action?: string;
   progress_percent?: number;
@@ -357,8 +397,8 @@ export interface WinAgentStatus {
   last_error?: string;
   warnings?: string[];
   has_log?: boolean;
-  first_seen: string;
-  last_seen: string;
+  first_seen?: string;
+  last_seen?: string;
 }
 
 export interface WinAgentCustomSelection {
@@ -403,19 +443,31 @@ export interface ServerUpdateStatus {
 }
 
 export interface Office365Status {
-  odt_ready?: boolean;
-  payload_ready?: boolean;
-  downloading?: boolean;
-  progress?: string;
-  error?: string;
-  payload_size_bytes?: number;
+  cache_dir?: string;
+  ready: boolean;
+  has_setup_exe: boolean;
+  has_office_data: boolean;
+  file_count: number;
+  total_bytes: number;
+  can_auto_download: boolean;
+  downloading: boolean;
+  download_stage?: string;
+  download_error?: string;
+  last_updated?: string;
+  postinstall_smb_url?: string;
+  http_install_cmd_url?: string;
+  smb_install_cmd_url?: string;
 }
 
 export interface RunnerArtifactMeta {
-  available: boolean;
+  os?: string;
+  arch?: string;
   version?: string;
-  sha256?: string;
+  available: boolean;
   size_bytes?: number;
+  sha256?: string;
+  download_path?: string;
+  source?: string;
 }
 
 export interface ServerSnapshot {
@@ -426,25 +478,25 @@ export interface ServerSnapshot {
   pxe_active: boolean;
   config: DeployConfig;
   images: ImageFile[];
-  winpe_isos: string[];
+  winpe_isos?: unknown[];
   plugins: PluginStatus[];
-  post_install: PostInstallCatalog;
-  office365?: Office365Status | null;
-  windows_runner: RunnerArtifactMeta;
+  post_install?: PostInstallCatalog;
+  office365?: Office365Status;
+  windows_runner?: RunnerArtifactMeta;
   clients: ClientStatus[];
   active_slots: number;
   max_slots: number;
-  smb_detection: SMBDetectionInfo;
+  smb_detection?: SMBDetectionInfo;
   multicast: MulticastStatus;
-  network: NetworkHealthSnapshot;
-  lan_scan?: LANScanReport | null;
-  runtime_network?: RuntimeNetworkStatus | null;
+  network?: NetworkHealthSnapshot;
+  lan_scan?: LANScanReport;
+  runtime_network?: RuntimeNetworkStatus;
   win_agents?: WinAgentStatus[];
-  win_agent?: Record<string, unknown> | null;
-  server_update?: ServerUpdateStatus | null;
+  win_agent?: Record<string, unknown>;
+  server_update?: ServerUpdateStatus;
   config_persisted?: boolean;
   config_restored?: boolean;
-  server_time: string;
+  server_time?: string;
 }
 
 export interface AuthStatus {

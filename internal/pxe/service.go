@@ -9,12 +9,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 // Config configures the PXE network service (DHCP/ProxyDHCP + TFTP).
 type Config struct {
-	Mode          protocol.DHCPMode
+	Mode          contract.DHCPMode
 	ServerIP      net.IP
 	HTTPPort      int
 	BootAssetsDir string
@@ -59,7 +59,7 @@ type Service struct {
 // NewService creates a new PXE Service with the provided configuration and optional logger.
 func NewService(cfg Config, logger func(string)) *Service {
 	if cfg.Mode == "" {
-		cfg.Mode = protocol.DHCPModeProxy
+		cfg.Mode = contract.DHCPModeProxy
 	}
 	if cfg.HTTPPort <= 0 {
 		cfg.HTTPPort = defaultHTTPPort
@@ -103,7 +103,7 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	s.cfg.ServerIP = serverIP
 
-	if s.cfg.Mode == protocol.DHCPModeStandalone {
+	if s.cfg.Mode == contract.DHCPModeStandalone {
 		pool, err := newLeasePool(s.cfg.PoolStart, s.cfg.PoolEnd, serverIP, time.Duration(defaultLeaseSec)*time.Second)
 		if err != nil {
 			s.mu.Unlock()
@@ -137,7 +137,7 @@ func (s *Service) Start(ctx context.Context) error {
 	opened = append(opened, dhcpConn)
 
 	var proxyConn net.PacketConn
-	if s.cfg.Mode == protocol.DHCPModeProxy {
+	if s.cfg.Mode == contract.DHCPModeProxy {
 		proxyAddr := fmt.Sprintf("%s:%d", s.bindHost, s.proxyPort)
 		proxyConn, err = listenDHCPPacketConn(ctx, proxyAddr, serverIface, s.logf)
 		if err != nil {

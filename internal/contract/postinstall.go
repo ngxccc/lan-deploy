@@ -19,9 +19,6 @@ const (
 	ManifestSchemaVersion = 2
 
 	RouteSnapshot          = "/api/snapshot"
-	RouteClientsPrefix     = "/api/clients"
-	RoutePostInstallPrefix = "/postinstall/"
-	RoutePostInstallFiles  = "/api/postinstall/files"
 	RouteWingetResolve     = "/api/winget/resolve"
 	RouteWinRunnerMeta     = "/api/runner/windows/meta"
 	RouteWinRunnerBinary   = "/runner/windows/lan-deploy.exe"
@@ -37,21 +34,18 @@ const (
 	PostInstallWindowsExePath        = PostInstallWindowsBaseDir + `\` + PostInstallWindowsExeName
 	PostInstallWindowsNICDriversDir  = PostInstallWindowsBaseDir + `\nic-drivers`
 
-	DefaultMaxZipFiles             = 2000
-	DefaultMaxZipBytes       int64 = 256 << 20
-	MaxPostInstallLogBytes         = 64 * 1024
-	MaxPostInstallScripts          = 32
-	MaxPostInstallBuiltinTasks     = 64
-	MaxPostInstallWingetPackages   = 32
-	MaxPostInstallOnlineInstallers = 16
-	MaxAssetNameLen                = 128
-	MaxWingetPackageIDLen          = 128
-	MaxOnlineInstallerURLLen       = 2048
-	MaxOnlineInstallerArgsLen      = 256
+	DefaultMaxZipFiles                   = 2000
+	DefaultMaxZipBytes             int64 = 256 << 20
+	MaxPostInstallLogBytes               = 64 * 1024
+	MaxPostInstallScripts                = 32
+	MaxPostInstallBuiltinTasks           = 64
+	MaxPostInstallWingetPackages         = 32
+	MaxPostInstallOnlineInstallers       = 16
+	MaxAssetNameLen                      = 128
+	MaxWingetPackageIDLen                = 128
+	MaxOnlineInstallerURLLen             = 2048
+	MaxOnlineInstallerArgsLen            = 256
 
-	StatePostInstall = "post_install"
-	StateCompleted   = "completed"
-	StateFailed      = "failed"
 
 	HookRunOnce       = "runonce"
 	HookSetupComplete = "setupcomplete"
@@ -69,14 +63,14 @@ const (
 	BuiltinTaskLANNetworkFix        = "lan_network_fix"
 
 	// Group 2: explorer (File Explorer & Desktop)
-	BuiltinTaskExplorerShowFileExt         = "explorer_show_file_ext"
-	BuiltinTaskExplorerDisableGroupByDate  = "explorer_disable_group_by_date"
-	BuiltinTaskExplorerShowHiddenFiles     = "explorer_show_hidden_files"
-	BuiltinTaskExplorerOpenThisPC          = "explorer_open_this_pc"
-	BuiltinTaskExplorerClassicContextMenu  = "explorer_classic_context_menu"
-	BuiltinTaskExplorerShowDesktopIcons    = "explorer_show_desktop_icons"
-	BuiltinTaskExplorerCompactView         = "explorer_compact_view"
-	BuiltinTaskExplorerDisableRecentFiles  = "explorer_disable_recent_files"
+	BuiltinTaskExplorerShowFileExt        = "explorer_show_file_ext"
+	BuiltinTaskExplorerDisableGroupByDate = "explorer_disable_group_by_date"
+	BuiltinTaskExplorerShowHiddenFiles    = "explorer_show_hidden_files"
+	BuiltinTaskExplorerOpenThisPC         = "explorer_open_this_pc"
+	BuiltinTaskExplorerClassicContextMenu = "explorer_classic_context_menu"
+	BuiltinTaskExplorerShowDesktopIcons   = "explorer_show_desktop_icons"
+	BuiltinTaskExplorerCompactView        = "explorer_compact_view"
+	BuiltinTaskExplorerDisableRecentFiles = "explorer_disable_recent_files"
 
 	// Group 3: ui_input (Taskbar, Giao diện & Chuột/Phím)
 	BuiltinTaskTaskbarAlignLeft         = "taskbar_align_left"

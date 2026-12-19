@@ -9,7 +9,6 @@ import (
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
-	"lan-deploy/internal/protocol"
 )
 
 const (
@@ -93,8 +92,8 @@ func (s *Scanner) PostInstallScriptsDir() string {
 }
 
 // ScanPlugins checks availability of external plugin binaries and built-in Linux engines.
-func (s *Scanner) ScanPlugins() []protocol.PluginStatus {
-	imagelRel := filepath.FromSlash(protocol.TeraBytePluginRelPath)
+func (s *Scanner) ScanPlugins() []contract.PluginStatus {
+	imagelRel := filepath.FromSlash(contract.TeraBytePluginRelPath)
 	imagelAbs := filepath.Join(s.rootDir, imagelRel)
 
 	terabyteAvailable := false
@@ -104,22 +103,22 @@ func (s *Scanner) ScanPlugins() []protocol.PluginStatus {
 		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI."
 	}
 
-	return []protocol.PluginStatus{
+	return []contract.PluginStatus{
 		{
-			Engine:      protocol.EngineTeraByte,
+			Engine:      contract.EngineTeraByte,
 			DisplayName: "TeraByte Image for Linux (imagel)",
 			Available:   terabyteAvailable,
 			BinaryPath:  filepath.ToSlash(imagelRel),
 			Notes:       terabyteNotes,
 		},
 		{
-			Engine:      protocol.EnginePartclone,
+			Engine:      contract.EnginePartclone,
 			DisplayName: "Partclone (Built-in Linux)",
 			Available:   true,
 			Notes:       "Tích hợp sẵn trong môi trường Linux PXE — hỗ trợ .img.zst, .zst, .partclone (stream trực tiếp không cần tải nháp).",
 		},
 		{
-			Engine:      protocol.EngineWimlib,
+			Engine:      contract.EngineWimlib,
 			DisplayName: "wimlib-imagex (Built-in Linux)",
 			Available:   true,
 			Notes:       "Tích hợp sẵn trong môi trường Linux PXE — hỗ trợ file .wim và .esd.",
@@ -128,19 +127,19 @@ func (s *Scanner) ScanPlugins() []protocol.PluginStatus {
 }
 
 // ScanImages lists supported deployable image files inside images/.
-func (s *Scanner) ScanImages() []protocol.ImageFile {
+func (s *Scanner) ScanImages() []contract.ImageFile {
 	plugins := s.ScanPlugins()
-	readyByEngine := make(map[protocol.EngineType]bool, len(plugins))
+	readyByEngine := make(map[contract.EngineType]bool, len(plugins))
 	for _, p := range plugins {
 		readyByEngine[p.Engine] = p.Available
 	}
 
 	entries, err := os.ReadDir(s.ImagesDir())
 	if err != nil {
-		return []protocol.ImageFile{}
+		return []contract.ImageFile{}
 	}
 
-	images := make([]protocol.ImageFile, 0, len(entries))
+	images := make([]contract.ImageFile, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -160,7 +159,7 @@ func (s *Scanner) ScanImages() []protocol.ImageFile {
 			continue
 		}
 
-		images = append(images, protocol.ImageFile{
+		images = append(images, contract.ImageFile{
 			Name:        name,
 			SizeBytes:   info.Size(),
 			Engine:      engine,
@@ -176,9 +175,9 @@ func (s *Scanner) ScanImages() []protocol.ImageFile {
 }
 
 // FindImage looks up an image in images/ by filename (exact match first, then case-insensitive).
-func (s *Scanner) FindImage(name string) (protocol.ImageFile, bool) {
+func (s *Scanner) FindImage(name string) (contract.ImageFile, bool) {
 	if s == nil || strings.TrimSpace(name) == "" {
-		return protocol.ImageFile{}, false
+		return contract.ImageFile{}, false
 	}
 	images := s.ScanImages()
 	for _, img := range images {
@@ -192,7 +191,7 @@ func (s *Scanner) FindImage(name string) (protocol.ImageFile, bool) {
 			return img, true
 		}
 	}
-	return protocol.ImageFile{}, false
+	return contract.ImageFile{}, false
 }
 
 // ScanWinPEISOs lists .iso files inside bootassets/winpe/.
@@ -222,8 +221,8 @@ func (s *Scanner) ScanWinPEISOs() []string {
 
 // ScanPostInstall performs a shallow os.ReadDir scan of postinstall/{drivers,tools,scripts}.
 // It never walks subdirectories so Snapshot() stays O(top-level entries).
-func (s *Scanner) ScanPostInstall() protocol.PostInstallCatalog {
-	return protocol.PostInstallCatalog{
+func (s *Scanner) ScanPostInstall() contract.PostInstallCatalog {
+	return contract.PostInstallCatalog{
 		Drivers:       scanPostInstallPackDir(s.PostInstallDriversDir(), "drivers"),
 		Tools:         scanPostInstallPackDir(s.PostInstallToolsDir(), "tools"),
 		Scripts:       scanPostInstallScriptDir(s.PostInstallScriptsDir()),
@@ -232,12 +231,12 @@ func (s *Scanner) ScanPostInstall() protocol.PostInstallCatalog {
 	}
 }
 
-func scanPostInstallPackDir(dir, kind string) []protocol.PostInstallItem {
+func scanPostInstallPackDir(dir, kind string) []contract.PostInstallItem {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return []protocol.PostInstallItem{}
+		return []contract.PostInstallItem{}
 	}
-	items := make([]protocol.PostInstallItem, 0, len(entries))
+	items := make([]contract.PostInstallItem, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink != 0 {
 			continue
@@ -278,7 +277,7 @@ func scanPostInstallPackDir(dir, kind string) []protocol.PostInstallItem {
 				notes = "Thư mục công cụ post-install"
 			}
 		}
-		items = append(items, protocol.PostInstallItem{
+		items = append(items, contract.PostInstallItem{
 			Name:      name,
 			Kind:      kind,
 			IsArchive: isZip,
@@ -293,12 +292,12 @@ func scanPostInstallPackDir(dir, kind string) []protocol.PostInstallItem {
 	return items
 }
 
-func scanPostInstallScriptDir(dir string) []protocol.PostInstallItem {
+func scanPostInstallScriptDir(dir string) []contract.PostInstallItem {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return []protocol.PostInstallItem{}
+		return []contract.PostInstallItem{}
 	}
-	items := make([]protocol.PostInstallItem, 0, len(entries))
+	items := make([]contract.PostInstallItem, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
@@ -322,7 +321,7 @@ func scanPostInstallScriptDir(dir string) []protocol.PostInstallItem {
 		if ext == ".msi" {
 			notes = "Bộ cài phần mềm MSI (tự cài im lặng msiexec /qn /norestart)"
 		}
-		items = append(items, protocol.PostInstallItem{
+		items = append(items, contract.PostInstallItem{
 			Name:      name,
 			Kind:      "scripts",
 			IsArchive: false,
@@ -418,17 +417,17 @@ func (s *Scanner) listPostInstallPackFilesWithLimits(kind, name string, maxFiles
 	return files, nil
 }
 
-func classifyImageFile(name string) (engine protocol.EngineType, ok bool) {
+func classifyImageFile(name string) (engine contract.EngineType, ok bool) {
 	lower := strings.ToLower(name)
 	switch {
 	case strings.HasSuffix(lower, ".tbi"):
-		return protocol.EngineTeraByte, true
+		return contract.EngineTeraByte, true
 	case strings.HasSuffix(lower, ".wim"), strings.HasSuffix(lower, ".esd"):
-		return protocol.EngineWimlib, true
+		return contract.EngineWimlib, true
 	case strings.HasSuffix(lower, ".img.zst"),
 		strings.HasSuffix(lower, ".zst"),
 		strings.HasSuffix(lower, ".partclone"):
-		return protocol.EnginePartclone, true
+		return contract.EnginePartclone, true
 	default:
 		return "", false
 	}

@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 const (
@@ -69,20 +69,20 @@ type ServerUpdater struct {
 	isBusy         func() string
 	onChange       func()
 
-	mu              sync.Mutex
-	opInProgress    bool
-	status          protocol.ServerUpdateStatus
-	assetURL        string
-	expectedSHA256  string
-	pendingAssets   []pendingUpdateAsset
+	mu             sync.Mutex
+	opInProgress   bool
+	status         contract.ServerUpdateStatus
+	assetURL       string
+	expectedSHA256 string
+	pendingAssets  []pendingUpdateAsset
 }
 
 type githubReleasePayload struct {
-	TagName     string                `json:"tag_name"`
-	Name        string                `json:"name"`
-	HTMLURL     string                `json:"html_url"`
-	PublishedAt string                `json:"published_at"`
-	Assets      []githubReleaseAsset  `json:"assets"`
+	TagName     string               `json:"tag_name"`
+	Name        string               `json:"name"`
+	HTMLURL     string               `json:"html_url"`
+	PublishedAt string               `json:"published_at"`
+	Assets      []githubReleaseAsset `json:"assets"`
 }
 
 type githubReleaseAsset struct {
@@ -132,7 +132,7 @@ func NewServerUpdater(opts ServerUpdaterOptions) *ServerUpdater {
 		downloadClient: downloadClient,
 		isBusy:         opts.IsBusy,
 		onChange:       opts.OnChange,
-		status: protocol.ServerUpdateStatus{
+		status: contract.ServerUpdateStatus{
 			CurrentVersion: curVer,
 			AssetName:      expectedServerAssetName(goos),
 			State:          "idle",
@@ -157,16 +157,16 @@ func CleanupStaleOldBinary(exePath string) {
 }
 
 // Status returns a snapshot copy of the current update status.
-func (u *ServerUpdater) Status() protocol.ServerUpdateStatus {
+func (u *ServerUpdater) Status() contract.ServerUpdateStatus {
 	if u == nil {
-		return protocol.ServerUpdateStatus{State: "idle"}
+		return contract.ServerUpdateStatus{State: "idle"}
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return cloneUpdateStatus(u.status)
 }
 
-func cloneUpdateStatus(st protocol.ServerUpdateStatus) protocol.ServerUpdateStatus {
+func cloneUpdateStatus(st contract.ServerUpdateStatus) contract.ServerUpdateStatus {
 	out := st
 	if st.PublishedAt != nil {
 		t := *st.PublishedAt
@@ -177,7 +177,7 @@ func cloneUpdateStatus(st protocol.ServerUpdateStatus) protocol.ServerUpdateStat
 		out.LastCheckedAt = &t
 	}
 	if len(st.Components) > 0 {
-		out.Components = append([]protocol.ServerUpdateComponent(nil), st.Components...)
+		out.Components = append([]contract.ServerUpdateComponent(nil), st.Components...)
 	}
 	return out
 }
@@ -191,7 +191,7 @@ func expectedServerAssetName(goos string) string {
 
 // Check queries GitHub Releases for the latest release, fetches SHA256SUMS.txt,
 // and compares the remote binary checksum against the local running executable.
-func (u *ServerUpdater) Check(ctx context.Context) (protocol.ServerUpdateStatus, error) {
+func (u *ServerUpdater) Check(ctx context.Context) (contract.ServerUpdateStatus, error) {
 	u.mu.Lock()
 	if u.opInProgress {
 		st := cloneUpdateStatus(u.status)
@@ -257,7 +257,7 @@ func (u *ServerUpdater) Check(ctx context.Context) (protocol.ServerUpdateStatus,
 	}
 
 	binNeedsUpdate := localSHA == "" || !strings.EqualFold(localSHA, remoteSHA)
-	components := []protocol.ServerUpdateComponent{
+	components := []contract.ServerUpdateComponent{
 		{
 			Name:            binAsset.Name,
 			TargetRelPath:   binAsset.Name,
@@ -294,7 +294,7 @@ func (u *ServerUpdater) Check(ctx context.Context) (protocol.ServerUpdateStatus,
 			missing := shaErr != nil
 			needs := missing || !strings.EqualFold(baLocalSHA, baRemoteSHA)
 			relPath := "bootassets/" + bootName
-			components = append(components, protocol.ServerUpdateComponent{
+			components = append(components, contract.ServerUpdateComponent{
 				Name:            bootName,
 				TargetRelPath:   relPath,
 				SizeBytes:       ba.Size,
@@ -373,7 +373,7 @@ func (u *ServerUpdater) Check(ctx context.Context) (protocol.ServerUpdateStatus,
 
 // Apply downloads the latest binary, verifies its SHA256 against SHA256SUMS.txt,
 // and atomically swaps it onto the running executable path.
-func (u *ServerUpdater) Apply(ctx context.Context) (protocol.ServerUpdateStatus, error) {
+func (u *ServerUpdater) Apply(ctx context.Context) (contract.ServerUpdateStatus, error) {
 	if u.isBusy != nil {
 		if reason := strings.TrimSpace(u.isBusy()); reason != "" {
 			return u.Status(), fmt.Errorf("%w: %s", errServerUpdateBusy, reason)
@@ -537,7 +537,7 @@ func swapExecutable(exePath, tmpPath, goos string) error {
 	return os.Rename(tmpPath, exePath)
 }
 
-func (u *ServerUpdater) recordError(err error) (protocol.ServerUpdateStatus, error) {
+func (u *ServerUpdater) recordError(err error) (contract.ServerUpdateStatus, error) {
 	u.mu.Lock()
 	u.status.State = "error"
 	u.status.LastError = err.Error()

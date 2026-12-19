@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 // LocalSMBShare represents a locally exported SMB share name and filesystem path.
@@ -49,7 +49,7 @@ func NewSMBDetector() *SMBDetector {
 
 // Detect returns auto-detected SMB share metadata covering imagesDir plus a suggested URL
 // and copyable share setup command for the host OS.
-func (d *SMBDetector) Detect(serverIP, imagesDir string) protocol.SMBDetectionInfo {
+func (d *SMBDetector) Detect(serverIP, imagesDir string) contract.SMBDetectionInfo {
 	absDir := strings.TrimSpace(imagesDir)
 	if absDir != "" {
 		if resolved, err := filepath.Abs(absDir); err == nil {
@@ -68,7 +68,7 @@ func (d *SMBDetector) Detect(serverIP, imagesDir string) protocol.SMBDetectionIn
 		goos = d.goos
 	}
 
-	info := protocol.SMBDetectionInfo{
+	info := contract.SMBDetectionInfo{
 		SuggestedURL: suggested,
 		ImagesDir:    absDir,
 		SetupCommand: BuildSMBSetupCommand(goos, absDir),
@@ -103,7 +103,6 @@ func resolveShareSymlinks(shares []LocalSMBShare) []LocalSMBShare {
 	}
 	return out
 }
-
 
 // DetectDir checks whether targetDir is currently exported by a local SMB share and returns (shareURL, shareName).
 func (d *SMBDetector) DetectDir(serverIP, targetDir string) (string, string) {

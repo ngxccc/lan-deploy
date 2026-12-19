@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 const maxMachinesFileBytes = 2 << 20 // 2 MiB safety cap for machines.json
@@ -21,23 +21,23 @@ const maxMachinesFileBytes = 2 << 20 // 2 MiB safety cap for machines.json
 var ErrMachinePersist = errors.New("failed to persist machine directory")
 
 // MachinePersistFunc writes a snapshot of the machine directory durably before in-memory commit.
-type MachinePersistFunc func(map[string]protocol.MachineIdentity) error
+type MachinePersistFunc func(map[string]contract.MachineIdentity) error
 
 type machineDirectoryFile struct {
-	Machines map[string]protocol.MachineIdentity `json:"machines"`
+	Machines map[string]contract.MachineIdentity `json:"machines"`
 }
 
 // MachineStore stores human-readable machine labels and default NetBIOS hostnames keyed by canonical MAC.
 type MachineStore struct {
 	mu        sync.RWMutex
-	machines  map[string]protocol.MachineIdentity
+	machines  map[string]contract.MachineIdentity
 	persistFn MachinePersistFunc
 }
 
 // NewMachineStore creates a thread-safe in-memory or custom-persisted MachineStore.
 func NewMachineStore(persistFn MachinePersistFunc) *MachineStore {
 	return &MachineStore{
-		machines:  make(map[string]protocol.MachineIdentity),
+		machines:  make(map[string]contract.MachineIdentity),
 		persistFn: persistFn,
 	}
 }
@@ -48,7 +48,7 @@ func OpenMachineStore(path string) (*MachineStore, error) {
 	path = strings.TrimSpace(path)
 	var persistFn MachinePersistFunc
 	if path != "" {
-		persistFn = func(next map[string]protocol.MachineIdentity) error {
+		persistFn = func(next map[string]contract.MachineIdentity) error {
 			return writeMachinesAtomic(path, next)
 		}
 	}
@@ -68,13 +68,13 @@ func OpenMachineStore(path string) (*MachineStore, error) {
 }
 
 // Get retrieves the saved MachineIdentity for a MAC address (or canonical client ID).
-func (s *MachineStore) Get(mac string) (protocol.MachineIdentity, bool) {
+func (s *MachineStore) Get(mac string) (contract.MachineIdentity, bool) {
 	if s == nil {
-		return protocol.MachineIdentity{}, false
+		return contract.MachineIdentity{}, false
 	}
 	key := normalizeClientID(mac)
 	if key == "" {
-		return protocol.MachineIdentity{}, false
+		return contract.MachineIdentity{}, false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -83,13 +83,13 @@ func (s *MachineStore) Get(mac string) (protocol.MachineIdentity, bool) {
 }
 
 // List returns a defensive copy of all persisted machine identities keyed by canonical MAC.
-func (s *MachineStore) List() map[string]protocol.MachineIdentity {
+func (s *MachineStore) List() map[string]contract.MachineIdentity {
 	if s == nil {
-		return map[string]protocol.MachineIdentity{}
+		return map[string]contract.MachineIdentity{}
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make(map[string]protocol.MachineIdentity, len(s.machines))
+	out := make(map[string]contract.MachineIdentity, len(s.machines))
 	for k, v := range s.machines {
 		out[k] = v
 	}
@@ -98,24 +98,24 @@ func (s *MachineStore) List() map[string]protocol.MachineIdentity {
 
 // Set validates, normalizes, atomically persists, and stores the identity for a MAC address.
 // Passing all empty fields removes the saved record for that MAC.
-func (s *MachineStore) Set(mac string, input protocol.MachineIdentity) (protocol.MachineIdentity, error) {
+func (s *MachineStore) Set(mac string, input contract.MachineIdentity) (contract.MachineIdentity, error) {
 	if s == nil {
-		return protocol.MachineIdentity{}, errors.New("machine store is nil")
+		return contract.MachineIdentity{}, errors.New("machine store is nil")
 	}
 	key := normalizeClientID(mac)
 	if key == "" {
-		return protocol.MachineIdentity{}, errors.New("địa chỉ MAC không hợp lệ")
+		return contract.MachineIdentity{}, errors.New("địa chỉ MAC không hợp lệ")
 	}
 
 	cleaned, err := normalizeAndValidateMachineIdentity(input)
 	if err != nil {
-		return protocol.MachineIdentity{}, err
+		return contract.MachineIdentity{}, err
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	next := make(map[string]protocol.MachineIdentity, len(s.machines)+1)
+	next := make(map[string]contract.MachineIdentity, len(s.machines)+1)
 	for k, v := range s.machines {
 		next[k] = v
 	}
@@ -130,74 +130,74 @@ func (s *MachineStore) Set(mac string, input protocol.MachineIdentity) (protocol
 
 	if s.persistFn != nil {
 		if err := s.persistFn(next); err != nil {
-			return protocol.MachineIdentity{}, fmt.Errorf("%w: %v", ErrMachinePersist, err)
+			return contract.MachineIdentity{}, fmt.Errorf("%w: %v", ErrMachinePersist, err)
 		}
 	}
 
 	s.machines = next
 	if isEmpty {
-		return protocol.MachineIdentity{}, nil
+		return contract.MachineIdentity{}, nil
 	}
 	return cleaned, nil
 }
 
-func normalizeAndValidateMachineIdentity(in protocol.MachineIdentity) (protocol.MachineIdentity, error) {
+func normalizeAndValidateMachineIdentity(in contract.MachineIdentity) (contract.MachineIdentity, error) {
 	label := strings.TrimSpace(in.Label)
-	if utf8.RuneCountInString(label) > protocol.MaxMachineLabelRunes {
-		return protocol.MachineIdentity{}, fmt.Errorf("tên nhận diện tối đa %d ký tự", protocol.MaxMachineLabelRunes)
+	if utf8.RuneCountInString(label) > contract.MaxMachineLabelRunes {
+		return contract.MachineIdentity{}, fmt.Errorf("tên nhận diện tối đa %d ký tự", contract.MaxMachineLabelRunes)
 	}
 	for _, r := range label {
 		if r < 0x20 || r == 0x7f {
-			return protocol.MachineIdentity{}, errors.New("tên nhận diện chứa ký tự điều khiển không hợp lệ")
+			return contract.MachineIdentity{}, errors.New("tên nhận diện chứa ký tự điều khiển không hợp lệ")
 		}
 	}
 
 	host := strings.TrimSpace(in.DefaultHostname)
-	if err := protocol.ValidateNetBIOSHostname(host); err != nil {
-		return protocol.MachineIdentity{}, err
+	if err := contract.ValidateNetBIOSHostname(host); err != nil {
+		return contract.MachineIdentity{}, err
 	}
 
 	notes := strings.TrimSpace(in.Notes)
-	if utf8.RuneCountInString(notes) > protocol.MaxMachineNotesRunes {
-		return protocol.MachineIdentity{}, fmt.Errorf("ghi chú tối đa %d ký tự", protocol.MaxMachineNotesRunes)
+	if utf8.RuneCountInString(notes) > contract.MaxMachineNotesRunes {
+		return contract.MachineIdentity{}, fmt.Errorf("ghi chú tối đa %d ký tự", contract.MaxMachineNotesRunes)
 	}
 	for _, r := range notes {
 		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
-			return protocol.MachineIdentity{}, errors.New("ghi chú chứa ký tự điều khiển không hợp lệ")
+			return contract.MachineIdentity{}, errors.New("ghi chú chứa ký tự điều khiển không hợp lệ")
 		}
 	}
 
-	return protocol.MachineIdentity{
+	return contract.MachineIdentity{
 		Label:           label,
 		DefaultHostname: host,
 		Notes:           notes,
 	}, nil
 }
 
-func readMachinesFile(path string) (map[string]protocol.MachineIdentity, error) {
+func readMachinesFile(path string) (map[string]contract.MachineIdentity, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return make(map[string]protocol.MachineIdentity), nil
+			return make(map[string]contract.MachineIdentity), nil
 		}
-		return make(map[string]protocol.MachineIdentity), fmt.Errorf("mở file danh bạ máy %q: %w", path, err)
+		return make(map[string]contract.MachineIdentity), fmt.Errorf("mở file danh bạ máy %q: %w", path, err)
 	}
 	defer f.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(f, maxMachinesFileBytes+1))
 	if err != nil {
-		return make(map[string]protocol.MachineIdentity), fmt.Errorf("đọc file danh bạ máy %q: %w", path, err)
+		return make(map[string]contract.MachineIdentity), fmt.Errorf("đọc file danh bạ máy %q: %w", path, err)
 	}
 	if len(raw) > maxMachinesFileBytes {
-		return make(map[string]protocol.MachineIdentity), fmt.Errorf("file danh bạ máy %q vượt quá giới hạn %d bytes", path, maxMachinesFileBytes)
+		return make(map[string]contract.MachineIdentity), fmt.Errorf("file danh bạ máy %q vượt quá giới hạn %d bytes", path, maxMachinesFileBytes)
 	}
 
 	var parsed machineDirectoryFile
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return make(map[string]protocol.MachineIdentity), fmt.Errorf("parse JSON %q: %w", path, err)
+		return make(map[string]contract.MachineIdentity), fmt.Errorf("parse JSON %q: %w", path, err)
 	}
 
-	out := make(map[string]protocol.MachineIdentity, len(parsed.Machines))
+	out := make(map[string]contract.MachineIdentity, len(parsed.Machines))
 	for rawMAC, item := range parsed.Machines {
 		key := normalizeClientID(rawMAC)
 		if key == "" {
@@ -215,7 +215,7 @@ func readMachinesFile(path string) (map[string]protocol.MachineIdentity, error) 
 	return out, nil
 }
 
-func writeMachinesAtomic(path string, machines map[string]protocol.MachineIdentity) error {
+func writeMachinesAtomic(path string, machines map[string]contract.MachineIdentity) error {
 	if path == "" {
 		return errors.New("machines path is empty")
 	}

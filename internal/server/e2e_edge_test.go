@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/mcast"
-	"lan-deploy/internal/protocol"
 )
 
 func isRunningAsRoot() bool {
@@ -27,7 +27,7 @@ func TestE2EConfigStorePermissionsCorruptionAndProxyDHCP(t *testing.T) {
 	t.Run("atomic 0600 permissions and SMB secret preservation/clear", func(t *testing.T) {
 		dir := t.TempDir()
 		cfgPath := filepath.Join(dir, "config.json")
-		store, warnings, err := OpenConfigStore(cfgPath, protocol.DHCPModeStandalone)
+		store, warnings, err := OpenConfigStore(cfgPath, contract.DHCPModeStandalone)
 		if err != nil {
 			t.Fatalf("OpenConfigStore: %v", err)
 		}
@@ -85,7 +85,7 @@ func TestE2EConfigStorePermissionsCorruptionAndProxyDHCP(t *testing.T) {
 		}
 		dir := t.TempDir()
 		cfgPath := filepath.Join(dir, "config.json")
-		store, _, err := OpenConfigStore(cfgPath, protocol.DHCPModeStandalone)
+		store, _, err := OpenConfigStore(cfgPath, contract.DHCPModeStandalone)
 		if err != nil {
 			t.Fatalf("OpenConfigStore: %v", err)
 		}
@@ -128,7 +128,7 @@ func TestE2EConfigStorePermissionsCorruptionAndProxyDHCP(t *testing.T) {
 		if err := os.WriteFile(cfgPath, corrupt, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := OpenConfigStore(cfgPath, protocol.DHCPModeStandalone)
+		_, _, err := OpenConfigStore(cfgPath, contract.DHCPModeStandalone)
 		if err == nil {
 			t.Fatal("expected OpenConfigStore to reject corrupt config.json")
 		}
@@ -148,7 +148,7 @@ func TestE2EConfigStorePermissionsCorruptionAndProxyDHCP(t *testing.T) {
 		if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		store, warnings, err := OpenConfigStore(cfgPath, protocol.DHCPModeProxy)
+		store, warnings, err := OpenConfigStore(cfgPath, contract.DHCPModeProxy)
 		if err != nil {
 			t.Fatalf("OpenConfigStore ProxyDHCP: %v", err)
 		}
@@ -209,7 +209,7 @@ func TestE2ESafeFileTraversalSymlinkAndPermission(t *testing.T) {
 
 	scanner := NewScanner(root)
 	q := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, protocol.DefaultDeployConfig(), nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeStandalone, contract.DefaultDeployConfig(), nil),
 		Scanner:     scanner,
 	})
 	h := NewHTTPHandler(q, scanner, HTTPOptions{ServerIP: "127.0.0.1", HTTPPort: 8080})
@@ -283,10 +283,10 @@ func TestE2EQueueFailureRetentionSlotReleaseAndUTF8Logs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "lab.wim"
 	cfg.MaxConcurrency = 1
-	store := NewConfigStore(protocol.DHCPModeProxy, cfg, nil)
+	store := NewConfigStore(contract.DHCPModeProxy, cfg, nil)
 	scanner := NewScanner(root)
 	q := NewQueueManager(QueueOptions{
 		ConfigStore: store,
@@ -298,45 +298,45 @@ func TestE2EQueueFailureRetentionSlotReleaseAndUTF8Logs(t *testing.T) {
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
-	reg1 := q.RegisterClient(protocol.ClientRegistration{
-		MAC: "02:aa:bb:cc:dd:01", IP: "10.0.0.1", Firmware: protocol.FirmwareUEFI,
-		Disks: []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256e9}},
+	reg1 := q.RegisterClient(contract.ClientRegistration{
+		MAC: "02:aa:bb:cc:dd:01", IP: "10.0.0.1", Firmware: contract.FirmwareUEFI,
+		Disks: []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 256e9}},
 	})
-	reg2 := q.RegisterClient(protocol.ClientRegistration{
-		MAC: "02:aa:bb:cc:dd:02", IP: "10.0.0.2", Firmware: protocol.FirmwareUEFI,
-		Disks: []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256e9}},
+	reg2 := q.RegisterClient(contract.ClientRegistration{
+		MAC: "02:aa:bb:cc:dd:02", IP: "10.0.0.2", Firmware: contract.FirmwareUEFI,
+		Disks: []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 256e9}},
 	})
 
-	if err := q.ApproveClient(reg1.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-01"}); err != nil {
+	if err := q.ApproveClient(reg1.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-01"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.ApproveClient(reg2.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-02"}); err != nil {
+	if err := q.ApproveClient(reg2.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-02"}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Simulate PC-01 failing during imaging.
-	if err := q.UpdateProgress(protocol.ProgressUpdate{
-		ClientID: reg1.ID, State: protocol.StateFailed, ErrorMessage: "SMB permission denied",
+	if err := q.UpdateProgress(contract.ProgressUpdate{
+		ClientID: reg1.ID, State: contract.StateFailed, ErrorMessage: "SMB permission denied",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Polling must retain StateFailed until operator re-approves.
-	if got, _ := q.PollClient(reg1.ID, ts.URL); got.State != protocol.StateFailed || got.Task != nil {
+	if got, _ := q.PollClient(reg1.ID, ts.URL); got.State != contract.StateFailed || got.Task != nil {
 		t.Fatalf("PollClient on failed client returned state=%q task=%+v, want failed with nil task", got.State, got.Task)
 	}
-	if st, ok := q.GetClient(reg1.ID); !ok || st.State != protocol.StateFailed {
+	if st, ok := q.GetClient(reg1.ID); !ok || st.State != contract.StateFailed {
 		t.Fatalf("failed client did not stay in StateFailed: %+v", st)
 	}
 
 	// Transition PC-02 to StatePostInstall -> imaging slot freed immediately.
-	if err := q.UpdateProgress(protocol.ProgressUpdate{
-		ClientID: reg2.ID, State: protocol.StatePostInstall, ProgressPercent: 99,
+	if err := q.UpdateProgress(contract.ProgressUpdate{
+		ClientID: reg2.ID, State: contract.StatePostInstall, ProgressPercent: 99,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// Re-approve PC-01; because PC-02 released the slot, PC-01 gets scheduled right away.
-	if err := q.ApproveClient(reg1.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-01"}); err != nil {
+	if err := q.ApproveClient(reg1.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-01"}); err != nil {
 		t.Fatal(err)
 	}
 	if resp, err := q.PollClient(reg1.ID, ts.URL); err != nil || resp.Task == nil {
@@ -363,7 +363,7 @@ func TestE2EQueueFailureRetentionSlotReleaseAndUTF8Logs(t *testing.T) {
 	if getResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET logs status = %d", getResp.StatusCode)
 	}
-	var logPayload protocol.ClientLogResponse
+	var logPayload contract.ClientLogResponse
 	if err := json.NewDecoder(getResp.Body).Decode(&logPayload); err != nil {
 		t.Fatalf("decode logs: %v", err)
 	}
@@ -395,7 +395,7 @@ func TestE2EMulticastLaunchFailureRollsBackCleanly(t *testing.T) {
 		return errors.New("permission denied binding multicast socket")
 	}, nil)
 
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "room.wim"
 	cfg.MulticastEnabled = true
 	cfg.MulticastPortBase = 9000
@@ -403,15 +403,15 @@ func TestE2EMulticastLaunchFailureRollsBackCleanly(t *testing.T) {
 	cfg.MulticastWaitSec = 10
 
 	q := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil),
 		Scanner:     scanner,
 		Multicast:   failAdapter,
 	})
-	c := q.RegisterClient(protocol.ClientRegistration{
-		MAC: "02:11:22:33:44:55", IP: "10.0.0.10", Firmware: protocol.FirmwareLegacy,
-		Disks: []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256e9}},
+	c := q.RegisterClient(contract.ClientRegistration{
+		MAC: "02:11:22:33:44:55", IP: "10.0.0.10", Firmware: contract.FirmwareLegacy,
+		Disks: []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 256e9}},
 	})
-	if err := q.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "MCAST-01"}); err != nil {
+	if err := q.ApproveClient(c.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "MCAST-01"}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 func TestProbeLinuxSysClassNet(t *testing.T) {
@@ -31,7 +31,7 @@ func TestProbeLinuxSysClassNet(t *testing.T) {
 	write(filepath.Join("statistics", "rx_dropped"), "4")
 	write(filepath.Join("statistics", "tx_dropped"), "0")
 
-	var info protocol.ServerNetworkInfo
+	var info contract.ServerNetworkInfo
 	ProbeLinuxSysClassNet(root, "eth0", &info)
 	if info.SpeedMbps != 1000 || info.Duplex != "full" || info.MTU != 1500 || !info.LinkUp {
 		t.Fatalf("unexpected linux NIC info: %+v", info)

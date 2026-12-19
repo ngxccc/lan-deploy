@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/hostops"
-	"lan-deploy/internal/protocol"
 )
 
 func TestGenerateStrongSMBPassword(t *testing.T) {
@@ -124,7 +124,7 @@ func TestHTTPAutoSMBShareEndpoint(t *testing.T) {
 	}
 	scanner := NewScanner(workDir)
 
-	store := NewConfigStore(protocol.DHCPModeStandalone, protocol.DefaultDeployConfig(), nil)
+	store := NewConfigStore(contract.DHCPModeStandalone, contract.DefaultDeployConfig(), nil)
 	queue := NewQueueManager(QueueOptions{
 		ConfigStore: store,
 		Scanner:     scanner,

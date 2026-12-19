@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -14,9 +13,7 @@ import (
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/hostops"
-	"lan-deploy/internal/mcast"
 	"lan-deploy/internal/netdiag"
-	"lan-deploy/internal/protocol"
 )
 
 var (
@@ -45,23 +42,6 @@ type QueueOptions struct {
 	InterfaceName string
 }
 
-type activeMulticastWave struct {
-	id        string
-	imageName string
-	portBase  int
-	clients   map[string]bool
-	cancel    context.CancelFunc
-	stats     mcast.SenderStats
-}
-
-type pendingWaveLaunch struct {
-	sessionID string
-	req       MulticastRequest
-	ctx       context.Context
-	cancel    context.CancelFunc
-	batchIDs  []string
-}
-
 // QueueManager manages registered PXE clients, the Approve-to-Deploy Safety Gate,
 // the Smart Concurrency Queue, and single-lock Multicast wave coordination.
 type QueueManager struct {
@@ -75,28 +55,19 @@ type QueueManager struct {
 	serverIP     string
 	ifaceName    string
 
-	clients         map[string]*protocol.ClientStatus
-	clientOrder     []string
-	waitQueue       []string
-	clientTasks     map[string]string                  // clientID -> current TaskID
-	clientMulticast map[string]*protocol.MulticastTask // clientID -> active multicast wave task
-	activeWave      *activeMulticastWave
-	waveSeq         uint64
-	lastWaveErr     string
-	nextHostSeq     int
-	taskSeq         uint64
-	anonClientID    uint64
+	clients      map[string]*contract.ClientStatus
+	clientOrder  []string
+	waitQueue    []string
+	clientTasks  map[string]string // clientID -> current TaskID
+	waves        waveState
+	nextHostSeq  int
+	taskSeq      uint64
+	anonClientID uint64
 
-	serverNICCache            protocol.ServerNetworkInfo
+	serverNICCache            contract.ServerNetworkInfo
 	serverNICCacheAt          time.Time
-	serverNICOverride         *protocol.ServerNetworkInfo
-	netProbeQueue             []string
-	activeHTTPProbeID         string
-	activeHTTPProbeClient     string
-	activeHTTPProbeSentAt     time.Time
-	netProbeSeq               uint64
-	mcProbeReport             protocol.MulticastProbeReport
-	activeMCProbe             *activeMulticastProbe
+	serverNICOverride         *contract.ServerNetworkInfo
+	probes                    probeScheduler
 	concurrencyThrottled      bool
 	concurrencyThrottleReason string
 
@@ -108,7 +79,7 @@ type QueueManager struct {
 func NewQueueManager(opts QueueOptions) *QueueManager {
 	cfgStore := opts.ConfigStore
 	if cfgStore == nil {
-		cfgStore = NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+		cfgStore = NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil)
 	}
 	machineStore := opts.MachineStore
 	if machineStore == nil {
@@ -128,21 +99,21 @@ func NewQueueManager(opts QueueOptions) *QueueManager {
 	}
 
 	return &QueueManager{
-		configStore:     cfgStore,
-		machineStore:    machineStore,
-		scanner:         opts.Scanner,
-		smbDetector:     smbDet,
-		multicast:       mcSvc,
-		logStore:        logStore,
-		serverIP:        strings.TrimSpace(opts.ServerIP),
-		ifaceName:       strings.TrimSpace(opts.InterfaceName),
-		clients:         make(map[string]*protocol.ClientStatus),
-		clientOrder:     make([]string, 0),
-		waitQueue:       make([]string, 0),
-		clientTasks:     make(map[string]string),
-		clientMulticast: make(map[string]*protocol.MulticastTask),
-		nextHostSeq:     cfgStore.Get().HostnameStartNum,
-		observers:       make(map[uint64]func()),
+		configStore:  cfgStore,
+		machineStore: machineStore,
+		scanner:      opts.Scanner,
+		smbDetector:  smbDet,
+		multicast:    mcSvc,
+		logStore:     logStore,
+		serverIP:     strings.TrimSpace(opts.ServerIP),
+		ifaceName:    strings.TrimSpace(opts.InterfaceName),
+		clients:      make(map[string]*contract.ClientStatus),
+		clientOrder:  make([]string, 0),
+		waitQueue:    make([]string, 0),
+		clientTasks:  make(map[string]string),
+		waves:        newWaveState(),
+		nextHostSeq:  cfgStore.Get().HostnameStartNum,
+		observers:    make(map[uint64]func()),
 	}
 }
 
@@ -186,17 +157,17 @@ func notifyObservers(obs []func()) {
 }
 
 // DHCPMode returns the active DHCP operating mode.
-func (q *QueueManager) DHCPMode() protocol.DHCPMode {
+func (q *QueueManager) DHCPMode() contract.DHCPMode {
 	return q.configStore.Mode()
 }
 
 // Config returns a copy of the active DeployConfig (including persisted SMB credentials for internal callers).
-func (q *QueueManager) Config() protocol.DeployConfig {
+func (q *QueueManager) Config() contract.DeployConfig {
 	return q.configStore.Get()
 }
 
 // MaskedConfig returns a copy of DeployConfig safe for Web UI REST/SSE responses with SMBPassword redacted.
-func (q *QueueManager) MaskedConfig() protocol.DeployConfig {
+func (q *QueueManager) MaskedConfig() contract.DeployConfig {
 	return q.configStore.Masked()
 }
 
@@ -209,7 +180,7 @@ func (q *QueueManager) InvalidateSMBDetection() {
 
 // UpdateConfig validates, atomically persists, and applies new deployment settings.
 // In ProxyDHCP mode, enabling AutoApprove is strictly rejected.
-func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
+func (q *QueueManager) UpdateConfig(cfg contract.DeployConfig) error {
 	prev, committed, err := q.configStore.Update(cfg, q.scanner)
 	if err != nil {
 		return err
@@ -227,7 +198,7 @@ func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
 		q.nextHostSeq = committed.HostnameStartNum
 	}
 	for _, c := range q.clients {
-		if c.State == protocol.StatePendingApproval || c.State == protocol.StateQueued || c.State == protocol.StateFailed {
+		if c.State == contract.StatePendingApproval || c.State == contract.StateQueued || c.State == contract.StateFailed {
 			evaluateClientDiskAndWarnings(c, committed, imgSize)
 		}
 	}
@@ -241,7 +212,7 @@ func (q *QueueManager) UpdateConfig(cfg protocol.DeployConfig) error {
 }
 
 // RegisterClient registers or refreshes a PXE-booted client and evaluates the safety gate.
-func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.ClientStatus {
+func (q *QueueManager) RegisterClient(reg contract.ClientRegistration) contract.ClientStatus {
 	q.mu.Lock()
 
 	cfg := q.configStore.Get()
@@ -268,7 +239,7 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 	imgSize := q.resolveImageSize(cfg.ImageName)
 
 	existing, exists := q.clients[id]
-	if exists && (existing.State == protocol.StateQueued || existing.State == protocol.StateDeploying || existing.State == protocol.StatePostDeploy || existing.State == protocol.StatePostInstall || existing.State == protocol.StateFailed) {
+	if exists && (existing.State == contract.StateQueued || existing.State == contract.StateDeploying || existing.State == contract.StatePostDeploy || existing.State == contract.StatePostInstall || existing.State == contract.StateFailed) {
 		// Preserve active/queued/failed lifecycle so errors stay visible until operator retries; refresh hardware/heartbeat metadata.
 		existing.Registration = enriched
 		existing.LastSeen = now
@@ -285,12 +256,12 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		return out
 	}
 
-	var status *protocol.ClientStatus
+	var status *contract.ClientStatus
 	if exists {
 		status = existing
 		status.Registration = enriched
 		status.LastSeen = now
-		status.State = protocol.StatePendingApproval
+		status.State = contract.StatePendingApproval
 		status.QueuePosition = 0
 		status.ProgressPercent = 0
 		status.SpeedMBps = 0
@@ -307,10 +278,10 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 		}
 		status.CurrentStep = "Đang chờ quản trị viên duyệt"
 	} else {
-		status = &protocol.ClientStatus{
+		status = &contract.ClientStatus{
 			ID:           id,
 			Registration: enriched,
-			State:        protocol.StatePendingApproval,
+			State:        contract.StatePendingApproval,
 			TargetDisk:   selectedDisk,
 			CurrentStep:  "Đang chờ quản trị viên duyệt",
 			FirstSeen:    now,
@@ -329,14 +300,14 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 
 	var pending *pendingWaveLaunch
 	// Safety Gate: ONLY auto-approve when Standalone DHCP + AutoApprove enabled + internal disk found + no capacity error + selected image ready.
-	if mode == protocol.DHCPModeStandalone &&
+	if mode == contract.DHCPModeStandalone &&
 		cfg.AutoApprove &&
 		len(internalDisks) > 0 &&
 		status.CapacityError == "" &&
 		q.isSelectedImageReadyLocked(cfg) {
 		q.enqueueApprovedLocked(status, status.TargetDisk, "", cfg)
 		pending = q.scheduleLocked()
-	} else if status.State == protocol.StatePendingApproval && status.NetworkProbe == nil {
+	} else if status.State == contract.StatePendingApproval && status.NetworkProbe == nil {
 		q.enqueueNetProbeLocked(status.ID)
 	}
 
@@ -350,12 +321,12 @@ func (q *QueueManager) RegisterClient(reg protocol.ClientRegistration) protocol.
 }
 
 // SetClientIdentity persists a human-readable label, default NetBIOS hostname, and notes for a client's MAC.
-func (q *QueueManager) SetClientIdentity(clientID string, identity protocol.MachineIdentity) (protocol.ClientStatus, error) {
+func (q *QueueManager) SetClientIdentity(clientID string, identity contract.MachineIdentity) (contract.ClientStatus, error) {
 	q.mu.Lock()
 	c, ok := q.findClientLocked(clientID)
 	if !ok {
 		q.mu.Unlock()
-		return protocol.ClientStatus{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
+		return contract.ClientStatus{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
 	key := normalizeClientID(c.Registration.MAC)
 	if key == "" {
@@ -364,11 +335,11 @@ func (q *QueueManager) SetClientIdentity(clientID string, identity protocol.Mach
 	saved, err := q.machineStore.Set(key, identity)
 	if err != nil {
 		q.mu.Unlock()
-		return protocol.ClientStatus{}, err
+		return contract.ClientStatus{}, err
 	}
 
 	q.applyIdentityLocked(c)
-	if c.State == protocol.StatePendingApproval || c.State == protocol.StateRejected || c.State == protocol.StateFailed {
+	if c.State == contract.StatePendingApproval || c.State == contract.StateRejected || c.State == contract.StateFailed {
 		if saved.DefaultHostname != "" {
 			c.AssignedHostname = saved.DefaultHostname
 		}
@@ -383,10 +354,10 @@ func (q *QueueManager) SetClientIdentity(clientID string, identity protocol.Mach
 }
 
 // SetClientLayout saves or clears a per-client partition layout override prior to deployment.
-func (q *QueueManager) SetClientLayout(clientID string, ov *protocol.ClientLayoutOverride) (protocol.ClientStatus, error) {
+func (q *QueueManager) SetClientLayout(clientID string, ov *contract.ClientLayoutOverride) (contract.ClientStatus, error) {
 	if ov != nil {
-		if err := protocol.ValidateLayoutOverride(ov); err != nil {
-			return protocol.ClientStatus{}, err
+		if err := contract.ValidateLayoutOverride(ov); err != nil {
+			return contract.ClientStatus{}, err
 		}
 	}
 
@@ -394,19 +365,19 @@ func (q *QueueManager) SetClientLayout(clientID string, ov *protocol.ClientLayou
 	c, ok := q.findClientLocked(clientID)
 	if !ok {
 		q.mu.Unlock()
-		return protocol.ClientStatus{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
+		return contract.ClientStatus{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
-	if c.State != protocol.StatePendingApproval && c.State != protocol.StateRejected && c.State != protocol.StateFailed {
+	if c.State != contract.StatePendingApproval && c.State != contract.StateRejected && c.State != contract.StateFailed {
 		q.mu.Unlock()
-		return protocol.ClientStatus{}, fmt.Errorf("chỉ có thể đổi bố cục phân vùng khi máy trạm đang chờ duyệt hoặc lỗi (hiện tại: %s)", c.State)
+		return contract.ClientStatus{}, fmt.Errorf("chỉ có thể đổi bố cục phân vùng khi máy trạm đang chờ duyệt hoặc lỗi (hiện tại: %s)", c.State)
 	}
 
 	if ov == nil {
 		c.LayoutOverride = nil
 	} else {
-		cp := protocol.CloneLayoutOverride(ov)
-		if cp.LayoutMode == protocol.LayoutCustom {
-			cp.CustomPartitions = protocol.NormalizeCustomPartitions(cp.CustomPartitions)
+		cp := contract.CloneLayoutOverride(ov)
+		if cp.LayoutMode == contract.LayoutCustom {
+			cp.CustomPartitions = contract.NormalizeCustomPartitions(cp.CustomPartitions)
 		}
 		c.LayoutOverride = cp
 	}
@@ -424,12 +395,12 @@ func (q *QueueManager) SetClientLayout(clientID string, ov *protocol.ClientLayou
 }
 
 // ApproveClient validates target disk, USB safety unlock, and capacity before moving a client into the queue.
-func (q *QueueManager) ApproveClient(clientID string, req protocol.ApproveClientRequest) error {
-	if err := protocol.ValidateNetBIOSHostname(req.Hostname); err != nil {
+func (q *QueueManager) ApproveClient(clientID string, req contract.ApproveClientRequest) error {
+	if err := contract.ValidateNetBIOSHostname(req.Hostname); err != nil {
 		return err
 	}
 	if req.LayoutOverride != nil {
-		if err := protocol.ValidateLayoutOverride(req.LayoutOverride); err != nil {
+		if err := contract.ValidateLayoutOverride(req.LayoutOverride); err != nil {
 			return err
 		}
 	}
@@ -442,7 +413,7 @@ func (q *QueueManager) ApproveClient(clientID string, req protocol.ApproveClient
 		return fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
 
-	if c.State != protocol.StatePendingApproval && c.State != protocol.StateRejected && c.State != protocol.StateFailed {
+	if c.State != contract.StatePendingApproval && c.State != contract.StateRejected && c.State != contract.StateFailed {
 		q.mu.Unlock()
 		return fmt.Errorf("máy trạm %s đang ở trạng thái %s, không thể duyệt lại", c.ID, c.State)
 	}
@@ -467,9 +438,9 @@ func (q *QueueManager) ApproveClient(clientID string, req protocol.ApproveClient
 
 	effectiveOverride := c.LayoutOverride
 	if req.LayoutOverride != nil {
-		cp := protocol.CloneLayoutOverride(req.LayoutOverride)
-		if cp.LayoutMode == protocol.LayoutCustom {
-			cp.CustomPartitions = protocol.NormalizeCustomPartitions(cp.CustomPartitions)
+		cp := contract.CloneLayoutOverride(req.LayoutOverride)
+		if cp.LayoutMode == contract.LayoutCustom {
+			cp.CustomPartitions = contract.NormalizeCustomPartitions(cp.CustomPartitions)
 		}
 		effectiveOverride = cp
 	}
@@ -513,16 +484,16 @@ func (q *QueueManager) ApproveClient(clientID string, req protocol.ApproveClient
 
 // ApproveAll performs partial approval: valid pending clients enter the queue while clients
 // failing capacity or removable-disk safety checks remain pending with explicit reasons.
-func (q *QueueManager) ApproveAll() protocol.ApproveAllResult {
+func (q *QueueManager) ApproveAll() contract.ApproveAllResult {
 	q.mu.Lock()
 
 	cfg := q.configStore.Get()
 	imgSize := q.resolveImageSize(cfg.ImageName)
-	res := protocol.ApproveAllResult{}
+	res := contract.ApproveAllResult{}
 
 	for _, id := range q.clientOrder {
 		c, ok := q.clients[id]
-		if !ok || c.State != protocol.StatePendingApproval {
+		if !ok || c.State != contract.StatePendingApproval {
 			continue
 		}
 		evaluateClientDiskAndWarnings(c, cfg, imgSize)
@@ -570,7 +541,7 @@ func (q *QueueManager) RejectClient(clientID string) error {
 	}
 
 	now := time.Now()
-	c.State = protocol.StateRejected
+	c.State = contract.StateRejected
 	c.QueuePosition = 0
 	c.CurrentStep = "Đã từ chối"
 	c.FinishedAt = &now
@@ -596,7 +567,7 @@ func (q *QueueManager) CancelClient(clientID string) error {
 	}
 
 	now := time.Now()
-	c.State = protocol.StateFailed
+	c.State = contract.StateFailed
 	c.QueuePosition = 0
 	c.SpeedMBps = 0
 	c.CurrentStep = "Đã hủy bởi quản trị viên"
@@ -613,169 +584,33 @@ func (q *QueueManager) CancelClient(clientID string) error {
 	return nil
 }
 
-// ForceStartMulticast immediately launches a Multicast wave for all currently queued clients,
-// even if fewer than MulticastMinClients are waiting.
-func (q *QueueManager) ForceStartMulticast() (sessionID string, clientCount int, err error) {
-	q.mu.Lock()
-	cfg := q.configStore.Get()
-	if !cfg.MulticastEnabled {
-		q.mu.Unlock()
-		return "", 0, errors.New("chế độ Multicast đang tắt — hãy bật Multicast trong cấu hình trước")
-	}
-	if q.activeWave != nil {
-		activeID := q.activeWave.id
-		q.mu.Unlock()
-		return "", 0, fmt.Errorf("đang có đợt phát Multicast (%s) hoạt động", activeID)
-	}
-	pending, err := q.planMulticastWaveLocked(cfg, true)
-	obs := q.snapshotObserversLocked()
-	q.mu.Unlock()
-
-	if err != nil {
-		if len(obs) > 0 {
-			notifyObservers(obs)
-		}
-		return "", 0, err
-	}
-
-	if launchErr := q.startPendingWave(pending); launchErr != nil {
-		return "", 0, launchErr
-	}
-	if len(obs) > 0 {
-		notifyObservers(obs)
-	}
-	return pending.sessionID, len(pending.batchIDs), nil
-}
-
-// CancelMulticast stops any active multicast wave and marks its deploying clients as failed.
-func (q *QueueManager) CancelMulticast() bool {
-	q.mu.Lock()
-	var cancelFn context.CancelFunc
-	wasActive := q.activeWave != nil
-	if q.activeWave != nil {
-		cancelFn = q.activeWave.cancel
-		now := time.Now()
-		for id := range q.activeWave.clients {
-			if c, ok := q.clients[id]; ok && c.State == protocol.StateDeploying {
-				c.State = protocol.StateFailed
-				c.SpeedMBps = 0
-				c.QueuePosition = 0
-				c.CurrentStep = "Đợt Multicast đã bị hủy"
-				c.ErrorMessage = "Đợt phát Multicast đã bị hủy bởi quản trị viên"
-				c.FinishedAt = &now
-			}
-			delete(q.clientMulticast, id)
-		}
-		q.activeWave = nil
-	}
-	q.lastWaveErr = ""
-	q.compactWaitQueueLocked()
-	obs := q.snapshotObserversLocked()
-	q.mu.Unlock()
-
-	if cancelFn != nil {
-		cancelFn()
-	}
-	if len(obs) > 0 {
-		notifyObservers(obs)
-	}
-	return wasActive
-}
-
-func (q *QueueManager) startPendingWave(pending *pendingWaveLaunch) error {
-	if pending == nil {
-		return nil
-	}
-
-	err := q.multicast.Launch(pending.ctx, pending.req, func(runErr error) {
-		q.finishMulticastWave(pending.sessionID, runErr)
-	})
-	if err == nil {
-		return nil
-	}
-
-	// Roll back only if this wave is still the active reservation (not already cancelled by CancelMulticast).
-	q.mu.Lock()
-	var obs []func()
-	if q.activeWave != nil && q.activeWave.id == pending.sessionID {
-		q.activeWave.cancel()
-		q.activeWave = nil
-		q.lastWaveErr = err.Error()
-
-		requeue := make([]string, 0, len(pending.batchIDs)+len(q.waitQueue))
-		for _, id := range pending.batchIDs {
-			c, ok := q.clients[id]
-			if !ok {
-				continue
-			}
-			if mc, hasMC := q.clientMulticast[id]; hasMC && mc != nil && mc.SessionID == pending.sessionID && c.State == protocol.StateDeploying {
-				c.State = protocol.StateQueued
-				c.StartedAt = nil
-				c.CurrentStep = "Đang chờ lượt trong hàng đợi"
-				delete(q.clientTasks, id)
-				delete(q.clientMulticast, id)
-				requeue = append(requeue, id)
-			}
-		}
-		if len(requeue) > 0 {
-			q.waitQueue = append(requeue, q.waitQueue...)
-		}
-		q.compactWaitQueueLocked()
-		obs = q.snapshotObserversLocked()
-	}
-	q.mu.Unlock()
-
-	if len(obs) > 0 {
-		notifyObservers(obs)
-	}
-	return err
-}
-
-func (q *QueueManager) finishMulticastWave(sessionID string, runErr error) {
-	q.mu.Lock()
-	var pending *pendingWaveLaunch
-	if q.activeWave != nil && q.activeWave.id == sessionID {
-		q.activeWave.cancel()
-		q.activeWave = nil
-		if runErr != nil && !errors.Is(runErr, context.Canceled) {
-			q.lastWaveErr = runErr.Error()
-		}
-		pending = q.scheduleLocked()
-	}
-	obs := q.snapshotObserversLocked()
-	q.mu.Unlock()
-
-	_ = q.startPendingWave(pending)
-	notifyObservers(obs)
-}
-
 // PollClient returns the client's current state, queue position, and full DeployTask when deploying.
 // Image metadata is resolved internally from Scanner under the same config snapshot.
-func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (protocol.PollResponse, error) {
+func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contract.PollResponse, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	c, ok := q.findClientLocked(clientID)
 	if !ok {
-		return protocol.PollResponse{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
+		return contract.PollResponse{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
 
 	now := time.Now()
 	c.LastSeen = now
 
-	resp := protocol.PollResponse{
+	resp := contract.PollResponse{
 		State:          c.State,
 		QueuePosition:  c.QueuePosition,
 		ServerUnixTime: now.Unix(),
 	}
 
-	if c.State == protocol.StatePendingApproval {
+	if c.State == contract.StatePendingApproval {
 		resp.ProbeRequest = q.nextProbeDirectiveLocked(c, serverBaseURL, now)
 	}
 
-	if c.State == protocol.StateDeploying {
+	if c.State == contract.StateDeploying {
 		cfg := q.configStore.Get()
-		var img protocol.ImageFile
+		var img contract.ImageFile
 		if q.scanner != nil && strings.TrimSpace(cfg.ImageName) != "" {
 			if found, foundOK := q.scanner.FindImage(cfg.ImageName); foundOK {
 				img = found
@@ -800,29 +635,29 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (protoc
 		}
 
 		pluginURL := ""
-		if engine == protocol.EngineTeraByte {
-			pluginURL = base + protocol.TeraBytePluginRoute
+		if engine == contract.EngineTeraByte {
+			pluginURL = base + contract.TeraBytePluginRoute
 		}
 
-		bcdRoute := protocol.RouteBootBCDLegacy
-		if c.Registration.Firmware == protocol.FirmwareUEFI {
-			bcdRoute = protocol.RouteBootBCDUEFI
+		bcdRoute := contract.RouteBootBCDLegacy
+		if c.Registration.Firmware == contract.FirmwareUEFI {
+			bcdRoute = contract.RouteBootBCDUEFI
 		}
 
 		imageURL := ""
 		if imgName != "" {
-			imageURL = base + protocol.RouteImagesPrefix + url.PathEscape(imgName)
+			imageURL = base + contract.RouteImagesPrefix + url.PathEscape(imgName)
 		}
 
-		var mcTask *protocol.MulticastTask
-		if assigned, hasMC := q.clientMulticast[c.ID]; hasMC && assigned != nil {
+		var mcTask *contract.MulticastTask
+		if assigned, hasMC := q.waves.clientTasks[c.ID]; hasMC && assigned != nil {
 			cp := *assigned
 			mcTask = &cp
 		}
 
 		effMode, effCSize, effCustom := resolveEffectiveLayout(c.LayoutOverride, cfg)
 
-		resp.Task = &protocol.DeployTask{
+		resp.Task = &contract.DeployTask{
 			TaskID:             taskID,
 			ImageURL:           imageURL,
 			ImageName:          imgName,
@@ -853,7 +688,7 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (protoc
 }
 
 // UpdateProgress updates a client's deployment telemetry and releases its concurrency slot on terminal states.
-func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
+func (q *QueueManager) UpdateProgress(upd contract.ProgressUpdate) error {
 	q.mu.Lock()
 
 	c, ok := q.findClientLocked(upd.ClientID)
@@ -861,7 +696,7 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 		q.mu.Unlock()
 		return fmt.Errorf("không tìm thấy máy trạm: %s", upd.ClientID)
 	}
-	if c.State == protocol.StateFailed || c.State == protocol.StateRejected || c.State == protocol.StateCompleted {
+	if c.State == contract.StateFailed || c.State == contract.StateRejected || c.State == contract.StateCompleted {
 		q.mu.Unlock()
 		return fmt.Errorf("%w (%s)", errClientTerminal, c.State)
 	}
@@ -911,7 +746,7 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 	if upd.State != "" {
 		c.State = upd.State
 		switch upd.State {
-		case protocol.StatePostInstall:
+		case contract.StatePostInstall:
 			c.SpeedMBps = 0
 			c.QueuePosition = 0
 			c.FinishedAt = nil
@@ -921,7 +756,7 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 			q.detachClientFromWaveLocked(c.ID)
 			q.removeFromWaitQueueLocked(c.ID)
 			pending = q.scheduleLocked()
-		case protocol.StateCompleted:
+		case contract.StateCompleted:
 			c.ProgressPercent = 100
 			c.SpeedMBps = 0
 			c.QueuePosition = 0
@@ -933,7 +768,7 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 			q.detachClientFromWaveLocked(c.ID)
 			q.removeFromWaitQueueLocked(c.ID)
 			pending = q.scheduleLocked()
-		case protocol.StateFailed, protocol.StateRejected:
+		case contract.StateFailed, contract.StateRejected:
 			c.SpeedMBps = 0
 			c.QueuePosition = 0
 			c.FinishedAt = &now
@@ -955,7 +790,7 @@ func (q *QueueManager) UpdateProgress(upd protocol.ProgressUpdate) error {
 	return nil
 }
 
-func resolveClientPostInstall(model string, pi protocol.PostInstallConfig) protocol.PostInstallConfig {
+func resolveClientPostInstall(model string, pi contract.PostInstallConfig) contract.PostInstallConfig {
 	pi.DriverPack = deploy.ResolveDriverPackForModel(model, pi)
 	pi.DriverModelRules = nil
 	if pi.Enabled && !pi.HasItems() {
@@ -964,7 +799,7 @@ func resolveClientPostInstall(model string, pi protocol.PostInstallConfig) proto
 	return pi
 }
 
-func (q *QueueManager) resolveClientPostInstallLocked(model, serverBaseURL string, cfg protocol.DeployConfig) protocol.PostInstallConfig {
+func (q *QueueManager) resolveClientPostInstallLocked(model, serverBaseURL string, cfg contract.DeployConfig) contract.PostInstallConfig {
 	pi := resolveClientPostInstall(model, cfg.PostInstall)
 	if pi.Office365 != nil && pi.Office365.Enabled {
 		copyO365 := *pi.Office365
@@ -1010,7 +845,7 @@ func (q *QueueManager) UpdateClientLog(clientID string, raw []byte) (int, bool, 
 		q.mu.Unlock()
 		return 0, false, fmt.Errorf("%w: %s", errClientNotFound, clientID)
 	}
-	if c.State != protocol.StatePostInstall && c.State != protocol.StateCompleted && c.State != protocol.StateFailed {
+	if c.State != contract.StatePostInstall && c.State != contract.StateCompleted && c.State != contract.StateFailed {
 		q.mu.Unlock()
 		return 0, false, fmt.Errorf("%w (%s)", errClientLogInvalidState, c.State)
 	}
@@ -1029,7 +864,7 @@ func (q *QueueManager) UpdateClientLog(clientID string, raw []byte) (int, bool, 
 }
 
 // GetClientLog returns the latest stored Windows Post-Install log for clientID.
-func (q *QueueManager) GetClientLog(clientID string) (protocol.ClientLogResponse, bool) {
+func (q *QueueManager) GetClientLog(clientID string) (contract.ClientLogResponse, bool) {
 	q.mu.RLock()
 	c, ok := q.findClientLocked(clientID)
 	var canonicalID string
@@ -1039,14 +874,14 @@ func (q *QueueManager) GetClientLog(clientID string) (protocol.ClientLogResponse
 	q.mu.RUnlock()
 
 	if !ok {
-		return protocol.ClientLogResponse{}, false
+		return contract.ClientLogResponse{}, false
 	}
 	return q.logStore.Get(canonicalID)
 }
 
-func isPrunableClientState(state protocol.ClientState) bool {
+func isPrunableClientState(state contract.ClientState) bool {
 	switch state {
-	case protocol.StatePendingApproval, protocol.StateQueued, protocol.StateRejected, protocol.StateFailed:
+	case contract.StatePendingApproval, contract.StateQueued, contract.StateRejected, contract.StateFailed:
 		return true
 	default:
 		return false
@@ -1119,19 +954,19 @@ func (q *QueueManager) StartStaleReaper(ctx context.Context, interval, timeout t
 }
 
 // GetClient returns a copy of a single client's status.
-func (q *QueueManager) GetClient(clientID string) (protocol.ClientStatus, bool) {
+func (q *QueueManager) GetClient(clientID string) (contract.ClientStatus, bool) {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
 
 	c, ok := q.findClientLocked(clientID)
 	if !ok {
-		return protocol.ClientStatus{}, false
+		return contract.ClientStatus{}, false
 	}
 	return cloneClientStatus(c), true
 }
 
 // Snapshot builds a complete ServerSnapshot safe for JSON marshaling and SSE broadcasting.
-func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeActive bool) protocol.ServerSnapshot {
+func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeActive bool) contract.ServerSnapshot {
 	cfg := q.configStore.Masked()
 	dhcpMode := q.configStore.Mode()
 	configPersisted, configRestored := q.configStore.Status()
@@ -1139,7 +974,7 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	q.mu.RLock()
 	activeSlots := q.countActiveLocked()
 	maxSlots := cfg.MaxConcurrency
-	clients := make([]protocol.ClientStatus, 0, len(q.clientOrder))
+	clients := make([]contract.ClientStatus, 0, len(q.clientOrder))
 	for _, id := range q.clientOrder {
 		if c, ok := q.clients[id]; ok {
 			clients = append(clients, cloneClientStatus(c))
@@ -1147,20 +982,20 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	}
 	waitingCount := 0
 	for _, id := range q.waitQueue {
-		if c, ok := q.clients[id]; ok && c.State == protocol.StateQueued {
+		if c, ok := q.clients[id]; ok && c.State == contract.StateQueued {
 			waitingCount++
 		}
 	}
 
-	var mcStatus protocol.MulticastStatus
+	var mcStatus contract.MulticastStatus
 	mcStatus.WaitingClients = waitingCount
-	mcStatus.LastError = q.lastWaveErr
-	if q.activeWave != nil {
+	mcStatus.LastError = q.waves.lastErr
+	if q.waves.active != nil {
 		mcStatus.Active = true
-		mcStatus.SessionID = q.activeWave.id
-		mcStatus.ImageName = q.activeWave.imageName
-		mcStatus.PortBase = q.activeWave.portBase
-		st := q.activeWave.stats
+		mcStatus.SessionID = q.waves.active.id
+		mcStatus.ImageName = q.waves.active.imageName
+		mcStatus.PortBase = q.waves.active.portBase
+		st := q.waves.active.stats
 		mcStatus.SpeedMBps = st.SpeedMBps
 		mcStatus.TargetBitrateMbps = st.TargetBitrateMbps
 		mcStatus.CeilingBitrateMbps = st.CeilingBitrateMbps
@@ -1179,8 +1014,8 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 				mcStatus.TopNackClientName = st.TopNackPeerID
 			}
 		}
-		for id := range q.activeWave.clients {
-			if c, ok := q.clients[id]; ok && (c.State == protocol.StateDeploying || c.State == protocol.StatePostDeploy) {
+		for id := range q.waves.active.clients {
+			if c, ok := q.clients[id]; ok && (c.State == contract.StateDeploying || c.State == contract.StatePostDeploy) {
 				mcStatus.ActiveClients++
 			}
 		}
@@ -1188,13 +1023,13 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 
 	// Compute live network health telemetry.
 	var totalSpeedMBps float64
-	if q.activeWave != nil && q.activeWave.stats.SpeedMBps > 0 {
-		totalSpeedMBps += q.activeWave.stats.SpeedMBps
+	if q.waves.active != nil && q.waves.active.stats.SpeedMBps > 0 {
+		totalSpeedMBps += q.waves.active.stats.SpeedMBps
 	}
 	for _, c := range q.clients {
-		if c.State == protocol.StateDeploying && c.SpeedMBps > 0 {
+		if c.State == contract.StateDeploying && c.SpeedMBps > 0 {
 			// Avoid double-counting multicast receivers when wave sender already reports aggregate speed.
-			if q.activeWave != nil && q.activeWave.clients[c.ID] && q.activeWave.stats.SpeedMBps > 0 {
+			if q.waves.active != nil && q.waves.active.clients[c.ID] && q.waves.active.stats.SpeedMBps > 0 {
 				continue
 			}
 			totalSpeedMBps += c.SpeedMBps
@@ -1202,8 +1037,8 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	}
 	throttled := q.concurrencyThrottled
 	throttleReason := q.concurrencyThrottleReason
-	activeProbeID := q.activeHTTPProbeClient
-	mcProbeCopy := cloneMulticastProbeReport(q.mcProbeReport)
+	activeProbeID := q.probes.activeHTTPClient
+	mcProbeCopy := cloneMulticastProbeReport(q.probes.mcReport)
 	scanner := q.scanner
 	smbDet := q.smbDetector
 	mcAdapter := q.multicast
@@ -1213,16 +1048,16 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	q.mu.Lock()
 	srvNIC := q.getServerNICLocked(false, serverIP, ifaceName)
 	q.refreshStaticMulticastLocked(srvNIC, cfg)
-	mcProbeCopy = cloneMulticastProbeReport(q.mcProbeReport)
+	mcProbeCopy = cloneMulticastProbeReport(q.probes.mcReport)
 	q.mu.Unlock()
 
-	images := []protocol.ImageFile{}
+	images := []contract.ImageFile{}
 	winpeISOs := []string{}
-	plugins := []protocol.PluginStatus{}
-	postInstall := protocol.PostInstallCatalog{
-		Drivers:       []protocol.PostInstallItem{},
-		Tools:         []protocol.PostInstallItem{},
-		Scripts:       []protocol.PostInstallItem{},
+	plugins := []contract.PluginStatus{}
+	postInstall := contract.PostInstallCatalog{
+		Drivers:       []contract.PostInstallItem{},
+		Tools:         []contract.PostInstallItem{},
+		Scripts:       []contract.PostInstallItem{},
 		BuiltinTasks:  contract.BuiltinPostInstallTasks(),
 		WingetPresets: contract.BuiltinWingetPresets(),
 	}
@@ -1235,7 +1070,7 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 		imagesDir = scanner.ImagesDir()
 	}
 
-	var smbInfo protocol.SMBDetectionInfo
+	var smbInfo contract.SMBDetectionInfo
 	if smbDet != nil {
 		smbInfo = smbDet.Detect(serverIP, imagesDir)
 	}
@@ -1247,23 +1082,23 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 		mcStatus.Notes = notes
 	}
 
-	return protocol.ServerSnapshot{
-		DHCPMode:        dhcpMode,
-		ServerIP:        serverIP,
-		InterfaceName:   ifaceName,
-		HTTPPort:        httpPort,
-		PXEActive:       pxeActive,
-		Config:          cfg,
-		Images:          images,
-		WinPEISOs:       winpeISOs,
-		Plugins:         plugins,
-		PostInstall:     postInstall,
-		Clients:         clients,
-		ActiveSlots:     activeSlots,
-		MaxSlots:        maxSlots,
-		SMBDetection:    smbInfo,
-		Multicast:       mcStatus,
-		Network: func() protocol.NetworkHealthSnapshot {
+	return contract.ServerSnapshot{
+		DHCPMode:      dhcpMode,
+		ServerIP:      serverIP,
+		InterfaceName: ifaceName,
+		HTTPPort:      httpPort,
+		PXEActive:     pxeActive,
+		Config:        cfg,
+		Images:        images,
+		WinPEISOs:     winpeISOs,
+		Plugins:       plugins,
+		PostInstall:   postInstall,
+		Clients:       clients,
+		ActiveSlots:   activeSlots,
+		MaxSlots:      maxSlots,
+		SMBDetection:  smbInfo,
+		Multicast:     mcStatus,
+		Network: func() contract.NetworkHealthSnapshot {
 			var utilPct float64
 			if srvNIC.SpeedMbps > 0 && totalSpeedMBps > 0 {
 				utilPct = (totalSpeedMBps * 8.0 / float64(srvNIC.SpeedMbps)) * 100.0
@@ -1272,7 +1107,7 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 				}
 			}
 			alerts := netdiag.EvaluateServerAlerts(srvNIC, mcProbeCopy, mcStatus, clients, throttled, throttleReason)
-			return protocol.NetworkHealthSnapshot{
+			return contract.NetworkHealthSnapshot{
 				Server:                    srvNIC,
 				AutoTuneEnabled:           cfg.NetworkAutoTune,
 				TotalThroughputMBps:       totalSpeedMBps,
@@ -1290,16 +1125,9 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	}
 }
 
-func (q *QueueManager) detachClientFromWaveLocked(id string) {
-	delete(q.clientMulticast, id)
-	if q.activeWave != nil {
-		delete(q.activeWave.clients, id)
-	}
-}
-
-func (q *QueueManager) enqueueApprovedLocked(c *protocol.ClientStatus, targetDisk, customHostname string, cfg protocol.DeployConfig) {
+func (q *QueueManager) enqueueApprovedLocked(c *contract.ClientStatus, targetDisk, customHostname string, cfg contract.DeployConfig) {
 	c.TargetDisk = targetDisk
-	c.State = protocol.StateQueued
+	c.State = contract.StateQueued
 	c.ProgressPercent = 0
 	c.SpeedMBps = 0
 	c.ErrorMessage = ""
@@ -1338,7 +1166,7 @@ func (q *QueueManager) compactWaitQueueLocked() {
 	pos := 1
 	for _, id := range q.waitQueue {
 		c, ok := q.clients[id]
-		if !ok || c.State != protocol.StateQueued {
+		if !ok || c.State != contract.StateQueued {
 			continue
 		}
 		c.QueuePosition = pos
@@ -1348,7 +1176,7 @@ func (q *QueueManager) compactWaitQueueLocked() {
 	q.waitQueue = compacted
 }
 
-func (q *QueueManager) shouldThrottleUnicastLocked(cfg protocol.DeployConfig, active int) (bool, string) {
+func (q *QueueManager) shouldThrottleUnicastLocked(cfg contract.DeployConfig, active int) (bool, string) {
 	if !cfg.NetworkAutoTune || active < 1 {
 		return false, ""
 	}
@@ -1358,7 +1186,7 @@ func (q *QueueManager) shouldThrottleUnicastLocked(cfg protocol.DeployConfig, ac
 	}
 	var totalMBps float64
 	for _, c := range q.clients {
-		if c.State == protocol.StateDeploying && c.SpeedMBps > 0 {
+		if c.State == contract.StateDeploying && c.SpeedMBps > 0 {
 			totalMBps += c.SpeedMBps
 		}
 	}
@@ -1384,17 +1212,17 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 		remaining := make([]string, 0, len(q.waitQueue))
 		for _, id := range q.waitQueue {
 			c, ok := q.clients[id]
-			if !ok || c.State != protocol.StateQueued {
+			if !ok || c.State != contract.StateQueued {
 				continue
 			}
 			if c.ForceUnicast && active < maxSlots {
-				c.State = protocol.StateDeploying
+				c.State = contract.StateDeploying
 				c.QueuePosition = 0
 				c.CurrentStep = "Đã cấp slot Unicast — đang gửi lệnh bung ảnh"
 				started := now
 				c.StartedAt = &started
 				c.FinishedAt = nil
-				delete(q.clientMulticast, c.ID)
+				delete(q.waves.clientTasks, c.ID)
 				q.taskSeq++
 				q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
 				active++
@@ -1416,7 +1244,7 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 	for active < maxSlots && len(q.waitQueue) > 0 {
 		if throttled {
 			for _, id := range q.waitQueue {
-				if c, ok := q.clients[id]; ok && c.State == protocol.StateQueued {
+				if c, ok := q.clients[id]; ok && c.State == contract.StateQueued {
 					c.CurrentStep = "Tạm giữ slot — đường truyền máy chủ đang bão hòa"
 				}
 			}
@@ -1426,17 +1254,17 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 		q.waitQueue = q.waitQueue[1:]
 
 		c, ok := q.clients[nextID]
-		if !ok || c.State != protocol.StateQueued {
+		if !ok || c.State != contract.StateQueued {
 			continue
 		}
 
-		c.State = protocol.StateDeploying
+		c.State = contract.StateDeploying
 		c.QueuePosition = 0
 		c.CurrentStep = "Đã cấp slot — đang gửi lệnh bung ảnh"
 		started := now
 		c.StartedAt = &started
 		c.FinishedAt = nil
-		delete(q.clientMulticast, c.ID)
+		delete(q.waves.clientTasks, c.ID)
 
 		q.taskSeq++
 		q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
@@ -1454,166 +1282,10 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 	return nil
 }
 
-func (q *QueueManager) scheduleMulticastLocked(cfg protocol.DeployConfig) *pendingWaveLaunch {
-	q.compactWaitQueueLocked()
-	waiting := len(q.waitQueue)
-	if waiting == 0 {
-		return nil
-	}
-	if q.activeWave != nil {
-		for _, id := range q.waitQueue {
-			if c, ok := q.clients[id]; ok {
-				c.CurrentStep = fmt.Sprintf("Đang chờ đợt phát Multicast kế tiếp (đợt %s đang chạy)", q.activeWave.id)
-			}
-		}
-		return nil
-	}
-
-	minClients := cfg.MulticastMinClients
-	if minClients < 1 {
-		minClients = 1
-	}
-	if waiting < minClients {
-		for _, id := range q.waitQueue {
-			if c, ok := q.clients[id]; ok {
-				c.CurrentStep = fmt.Sprintf("Đang chờ đủ máy vào đợt Multicast (%d/%d)", waiting, minClients)
-			}
-		}
-		return nil
-	}
-
-	pending, _ := q.planMulticastWaveLocked(cfg, false)
-	return pending
-}
-
-func (q *QueueManager) planMulticastWaveLocked(cfg protocol.DeployConfig, forced bool) (*pendingWaveLaunch, error) {
-	q.compactWaitQueueLocked()
-	if len(q.waitQueue) == 0 {
-		return nil, errors.New("chưa có máy trạm nào trong hàng đợi để phát Multicast")
-	}
-	if q.multicast == nil {
-		msg := "dịch vụ Multicast chưa được khởi tạo trên máy chủ"
-		q.lastWaveErr = msg
-		return nil, errors.New(msg)
-	}
-	if q.scanner == nil || strings.TrimSpace(cfg.ImageName) == "" {
-		msg := "chưa chọn file ảnh hợp lệ để phát Multicast"
-		q.lastWaveErr = msg
-		return nil, errors.New(msg)
-	}
-	img, ok := q.scanner.FindImage(cfg.ImageName)
-	if !ok {
-		msg := fmt.Sprintf("không tìm thấy file ảnh %q trong thư mục images/", cfg.ImageName)
-		q.lastWaveErr = msg
-		return nil, errors.New(msg)
-	}
-	if !img.EngineReady {
-		msg := fmt.Sprintf("engine %s cho file ảnh %q chưa sẵn sàng", img.Engine, img.Name)
-		q.lastWaveErr = msg
-		return nil, errors.New(msg)
-	}
-
-	batch := make([]*protocol.ClientStatus, 0, len(q.waitQueue))
-	batchIDs := make([]string, 0, len(q.waitQueue))
-	for _, id := range q.waitQueue {
-		if c, exists := q.clients[id]; exists && c.State == protocol.StateQueued {
-			batch = append(batch, c)
-			batchIDs = append(batchIDs, id)
-		}
-	}
-	if len(batch) == 0 {
-		return nil, errors.New("chưa có máy trạm nào trong hàng đợi để phát Multicast")
-	}
-
-	q.waveSeq++
-	sessionID := fmt.Sprintf("wave-%d", q.waveSeq)
-	portBase := cfg.MulticastPortBase
-	if portBase <= 0 {
-		portBase = 9000
-	}
-	minRecv := len(batch)
-	if !forced && cfg.MulticastMinClients > minRecv {
-		minRecv = cfg.MulticastMinClients
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	groupAddr := mcast.GroupAddrForPort(portBase)
-	srvNIC := q.getServerNICLocked(false, "", "")
-	clientSpeeds := make([]int, 0, len(batch))
-	for _, c := range batch {
-		if c.Registration.NIC != nil && c.Registration.NIC.SpeedMbps > 0 {
-			clientSpeeds = append(clientSpeeds, c.Registration.NIC.SpeedMbps)
-		}
-	}
-	var initialCeilingBps int64
-	if cfg.NetworkAutoTune && strings.TrimSpace(cfg.MulticastMaxBitrate) == "" {
-		initialCeilingBps, _ = netdiag.ComputeAutoMulticastCeilingBps(srvNIC.SpeedMbps, clientSpeeds, "")
-	}
-	req := MulticastRequest{
-		SessionID:                 sessionID,
-		ImagePath:                 filepath.Join(q.scanner.ImagesDir(), img.Name),
-		ImageName:                 img.Name,
-		ServerIP:                  q.serverIP,
-		GroupAddr:                 groupAddr,
-		PortBase:                  portBase,
-		MinReceivers:              minRecv,
-		WaitSec:                   cfg.MulticastWaitSec,
-		Interface:                 q.ifaceName,
-		MaxBitrate:                cfg.MulticastMaxBitrate,
-		InitialBitrateBytesPerSec: initialCeilingBps,
-		AdaptiveBitrate:           cfg.NetworkAutoTune,
-		OnProgress: func(st mcast.SenderStats) {
-			q.updateMulticastWaveStats(sessionID, st)
-		},
-	}
-
-	now := time.Now()
-	waveClients := make(map[string]bool, len(batch))
-	streamToEngine := img.Engine == protocol.EnginePartclone
-
-	for _, c := range batch {
-		c.State = protocol.StateDeploying
-		c.QueuePosition = 0
-		c.CurrentStep = fmt.Sprintf("Đợt Multicast %s — đang đồng bộ %d máy", sessionID, len(batch))
-		started := now
-		c.StartedAt = &started
-		c.FinishedAt = nil
-
-		q.taskSeq++
-		q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
-		q.clientMulticast[c.ID] = &protocol.MulticastTask{
-			SessionID:      sessionID,
-			ServerIP:       q.serverIP,
-			GroupAddr:      groupAddr,
-			PortBase:       portBase,
-			StreamToEngine: streamToEngine,
-		}
-		waveClients[c.ID] = true
-	}
-
-	q.activeWave = &activeMulticastWave{
-		id:        sessionID,
-		imageName: img.Name,
-		portBase:  portBase,
-		clients:   waveClients,
-		cancel:    cancel,
-	}
-	q.lastWaveErr = ""
-	q.waitQueue = q.waitQueue[:0]
-
-	return &pendingWaveLaunch{
-		sessionID: sessionID,
-		req:       req,
-		ctx:       ctx,
-		cancel:    cancel,
-		batchIDs:  batchIDs,
-	}, nil
-}
-
 func (q *QueueManager) countActiveLocked() int {
 	count := 0
 	for _, c := range q.clients {
-		if c.State == protocol.StateDeploying || c.State == protocol.StatePostDeploy {
+		if c.State == contract.StateDeploying || c.State == contract.StatePostDeploy {
 			count++
 		}
 	}
@@ -1633,7 +1305,7 @@ func (q *QueueManager) removeFromWaitQueueLocked(id string) {
 	q.waitQueue = filtered
 }
 
-func (q *QueueManager) isSelectedImageReadyLocked(cfg protocol.DeployConfig) bool {
+func (q *QueueManager) isSelectedImageReadyLocked(cfg contract.DeployConfig) bool {
 	if strings.TrimSpace(cfg.ImageName) == "" {
 		return false
 	}
@@ -1644,7 +1316,7 @@ func (q *QueueManager) isSelectedImageReadyLocked(cfg protocol.DeployConfig) boo
 	return ok && img.EngineReady
 }
 
-func (q *QueueManager) findClientLocked(rawID string) (*protocol.ClientStatus, bool) {
+func (q *QueueManager) findClientLocked(rawID string) (*contract.ClientStatus, bool) {
 	if c, ok := q.clients[rawID]; ok {
 		return c, true
 	}
@@ -1683,18 +1355,18 @@ func isHexString(s string) bool {
 	return true
 }
 
-func diskExists(disks []protocol.DiskInfo, path string) bool {
+func diskExists(disks []contract.DiskInfo, path string) bool {
 	_, ok := findDiskByPath(disks, path)
 	return ok
 }
 
-func findDiskByPath(disks []protocol.DiskInfo, path string) (protocol.DiskInfo, bool) {
+func findDiskByPath(disks []contract.DiskInfo, path string) (contract.DiskInfo, bool) {
 	for _, d := range disks {
 		if d.Path == path {
 			return d, true
 		}
 	}
-	return protocol.DiskInfo{}, false
+	return contract.DiskInfo{}, false
 }
 
 func (q *QueueManager) resolveImageSize(imageName string) int64 {
@@ -1709,8 +1381,8 @@ func (q *QueueManager) resolveImageSize(imageName string) int64 {
 	return 0
 }
 
-func (q *QueueManager) applyIdentityLocked(c *protocol.ClientStatus) {
-	c.ShortCode = protocol.ShortPairingCode(c.Registration.IP, c.Registration.MAC)
+func (q *QueueManager) applyIdentityLocked(c *contract.ClientStatus) {
+	c.ShortCode = contract.ShortPairingCode(c.Registration.IP, c.Registration.MAC)
 	key := normalizeClientID(c.Registration.MAC)
 	if key == "" {
 		key = c.ID
@@ -1727,7 +1399,7 @@ func (q *QueueManager) applyIdentityLocked(c *protocol.ClientStatus) {
 	c.DisplayName = resolveClientDisplayName(c)
 }
 
-func resolveClientDisplayName(c *protocol.ClientStatus) string {
+func resolveClientDisplayName(c *contract.ClientStatus) string {
 	if s := strings.TrimSpace(c.MachineLabel); s != "" {
 		return s
 	}
@@ -1752,22 +1424,22 @@ func resolveClientDisplayName(c *protocol.ClientStatus) string {
 	return c.ID
 }
 
-func resolveEffectiveLayout(ov *protocol.ClientLayoutOverride, cfg protocol.DeployConfig) (protocol.PartitionLayoutMode, int, []protocol.PartitionSpec) {
+func resolveEffectiveLayout(ov *contract.ClientLayoutOverride, cfg contract.DeployConfig) (contract.PartitionLayoutMode, int, []contract.PartitionSpec) {
 	if ov != nil && ov.LayoutMode != "" {
 		cSize := ov.CSizeGB
 		if cSize <= 0 {
 			cSize = cfg.CSizeGB
 		}
-		return ov.LayoutMode, cSize, protocol.CloneCustomPartitions(ov.CustomPartitions)
+		return ov.LayoutMode, cSize, contract.CloneCustomPartitions(ov.CustomPartitions)
 	}
-	return cfg.LayoutMode, cfg.CSizeGB, protocol.CloneCustomPartitions(cfg.CustomPartitions)
+	return cfg.LayoutMode, cfg.CSizeGB, contract.CloneCustomPartitions(cfg.CustomPartitions)
 }
 
-func evaluateClientDiskAndWarnings(c *protocol.ClientStatus, cfg protocol.DeployConfig, imageSizeBytes int64) {
+func evaluateClientDiskAndWarnings(c *contract.ClientStatus, cfg contract.DeployConfig, imageSizeBytes int64) {
 	warnings := make([]string, 0)
 	internalDisks := deploy.SelectInternalDisks(c.Registration.Disks)
 
-	var chosen *protocol.DiskInfo
+	var chosen *contract.DiskInfo
 	if c.TargetDisk != "" {
 		if d, ok := findDiskByPath(c.Registration.Disks, c.TargetDisk); ok {
 			chosen = &d
@@ -1803,13 +1475,13 @@ func evaluateClientDiskAndWarnings(c *protocol.ClientStatus, cfg protocol.Deploy
 		}
 	}
 
-	if c.Registration.Firmware == protocol.FirmwareUEFI && c.Registration.SecureBoot {
+	if c.Registration.Firmware == contract.FirmwareUEFI && c.Registration.SecureBoot {
 		warnings = append(warnings, "Máy đang bật Secure Boot — có thể cần tắt trong BIOS nếu không khởi động được sau khi bung.")
 	}
 	c.Warnings = warnings
 }
 
-func enrichRegistration(reg protocol.ClientRegistration) protocol.ClientRegistration {
+func enrichRegistration(reg contract.ClientRegistration) contract.ClientRegistration {
 	out := cloneRegistration(reg)
 	for i := range out.GPUs {
 		if strings.TrimSpace(out.GPUs[i].Name) == "" {
@@ -1819,21 +1491,21 @@ func enrichRegistration(reg protocol.ClientRegistration) protocol.ClientRegistra
 	return out
 }
 
-func cloneRegistration(reg protocol.ClientRegistration) protocol.ClientRegistration {
+func cloneRegistration(reg contract.ClientRegistration) contract.ClientRegistration {
 	out := reg
 	if reg.Disks != nil {
-		out.Disks = make([]protocol.DiskInfo, len(reg.Disks))
+		out.Disks = make([]contract.DiskInfo, len(reg.Disks))
 		for i, d := range reg.Disks {
 			dc := d
 			if d.Partitions != nil {
-				dc.Partitions = make([]protocol.DiskPartitionInfo, len(d.Partitions))
+				dc.Partitions = make([]contract.DiskPartitionInfo, len(d.Partitions))
 				copy(dc.Partitions, d.Partitions)
 			}
 			out.Disks[i] = dc
 		}
 	}
 	if reg.GPUs != nil {
-		out.GPUs = make([]protocol.GPUInfo, len(reg.GPUs))
+		out.GPUs = make([]contract.GPUInfo, len(reg.GPUs))
 		copy(out.GPUs, reg.GPUs)
 	}
 	if reg.NIC != nil {
@@ -1843,10 +1515,10 @@ func cloneRegistration(reg protocol.ClientRegistration) protocol.ClientRegistrat
 	return out
 }
 
-func cloneClientStatus(c *protocol.ClientStatus) protocol.ClientStatus {
+func cloneClientStatus(c *contract.ClientStatus) contract.ClientStatus {
 	out := *c
 	out.Registration = cloneRegistration(c.Registration)
-	out.LayoutOverride = protocol.CloneLayoutOverride(c.LayoutOverride)
+	out.LayoutOverride = contract.CloneLayoutOverride(c.LayoutOverride)
 	if c.Warnings != nil {
 		out.Warnings = make([]string, len(c.Warnings))
 		copy(out.Warnings, c.Warnings)
@@ -1875,16 +1547,16 @@ func cloneClientStatus(c *protocol.ClientStatus) protocol.ClientStatus {
 }
 
 // KnownMachines returns a copy of saved machines.json identities keyed by lowercase MAC.
-func (q *QueueManager) KnownMachines() map[string]protocol.MachineIdentity {
+func (q *QueueManager) KnownMachines() map[string]contract.MachineIdentity {
 	if q == nil || q.machineStore == nil {
-		return map[string]protocol.MachineIdentity{}
+		return map[string]contract.MachineIdentity{}
 	}
 	return q.machineStore.List()
 }
 
 // ClientSnapshotByMAC returns current PXE client statuses keyed by lowercase MAC.
-func (q *QueueManager) ClientSnapshotByMAC() map[string]protocol.ClientStatus {
-	out := make(map[string]protocol.ClientStatus)
+func (q *QueueManager) ClientSnapshotByMAC() map[string]contract.ClientStatus {
+	out := make(map[string]contract.ClientStatus)
 	if q == nil {
 		return out
 	}
@@ -1900,12 +1572,12 @@ func (q *QueueManager) ClientSnapshotByMAC() map[string]protocol.ClientStatus {
 }
 
 // SetServerNetwork updates the live server IP, interface name, and DHCP mode (enforcing ProxyDHCP safety).
-func (q *QueueManager) SetServerNetwork(serverIP, ifaceName string, mode protocol.DHCPMode) {
+func (q *QueueManager) SetServerNetwork(serverIP, ifaceName string, mode contract.DHCPMode) {
 	q.mu.Lock()
 	q.serverIP = strings.TrimSpace(serverIP)
 	q.ifaceName = strings.TrimSpace(ifaceName)
 	q.serverNICCacheAt = time.Time{}
-	q.serverNICCache = protocol.ServerNetworkInfo{}
+	q.serverNICCache = contract.ServerNetworkInfo{}
 	if q.configStore != nil {
 		q.configStore.SetMode(mode)
 	}
@@ -1919,12 +1591,12 @@ func (q *QueueManager) SetServerNetwork(serverIP, ifaceName string, mode protoco
 func (q *QueueManager) ActiveImagingBusyReason() string {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
-	if q.activeWave != nil || len(q.clientMulticast) > 0 {
+	if q.waves.active != nil || len(q.waves.clientTasks) > 0 {
 		return "Đang chạy phiên Multicast — hãy hủy hoặc đợi hoàn tất trước khi đổi cấu hình mạng/PXE."
 	}
 	deploying := 0
 	for _, c := range q.clients {
-		if c.State == protocol.StateDeploying || c.State == protocol.StatePostDeploy {
+		if c.State == contract.StateDeploying || c.State == contract.StatePostDeploy {
 			deploying++
 		}
 	}

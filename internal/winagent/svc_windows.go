@@ -17,10 +17,10 @@ import (
 )
 
 var (
-	advapi32DLL                 = syscall.NewLazyDLL("advapi32.dll")
-	procStartServiceCtrlDispW   = advapi32DLL.NewProc("StartServiceCtrlDispatcherW")
-	procRegisterServiceCtrlExW  = advapi32DLL.NewProc("RegisterServiceCtrlHandlerExW")
-	procSetServiceStatus        = advapi32DLL.NewProc("SetServiceStatus")
+	advapi32DLL                = syscall.NewLazyDLL("advapi32.dll")
+	procStartServiceCtrlDispW  = advapi32DLL.NewProc("StartServiceCtrlDispatcherW")
+	procRegisterServiceCtrlExW = advapi32DLL.NewProc("RegisterServiceCtrlHandlerExW")
+	procSetServiceStatus       = advapi32DLL.NewProc("SetServiceStatus")
 )
 
 const (

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/pxe"
 	"lan-deploy/internal/server"
 )
@@ -37,13 +37,13 @@ func (f *fakePXEService) IsRunning() bool { return f.running }
 
 func TestRuntimeNetworkRogueDHCPGuardOnSavedStandaloneMismatch(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
-	cfgStore, _, err := server.OpenConfigStore(cfgPath, protocol.DHCPModeStandalone)
+	cfgStore, _, err := server.OpenConfigStore(cfgPath, contract.DHCPModeStandalone)
 	if err != nil {
 		t.Fatalf("OpenConfigStore: %v", err)
 	}
 	pxeOn := true
-	if err := cfgStore.SetRuntimeNetwork(&protocol.RuntimeNetworkConfig{
-		Mode:       protocol.DHCPModeStandalone,
+	if err := cfgStore.SetRuntimeNetwork(&contract.RuntimeNetworkConfig{
+		Mode:       contract.DHCPModeStandalone,
 		Interface:  "Ethernet-Lab",
 		IP:         "192.168.50.1",
 		PoolStart:  "192.168.50.100",
@@ -90,7 +90,7 @@ func TestRuntimeNetworkRogueDHCPGuardOnSavedStandaloneMismatch(t *testing.T) {
 
 func TestRuntimeNetworkHotRestartAndProxyAutoApproveLock(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
-	cfgStore, _, err := server.OpenConfigStore(cfgPath, protocol.DHCPModeStandalone)
+	cfgStore, _, err := server.OpenConfigStore(cfgPath, contract.DHCPModeStandalone)
 	if err != nil {
 		t.Fatalf("OpenConfigStore: %v", err)
 	}
@@ -114,10 +114,10 @@ func TestRuntimeNetworkHotRestartAndProxyAutoApproveLock(t *testing.T) {
 
 	var svcs []*fakePXEService
 	mgr, err := NewRuntimeNetworkManager(CLIStartupNetwork{
-		Mode:      protocol.DHCPModeStandalone,
-		IP:        "192.168.50.1",
-		SetMode:   true,
-		SetIP:     true,
+		Mode:    contract.DHCPModeStandalone,
+		IP:      "192.168.50.1",
+		SetMode: true,
+		SetIP:   true,
 	}, RuntimeNetworkOptions{
 		HTTPPort:     8080,
 		ConfigStore:  cfgStore,
@@ -141,8 +141,8 @@ func TestRuntimeNetworkHotRestartAndProxyAutoApproveLock(t *testing.T) {
 	}
 
 	// Switch to ProxyDHCP on Wi-Fi via Apply() -> should stop old PXE, start new PXE, and lock AutoApprove=false.
-	st2, err := mgr.Apply(protocol.RuntimeNetworkUpdateRequest{
-		Mode:       protocol.DHCPModeProxy,
+	st2, err := mgr.Apply(contract.RuntimeNetworkUpdateRequest{
+		Mode:       contract.DHCPModeProxy,
 		Interface:  "Wi-Fi",
 		IP:         "192.168.1.20",
 		PXEEnabled: true,
@@ -150,7 +150,7 @@ func TestRuntimeNetworkHotRestartAndProxyAutoApproveLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply proxy: %v", err)
 	}
-	if st2.Mode != protocol.DHCPModeProxy || st2.IP != "192.168.1.20" || st2.PXEState != "running" || st2.CLIOverridden {
+	if st2.Mode != contract.DHCPModeProxy || st2.IP != "192.168.1.20" || st2.PXEState != "running" || st2.CLIOverridden {
 		t.Fatalf("unexpected post-Apply status: %+v", st2)
 	}
 	if len(svcs) != 2 || svcs[0].stopped != 1 || !svcs[1].running {
@@ -159,7 +159,7 @@ func TestRuntimeNetworkHotRestartAndProxyAutoApproveLock(t *testing.T) {
 	if cfgStore.Get().AutoApprove {
 		t.Fatalf("expected switching standalone -> proxy to force AutoApprove=false")
 	}
-	if saved := cfgStore.RuntimeNetwork(); saved == nil || saved.IP != "192.168.1.20" || saved.Mode != protocol.DHCPModeProxy {
+	if saved := cfgStore.RuntimeNetwork(); saved == nil || saved.IP != "192.168.1.20" || saved.Mode != contract.DHCPModeProxy {
 		t.Fatalf("expected Apply to persist RuntimeNetwork to config.json, got %+v", saved)
 	}
 }

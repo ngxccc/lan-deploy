@@ -16,10 +16,10 @@ import (
 )
 
 const (
-	defaultAutoSMBUsername  = "lan-deploy-smb"
+	defaultAutoSMBUsername             = "lan-deploy-smb"
 	defaultAutoSMBShareName            = "images"
 	defaultAutoSMBPostInstallShareName = "postinstall"
-	defaultAutoSMBComment   = "LAN Deploy Read-Only SMB"
+	defaultAutoSMBComment              = "LAN Deploy Read-Only SMB"
 )
 
 var errAutoSMBUnsupportedOS = errors.New("tự động tạo user SMB chỉ hỗ trợ Windows Server (trên Linux hãy dùng lệnh Samba gợi ý)")

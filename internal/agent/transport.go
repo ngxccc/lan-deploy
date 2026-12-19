@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/mcast"
-	"lan-deploy/internal/protocol"
 )
 
 // HTTPStatusError captures a non-2xx HTTP status response so callers can distinguish
@@ -34,9 +34,9 @@ func (e *HTTPStatusError) Error() string {
 type ArtifactTransport interface {
 	DownloadFile(ctx context.Context, rawURL, destPath string, mode os.FileMode, onProgress func(written, total int64, mbps float64)) error
 	OpenStream(ctx context.Context, rawURL string) (body io.ReadCloser, contentLength int64, err error)
-	OpenMulticastStream(ctx context.Context, clientID string, task *protocol.MulticastTask) (io.ReadCloser, error)
-	ReceiveMulticastFile(ctx context.Context, clientID string, task *protocol.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error
-	ReceiveMulticastProbe(ctx context.Context, clientID string, task *protocol.MulticastTask) (mcast.ReceiverStats, error)
+	OpenMulticastStream(ctx context.Context, clientID string, task *contract.MulticastTask) (io.ReadCloser, error)
+	ReceiveMulticastFile(ctx context.Context, clientID string, task *contract.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error
+	ReceiveMulticastProbe(ctx context.Context, clientID string, task *contract.MulticastTask) (mcast.ReceiverStats, error)
 	FetchBytes(ctx context.Context, rawURL string) ([]byte, error)
 }
 
@@ -68,7 +68,7 @@ func (t *HTTPArtifactTransport) OpenStream(ctx context.Context, rawURL string) (
 	return openHTTPStream(ctx, t.HTTPClient, rawURL)
 }
 
-func (t *HTTPArtifactTransport) OpenMulticastStream(ctx context.Context, clientID string, task *protocol.MulticastTask) (io.ReadCloser, error) {
+func (t *HTTPArtifactTransport) OpenMulticastStream(ctx context.Context, clientID string, task *contract.MulticastTask) (io.ReadCloser, error) {
 	if task == nil {
 		return nil, fmt.Errorf("multicast task is required")
 	}
@@ -84,7 +84,7 @@ func (t *HTTPArtifactTransport) OpenMulticastStream(ctx context.Context, clientI
 func (t *HTTPArtifactTransport) ReceiveMulticastFile(
 	ctx context.Context,
 	clientID string,
-	task *protocol.MulticastTask,
+	task *contract.MulticastTask,
 	destPath string,
 	onProgress func(written, total int64, mbps float64),
 ) error {
@@ -101,7 +101,7 @@ func (t *HTTPArtifactTransport) ReceiveMulticastFile(
 	}, destPath)
 }
 
-func (t *HTTPArtifactTransport) ReceiveMulticastProbe(ctx context.Context, clientID string, task *protocol.MulticastTask) (mcast.ReceiverStats, error) {
+func (t *HTTPArtifactTransport) ReceiveMulticastProbe(ctx context.Context, clientID string, task *contract.MulticastTask) (mcast.ReceiverStats, error) {
 	if task == nil {
 		return mcast.ReceiverStats{}, fmt.Errorf("multicast probe task is required")
 	}
@@ -157,7 +157,7 @@ func (d *DryRunTransport) OpenStream(_ context.Context, rawURL string) (io.ReadC
 	return io.NopCloser(strings.NewReader(payload)), int64(len(payload)), nil
 }
 
-func (d *DryRunTransport) OpenMulticastStream(_ context.Context, _ string, task *protocol.MulticastTask) (io.ReadCloser, error) {
+func (d *DryRunTransport) OpenMulticastStream(_ context.Context, _ string, task *contract.MulticastTask) (io.ReadCloser, error) {
 	if task == nil {
 		return nil, fmt.Errorf("multicast task is required")
 	}
@@ -168,7 +168,7 @@ func (d *DryRunTransport) OpenMulticastStream(_ context.Context, _ string, task 
 func (d *DryRunTransport) ReceiveMulticastFile(
 	_ context.Context,
 	_ string,
-	task *protocol.MulticastTask,
+	task *contract.MulticastTask,
 	destPath string,
 	onProgress func(written, total int64, mbps float64),
 ) error {
@@ -182,7 +182,7 @@ func (d *DryRunTransport) ReceiveMulticastFile(
 	return nil
 }
 
-func (d *DryRunTransport) ReceiveMulticastProbe(_ context.Context, _ string, task *protocol.MulticastTask) (mcast.ReceiverStats, error) {
+func (d *DryRunTransport) ReceiveMulticastProbe(_ context.Context, _ string, task *contract.MulticastTask) (mcast.ReceiverStats, error) {
 	if task == nil {
 		return mcast.ReceiverStats{}, fmt.Errorf("multicast probe task is required")
 	}

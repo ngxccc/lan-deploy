@@ -19,7 +19,6 @@ import (
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/hostops"
-	"lan-deploy/internal/protocol"
 )
 
 func writeTestZipFile(t *testing.T, zipPath string, entries map[string]string) {
@@ -109,7 +108,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 
 	scanner := NewScanner(rootDir)
 	q := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, protocol.DefaultDeployConfig(), nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeStandalone, contract.DefaultDeployConfig(), nil),
 		Scanner:     scanner,
 	})
 	h := NewHTTPHandler(q, scanner, HTTPOptions{
@@ -157,24 +156,24 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 		}
 	})
 
-	runSandboxed := func(t *testing.T, mac string, piCfg protocol.PostInstallConfig) (protocol.ClientStatus, protocol.ClientLogResponse, bool, string, error) {
+	runSandboxed := func(t *testing.T, mac string, piCfg contract.PostInstallConfig) (contract.ClientStatus, contract.ClientLogResponse, bool, string, error) {
 		t.Helper()
-		reg := protocol.ClientRegistration{
+		reg := contract.ClientRegistration{
 			MAC:      mac,
 			IP:       "127.0.0.1",
 			Model:    "Windows CI Runner",
-			Firmware: protocol.FirmwareUEFI,
-			Disks: []protocol.DiskInfo{
+			Firmware: contract.FirmwareUEFI,
+			Disks: []contract.DiskInfo{
 				{Path: "/dev/sda", Model: "Virtual SSD", SizeBytes: 256 * 1000 * 1000 * 1000, Transport: "sata"},
 			},
 		}
 		st := q.RegisterClient(reg)
-		if err := q.ApproveClient(st.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "WIN-CI-01"}); err != nil {
+		if err := q.ApproveClient(st.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "WIN-CI-01"}); err != nil {
 			t.Fatalf("ApproveClient: %v", err)
 		}
-		if err := q.UpdateProgress(protocol.ProgressUpdate{
+		if err := q.UpdateProgress(contract.ProgressUpdate{
 			ClientID:        st.ID,
-			State:           protocol.StatePostInstall,
+			State:           contract.StatePostInstall,
 			ProgressPercent: 99,
 			CurrentStep:     "Ready for Windows Post-Install",
 		}); err != nil {
@@ -218,9 +217,9 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 	}
 
 	t.Run("success path with zip pack, scripts, cleanup, and log upload", func(t *testing.T) {
-		after, logResp, hasLog, baseDir, runErr := runSandboxed(t, "02:aa:bb:cc:dd:01", protocol.PostInstallConfig{
+		after, logResp, hasLog, baseDir, runErr := runSandboxed(t, "02:aa:bb:cc:dd:01", contract.PostInstallConfig{
 			Enabled:         true,
-			Hook:            protocol.PostInstallHookRunOnce,
+			Hook:            contract.PostInstallHookRunOnce,
 			DriverPack:      "mock-zip.zip",
 			Scripts:         []string{"01-ok.ps1", "02-ok.cmd"},
 			RebootAfter:     false,
@@ -229,7 +228,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 		if runErr != nil {
 			t.Fatalf("expected lan-deploy.exe postinstall exit 0, got %v (log=%q)", runErr, logResp.Log)
 		}
-		if after.State != protocol.StateCompleted || after.ProgressPercent != 100 {
+		if after.State != contract.StateCompleted || after.ProgressPercent != 100 {
 			t.Fatalf("expected completed/100%%, got %s/%.1f%% err=%q", after.State, after.ProgressPercent, after.ErrorMessage)
 		}
 		if !after.HasPostInstallLog || !hasLog {
@@ -259,7 +258,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET /logs status=%d", resp.StatusCode)
 		}
-		var apiLog protocol.ClientLogResponse
+		var apiLog contract.ClientLogResponse
 		if err := json.NewDecoder(resp.Body).Decode(&apiLog); err != nil {
 			t.Fatalf("decode GET /logs: %v", err)
 		}
@@ -269,9 +268,9 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 	})
 
 	t.Run("failure path uploads error log and reports StateFailed", func(t *testing.T) {
-		after, logResp, hasLog, _, runErr := runSandboxed(t, "02:aa:bb:cc:dd:02", protocol.PostInstallConfig{
+		after, logResp, hasLog, _, runErr := runSandboxed(t, "02:aa:bb:cc:dd:02", contract.PostInstallConfig{
 			Enabled:         true,
-			Hook:            protocol.PostInstallHookRunOnce,
+			Hook:            contract.PostInstallHookRunOnce,
 			DriverPack:      "mock-folder",
 			Scripts:         []string{"99-fail.cmd"},
 			RebootAfter:     false,
@@ -280,7 +279,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 		if runErr == nil {
 			t.Fatalf("expected non-zero exit for failing script")
 		}
-		if after.State != protocol.StateFailed {
+		if after.State != contract.StateFailed {
 			t.Fatalf("expected StateFailed, got %s", after.State)
 		}
 		if !strings.Contains(after.ErrorMessage, "99-fail.cmd") {

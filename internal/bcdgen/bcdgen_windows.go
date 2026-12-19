@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
-	"lan-deploy/internal/protocol"
 )
 
 const tempMountKey = `HKLM\LANDEPLOY_BCD_TMP`
@@ -271,7 +271,7 @@ func generateUEFITemplate(uefiOut string) error {
 	if err := deploy.VerifyBCDSystemStoreDescription(finalBytes); err != nil {
 		return err
 	}
-	if err := deploy.VerifyBCDDeviceDescriptors(finalBytes, protocol.FirmwareUEFI); err != nil {
+	if err := deploy.VerifyBCDDeviceDescriptors(finalBytes, contract.FirmwareUEFI); err != nil {
 		return err
 	}
 	bmPath, ok, err := deploy.ReadBCDBootMgrPath(finalBytes)
@@ -379,7 +379,7 @@ func generateLegacyTemplate(legacyOut string) error {
 	if err := deploy.VerifyBCDSystemStoreDescription(finalBytes); err != nil {
 		return err
 	}
-	if err := deploy.VerifyBCDDeviceDescriptors(finalBytes, protocol.FirmwareLegacy); err != nil {
+	if err := deploy.VerifyBCDDeviceDescriptors(finalBytes, contract.FirmwareLegacy); err != nil {
 		return err
 	}
 	if bmPath, ok, err := deploy.ReadBCDBootMgrPath(finalBytes); err != nil {

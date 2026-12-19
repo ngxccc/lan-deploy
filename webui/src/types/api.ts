@@ -27,7 +27,16 @@ export interface Office365Config {
   product_id?: string;
   language?: string;
   arch?: string;
+  extra_products?: string[];
+  languages?: string[];
+  apps?: string[];
   exclude_apps?: string[];
+  shared_computer_licensing?: boolean;
+  remove_msi?: boolean;
+  update_enabled?: boolean;
+  pin_icons_to_taskbar?: boolean;
+  pid_key?: string;
+  smb_source_path?: string;
   smb_share_url?: string;
   smb_username?: string;
   smb_password?: string;
@@ -35,8 +44,11 @@ export interface Office365Config {
 
 export interface PostInstallConfig {
   enabled: boolean;
+  hook?: string;
   hook_mode?: string;
   driver_pack?: string;
+  nic_driver_pack?: string;
+  driver_tool?: string;
   tool_pack?: string;
   online_drivers?: boolean;
   driver_model_rules?: ModelDriverRule[];
@@ -46,6 +58,7 @@ export interface PostInstallConfig {
   builtin_tasks?: string[];
   office365?: Office365Config | null;
   install_win_agent?: boolean;
+  win_agent_token?: string;
   reboot_after?: boolean;
   keep_staged_files?: boolean;
 }
@@ -216,7 +229,10 @@ export interface ClientStatus {
   multicast_kicked?: boolean;
   first_seen: string;
   last_seen: string;
+  started_at?: string;
+  finished_at?: string;
   has_postinstall_log?: boolean;
+  postinstall_log_updated_at?: string;
 }
 
 export interface SMBDetectionInfo {
@@ -259,8 +275,15 @@ export interface LANScanHost {
   hostname?: string;
   label?: string;
   online: boolean;
+  known_name?: string;
+  known_model?: string;
+  known_pxe_state?: string;
+  ping_ok?: boolean;
   ping_ms?: number;
+  ping_rtt_ms?: number;
   smb_open?: boolean;
+  rdp_open?: boolean;
+  firewall_suspected?: boolean;
   pxe_registered?: boolean;
   win_agent_online?: boolean;
   is_server?: boolean;
@@ -371,7 +394,14 @@ export interface ServerUpdateStatus {
   update_available: boolean;
   checking?: boolean;
   updating?: boolean;
+  current_sha256?: string;
+  latest_sha256?: string;
+  state?: string;
   status?: string;
+  message?: string;
+  last_error?: string;
+  last_checked_at?: string;
+  restart_required?: boolean;
   error?: string;
 }
 
@@ -413,6 +443,7 @@ export interface ServerSnapshot {
   lan_scan?: LANScanReport | null;
   runtime_network?: RuntimeNetworkStatus | null;
   win_agents?: WinAgentStatus[];
+  win_agent?: Record<string, unknown> | null;
   server_update?: ServerUpdateStatus | null;
   config_persisted?: boolean;
   config_restored?: boolean;

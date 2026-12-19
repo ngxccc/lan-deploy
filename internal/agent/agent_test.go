@@ -24,7 +24,6 @@ import (
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 	"lan-deploy/internal/mcast"
-	"lan-deploy/internal/protocol"
 )
 
 func buildTestREGFHive(body []byte) []byte {
@@ -72,14 +71,14 @@ func buildTestLegacyBCDTemplate() []byte {
 type testControlServer struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
-	updates  []protocol.ProgressUpdate
-	task     *protocol.DeployTask
+	updates  []contract.ProgressUpdate
+	task     *contract.DeployTask
 	unixTime int64
 	bcdData  []byte
 	bcdCode  int
 }
 
-func newTestControlServer(t *testing.T, task *protocol.DeployTask, unixTime int64, bcdCode int, bcdData []byte) *testControlServer {
+func newTestControlServer(t *testing.T, task *contract.DeployTask, unixTime int64, bcdCode int, bcdData []byte) *testControlServer {
 	t.Helper()
 	ts := &testControlServer{
 		task:     task,
@@ -88,22 +87,22 @@ func newTestControlServer(t *testing.T, task *protocol.DeployTask, unixTime int6
 		bcdData:  bcdData,
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc(protocol.RouteClientsRegister, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(contract.RouteClientsRegister, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": "02:00:00:00:00:11"})
 	})
-	mux.HandleFunc(protocol.RouteClientsPrefix+"/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(contract.RouteClientsPrefix+"/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/poll") {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(protocol.PollResponse{
-				State:          protocol.StateDeploying,
+			_ = json.NewEncoder(w).Encode(contract.PollResponse{
+				State:          contract.StateDeploying,
 				Task:           ts.task,
 				ServerUnixTime: ts.unixTime,
 			})
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/progress") {
-			var upd protocol.ProgressUpdate
+			var upd contract.ProgressUpdate
 			if err := json.NewDecoder(r.Body).Decode(&upd); err == nil {
 				ts.mu.Lock()
 				ts.updates = append(ts.updates, upd)
@@ -140,7 +139,7 @@ func newTestControlServer(t *testing.T, task *protocol.DeployTask, unixTime int6
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(peStub)
 	})
-	mux.HandleFunc(protocol.RouteBootBCDPrefix, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(contract.RouteBootBCDPrefix, func(w http.ResponseWriter, r *http.Request) {
 		if ts.bcdCode != http.StatusOK {
 			http.Error(w, "bcd error", ts.bcdCode)
 			return
@@ -153,7 +152,7 @@ func newTestControlServer(t *testing.T, task *protocol.DeployTask, unixTime int6
 	return ts
 }
 
-func (ts *testControlServer) lastState() protocol.ClientState {
+func (ts *testControlServer) lastState() contract.ClientState {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	if len(ts.updates) == 0 {
@@ -278,7 +277,7 @@ func (r *recordingTransport) OpenStream(ctx context.Context, rawURL string) (io.
 	return r.DryRunTransport.OpenStream(ctx, rawURL)
 }
 
-func (r *recordingTransport) OpenMulticastStream(ctx context.Context, clientID string, task *protocol.MulticastTask) (io.ReadCloser, error) {
+func (r *recordingTransport) OpenMulticastStream(ctx context.Context, clientID string, task *contract.MulticastTask) (io.ReadCloser, error) {
 	r.mu.Lock()
 	if task != nil {
 		r.multicastStreamWave = task.SessionID
@@ -287,7 +286,7 @@ func (r *recordingTransport) OpenMulticastStream(ctx context.Context, clientID s
 	return r.DryRunTransport.OpenMulticastStream(ctx, clientID, task)
 }
 
-func (r *recordingTransport) ReceiveMulticastFile(ctx context.Context, clientID string, task *protocol.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error {
+func (r *recordingTransport) ReceiveMulticastFile(ctx context.Context, clientID string, task *contract.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error {
 	r.mu.Lock()
 	r.multicastRecvDest = destPath
 	r.mu.Unlock()
@@ -297,49 +296,49 @@ func (r *recordingTransport) ReceiveMulticastFile(ctx context.Context, clientID 
 func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 	cases := []struct {
 		name         string
-		firmware     protocol.FirmwareMode
+		firmware     contract.FirmwareMode
 		bcdURL       string
 		bcdData      []byte
-		disk         protocol.DiskInfo
+		disk         contract.DiskInfo
 		wantBootTool string
 	}{
 		{
 			name:         "UEFI_GPT",
-			firmware:     protocol.FirmwareUEFI,
-			bcdURL:       protocol.RouteBootBCDUEFI,
+			firmware:     contract.FirmwareUEFI,
+			bcdURL:       contract.RouteBootBCDUEFI,
 			bcdData:      buildTestUEFIBCDTemplate(),
-			disk:         protocol.DiskInfo{Path: "/dev/nvme0n1", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "nvme"},
+			disk:         contract.DiskInfo{Path: "/dev/nvme0n1", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "nvme"},
 			wantBootTool: "efibootmgr",
 		},
 		{
 			name:         "Legacy_MBR",
-			firmware:     protocol.FirmwareLegacy,
-			bcdURL:       protocol.RouteBootBCDLegacy,
+			firmware:     contract.FirmwareLegacy,
+			bcdURL:       contract.RouteBootBCDLegacy,
 			bcdData:      buildTestLegacyBCDTemplate(),
-			disk:         protocol.DiskInfo{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"},
+			disk:         contract.DiskInfo{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"},
 			wantBootTool: "ms-sys",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			task := &protocol.DeployTask{
+			task := &contract.DeployTask{
 				TaskID:           "task-" + tc.name,
 				ImageName:        "win10.tbi",
 				ImageURL:         "/images/win10.tbi",
 				ImageSizeBytes:   2 * 1024 * 1024 * 1024,
-				Engine:           protocol.EngineTeraByte,
+				Engine:           contract.EngineTeraByte,
 				TBIImagePartID:   "0x1",
 				PluginURL:        "/plugins/terabyte/imagel",
 				TargetDisk:       tc.disk.Path,
 				Firmware:         tc.firmware,
-				LayoutMode:       protocol.LayoutSplitCD,
+				LayoutMode:       contract.LayoutSplitCD,
 				CSizeGB:          100,
 				AllowScaleDown:   true,
 				BCDTemplateURL:   tc.bcdURL,
 				AssignedHostname: "LAB-PC01",
 				SyncRTC:          true,
-				PostAction:       protocol.PostActionIdle,
+				PostAction:       contract.PostActionIdle,
 			}
 			ctrl := newTestControlServer(t, task, 1734300000, http.StatusOK, tc.bcdData)
 
@@ -354,7 +353,7 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 			rec := &recordingHost{
 				DryRunHost: &DryRunHost{
 					MockMAC:   "02:00:00:00:00:11",
-					MockDisks: []protocol.DiskInfo{tc.disk},
+					MockDisks: []contract.DiskInfo{tc.disk},
 				},
 				onRestoreTick: func() {
 					clockMu.Lock()
@@ -379,7 +378,7 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 			if err := runner.Run(context.Background()); err != nil {
 				t.Fatalf("runner.Run(%s) failed: %v", tc.name, err)
 			}
-			if got := ctrl.lastState(); got != protocol.StateCompleted {
+			if got := ctrl.lastState(); got != contract.StateCompleted {
 				t.Fatalf("final server state = %s, want completed", got)
 			}
 
@@ -436,19 +435,19 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 }
 
 func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
-	baseTask := func() *protocol.DeployTask {
-		return &protocol.DeployTask{
+	baseTask := func() *contract.DeployTask {
+		return &contract.DeployTask{
 			TaskID:           "task-bcd",
 			ImageName:        "win10.img.zst",
 			ImageURL:         "/images/win10.img.zst",
-			Engine:           protocol.EnginePartclone,
-			Firmware:         protocol.FirmwareUEFI,
-			LayoutMode:       protocol.LayoutFullC,
+			Engine:           contract.EnginePartclone,
+			Firmware:         contract.FirmwareUEFI,
+			LayoutMode:       contract.LayoutFullC,
 			CSizeGB:          100,
 			AllowScaleDown:   true,
-			BCDTemplateURL:   protocol.RouteBootBCDUEFI,
+			BCDTemplateURL:   contract.RouteBootBCDUEFI,
 			AssignedHostname: "PC-02",
-			PostAction:       protocol.PostActionIdle,
+			PostAction:       contract.PostActionIdle,
 		}
 	}
 
@@ -463,7 +462,7 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 	if err := r404.Run(context.Background()); err != nil {
 		t.Fatalf("expected 404 BCD template to skip cleanly in dry-run, got: %v", err)
 	}
-	if ctrl404.lastState() != protocol.StateCompleted {
+	if ctrl404.lastState() != contract.StateCompleted {
 		t.Fatalf("expected completed on 404 skip, got %s", ctrl404.lastState())
 	}
 
@@ -478,7 +477,7 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 	if err := r500.Run(context.Background()); err == nil {
 		t.Fatalf("expected HTTP 500 BCD error to fail in dry-run")
 	}
-	if ctrl500.lastState() != protocol.StateFailed {
+	if ctrl500.lastState() != contract.StateFailed {
 		t.Fatalf("expected failed state on HTTP 500 BCD, got %s", ctrl500.lastState())
 	}
 
@@ -493,12 +492,12 @@ func TestDryRunBCDErrorHandlingSemantics(t *testing.T) {
 	if err := rBad.Run(context.Background()); err == nil {
 		t.Fatalf("expected corrupt BCD hive to fail in dry-run")
 	}
-	if ctrlBad.lastState() != protocol.StateFailed {
+	if ctrlBad.lastState() != contract.StateFailed {
 		t.Fatalf("expected failed state on corrupt BCD hive, got %s", ctrlBad.lastState())
 	}
 
 	deadSrv := httptest.NewServer(http.NewServeMux())
-	deadURL := deadSrv.URL + protocol.RouteBootBCDUEFI
+	deadURL := deadSrv.URL + contract.RouteBootBCDUEFI
 	deadSrv.Close()
 	rDead, _ := NewRunner(RunnerConfig{
 		ServerURL:  deadSrv.URL,
@@ -527,13 +526,13 @@ func TestLiveHostFreeBytesAtMissingSubdirAndDryRunNilCtx(t *testing.T) {
 
 func TestDryRunValidationAndStagingPaths(t *testing.T) {
 	// 1. Disk too small (<32 GiB) fails identically in dry-run
-	taskSmall := &protocol.DeployTask{
+	taskSmall := &contract.DeployTask{
 		TaskID:         "task-small",
 		ImageName:      "win10.wim",
 		ImageURL:       "/images/win10.wim",
-		Engine:         protocol.EngineWimlib,
-		Firmware:       protocol.FirmwareUEFI,
-		LayoutMode:     protocol.LayoutFullC,
+		Engine:         contract.EngineWimlib,
+		Firmware:       contract.FirmwareUEFI,
+		LayoutMode:     contract.LayoutFullC,
 		AllowScaleDown: true,
 	}
 	ctrlSmall := newTestControlServer(t, taskSmall, 1734300000, http.StatusNotFound, nil)
@@ -544,7 +543,7 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 		DryRun:       true,
 		HTTPClient:   ctrlSmall.srv.Client(),
 	}, &DryRunHost{
-		MockDisks: []protocol.DiskInfo{{
+		MockDisks: []contract.DiskInfo{{
 			Path: "/dev/sda", SizeBytes: 16 * 1024 * 1024 * 1024, Transport: "sata",
 		}},
 	}, nil)
@@ -553,13 +552,13 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 	}
 
 	// 2. Invalid hostname fails identically in dry-run
-	taskBadHost := &protocol.DeployTask{
+	taskBadHost := &contract.DeployTask{
 		TaskID:           "task-badhost",
 		ImageName:        "win10.wim",
 		ImageURL:         "/images/win10.wim",
-		Engine:           protocol.EngineWimlib,
-		Firmware:         protocol.FirmwareLegacy,
-		LayoutMode:       protocol.LayoutFullC,
+		Engine:           contract.EngineWimlib,
+		Firmware:         contract.FirmwareLegacy,
+		LayoutMode:       contract.LayoutFullC,
 		AllowScaleDown:   true,
 		AssignedHostname: "INVALID_NAME_123456!",
 	}
@@ -576,14 +575,14 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 	}
 
 	// 3. Low RAM + Split C:+D: stages image on D: partition
-	taskLowRAM := &protocol.DeployTask{
+	taskLowRAM := &contract.DeployTask{
 		TaskID:         "task-lowram",
 		ImageName:      "big.tbi",
 		ImageURL:       "/images/big.tbi",
 		ImageSizeBytes: 8 * 1024 * 1024 * 1024, // 8 GiB
-		Engine:         protocol.EngineTeraByte,
-		Firmware:       protocol.FirmwareLegacy,
-		LayoutMode:     protocol.LayoutSplitCD,
+		Engine:         contract.EngineTeraByte,
+		Firmware:       contract.FirmwareLegacy,
+		LayoutMode:     contract.LayoutSplitCD,
 		CSizeGB:        100,
 		AllowScaleDown: true,
 	}
@@ -612,7 +611,7 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 
 	// 4. Low RAM + Full C: (no D: partition) fails with clear message
 	taskLowRAMFullC := *taskLowRAM
-	taskLowRAMFullC.LayoutMode = protocol.LayoutFullC
+	taskLowRAMFullC.LayoutMode = contract.LayoutFullC
 	ctrlLowRAMFullC := newTestControlServer(t, &taskLowRAMFullC, 1734300000, http.StatusNotFound, nil)
 	rLowRAMFullC, _ := NewRunner(RunnerConfig{
 		ServerURL:    ctrlLowRAMFullC.srv.URL,
@@ -626,15 +625,15 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 	}
 
 	// 5. SMB share path mounts SMB and skips HTTP image download
-	taskSMB := &protocol.DeployTask{
+	taskSMB := &contract.DeployTask{
 		TaskID:         "task-smb",
 		ImageName:      "win10.tbi",
 		SMBShareURL:    "//192.168.10.1/images",
 		SMBUsername:    "LAB\\deploy",
 		SMBPassword:    "s3cr3t",
-		Engine:         protocol.EngineTeraByte,
-		Firmware:       protocol.FirmwareLegacy,
-		LayoutMode:     protocol.LayoutFullC,
+		Engine:         contract.EngineTeraByte,
+		Firmware:       contract.FirmwareLegacy,
+		LayoutMode:     contract.LayoutFullC,
 		AllowScaleDown: true,
 	}
 	ctrlSMB := newTestControlServer(t, taskSMB, 1734300000, http.StatusNotFound, nil)
@@ -657,21 +656,21 @@ func TestDryRunValidationAndStagingPaths(t *testing.T) {
 }
 
 func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
-	baseTask := func() *protocol.DeployTask {
-		return &protocol.DeployTask{
+	baseTask := func() *contract.DeployTask {
+		return &contract.DeployTask{
 			TaskID:           "task-postinstall",
 			ImageName:        "win10.wim",
 			ImageURL:         "/images/win10.wim",
-			Engine:           protocol.EngineWimlib,
-			Firmware:         protocol.FirmwareUEFI,
-			LayoutMode:       protocol.LayoutFullC,
+			Engine:           contract.EngineWimlib,
+			Firmware:         contract.FirmwareUEFI,
+			LayoutMode:       contract.LayoutFullC,
 			AllowScaleDown:   true,
 			AssignedHostname: "PC-10",
 			SyncRTC:          true,
-			PostAction:       protocol.PostActionReboot,
-			PostInstall: protocol.PostInstallConfig{
+			PostAction:       contract.PostActionReboot,
+			PostInstall: contract.PostInstallConfig{
 				Enabled:       true,
-				Hook:          protocol.PostInstallHookRunOnce,
+				Hook:          contract.PostInstallHookRunOnce,
 				NICDriverPack: "nic.zip",
 				DriverPack:    "all-drivers.zip",
 				DriverTool:    "SDIO_R752",
@@ -721,7 +720,7 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 		if err := runner.Run(context.Background()); err != nil {
 			t.Fatalf("runner.Run failed: %v", err)
 		}
-		if got := ctrl.lastState(); got != protocol.StateCompleted {
+		if got := ctrl.lastState(); got != contract.StateCompleted {
 			t.Fatalf("expected StateCompleted in dry-run, got %s", got)
 		}
 		if !stagedFilesOK || stagedManifest.DriverPack != "all-drivers.zip" || stagedManifest.DriverTool != "SDIO_R752" {
@@ -765,7 +764,7 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 		ctrl.mu.Lock()
 		last := ctrl.updates[len(ctrl.updates)-1]
 		ctrl.mu.Unlock()
-		if last.State != protocol.StatePostInstall || last.ProgressPercent != 99 {
+		if last.State != contract.StatePostInstall || last.ProgressPercent != 99 {
 			t.Fatalf("expected final StatePostInstall at 99%%, got state=%s pct=%.1f", last.State, last.ProgressPercent)
 		}
 	})
@@ -790,7 +789,7 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 		ctrl.mu.Lock()
 		last := ctrl.updates[len(ctrl.updates)-1]
 		ctrl.mu.Unlock()
-		if last.State != protocol.StateFailed || last.ProgressPercent != -1 {
+		if last.State != contract.StateFailed || last.ProgressPercent != -1 {
 			t.Fatalf("expected StateFailed with ProgressPercent=-1, got state=%s pct=%.1f", last.State, last.ProgressPercent)
 		}
 	})
@@ -801,7 +800,7 @@ type liveRunnerHybridTransport struct {
 	live *HTTPArtifactTransport
 }
 
-func (t *liveRunnerHybridTransport) ReceiveMulticastProbe(ctx context.Context, clientID string, task *protocol.MulticastTask) (mcast.ReceiverStats, error) {
+func (t *liveRunnerHybridTransport) ReceiveMulticastProbe(ctx context.Context, clientID string, task *contract.MulticastTask) (mcast.ReceiverStats, error) {
 	return t.dry.ReceiveMulticastProbe(ctx, clientID, task)
 }
 
@@ -813,11 +812,11 @@ func (t *liveRunnerHybridTransport) OpenStream(ctx context.Context, rawURL strin
 	return t.dry.OpenStream(ctx, rawURL)
 }
 
-func (t *liveRunnerHybridTransport) OpenMulticastStream(ctx context.Context, clientID string, task *protocol.MulticastTask) (io.ReadCloser, error) {
+func (t *liveRunnerHybridTransport) OpenMulticastStream(ctx context.Context, clientID string, task *contract.MulticastTask) (io.ReadCloser, error) {
 	return t.dry.OpenMulticastStream(ctx, clientID, task)
 }
 
-func (t *liveRunnerHybridTransport) ReceiveMulticastFile(ctx context.Context, clientID string, task *protocol.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error {
+func (t *liveRunnerHybridTransport) ReceiveMulticastFile(ctx context.Context, clientID string, task *contract.MulticastTask, destPath string, onProgress func(written, total int64, mbps float64)) error {
 	return t.dry.ReceiveMulticastFile(ctx, clientID, task, destPath, onProgress)
 }
 
@@ -866,7 +865,7 @@ func TestLiveApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(peStub)
 	})
-	mux.HandleFunc(protocol.RoutePostInstallPrefix+"drivers/nic-intel.zip", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(contract.RoutePostInstallPrefix+"drivers/nic-intel.zip", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(zipBuf.Bytes())
 	})
@@ -893,9 +892,9 @@ func TestLiveApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
 	pending, err := runner.applyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
 		ClientID:  "c-live",
 		ServerURL: srv.URL,
-		Config: protocol.PostInstallConfig{
+		Config: contract.PostInstallConfig{
 			Enabled:       true,
-			Hook:          protocol.PostInstallHookSetupComplete,
+			Hook:          contract.PostInstallHookSetupComplete,
 			NICDriverPack: "nic-intel.zip",
 			DriverPack:    "all-drivers.zip",
 		},
@@ -950,7 +949,7 @@ func TestLiveApplyPostInstallFailsStrictlyWhenRunnerMissingOrCorrupt(t *testing.
 		_, err = runner.applyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
 			ClientID:  "c-missing",
 			ServerURL: srv.URL,
-			Config:    protocol.PostInstallConfig{Enabled: true, Hook: protocol.PostInstallHookSetupComplete, DriverPack: "all.zip"},
+			Config:    contract.PostInstallConfig{Enabled: true, Hook: contract.PostInstallHookSetupComplete, DriverPack: "all.zip"},
 		})
 		if err == nil || !strings.Contains(err.Error(), "unavailable") {
 			t.Fatalf("expected strict unavailable error, got %v", err)
@@ -986,7 +985,7 @@ func TestLiveApplyPostInstallFailsStrictlyWhenRunnerMissingOrCorrupt(t *testing.
 		_, err = runner.applyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
 			ClientID:  "c-corrupt",
 			ServerURL: srv.URL,
-			Config:    protocol.PostInstallConfig{Enabled: true, Hook: protocol.PostInstallHookSetupComplete, DriverPack: "all.zip"},
+			Config:    contract.PostInstallConfig{Enabled: true, Hook: contract.PostInstallHookSetupComplete, DriverPack: "all.zip"},
 		})
 		if err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
 			t.Fatalf("expected SHA-256 mismatch error, got %v", err)
@@ -997,8 +996,8 @@ func TestLiveApplyPostInstallFailsStrictlyWhenRunnerMissingOrCorrupt(t *testing.
 func TestPollForTaskStopsCleanlyOnStatePostInstall(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(protocol.PollResponse{
-			State:          protocol.StatePostInstall,
+		_ = json.NewEncoder(w).Encode(contract.PollResponse{
+			State:          contract.StatePostInstall,
 			ServerUnixTime: 1734300000,
 		})
 	}))
@@ -1038,7 +1037,7 @@ func TestLiveApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(peStub)
 	})
-	mux.HandleFunc(protocol.RoutePostInstallPrefix, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(contract.RoutePostInstallPrefix, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "10000")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("partial-zip-bytes"))
@@ -1070,9 +1069,9 @@ func TestLiveApplyPostInstallCleansPartialNICDownloadOnError(t *testing.T) {
 	_, err = runner.applyPostInstall(context.Background(), winMount, deploy.PostInstallStageRequest{
 		ClientID:  "c-interrupted",
 		ServerURL: srv.URL,
-		Config: protocol.PostInstallConfig{
+		Config: contract.PostInstallConfig{
 			Enabled:       true,
-			Hook:          protocol.PostInstallHookSetupComplete,
+			Hook:          contract.PostInstallHookSetupComplete,
 			NICDriverPack: "nic-broken.zip",
 		},
 	})
@@ -1108,7 +1107,7 @@ func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
 	var mu sync.Mutex
 	registerCalls := 0
 	pollCalls := 0
-	state := protocol.StateDeploying
+	state := contract.StateDeploying
 	lastErr := ""
 	attempt := 0
 	return404Once := false
@@ -1118,7 +1117,7 @@ func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.URL.Path == protocol.RouteClientsRegister:
+		case r.URL.Path == contract.RouteClientsRegister:
 			registerCalls++
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": "aa-bb-cc-dd-ee-99"})
 		case strings.HasSuffix(r.URL.Path, "/poll"):
@@ -1128,32 +1127,32 @@ func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			resp := protocol.PollResponse{State: state, ServerUnixTime: 1700000000}
-			if state == protocol.StateDeploying {
+			resp := contract.PollResponse{State: state, ServerUnixTime: 1700000000}
+			if state == contract.StateDeploying {
 				attempt++
 				imgPath := "/images/fail.wim"
 				if attempt >= 2 {
 					imgPath = "/images/ok.wim"
 				}
-				resp.Task = &protocol.DeployTask{
+				resp.Task = &contract.DeployTask{
 					TaskID:         fmt.Sprintf("task-%d", attempt),
 					ImageURL:       imgPath,
 					ImageName:      filepath.Base(imgPath),
-					Engine:         protocol.EngineWimlib,
+					Engine:         contract.EngineWimlib,
 					TargetDisk:     "/dev/sda",
-					Firmware:       protocol.FirmwareUEFI,
-					LayoutMode:     protocol.LayoutSplitCD,
+					Firmware:       contract.FirmwareUEFI,
+					LayoutMode:     contract.LayoutSplitCD,
 					CSizeGB:        100,
 					AllowScaleDown: true,
-					PostAction:     protocol.PostActionIdle,
+					PostAction:     contract.PostActionIdle,
 				}
-			} else if state == protocol.StateFailed && pollCalls >= 3 {
+			} else if state == contract.StateFailed && pollCalls >= 3 {
 				// Simulate operator clicking Approve after observing failed state across polls.
-				state = protocol.StateDeploying
+				state = contract.StateDeploying
 			}
 			_ = json.NewEncoder(w).Encode(resp)
 		case strings.HasSuffix(r.URL.Path, "/progress"):
-			var upd protocol.ProgressUpdate
+			var upd contract.ProgressUpdate
 			_ = json.NewDecoder(r.Body).Decode(&upd)
 			if upd.State != "" {
 				state = upd.State
@@ -1175,7 +1174,7 @@ func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
 	workDir := t.TempDir()
 	dry := &DryRunHost{
 		MockMAC: "aa:bb:cc:dd:ee:99",
-		MockDisks: []protocol.DiskInfo{
+		MockDisks: []contract.DiskInfo{
 			{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata", Removable: false},
 		},
 		StepDelay: time.Millisecond,
@@ -1210,16 +1209,16 @@ func TestAgentRunnerLoopPreservesFailedAndRetriesOnApprove(t *testing.T) {
 	if lastErr == "" {
 		t.Fatalf("expected initial failure error to be reported")
 	}
-	if state != protocol.StateCompleted {
+	if state != contract.StateCompleted {
 		t.Fatalf("final state = %s, want completed", state)
 	}
 }
 
 func TestSMBHelpersNormalizeAndCredentials(t *testing.T) {
-	if got := protocol.NormalizeSMBShareURL(`\\172.168.2.207\images\`); got != "//172.168.2.207/images" {
+	if got := contract.NormalizeSMBShareURL(`\\172.168.2.207\images\`); got != "//172.168.2.207/images" {
 		t.Fatalf("NormalizeSMBShareURL UNC = %q", got)
 	}
-	if got := protocol.NormalizeSMBShareURL("SMB://172.168.2.207/images/"); got != "//172.168.2.207/images" {
+	if got := contract.NormalizeSMBShareURL("SMB://172.168.2.207/images/"); got != "//172.168.2.207/images" {
 		t.Fatalf("NormalizeSMBShareURL smb:// = %q", got)
 	}
 
@@ -1249,16 +1248,16 @@ func TestSMBHelpersNormalizeAndCredentials(t *testing.T) {
 }
 
 func TestAgentRunnerPartcloneDirectHTTPStreamingZeroStaging(t *testing.T) {
-	task := &protocol.DeployTask{
+	task := &contract.DeployTask{
 		TaskID:         "task-stream",
 		ImageName:      "win11.img.zst",
 		ImageURL:       "/images/win11.img.zst",
 		ImageSizeBytes: 12 * 1024 * 1024 * 1024, // 12 GiB > tiny tmpfs below, proving zero staging!
-		Engine:         protocol.EnginePartclone,
-		Firmware:       protocol.FirmwareUEFI,
-		LayoutMode:     protocol.LayoutFullC,
+		Engine:         contract.EnginePartclone,
+		Firmware:       contract.FirmwareUEFI,
+		LayoutMode:     contract.LayoutFullC,
 		AllowScaleDown: true,
-		PostAction:     protocol.PostActionIdle,
+		PostAction:     contract.PostActionIdle,
 	}
 	ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
 	recHost := &recordingHost{
@@ -1291,24 +1290,24 @@ func TestAgentRunnerPartcloneDirectHTTPStreamingZeroStaging(t *testing.T) {
 	if recHost.lastRestoreSpec.Name != "partclone.ntfs" || recHost.lastRestoreSpec.PipeFrom == nil || recHost.lastRestoreSpec.PipeFrom.Name != "zstd" || recHost.lastRestoreSpec.PipeFrom.StdinReader == nil {
 		t.Fatalf("unexpected streaming restore spec: %#v", recHost.lastRestoreSpec)
 	}
-	if ctrl.lastState() != protocol.StateCompleted {
+	if ctrl.lastState() != contract.StateCompleted {
 		t.Fatalf("final state = %s, want completed", ctrl.lastState())
 	}
 }
 
 func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
 	t.Run("partclone native Go multicast direct stream", func(t *testing.T) {
-		task := &protocol.DeployTask{
+		task := &contract.DeployTask{
 			TaskID:         "task-mcast-pc",
 			ImageName:      "lab.img.zst",
 			ImageURL:       "/images/lab.img.zst",
 			ImageSizeBytes: 10 * 1024 * 1024 * 1024,
-			Engine:         protocol.EnginePartclone,
-			Firmware:       protocol.FirmwareUEFI,
-			LayoutMode:     protocol.LayoutFullC,
+			Engine:         contract.EnginePartclone,
+			Firmware:       contract.FirmwareUEFI,
+			LayoutMode:     contract.LayoutFullC,
 			AllowScaleDown: true,
-			PostAction:     protocol.PostActionIdle,
-			Multicast: &protocol.MulticastTask{
+			PostAction:     contract.PostActionIdle,
+			Multicast: &contract.MulticastTask{
 				SessionID:      "wave-1",
 				ServerIP:       "172.168.2.207",
 				GroupAddr:      "239.255.100.1",
@@ -1351,18 +1350,18 @@ func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
 	})
 
 	t.Run("terabyte seekable multicast wave stages on D when RAM is low", func(t *testing.T) {
-		task := &protocol.DeployTask{
+		task := &contract.DeployTask{
 			TaskID:         "task-mcast-tbi",
 			ImageName:      "NVT.TBI",
 			ImageURL:       "/images/NVT.TBI",
 			ImageSizeBytes: 13 * 1024 * 1024 * 1024,
-			Engine:         protocol.EngineTeraByte,
-			Firmware:       protocol.FirmwareLegacy,
-			LayoutMode:     protocol.LayoutSplitCD,
+			Engine:         contract.EngineTeraByte,
+			Firmware:       contract.FirmwareLegacy,
+			LayoutMode:     contract.LayoutSplitCD,
 			CSizeGB:        100,
 			AllowScaleDown: true,
-			PostAction:     protocol.PostActionIdle,
-			Multicast: &protocol.MulticastTask{
+			PostAction:     contract.PostActionIdle,
+			Multicast: &contract.MulticastTask{
 				SessionID:      "wave-2",
 				ServerIP:       "172.168.2.207",
 				PortBase:       9000,
@@ -1397,7 +1396,7 @@ func TestAgentRunnerMulticastStreamAndSeekableWave(t *testing.T) {
 		if recTransport.downloadedImage != "" {
 			t.Fatalf("expected multicast receive without HTTP download, got %q", recTransport.downloadedImage)
 		}
-		if ctrl.lastState() != protocol.StateCompleted {
+		if ctrl.lastState() != contract.StateCompleted {
 			t.Fatalf("final state = %s, want completed", ctrl.lastState())
 		}
 	})
@@ -1438,17 +1437,17 @@ func (a *smbFailPartitionGuardHost) MountSMB(context.Context, string, string, st
 
 func TestExecuteDeployment_DoesNotWipeDiskWhenSMBMountOrHTTPStreamFails(t *testing.T) {
 	t.Run("SMB mount failure leaves disk untouched", func(t *testing.T) {
-		task := &protocol.DeployTask{
+		task := &contract.DeployTask{
 			TaskID:         "task-smb-fail-guard",
 			ImageName:      "NVT.TBI",
 			ImageURL:       "/images/NVT.TBI",
 			ImageSizeBytes: 13 * 1024 * 1024 * 1024,
-			Engine:         protocol.EngineTeraByte,
-			Firmware:       protocol.FirmwareUEFI,
-			LayoutMode:     protocol.LayoutSplitCD,
+			Engine:         contract.EngineTeraByte,
+			Firmware:       contract.FirmwareUEFI,
+			LayoutMode:     contract.LayoutSplitCD,
 			CSizeGB:        100,
 			AllowScaleDown: true,
-			PostAction:     protocol.PostActionIdle,
+			PostAction:     contract.PostActionIdle,
 			SMBShareURL:    "//172.168.2.203/images",
 		}
 		ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
@@ -1475,15 +1474,15 @@ func TestExecuteDeployment_DoesNotWipeDiskWhenSMBMountOrHTTPStreamFails(t *testi
 	})
 
 	t.Run("Partclone HTTP stream open failure leaves disk untouched", func(t *testing.T) {
-		task := &protocol.DeployTask{
+		task := &contract.DeployTask{
 			TaskID:         "task-stream-fail-guard",
 			ImageName:      "win11.img.zst",
 			ImageURL:       "/images/missing.img.zst",
-			Engine:         protocol.EnginePartclone,
-			Firmware:       protocol.FirmwareUEFI,
-			LayoutMode:     protocol.LayoutFullC,
+			Engine:         contract.EnginePartclone,
+			Firmware:       contract.FirmwareUEFI,
+			LayoutMode:     contract.LayoutFullC,
 			AllowScaleDown: true,
-			PostAction:     protocol.PostActionIdle,
+			PostAction:     contract.PostActionIdle,
 		}
 		ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
 		guard := &smbFailPartitionGuardHost{DryRunHost: &DryRunHost{}}

@@ -12,17 +12,16 @@ import (
 	"time"
 
 	"lan-deploy/internal/contract"
-	"lan-deploy/internal/protocol"
 )
 
 func TestWinAgentLifecycleTokenAuthAndFilteredDispatch(t *testing.T) {
-	cfg := protocol.DefaultDeployConfig()
-	cfg.PostInstall.DriverModelRules = []protocol.ModelDriverRule{
+	cfg := contract.DefaultDeployConfig()
+	cfg.PostInstall.DriverModelRules = []contract.ModelDriverRule{
 		{ModelPattern: "OptiPlex 7010", DriverPack: "dell-7010.zip"},
 	}
 	cfg.PostInstall.WingetPackages = []string{"Google.Chrome"}
 	cfg.PostInstall.BuiltinTasks = []string{contract.BuiltinTaskEnableRDP}
-	cfgStore := NewConfigStore(protocol.DHCPModeProxy, cfg, nil)
+	cfgStore := NewConfigStore(contract.DHCPModeProxy, cfg, nil)
 	token := cfgStore.AgentToken()
 	if token == "" {
 		t.Fatalf("expected auto-generated cluster AgentToken")
@@ -181,13 +180,13 @@ func TestWinAgentDiscoveryUDPAuthRoundtrip(t *testing.T) {
 }
 
 func TestPXEOptInWinAgentTokenPropagation(t *testing.T) {
-	cfgStore := NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+	cfgStore := NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil)
 	token := cfgStore.AgentToken()
 
 	cfg := cfgStore.Get()
-	cfg.PostInstall = protocol.PostInstallConfig{
+	cfg.PostInstall = contract.PostInstallConfig{
 		Enabled:         true,
-		Hook:            protocol.PostInstallHookRunOnce,
+		Hook:            contract.PostInstallHookRunOnce,
 		InstallWinAgent: true,
 		WinAgentToken:   "should-not-be-persisted",
 	}
@@ -299,7 +298,7 @@ func TestDispatchCustomSelection(t *testing.T) {
 		AgentIDs: []string{"18:60:24:ef:3b:20"},
 		Action:   contract.WinAgentActionRunManifest,
 		Custom:   &contract.WinAgentCustomSelection{},
-	}, protocol.DefaultDeployConfig(), "http://192.168.1.182:8080", ""); err == nil {
+	}, contract.DefaultDeployConfig(), "http://192.168.1.182:8080", ""); err == nil {
 		t.Fatalf("expected error for empty custom selection")
 	}
 
@@ -314,7 +313,7 @@ func TestDispatchCustomSelection(t *testing.T) {
 			BuiltinTasks:   []string{"disable_windows_update"},
 			LANFix:         true,
 		},
-	}, protocol.DefaultDeployConfig(), "http://192.168.1.182:8080", "")
+	}, contract.DefaultDeployConfig(), "http://192.168.1.182:8080", "")
 	if err != nil {
 		t.Fatalf("Dispatch custom: %v", err)
 	}
@@ -372,7 +371,7 @@ func TestDispatchUWFActionsAndProgressUpdate(t *testing.T) {
 	resp, err := mgr.Dispatch(contract.WinAgentDispatchRequest{
 		AgentIDs: []string{"18:60:24:ef:3b:20"},
 		Action:   contract.WinAgentActionUWFFreeze,
-	}, protocol.DefaultDeployConfig(), "http://192.168.1.182:8080", "")
+	}, contract.DefaultDeployConfig(), "http://192.168.1.182:8080", "")
 	if err != nil || resp.Dispatched != 1 {
 		t.Fatalf("Dispatch uwf_freeze: resp=%+v err=%v", resp, err)
 	}
@@ -393,7 +392,7 @@ func TestDispatchUWFActionsAndProgressUpdate(t *testing.T) {
 	resp2, err := mgr.Dispatch(contract.WinAgentDispatchRequest{
 		AgentIDs: []string{"18:60:24:ef:3b:20"},
 		Action:   contract.WinAgentActionUWFUnfreeze,
-	}, protocol.DefaultDeployConfig(), "http://192.168.1.182:8080", "")
+	}, contract.DefaultDeployConfig(), "http://192.168.1.182:8080", "")
 	if err != nil || resp2.Dispatched != 1 {
 		t.Fatalf("Dispatch uwf_unfreeze: resp=%+v err=%v", resp2, err)
 	}

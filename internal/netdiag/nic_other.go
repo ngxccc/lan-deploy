@@ -5,7 +5,7 @@ package netdiag
 import (
 	"net"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
-func probeOSNIC(_ *net.Interface, _ *protocol.ServerNetworkInfo) {}
+func probeOSNIC(_ *net.Interface, _ *contract.ServerNetworkInfo) {}

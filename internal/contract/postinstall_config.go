@@ -1,9 +1,7 @@
-package protocol
+package contract
 
 import (
 	"strings"
-
-	"lan-deploy/internal/contract"
 )
 
 // HasItems reports whether at least one driver pack, NIC driver pack, online driver scan,
@@ -65,9 +63,9 @@ func (p PostInstallConfig) Normalize() PostInstallConfig {
 		copy(out.WingetPackages, p.WingetPackages)
 	}
 	if p.OnlineInstallers != nil {
-		out.OnlineInstallers = make([]contract.OnlineInstaller, len(p.OnlineInstallers))
+		out.OnlineInstallers = make([]OnlineInstaller, len(p.OnlineInstallers))
 		for i, inst := range p.OnlineInstallers {
-			out.OnlineInstallers[i] = contract.OnlineInstaller{
+			out.OnlineInstallers[i] = OnlineInstaller{
 				Name:       strings.TrimSpace(inst.Name),
 				URL:        strings.TrimSpace(inst.URL),
 				SilentArgs: strings.TrimSpace(inst.SilentArgs),
@@ -84,7 +82,7 @@ func (p PostInstallConfig) Normalize() PostInstallConfig {
 		copy(out.DriverModelRules, p.DriverModelRules)
 	}
 	if p.Office365 != nil {
-		out.Office365 = contract.NormalizeOffice365Config(p.Office365)
+		out.Office365 = NormalizeOffice365Config(p.Office365)
 	}
 	if out.Enabled && !out.HasItems() {
 		out.Enabled = false

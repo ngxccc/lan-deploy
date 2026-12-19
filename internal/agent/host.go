@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
-	"lan-deploy/internal/protocol"
 )
 
 // HostAdapter isolates low-level Linux host interactions (hardware probing, shell-free
@@ -20,12 +20,12 @@ import (
 // and RTC sync) runs once inside AgentRunner and internal/deploy above this seam.
 type HostAdapter interface {
 	deploy.CommandRunner
-	ProbeHardware(serverHost string) protocol.ClientRegistration
+	ProbeHardware(serverHost string) contract.ClientRegistration
 	FreeBytesAt(path string) uint64
 	MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (unmount func(), err error)
 	MountNTFS(ctx context.Context, device, mountPoint string) (unmount func(), err error)
 	MountFAT(ctx context.Context, device, mountPoint string) (unmount func(), err error)
-	PowerAction(ctx context.Context, action protocol.PostAction) error
+	PowerAction(ctx context.Context, action contract.PostAction) error
 }
 
 // BuildSMBCredentialsContent formats a mount.cifs credentials file payload for username/password,
@@ -77,7 +77,7 @@ func (l *LiveHost) RunStream(ctx context.Context, spec deploy.CommandSpec, onLin
 	return deploy.RunCommandStream(ctx, spec, onLine)
 }
 
-func (l *LiveHost) ProbeHardware(serverHost string) protocol.ClientRegistration {
+func (l *LiveHost) ProbeHardware(serverHost string) contract.ClientRegistration {
 	return deploy.ProbeHardware(serverHost)
 }
 
@@ -104,7 +104,7 @@ func (l *LiveHost) ensureCIFSModule(ctx context.Context) error {
 }
 
 func (l *LiveHost) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
-	share := protocol.NormalizeSMBShareURL(shareURL)
+	share := contract.NormalizeSMBShareURL(shareURL)
 	if share == "" {
 		return nil, errors.New("mount SMB: empty share URL")
 	}
@@ -187,14 +187,14 @@ func (l *LiveHost) MountFAT(ctx context.Context, device, mountPoint string) (fun
 	}, nil
 }
 
-func (l *LiveHost) PowerAction(ctx context.Context, action protocol.PostAction) error {
+func (l *LiveHost) PowerAction(ctx context.Context, action contract.PostAction) error {
 	switch strings.ToLower(strings.TrimSpace(string(action))) {
-	case string(protocol.PostActionReboot):
+	case string(contract.PostActionReboot):
 		l.log("[AGENT] Executing post-action: reboot")
 		_, _ = l.Run(ctx, deploy.CommandSpec{Name: "sync"})
 		_, err := l.Run(ctx, deploy.CommandSpec{Name: "reboot", Args: []string{"-f"}})
 		return err
-	case string(protocol.PostActionShutdown), "poweroff":
+	case string(contract.PostActionShutdown), "poweroff":
 		l.log("[AGENT] Executing post-action: poweroff")
 		_, _ = l.Run(ctx, deploy.CommandSpec{Name: "sync"})
 		_, err := l.Run(ctx, deploy.CommandSpec{Name: "poweroff", Args: []string{"-f"}})
@@ -211,7 +211,7 @@ func (l *LiveHost) PowerAction(ctx context.Context, action protocol.PostAction) 
 // execute their real staging and validation paths end-to-end.
 type DryRunHost struct {
 	MockMAC   string
-	MockDisks []protocol.DiskInfo
+	MockDisks []contract.DiskInfo
 	FreeBytes uint64 // defaults to 16 GiB when 0
 	StepDelay time.Duration
 	Logf      func(string, ...interface{})
@@ -223,7 +223,7 @@ func (d *DryRunHost) log(format string, args ...interface{}) {
 	}
 }
 
-func (d *DryRunHost) ProbeHardware(serverHost string) protocol.ClientRegistration {
+func (d *DryRunHost) ProbeHardware(serverHost string) contract.ClientRegistration {
 	reg := deploy.ProbeHardware(serverHost)
 	if strings.TrimSpace(d.MockMAC) != "" {
 		reg.MAC = strings.TrimSpace(d.MockMAC)
@@ -242,15 +242,15 @@ func (d *DryRunHost) ProbeHardware(serverHost string) protocol.ClientRegistratio
 		reg.CPUThreads = 12
 	}
 	if reg.NIC == nil {
-		reg.NIC = &protocol.NICInfo{Name: "eth0", SpeedMbps: 1000, Driver: "virtio_net"}
+		reg.NIC = &contract.NICInfo{Name: "eth0", SpeedMbps: 1000, Driver: "virtio_net"}
 	}
 	if len(reg.GPUs) == 0 {
-		reg.GPUs = []protocol.GPUInfo{{VendorID: "8086", DeviceID: "9bc8", Name: "Intel UHD Graphics 630"}}
+		reg.GPUs = []contract.GPUInfo{{VendorID: "8086", DeviceID: "9bc8", Name: "Intel UHD Graphics 630"}}
 	}
 	if len(d.MockDisks) > 0 {
-		reg.Disks = append([]protocol.DiskInfo(nil), d.MockDisks...)
+		reg.Disks = append([]contract.DiskInfo(nil), d.MockDisks...)
 	} else {
-		reg.Disks = []protocol.DiskInfo{{
+		reg.Disks = []contract.DiskInfo{{
 			Path:      "/dev/sda",
 			Model:     "DryRun Virtual SSD 250GB",
 			SizeBytes: 250 * 1000 * 1000 * 1000,
@@ -317,7 +317,7 @@ func (d *DryRunHost) RunStream(ctx context.Context, spec deploy.CommandSpec, onL
 }
 
 func (d *DryRunHost) MountSMB(_ context.Context, shareURL, username, password, mountPoint string) (func(), error) {
-	share := protocol.NormalizeSMBShareURL(shareURL)
+	share := contract.NormalizeSMBShareURL(shareURL)
 	if share == "" {
 		return nil, errors.New("mount SMB: empty share URL")
 	}
@@ -360,7 +360,7 @@ func (d *DryRunHost) MountFAT(_ context.Context, device, mountPoint string) (fun
 	}, nil
 }
 
-func (d *DryRunHost) PowerAction(_ context.Context, action protocol.PostAction) error {
+func (d *DryRunHost) PowerAction(_ context.Context, action contract.PostAction) error {
 	d.log("[DRY-RUN] PostAction=%s (skipping host power action)", action)
 	return nil
 }

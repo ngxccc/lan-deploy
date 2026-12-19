@@ -16,8 +16,8 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/mcast"
-	"lan-deploy/internal/protocol"
 )
 
 func TestScannerRecognizesESDImages(t *testing.T) {
@@ -35,7 +35,7 @@ func TestScannerRecognizesESDImages(t *testing.T) {
 	if len(imgs) != 1 {
 		t.Fatalf("expected 1 scanned image, got %d", len(imgs))
 	}
-	if imgs[0].Engine != protocol.EngineWimlib || !imgs[0].EngineReady {
+	if imgs[0].Engine != contract.EngineWimlib || !imgs[0].EngineReady {
 		t.Fatalf("expected .esd -> wimlib ready=true, got %+v", imgs[0])
 	}
 }
@@ -113,7 +113,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 		},
 	}
 	qm := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil),
 		Scanner:     scanner,
 		SMBDetector: det,
 	})
@@ -125,7 +125,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	defer handler.Close()
 
 	// 1. Save config with Windows UNC path + username + password
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "win11.wim"
 	cfg.SMBShareURL = `\\172.168.2.207\images\`
 	cfg.SMBUsername = `LAB\deploy`
@@ -139,7 +139,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 		t.Fatalf("POST /api/config status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	var savedResp protocol.DeployConfig
+	var savedResp contract.DeployConfig
 	if err := json.Unmarshal(rec.Body.Bytes(), &savedResp); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	// 2. Snapshot also masks password and surfaces SMBDetection
 	snapRec := httptest.NewRecorder()
 	handler.ServeHTTP(snapRec, newAdminTestRequest(http.MethodGet, "/api/snapshot", nil))
-	var snap protocol.ServerSnapshot
+	var snap contract.ServerSnapshot
 	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
 		t.Fatal(err)
 	}
@@ -175,13 +175,13 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	}
 
 	// Register + approve a client and verify PollClient receives the raw SMB password
-	st := qm.RegisterClient(protocol.ClientRegistration{
+	st := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:01",
 		IP:       "172.168.2.101",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata"}},
 	})
-	if err := qm.ApproveClient(st.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(st.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 	poll, err := qm.PollClient(st.ID, "http://172.168.2.207:8080")
@@ -206,7 +206,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	}
 
 	// 5. Invalid SMB URL rejected
-	badCfg := protocol.DefaultDeployConfig()
+	badCfg := contract.DefaultDeployConfig()
 	badCfg.SMBShareURL = "not-a-share"
 	badBody, _ := json.Marshal(badCfg)
 	badRec := httptest.NewRecorder()
@@ -241,7 +241,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 		}
 	}, nil)
 	qm := NewQueueManager(QueueOptions{
-		ConfigStore:   NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		ConfigStore:   NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil),
 		Scanner:       scanner,
 		Multicast:     mcAdapter,
 		ServerIP:      "172.168.2.207",
@@ -256,7 +256,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	defer handler.Close()
 
 	// Reject invalid multicast bitrate and odd port
-	badMC := protocol.DefaultDeployConfig()
+	badMC := contract.DefaultDeployConfig()
 	badMC.MulticastEnabled = true
 	badMC.MulticastPortBase = 9001
 	if err := qm.UpdateConfig(badMC); err == nil {
@@ -269,7 +269,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	}
 
 	// Enable Multicast with MinClients = 2
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "lab.img.zst"
 	cfg.MulticastEnabled = true
 	cfg.MulticastMinClients = 2
@@ -281,11 +281,11 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	}
 
 	regClient := func(mac, ip string) string {
-		st := qm.RegisterClient(protocol.ClientRegistration{
+		st := qm.RegisterClient(contract.ClientRegistration{
 			MAC:      mac,
 			IP:       ip,
-			Firmware: protocol.FirmwareUEFI,
-			Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata"}},
+			Firmware: contract.FirmwareUEFI,
+			Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata"}},
 		})
 		return st.ID
 	}
@@ -295,16 +295,16 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	c3 := regClient("aa:bb:cc:00:00:03", "172.168.2.13")
 
 	// Approving 1st client keeps it queued waiting for 2nd client
-	if err := qm.ApproveClient(c1, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(c1, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 	st1, _ := qm.GetClient(c1)
-	if st1.State != protocol.StateQueued {
+	if st1.State != contract.StateQueued {
 		t.Fatalf("client 1 state = %s, want queued (waiting for min_clients=2)", st1.State)
 	}
 
 	// Approving 2nd client auto-starts wave-1 for both!
-	if err := qm.ApproveClient(c2, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(c2, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -322,24 +322,24 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	}
 
 	// Approving 3rd client while wave-1 is active holds it in waitQueue
-	if err := qm.ApproveClient(c3, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(c3, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 	st3, _ := qm.GetClient(c3)
-	if st3.State != protocol.StateQueued {
+	if st3.State != contract.StateQueued {
 		t.Fatalf("client 3 should stay queued while wave-1 active, got %s", st3.State)
 	}
 
 	// Cancel wave-1 via HTTP API
 	cancelRec := httptest.NewRecorder()
-	handler.ServeHTTP(cancelRec, newAdminTestRequest(http.MethodPost, protocol.RouteMulticastCancel, nil))
+	handler.ServeHTTP(cancelRec, newAdminTestRequest(http.MethodPost, contract.RouteMulticastCancel, nil))
 	if cancelRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/multicast/cancel status=%d body=%s", cancelRec.Code, cancelRec.Body.String())
 	}
 
 	// Force-start wave-2 for the single waiting client (c3) via HTTP API
 	startRec := httptest.NewRecorder()
-	handler.ServeHTTP(startRec, newAdminTestRequest(http.MethodPost, protocol.RouteMulticastStart, nil))
+	handler.ServeHTTP(startRec, newAdminTestRequest(http.MethodPost, contract.RouteMulticastStart, nil))
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/multicast/start status=%d body=%s", startRec.Code, startRec.Body.String())
 	}
@@ -350,7 +350,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	}
 
 	st3After, _ := qm.GetClient(c3)
-	if st3After.State != protocol.StateDeploying {
+	if st3After.State != contract.StateDeploying {
 		t.Fatalf("client 3 state after force-start = %s, want deploying", st3After.State)
 	}
 
@@ -388,27 +388,27 @@ func TestMulticastLaunchFailureRollsBackClientsToQueued(t *testing.T) {
 	mcAdapter := NewNativeMulticastService(nil, nil)
 
 	// Deliberately configure an odd PortBase directly in store to trigger synchronous launch validation failure.
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "lab.img.zst"
 	cfg.MulticastEnabled = true
 	cfg.MulticastMinClients = 3
 	cfg.MulticastPortBase = 9001
 
 	qm := NewQueueManager(QueueOptions{
-		ConfigStore:   NewConfigStore(protocol.DHCPModeProxy, cfg, nil),
+		ConfigStore:   NewConfigStore(contract.DHCPModeProxy, cfg, nil),
 		Scanner:       scanner,
 		Multicast:     mcAdapter,
 		ServerIP:      "172.168.2.207",
 		InterfaceName: "eth0",
 	})
 
-	st := qm.RegisterClient(protocol.ClientRegistration{
+	st := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:11:22:33",
 		IP:       "172.168.2.50",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata"}},
 	})
-	if err := qm.ApproveClient(st.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(st.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -420,7 +420,7 @@ func TestMulticastLaunchFailureRollsBackClientsToQueued(t *testing.T) {
 	if !ok {
 		t.Fatalf("client disappeared after launch rollback")
 	}
-	if after.State != protocol.StateQueued || after.QueuePosition != 1 {
+	if after.State != contract.StateQueued || after.QueuePosition != 1 {
 		t.Fatalf("expected client rolled back to queued pos 1, got state=%s pos=%d", after.State, after.QueuePosition)
 	}
 	snap := qm.Snapshot("172.168.2.207", "eth0", 8080, true)

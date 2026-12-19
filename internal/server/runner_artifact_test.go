@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"lan-deploy/internal/contract"
-	"lan-deploy/internal/protocol"
 )
 
 func buildValidTestPE(payload []byte) []byte {
@@ -86,7 +85,7 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 	root := t.TempDir()
 	scanner := NewScanner(root)
 	q := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil),
 		Scanner:     scanner,
 	})
 
@@ -193,7 +192,7 @@ func TestSnapshotIncludesWindowsRunnerMSIAndBuiltinTasks(t *testing.T) {
 
 	scanner := NewScanner(root)
 	q := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil),
 		Scanner:     scanner,
 	})
 	h := NewHTTPHandler(q, scanner, HTTPOptions{
@@ -209,7 +208,7 @@ func TestSnapshotIncludesWindowsRunnerMSIAndBuiltinTasks(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("snapshot status=%d, want 200", rec.Code)
 	}
-	var snap protocol.ServerSnapshot
+	var snap contract.ServerSnapshot
 	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
 		t.Fatalf("decode snapshot: %v", err)
 	}

@@ -179,10 +179,10 @@ func TestManifestSupportsMSIAndBuiltinTasks(t *testing.T) {
 	}
 
 	m := PostInstallManifest{
-		ClientID:     "client-msi",
-		ServerURL:    "http://192.168.1.10:8080",
-		Hook:         HookRunOnce,
-		Scripts:      []string{"01-7zip.msi", "02-custom.ps1"},
+		ClientID:  "client-msi",
+		ServerURL: "http://192.168.1.10:8080",
+		Hook:      HookRunOnce,
+		Scripts:   []string{"01-7zip.msi", "02-custom.ps1"},
 		BuiltinTasks: []string{
 			BuiltinTaskPowerLabNoSleep,
 			BuiltinTaskDisableFastStartup,

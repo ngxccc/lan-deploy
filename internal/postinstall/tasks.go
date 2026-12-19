@@ -339,7 +339,6 @@ func defaultTempDirs(sysRoot string) []string {
 	return dirs
 }
 
-
 func (r *runnerState) taskPowerHighPerformance(ctx context.Context) error {
 	const highPerfGUID = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 	powercfg := filepath.Join(r.deps.SystemRoot, "System32", "powercfg.exe")

@@ -21,9 +21,8 @@ import (
 	"unicode/utf8"
 
 	"lan-deploy/internal/contract"
-	"lan-deploy/internal/protocol"
-	"lan-deploy/internal/wingetpkg"
 	"lan-deploy/internal/server/webui"
+	"lan-deploy/internal/wingetpkg"
 )
 
 func setupTestDataDir(t *testing.T, withImagel bool) string {
@@ -83,10 +82,10 @@ func TestScannerPluginsImagesAndWinPE(t *testing.T) {
 		t.Fatalf("expected 3 plugins, got %d", len(plugins))
 	}
 	for _, p := range plugins {
-		if p.Engine == protocol.EngineTeraByte && p.Available {
+		if p.Engine == contract.EngineTeraByte && p.Available {
 			t.Fatalf("expected TeraByte plugin unavailable when imagel missing")
 		}
-		if (p.Engine == protocol.EnginePartclone || p.Engine == protocol.EngineWimlib) && !p.Available {
+		if (p.Engine == contract.EnginePartclone || p.Engine == contract.EngineWimlib) && !p.Available {
 			t.Fatalf("expected built-in engine %s available", p.Engine)
 		}
 	}
@@ -99,7 +98,7 @@ func TestScannerPluginsImagesAndWinPE(t *testing.T) {
 	if !ok {
 		t.Fatalf("NVT.TBI not found")
 	}
-	if tbi.Engine != protocol.EngineTeraByte || tbi.EngineReady {
+	if tbi.Engine != contract.EngineTeraByte || tbi.EngineReady {
 		t.Fatalf("unexpected NVT.TBI metadata without plugin: %+v", tbi)
 	}
 
@@ -120,20 +119,20 @@ func TestScannerPluginsImagesAndWinPE(t *testing.T) {
 func TestQueueManagerUSBDiskFilteringAndWarnings(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
 	cfg.CSizeGB = 100
 	cfg.AllowScaleDown = true
 
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
 	// Case 1: USB disk appears first, internal 120GB SSD appears second.
-	st := qm.RegisterClient(protocol.ClientRegistration{
+	st := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "AA:BB:CC:DD:EE:01",
 		IP:       "192.168.1.50",
 		Model:    "HP Compaq 6000 Pro",
-		Firmware: protocol.FirmwareLegacy,
-		Disks: []protocol.DiskInfo{
+		Firmware: contract.FirmwareLegacy,
+		Disks: []contract.DiskInfo{
 			{Path: "/dev/sda", Model: "SanDisk USB", SizeBytes: 32 * uint64(1000*1000*1000), Transport: "usb", Removable: true},
 			{Path: "/dev/sdb", Model: "Kingston 120GB SSD", SizeBytes: 120 * uint64(1000*1000*1000), Transport: "sata", Removable: false},
 		},
@@ -142,7 +141,7 @@ func TestQueueManagerUSBDiskFilteringAndWarnings(t *testing.T) {
 	if st.TargetDisk != "/dev/sdb" {
 		t.Fatalf("expected internal disk /dev/sdb selected, got %q", st.TargetDisk)
 	}
-	if st.State != protocol.StatePendingApproval {
+	if st.State != contract.StatePendingApproval {
 		t.Fatalf("expected pending_approval, got %s", st.State)
 	}
 	if len(st.Warnings) == 0 {
@@ -150,11 +149,11 @@ func TestQueueManagerUSBDiskFilteringAndWarnings(t *testing.T) {
 	}
 
 	// Case 2: Only USB disk present -> no TargetDisk and warning emitted.
-	stUSBOnly := qm.RegisterClient(protocol.ClientRegistration{
+	stUSBOnly := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "AA:BB:CC:DD:EE:02",
 		IP:       "192.168.1.51",
-		Firmware: protocol.FirmwareUEFI,
-		Disks: []protocol.DiskInfo{
+		Firmware: contract.FirmwareUEFI,
+		Disks: []contract.DiskInfo{
 			{Path: "/dev/sda", Model: "USB Flash", SizeBytes: 64 * uint64(1000*1000*1000), Transport: "usb", Removable: false},
 		},
 	})
@@ -171,10 +170,10 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 	scanner := NewScanner(dir)
 
 	// ProxyDHCP must block AutoApprove in both constructor, UpdateConfig, and RegisterClient.
-	proxyCfg := protocol.DefaultDeployConfig()
+	proxyCfg := contract.DefaultDeployConfig()
 	proxyCfg.ImageName = "NVT.TBI"
 	proxyCfg.AutoApprove = true
-	qmProxy := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, proxyCfg, nil), Scanner: scanner})
+	qmProxy := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, proxyCfg, nil), Scanner: scanner})
 	if qmProxy.Config().AutoApprove {
 		t.Fatalf("ProxyDHCP must force AutoApprove=false at initialization")
 	}
@@ -182,32 +181,32 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 		t.Fatalf("ProxyDHCP must reject UpdateConfig with AutoApprove=true")
 	}
 
-	cProxy := qmProxy.RegisterClient(protocol.ClientRegistration{
+	cProxy := qmProxy.RegisterClient(contract.ClientRegistration{
 		MAC:      "11:22:33:44:55:01",
-		Firmware: protocol.FirmwareLegacy,
-		Disks: []protocol.DiskInfo{
+		Firmware: contract.FirmwareLegacy,
+		Disks: []contract.DiskInfo{
 			{Path: "/dev/sda", SizeBytes: 250 * uint64(1000*1000*1000), Transport: "sata", Removable: false},
 		},
 	})
-	if cProxy.State != protocol.StatePendingApproval {
+	if cProxy.State != contract.StatePendingApproval {
 		t.Fatalf("ProxyDHCP client must stay pending_approval, got %s", cProxy.State)
 	}
 
 	// Standalone DHCP allows AutoApprove when internal disk exists and image is ready.
-	standaloneCfg := protocol.DefaultDeployConfig()
+	standaloneCfg := contract.DefaultDeployConfig()
 	standaloneCfg.ImageName = "NVT.TBI"
 	standaloneCfg.AutoApprove = true
 	standaloneCfg.MaxConcurrency = 2
-	qmStandalone := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, standaloneCfg, nil), Scanner: scanner})
+	qmStandalone := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeStandalone, standaloneCfg, nil), Scanner: scanner})
 
-	cAuto := qmStandalone.RegisterClient(protocol.ClientRegistration{
+	cAuto := qmStandalone.RegisterClient(contract.ClientRegistration{
 		MAC:      "11:22:33:44:55:02",
-		Firmware: protocol.FirmwareUEFI,
-		Disks: []protocol.DiskInfo{
+		Firmware: contract.FirmwareUEFI,
+		Disks: []contract.DiskInfo{
 			{Path: "/dev/nvme0n1", SizeBytes: 256 * uint64(1000*1000*1000), Transport: "nvme", Removable: false},
 		},
 	})
-	if cAuto.State != protocol.StateDeploying {
+	if cAuto.State != contract.StateDeploying {
 		t.Fatalf("Standalone AutoApprove client should transition straight to deploying, got %s", cAuto.State)
 	}
 	if cAuto.AssignedHostname != "PC-01" {
@@ -216,15 +215,15 @@ func TestQueueManagerSafetyGateProxyVsStandalone(t *testing.T) {
 
 	// Standalone AutoApprove MUST NOT auto-approve when image plugin is missing!
 	dirNoPlugin := setupTestDataDir(t, false)
-	qmNotReady := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, standaloneCfg, nil), Scanner: NewScanner(dirNoPlugin)})
-	cWait := qmNotReady.RegisterClient(protocol.ClientRegistration{
+	qmNotReady := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeStandalone, standaloneCfg, nil), Scanner: NewScanner(dirNoPlugin)})
+	cWait := qmNotReady.RegisterClient(contract.ClientRegistration{
 		MAC:      "11:22:33:44:55:03",
-		Firmware: protocol.FirmwareLegacy,
-		Disks: []protocol.DiskInfo{
+		Firmware: contract.FirmwareLegacy,
+		Disks: []contract.DiskInfo{
 			{Path: "/dev/sda", SizeBytes: 250 * uint64(1000*1000*1000), Transport: "sata", Removable: false},
 		},
 	})
-	if cWait.State != protocol.StatePendingApproval {
+	if cWait.State != contract.StatePendingApproval {
 		t.Fatalf("expected pending_approval when image plugin not ready, got %s", cWait.State)
 	}
 }
@@ -233,22 +232,22 @@ func TestSmartConcurrencyQueueAndSequentialHostnames(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
 
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
 	cfg.MaxConcurrency = 2
 	cfg.AssignHostname = true
 	cfg.HostnamePrefix = "PC-"
 	cfg.HostnameStartNum = 1
 
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
 	macs := []string{"00:11:22:33:44:01", "00:11:22:33:44:02", "00:11:22:33:44:03", "00:11:22:33:44:04"}
 	ids := make([]string, 0, len(macs))
 	for _, mac := range macs {
-		st := qm.RegisterClient(protocol.ClientRegistration{
+		st := qm.RegisterClient(contract.ClientRegistration{
 			MAC:      mac,
-			Firmware: protocol.FirmwareLegacy,
-			Disks: []protocol.DiskInfo{
+			Firmware: contract.FirmwareLegacy,
+			Disks: []contract.DiskInfo{
 				{Path: "/dev/sda", SizeBytes: 250 * uint64(1000*1000*1000), Transport: "sata", Removable: false},
 			},
 		})
@@ -266,37 +265,37 @@ func TestSmartConcurrencyQueueAndSequentialHostnames(t *testing.T) {
 	c2, _ := qm.GetClient(ids[2])
 	c3, _ := qm.GetClient(ids[3])
 
-	if c0.State != protocol.StateDeploying || c1.State != protocol.StateDeploying {
+	if c0.State != contract.StateDeploying || c1.State != contract.StateDeploying {
 		t.Fatalf("expected first 2 clients deploying, got %s and %s", c0.State, c1.State)
 	}
 	if c0.AssignedHostname != "PC-01" || c1.AssignedHostname != "PC-02" || c2.AssignedHostname != "PC-03" || c3.AssignedHostname != "PC-04" {
 		t.Fatalf("unexpected sequential hostnames: %s, %s, %s, %s", c0.AssignedHostname, c1.AssignedHostname, c2.AssignedHostname, c3.AssignedHostname)
 	}
-	if c2.State != protocol.StateQueued || c2.QueuePosition != 1 {
+	if c2.State != contract.StateQueued || c2.QueuePosition != 1 {
 		t.Fatalf("expected client 3 queued at pos 1, got state=%s pos=%d", c2.State, c2.QueuePosition)
 	}
-	if c3.State != protocol.StateQueued || c3.QueuePosition != 2 {
+	if c3.State != contract.StateQueued || c3.QueuePosition != 2 {
 		t.Fatalf("expected client 4 queued at pos 2, got state=%s pos=%d", c3.State, c3.QueuePosition)
 	}
 
 	// Client 0 transitions to post_deploy -> still occupies active slot!
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
 		ClientID:        ids[0],
-		State:           protocol.StatePostDeploy,
+		State:           contract.StatePostDeploy,
 		ProgressPercent: 95,
 		CurrentStep:     "Cài đặt BCD & đổi tên máy",
 	}); err != nil {
 		t.Fatalf("update post_deploy: %v", err)
 	}
 	c2, _ = qm.GetClient(ids[2])
-	if c2.State != protocol.StateQueued {
+	if c2.State != contract.StateQueued {
 		t.Fatalf("client 3 must still wait while client 1 is in post_deploy, got %s", c2.State)
 	}
 
 	// Client 0 completes -> releases slot -> client 2 immediately transitions to StateDeploying!
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
 		ClientID:        ids[0],
-		State:           protocol.StateCompleted,
+		State:           contract.StateCompleted,
 		ProgressPercent: 100,
 		CurrentStep:     "Hoàn tất",
 	}); err != nil {
@@ -305,10 +304,10 @@ func TestSmartConcurrencyQueueAndSequentialHostnames(t *testing.T) {
 
 	c2, _ = qm.GetClient(ids[2])
 	c3, _ = qm.GetClient(ids[3])
-	if c2.State != protocol.StateDeploying || c2.QueuePosition != 0 {
+	if c2.State != contract.StateDeploying || c2.QueuePosition != 0 {
 		t.Fatalf("expected client 3 promoted to deploying, got state=%s pos=%d", c2.State, c2.QueuePosition)
 	}
-	if c3.State != protocol.StateQueued || c3.QueuePosition != 1 {
+	if c3.State != contract.StateQueued || c3.QueuePosition != 1 {
 		t.Fatalf("expected client 4 shifted to queue pos 1, got state=%s pos=%d", c3.State, c3.QueuePosition)
 	}
 }
@@ -316,11 +315,11 @@ func TestSmartConcurrencyQueueAndSequentialHostnames(t *testing.T) {
 func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
 	cfg.MaxConcurrency = 2
 
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{
 		ServerIP:      "192.168.10.5",
 		InterfaceName: "eth0",
@@ -350,12 +349,12 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /api/snapshot: %v", err)
 	}
-	var snap protocol.ServerSnapshot
+	var snap contract.ServerSnapshot
 	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
 		t.Fatalf("decode snapshot: %v", err)
 	}
 	resp.Body.Close()
-	if snap.DHCPMode != protocol.DHCPModeProxy || !snap.PXEActive || len(snap.Images) != 3 {
+	if snap.DHCPMode != contract.DHCPModeProxy || !snap.PXEActive || len(snap.Images) != 3 {
 		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
 
@@ -373,12 +372,12 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	}
 
 	// 4. Register client -> approve -> poll -> verify DeployTask
-	regPayload, _ := json.Marshal(protocol.ClientRegistration{
+	regPayload, _ := json.Marshal(contract.ClientRegistration{
 		MAC:      "AA:11:22:33:44:55",
 		IP:       "192.168.10.101",
 		Model:    "Dell OptiPlex 7010",
-		Firmware: protocol.FirmwareUEFI,
-		Disks: []protocol.DiskInfo{
+		Firmware: contract.FirmwareUEFI,
+		Disks: []contract.DiskInfo{
 			{Path: "/dev/sda", Model: "Samsung 250GB", SizeBytes: 250 * uint64(1000*1000*1000), Transport: "sata"},
 		},
 	})
@@ -386,12 +385,12 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST /api/clients/register: %v", err)
 	}
-	var regStatus protocol.ClientStatus
+	var regStatus contract.ClientStatus
 	if err := json.NewDecoder(resp.Body).Decode(&regStatus); err != nil {
 		t.Fatalf("decode register: %v", err)
 	}
 	resp.Body.Close()
-	if regStatus.State != protocol.StatePendingApproval {
+	if regStatus.State != contract.StatePendingApproval {
 		t.Fatalf("expected pending_approval, got %s", regStatus.State)
 	}
 
@@ -409,12 +408,12 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET poll: %v", err)
 	}
-	var pollResp protocol.PollResponse
+	var pollResp contract.PollResponse
 	if err := json.NewDecoder(resp.Body).Decode(&pollResp); err != nil {
 		t.Fatalf("decode poll: %v", err)
 	}
 	resp.Body.Close()
-	if pollResp.State != protocol.StateDeploying || pollResp.Task == nil {
+	if pollResp.State != contract.StateDeploying || pollResp.Task == nil {
 		t.Fatalf("expected deploying task, got %+v", pollResp)
 	}
 	if pollResp.Task.ImageURL != "http://192.168.10.5:8080/images/NVT.TBI" {
@@ -506,7 +505,7 @@ func TestSafeFileSymlinkAndDirectoryProtection(t *testing.T) {
 	_ = os.Symlink(filepath.Join(imagesDir, "NVT.TBI"), filepath.Join(imagesDir, "alias.tbi"))
 
 	scanner := NewScanner(dir)
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer handler.Close()
 	ts := httptest.NewServer(handler)
@@ -556,9 +555,9 @@ func TestSafeFileSymlinkAndDirectoryProtection(t *testing.T) {
 func TestQueueManagerSubscribeRaceAndDeadlockFree(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
 	var hits uint64
 	// Re-entrant observer calls Snapshot() inside callback to verify locks are released before notification.
@@ -591,14 +590,14 @@ func TestQueueManagerSubscribeRaceAndDeadlockFree(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 15; i++ {
 				mac := fmt.Sprintf("aa:bb:cc:dd:%02x:%02x", worker, i)
-				st := qm.RegisterClient(protocol.ClientRegistration{
+				st := qm.RegisterClient(contract.ClientRegistration{
 					MAC:      mac,
-					Firmware: protocol.FirmwareUEFI,
-					Disks: []protocol.DiskInfo{
+					Firmware: contract.FirmwareUEFI,
+					Disks: []contract.DiskInfo{
 						{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"},
 					},
 				})
-				_ = qm.ApproveClient(st.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""})
+				_ = qm.ApproveClient(st.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""})
 			}
 		}(g)
 	}
@@ -611,7 +610,7 @@ func TestQueueManagerSubscribeRaceAndDeadlockFree(t *testing.T) {
 	// Unsubscribe stops further notifications cleanly
 	unsubMain()
 	before := atomic.LoadUint64(&hits)
-	qm.RegisterClient(protocol.ClientRegistration{MAC: "ff:ee:dd:cc:bb:aa"})
+	qm.RegisterClient(contract.ClientRegistration{MAC: "ff:ee:dd:cc:bb:aa"})
 	if after := atomic.LoadUint64(&hits); after != before {
 		t.Fatalf("unsubscribed observer still fired: before=%d after=%d", before, after)
 	}
@@ -686,7 +685,7 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 		t.Fatalf("expected maxDepth walk limit error")
 	}
 
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer handler.Close()
 	ts := httptest.NewServer(handler)
@@ -697,7 +696,7 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var listing protocol.PostInstallFileList
+	var listing contract.PostInstallFileList
 	if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil {
 		t.Fatal(err)
 	}
@@ -757,7 +756,7 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 	}
 
 	// 4. Config validation rejects invalid PostInstall config
-	badCfg := protocol.DefaultDeployConfig()
+	badCfg := contract.DefaultDeployConfig()
 	badCfg.PostInstall.Enabled = true
 	badCfg.PostInstall.DriverPack = "../escape"
 	rawBad, _ := json.Marshal(badCfg)
@@ -774,38 +773,38 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
 	cfg.MaxConcurrency = 1
-	cfg.PostInstall = protocol.PostInstallConfig{
+	cfg.PostInstall = contract.PostInstallConfig{
 		Enabled:    true,
-		Hook:       protocol.PostInstallHookRunOnce,
+		Hook:       contract.PostInstallHookRunOnce,
 		DriverPack: "all-drivers.zip",
 		Scripts:    []string{"01-apps.ps1"},
 	}
 
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer handler.Close()
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
-	c1 := qm.RegisterClient(protocol.ClientRegistration{
+	c1 := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:11",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
 	})
-	c2 := qm.RegisterClient(protocol.ClientRegistration{
+	c2 := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:22",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
 	})
 	qm.ApproveAll()
 
 	// Client 1 is deploying, client 2 is queued.
 	st1, _ := qm.GetClient(c1.ID)
 	st2, _ := qm.GetClient(c2.ID)
-	if st1.State != protocol.StateDeploying || st2.State != protocol.StateQueued {
+	if st1.State != contract.StateDeploying || st2.State != contract.StateQueued {
 		t.Fatalf("unexpected initial states: c1=%s c2=%s", st1.State, st2.State)
 	}
 
@@ -825,10 +824,10 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 
 	st1, _ = qm.GetClient(c1.ID)
 	st2, _ = qm.GetClient(c2.ID)
-	if st1.State != protocol.StatePostInstall || st1.ProgressPercent != 99 || st1.FinishedAt != nil {
+	if st1.State != contract.StatePostInstall || st1.ProgressPercent != 99 || st1.FinishedAt != nil {
 		t.Fatalf("unexpected c1 post_install status: state=%s pct=%.1f fin=%v", st1.State, st1.ProgressPercent, st1.FinishedAt)
 	}
-	if st2.State != protocol.StateDeploying || st2.QueuePosition != 0 {
+	if st2.State != contract.StateDeploying || st2.QueuePosition != 0 {
 		t.Fatalf("expected c2 promoted to deploying when c1 entered post_install, got state=%s pos=%d", st2.State, st2.QueuePosition)
 	}
 
@@ -854,12 +853,12 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 		t.Fatalf("explicit progress_percent=0 must set 0%%, got %.1f", st1.ProgressPercent)
 	}
 
-	regAgain := qm.RegisterClient(protocol.ClientRegistration{
+	regAgain := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:11",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
 	})
-	if regAgain.State != protocol.StatePostInstall {
+	if regAgain.State != contract.StatePostInstall {
 		t.Fatalf("RegisterClient must preserve StatePostInstall, got %s", regAgain.State)
 	}
 
@@ -869,7 +868,7 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 	}
 	resp.Body.Close()
 	st1, _ = qm.GetClient(c1.ID)
-	if st1.State != protocol.StateFailed || st1.FinishedAt == nil {
+	if st1.State != contract.StateFailed || st1.FinishedAt == nil {
 		t.Fatalf("expected cancelled post_install client to become failed with FinishedAt, got state=%s fin=%v", st1.State, st1.FinishedAt)
 	}
 
@@ -883,7 +882,7 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 		t.Fatalf("expected 409 Conflict for late callback after cancel, got %d", resp.StatusCode)
 	}
 	st1, _ = qm.GetClient(c1.ID)
-	if st1.State != protocol.StateFailed || st1.ErrorMessage == "" {
+	if st1.State != contract.StateFailed || st1.ErrorMessage == "" {
 		t.Fatalf("cancelled client must remain failed with ErrorMessage, got state=%s err=%q", st1.State, st1.ErrorMessage)
 	}
 }
@@ -891,23 +890,23 @@ func TestPostInstallStateReleasesSlotPreservesProgressAndAllowsCancel(t *testing
 func TestRegisterClientPreservesPostInstallUnderStandaloneAutoApprove(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
 	cfg.AutoApprove = true
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeStandalone, cfg, nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeStandalone, cfg, nil), Scanner: scanner})
 
-	reg := protocol.ClientRegistration{
+	reg := contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:99",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
 	}
 	c := qm.RegisterClient(reg)
-	if c.State != protocol.StateDeploying {
+	if c.State != contract.StateDeploying {
 		t.Fatalf("expected initial Standalone+AutoApprove state deploying, got %s", c.State)
 	}
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
 		ClientID:        c.ID,
-		State:           protocol.StatePostInstall,
+		State:           contract.StatePostInstall,
 		ProgressPercent: 99,
 		CurrentStep:     "Waiting for Windows Post-Install",
 	}); err != nil {
@@ -915,19 +914,19 @@ func TestRegisterClientPreservesPostInstallUnderStandaloneAutoApprove(t *testing
 	}
 
 	rereg := qm.RegisterClient(reg)
-	if rereg.State != protocol.StatePostInstall || rereg.ProgressPercent != 99 {
+	if rereg.State != contract.StatePostInstall || rereg.ProgressPercent != 99 {
 		t.Fatalf("expected Standalone+AutoApprove re-register to preserve StatePostInstall(99%%), got state=%s pct=%.1f", rereg.State, rereg.ProgressPercent)
 	}
 }
 
 func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: nil})
-	c := qm.RegisterClient(protocol.ClientRegistration{
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil), Scanner: nil})
+	c := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:44",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
 	})
-	_ = qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""})
+	_ = qm.ApproveClient(c.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: ""})
 
 	var wg sync.WaitGroup
 	for g := 0; g < 4; g++ {
@@ -935,11 +934,11 @@ func TestConfigPostInstallScriptsRaceFree(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			for i := 0; i < 40; i++ {
-				cfg := protocol.DefaultDeployConfig()
-				cfg.PostInstall = protocol.PostInstallConfig{
+				cfg := contract.DefaultDeployConfig()
+				cfg.PostInstall = contract.PostInstallConfig{
 					Enabled: true,
-					Hook:    protocol.PostInstallHookRunOnce,
-					DriverModelRules: []protocol.ModelDriverRule{
+					Hook:    contract.PostInstallHookRunOnce,
+					DriverModelRules: []contract.ModelDriverRule{
 						{ModelPattern: fmt.Sprintf("OptiPlex-%d", id), DriverPack: fmt.Sprintf("pack-%d.zip", i)},
 					},
 					Scripts: []string{fmt.Sprintf("01-s%d.ps1", id), fmt.Sprintf("02-s%d.cmd", i)},
@@ -967,27 +966,27 @@ func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
 	cfgPath := filepath.Join(dir, "config.json")
 
 	// Missing config.json returns defaults cleanly with restored=false.
-	missingStore, warns, err := OpenConfigStore(cfgPath, protocol.DHCPModeProxy)
+	missingStore, warns, err := OpenConfigStore(cfgPath, contract.DHCPModeProxy)
 	persisted, restored := missingStore.Status()
 	if err != nil || !persisted || restored || len(warns) != 0 || missingStore.Get().MaxConcurrency != 4 {
 		t.Fatalf("missing config load: cfg=%+v persisted=%v restored=%v warns=%v err=%v", missingStore.Get(), persisted, restored, warns, err)
 	}
 
 	// Save in standalone mode with AutoApprove=true and PostInstall DriverModelRules.
-	saStore, _, err := OpenConfigStore(cfgPath, protocol.DHCPModeStandalone)
+	saStore, _, err := OpenConfigStore(cfgPath, contract.DHCPModeStandalone)
 	if err != nil {
 		t.Fatalf("OpenConfigStore standalone: %v", err)
 	}
-	saved := protocol.DefaultDeployConfig()
+	saved := contract.DefaultDeployConfig()
 	saved.ImageName = "win11.wim"
 	saved.MaxConcurrency = 6
 	saved.AutoApprove = true
 	saved.HostnamePrefix = "LAB-"
-	saved.PostInstall = protocol.PostInstallConfig{
+	saved.PostInstall = contract.PostInstallConfig{
 		Enabled:    true,
-		Hook:       protocol.PostInstallHookSetupComplete,
+		Hook:       contract.PostInstallHookSetupComplete,
 		DriverPack: "universal.zip",
-		DriverModelRules: []protocol.ModelDriverRule{
+		DriverModelRules: []contract.ModelDriverRule{
 			{ModelPattern: "OptiPlex 7010", DriverPack: "dell-7010.zip"},
 		},
 		Scripts: []string{"01-init.ps1"},
@@ -997,7 +996,7 @@ func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
 	}
 
 	// Load back in standalone -> AutoApprove stays true and rules persist.
-	reopenedSA, warns, err := OpenConfigStore(cfgPath, protocol.DHCPModeStandalone)
+	reopenedSA, warns, err := OpenConfigStore(cfgPath, contract.DHCPModeStandalone)
 	_, restored = reopenedSA.Status()
 	if err != nil || !restored || len(warns) != 0 {
 		t.Fatalf("OpenConfigStore standalone reload: restored=%v warns=%v err=%v", restored, warns, err)
@@ -1008,7 +1007,7 @@ func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
 	}
 
 	// Load same config.json in ProxyDHCP -> AutoApprove MUST be coerced to false with a warning.
-	reopenedProxy, warns, err := OpenConfigStore(cfgPath, protocol.DHCPModeProxy)
+	reopenedProxy, warns, err := OpenConfigStore(cfgPath, contract.DHCPModeProxy)
 	_, restored = reopenedProxy.Status()
 	if err != nil || !restored || len(warns) == 0 {
 		t.Fatalf("OpenConfigStore proxy reload: restored=%v warns=%v err=%v", restored, warns, err)
@@ -1022,7 +1021,7 @@ func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
 	if err := os.WriteFile(corruptPath, []byte("{bad json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	corruptStore, _, err := OpenConfigStore(corruptPath, protocol.DHCPModeProxy)
+	corruptStore, _, err := OpenConfigStore(corruptPath, contract.DHCPModeProxy)
 	if err == nil {
 		t.Fatalf("expected error on corrupt config.json")
 	}
@@ -1034,7 +1033,7 @@ func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
 	}
 
 	// Save-before-commit rollback: disk failure returns ErrConfigPersist (HTTP 500) and leaves in-memory config unchanged.
-	failingStore := NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), func(protocol.DeployConfig) error {
+	failingStore := NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), func(contract.DeployConfig) error {
 		return errors.New("disk full")
 	})
 	qm := NewQueueManager(QueueOptions{ConfigStore: failingStore})
@@ -1043,7 +1042,7 @@ func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
-	attempt := protocol.DefaultDeployConfig()
+	attempt := contract.DefaultDeployConfig()
 	attempt.MaxConcurrency = 9
 	body, _ := json.Marshal(attempt)
 	resp, err := http.Post(ts.URL+"/api/config", "application/json", bytes.NewReader(body))
@@ -1062,19 +1061,19 @@ func TestConfigStorePersistenceAndProxyCoercion(t *testing.T) {
 func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
 	h := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer h.Close()
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
-	reg := protocol.ClientRegistration{
+	reg := contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:77",
 		Model:    "HP ProDesk 600",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
 	}
 	c := qm.RegisterClient(reg)
 
@@ -1093,10 +1092,10 @@ func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 	}
 
 	// Advance to deploying -> post_install.
-	if err := qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-07"}); err != nil {
+	if err := qm.ApproveClient(c.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-07"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{ClientID: c.ID, State: protocol.StatePostInstall, ProgressPercent: 99, CurrentStep: "PostInstall"}); err != nil {
+	if err := qm.UpdateProgress(contract.ProgressUpdate{ClientID: c.ID, State: contract.StatePostInstall, ProgressPercent: 99, CurrentStep: "PostInstall"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1125,7 +1124,7 @@ func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logResp protocol.ClientLogResponse
+	var logResp contract.ClientLogResponse
 	if err := json.NewDecoder(rGet.Body).Decode(&logResp); err != nil {
 		t.Fatal(err)
 	}
@@ -1148,7 +1147,7 @@ func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 	}
 
 	// Transition to failed and verify late log upload still succeeds (200), then re-approve clears old log.
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{ClientID: c.ID, State: protocol.StateFailed, ErrorMessage: "script err"}); err != nil {
+	if err := qm.UpdateProgress(contract.ProgressUpdate{ClientID: c.ID, State: contract.StateFailed, ErrorMessage: "script err"}); err != nil {
 		t.Fatal(err)
 	}
 	rLate, _ := http.Post(ts.URL+"/api/clients/"+c.ID+"/logs", "application/json", strings.NewReader(`{"log":"final error line\n"}`))
@@ -1172,7 +1171,7 @@ func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 	wg.Wait()
 
 	// Re-approving failed client clears stored log.
-	if err := qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-07"}); err != nil {
+	if err := qm.ApproveClient(c.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-07"}); err != nil {
 		t.Fatal(err)
 	}
 	stAfter, _ := qm.GetClient(c.ID)
@@ -1187,29 +1186,29 @@ func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 func TestDriverModelRulesPollClientResolution(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
-	cfg.PostInstall = protocol.PostInstallConfig{
+	cfg.PostInstall = contract.PostInstallConfig{
 		Enabled: true,
-		Hook:    protocol.PostInstallHookRunOnce,
-		DriverModelRules: []protocol.ModelDriverRule{
+		Hook:    contract.PostInstallHookRunOnce,
+		DriverModelRules: []contract.ModelDriverRule{
 			{ModelPattern: "OptiPlex 7010", DriverPack: "dell-7010.zip"},
 			{ModelPattern: "OptiPlex", DriverPack: "dell-common.zip"},
 		},
 	}
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
-	cMatched := qm.RegisterClient(protocol.ClientRegistration{
+	cMatched := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:01",
 		Model:    "Dell OptiPlex 7010 SFF",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
 	})
-	cUnmatched := qm.RegisterClient(protocol.ClientRegistration{
+	cUnmatched := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:02",
 		Model:    "Lenovo ThinkCentre M720",
-		Firmware: protocol.FirmwareUEFI,
-		Disks:    []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
 	})
 	qm.ApproveAll()
 
@@ -1235,7 +1234,7 @@ func TestWebUIEmbedExcludesTests(t *testing.T) {
 		_ = f.Close()
 		t.Fatalf("webui.FS must never embed app.test.js")
 	}
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: nil})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil), Scanner: nil})
 	h := NewHTTPHandler(qm, nil, HTTPOptions{HTTPPort: 8080})
 	defer h.Close()
 	ts := httptest.NewServer(h)
@@ -1265,7 +1264,7 @@ func TestBootAssetsDoubleSlashNoRedirect(t *testing.T) {
 	}
 
 	scanner := NewScanner(rootDir)
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil), Scanner: scanner})
 	handler := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer handler.Close()
 	ts := httptest.NewServer(handler)
@@ -1320,23 +1319,23 @@ func TestBootAssetsDoubleSlashNoRedirect(t *testing.T) {
 func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
 	cfg.MaxConcurrency = 2
 
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
-	reg := protocol.ClientRegistration{
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	reg := contract.ClientRegistration{
 		MAC:      "AA:BB:CC:DD:EE:77",
 		IP:       "192.168.1.77",
 		Model:    "Dell OptiPlex 7010",
-		Firmware: protocol.FirmwareUEFI,
-		Disks: []protocol.DiskInfo{
+		Firmware: contract.FirmwareUEFI,
+		Disks: []contract.DiskInfo{
 			{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata", Removable: false},
 		},
 	}
 
 	c := qm.RegisterClient(reg)
-	if err := qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(c.ID, contract.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("ApproveClient: %v", err)
 	}
 
@@ -1347,18 +1346,18 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 	firstTaskID := poll1.Task.TaskID
 
 	// Simulate failure at 2% (e.g. partition command error).
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
 		ClientID:        c.ID,
-		State:           protocol.StateDeploying,
+		State:           contract.StateDeploying,
 		ProgressPercent: 2,
 		CurrentStep:     "Planning disk partitions",
 	}); err != nil {
 		t.Fatalf("UpdateProgress 2%%: %v", err)
 	}
 	const errMsg = `execute partition plan: command "sgdisk --zap-all /dev/sda" failed`
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
 		ClientID:        c.ID,
-		State:           protocol.StateFailed,
+		State:           contract.StateFailed,
 		ProgressPercent: -1,
 		SpeedMBps:       -1,
 		CurrentStep:     "Failed",
@@ -1372,12 +1371,12 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PollClient while failed: %v", err)
 	}
-	if pollFailed.State != protocol.StateFailed || pollFailed.Task != nil {
+	if pollFailed.State != contract.StateFailed || pollFailed.Task != nil {
 		t.Fatalf("pollFailed = state:%s task:%v, want failed with nil task", pollFailed.State, pollFailed.Task)
 	}
 
 	rereg := qm.RegisterClient(reg)
-	if rereg.State != protocol.StateFailed {
+	if rereg.State != contract.StateFailed {
 		t.Fatalf("RegisterClient on failed client flipped state to %s, want failed", rereg.State)
 	}
 	if rereg.ErrorMessage != errMsg {
@@ -1388,14 +1387,14 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 	}
 
 	// Clicking Approve on a failed client must cleanly clear error/progress and allocate a new TaskID.
-	if err := qm.ApproveClient(c.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(c.ID, contract.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("ApproveClient retry: %v", err)
 	}
 	retried, ok := qm.GetClient(c.ID)
 	if !ok {
 		t.Fatalf("GetClient after retry not found")
 	}
-	if retried.State != protocol.StateDeploying && retried.State != protocol.StateQueued {
+	if retried.State != contract.StateDeploying && retried.State != contract.StateQueued {
 		t.Fatalf("retried state = %s, want deploying or queued", retried.State)
 	}
 	if retried.ErrorMessage != "" || retried.ProgressPercent != 0 {
@@ -1414,17 +1413,17 @@ func TestFailedClientRetainsErrorAndRetriesOnApprove(t *testing.T) {
 func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil), Scanner: scanner})
 	h := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
 	defer h.Close()
 
 	// 1. Enabled Post-Install with zero items -> 200 OK, auto-disabled to false, other fields saved.
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "win10.wim"
 	cfg.MaxConcurrency = 6
-	cfg.PostInstall = protocol.PostInstallConfig{
+	cfg.PostInstall = contract.PostInstallConfig{
 		Enabled:     true,
-		Hook:        protocol.PostInstallHookRunOnce,
+		Hook:        contract.PostInstallHookRunOnce,
 		RebootAfter: true,
 	}
 	body, _ := json.Marshal(cfg)
@@ -1434,7 +1433,7 @@ func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/config with enabled empty post_install: status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	var saved protocol.DeployConfig
+	var saved contract.DeployConfig
 	if err := json.NewDecoder(rec.Body).Decode(&saved); err != nil {
 		t.Fatalf("decode saved config: %v", err)
 	}
@@ -1451,25 +1450,25 @@ func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
 	// 2. Invalid fields (bad hook, traversal, non-zip NIC pack, bad model rule) still fail with 400.
 	badConfigs := []struct {
 		name string
-		pi   protocol.PostInstallConfig
+		pi   contract.PostInstallConfig
 	}{
 		{
 			name: "invalid hook",
-			pi:   protocol.PostInstallConfig{Enabled: true, Hook: "bogus"},
+			pi:   contract.PostInstallConfig{Enabled: true, Hook: "bogus"},
 		},
 		{
 			name: "script traversal",
-			pi:   protocol.PostInstallConfig{Enabled: true, Scripts: []string{"../evil.ps1"}},
+			pi:   contract.PostInstallConfig{Enabled: true, Scripts: []string{"../evil.ps1"}},
 		},
 		{
 			name: "non-zip nic_driver_pack",
-			pi:   protocol.PostInstallConfig{Enabled: true, NICDriverPack: "lan-folder"},
+			pi:   contract.PostInstallConfig{Enabled: true, NICDriverPack: "lan-folder"},
 		},
 		{
 			name: "bad model rule traversal",
-			pi: protocol.PostInstallConfig{
+			pi: contract.PostInstallConfig{
 				Enabled: true,
-				DriverModelRules: []protocol.ModelDriverRule{
+				DriverModelRules: []contract.ModelDriverRule{
 					{ModelPattern: "HP 400", DriverPack: "../escape"},
 				},
 			},
@@ -1477,7 +1476,7 @@ func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
 	}
 	for _, tc := range badConfigs {
 		t.Run(tc.name, func(t *testing.T) {
-			bad := protocol.DefaultDeployConfig()
+			bad := contract.DefaultDeployConfig()
 			bad.PostInstall = tc.pi
 			b, _ := json.Marshal(bad)
 			r := newAdminTestRequest(http.MethodPost, "/api/config", bytes.NewReader(b))
@@ -1493,11 +1492,11 @@ func TestConfigSaveAutoDisablesEmptyPostInstall(t *testing.T) {
 func TestPruneStaleClientsAndRequeue(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "NVT.TBI"
 	cfg.MaxConcurrency = 1
 
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
 
 	var observerCalls int32
 	unsub := qm.Subscribe(func() {
@@ -1505,13 +1504,13 @@ func TestPruneStaleClientsAndRequeue(t *testing.T) {
 	})
 	defer unsub()
 
-	mkReg := func(mac string) protocol.ClientRegistration {
-		return protocol.ClientRegistration{
+	mkReg := func(mac string) contract.ClientRegistration {
+		return contract.ClientRegistration{
 			MAC:      mac,
 			IP:       "192.168.1.50",
 			Model:    "Dell OptiPlex 7010",
-			Firmware: protocol.FirmwareUEFI,
-			Disks: []protocol.DiskInfo{
+			Firmware: contract.FirmwareUEFI,
+			Disks: []contract.DiskInfo{
 				{Path: "/dev/sda", SizeBytes: 256 * 1024 * 1024 * 1024, Transport: "sata", Removable: false},
 			},
 		}
@@ -1530,40 +1529,40 @@ func TestPruneStaleClientsAndRequeue(t *testing.T) {
 	cFailedStale := qm.RegisterClient(mkReg("00:11:22:33:44:0a"))
 
 	// Transition clients to their target states.
-	if err := qm.ApproveClient(cDeploying.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(cDeploying.ID, contract.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("approve deploying: %v", err)
 	}
-	if err := qm.ApproveClient(cQueuedStale.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(cQueuedStale.ID, contract.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("approve queued stale: %v", err)
 	}
-	if err := qm.ApproveClient(cQueuedFresh.ID, protocol.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
+	if err := qm.ApproveClient(cQueuedFresh.ID, contract.ApproveClientRequest{TargetDisk: "", Hostname: ""}); err != nil {
 		t.Fatalf("approve queued fresh: %v", err)
 	}
 	if err := qm.RejectClient(cRejectedStale.ID); err != nil {
 		t.Fatalf("reject stale: %v", err)
 	}
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
 		ClientID:     cFailedStale.ID,
-		State:        protocol.StateFailed,
+		State:        contract.StateFailed,
 		ErrorMessage: "disk error",
 	}); err != nil {
 		t.Fatalf("fail stale: %v", err)
 	}
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
 		ClientID: cPostDeploy.ID,
-		State:    protocol.StatePostDeploy,
+		State:    contract.StatePostDeploy,
 	}); err != nil {
 		t.Fatalf("post_deploy: %v", err)
 	}
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
 		ClientID: cPostInstall.ID,
-		State:    protocol.StatePostInstall,
+		State:    contract.StatePostInstall,
 	}); err != nil {
 		t.Fatalf("post_install: %v", err)
 	}
-	if err := qm.UpdateProgress(protocol.ProgressUpdate{
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
 		ClientID: cCompleted.ID,
-		State:    protocol.StateCompleted,
+		State:    contract.StateCompleted,
 	}); err != nil {
 		t.Fatalf("completed: %v", err)
 	}
@@ -1616,14 +1615,14 @@ func TestPruneStaleClientsAndRequeue(t *testing.T) {
 	// Fresh clients and protected states must remain intact.
 	for _, tc := range []struct {
 		id    string
-		state protocol.ClientState
+		state contract.ClientState
 	}{
-		{cDeploying.ID, protocol.StateDeploying},
-		{cPostDeploy.ID, protocol.StatePostDeploy},
-		{cPostInstall.ID, protocol.StatePostInstall},
-		{cCompleted.ID, protocol.StateCompleted},
-		{cPendingFresh.ID, protocol.StatePendingApproval},
-		{cQueuedFresh.ID, protocol.StateQueued},
+		{cDeploying.ID, contract.StateDeploying},
+		{cPostDeploy.ID, contract.StatePostDeploy},
+		{cPostInstall.ID, contract.StatePostInstall},
+		{cCompleted.ID, contract.StateCompleted},
+		{cPendingFresh.ID, contract.StatePendingApproval},
+		{cQueuedFresh.ID, contract.StateQueued},
 	} {
 		got, ok := qm.GetClient(tc.id)
 		if !ok {
@@ -1641,7 +1640,7 @@ func TestPruneStaleClientsAndRequeue(t *testing.T) {
 
 	// A pruned client must be able to re-register cleanly when booting PXE again.
 	reReg := qm.RegisterClient(mkReg("00:11:22:33:44:05"))
-	if reReg.State != protocol.StatePendingApproval {
+	if reReg.State != contract.StatePendingApproval {
 		t.Fatalf("re-registered pruned client state = %s, want pending_approval", reReg.State)
 	}
 	if _, ok := qm.GetClient(cPendingStale.ID); !ok {
@@ -1662,7 +1661,6 @@ func TestPruneStaleClientsAndRequeue(t *testing.T) {
 		t.Fatalf("StartStaleReaper did not stop promptly on ctx.Done()")
 	}
 }
-
 
 func TestHTTPWingetResolveEndpointAndCache(t *testing.T) {
 	var upstreamHits int
@@ -1685,7 +1683,7 @@ func TestHTTPWingetResolveEndpointAndCache(t *testing.T) {
 	resolver := wingetpkg.NewResolver(ghMock.Client())
 	resolver.APIBaseURL = ghMock.URL
 
-	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)})
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil)})
 	h := NewHTTPHandler(qm, nil, HTTPOptions{HTTPPort: 8080, WingetResolver: resolver})
 	defer h.Close()
 	ts := httptest.NewServer(h)

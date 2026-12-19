@@ -9,8 +9,8 @@ import (
 )
 
 var (
-	kernel32DLL         = syscall.NewLazyDLL("kernel32.dll")
-	procGetDiskFreeExW  = kernel32DLL.NewProc("GetDiskFreeSpaceExW")
+	kernel32DLL        = syscall.NewLazyDLL("kernel32.dll")
+	procGetDiskFreeExW = kernel32DLL.NewProc("GetDiskFreeSpaceExW")
 )
 
 // defaultGetFreeDiskSpace returns available bytes for the caller on the volume containing path.

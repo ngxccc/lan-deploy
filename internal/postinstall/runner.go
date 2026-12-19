@@ -54,10 +54,10 @@ type RunnerDeps struct {
 	Sleep             func(ctx context.Context, d time.Duration) error
 	Now               func() time.Time
 	SystemRoot        string
-	ProbeAttempts  int
-	ProbeDelay     time.Duration
-	Stdout         io.Writer
-	Stderr         io.Writer
+	ProbeAttempts     int
+	ProbeDelay        time.Duration
+	Stdout            io.Writer
+	Stderr            io.Writer
 }
 
 // DefaultDeps returns production Windows dependencies for `lan-deploy.exe postinstall`.
@@ -67,8 +67,8 @@ func DefaultDeps(stdout, stderr io.Writer) RunnerDeps {
 		sysRoot = `C:\Windows`
 	}
 	return RunnerDeps{
-		HTTPClient:     &http.Client{Timeout: 30 * time.Second},
-		DownloadClient: &http.Client{Timeout: 10 * time.Minute},
+		HTTPClient:        &http.Client{Timeout: 30 * time.Second},
+		DownloadClient:    &http.Client{Timeout: 10 * time.Minute},
 		IsAdmin:           hostops.IsAdministrator,
 		RunCommand:        defaultRunCommand,
 		GetRegistryDWORD:  hostops.GetRegistryDWORD,
@@ -79,12 +79,12 @@ func DefaultDeps(stdout, stderr io.Writer) RunnerDeps {
 		GetFreeDiskSpace:  defaultGetFreeDiskSpace,
 		TempDirs:          func() []string { return defaultTempDirs(sysRoot) },
 		Sleep:             sleepWithContext,
-		Now:            time.Now,
-		SystemRoot:     sysRoot,
-		ProbeAttempts:  defaultProbeAttempts,
-		ProbeDelay:     defaultProbeDelay,
-		Stdout:         stdout,
-		Stderr:         stderr,
+		Now:               time.Now,
+		SystemRoot:        sysRoot,
+		ProbeAttempts:     defaultProbeAttempts,
+		ProbeDelay:        defaultProbeDelay,
+		Stdout:            stdout,
+		Stderr:            stderr,
 	}
 }
 
@@ -146,7 +146,7 @@ type runnerState struct {
 
 type progressPayload struct {
 	ClientID        string  `json:"client_id"`
-	State           string  `json:"state"`
+	State           contract.ClientState  `json:"state"`
 	ProgressPercent float64 `json:"progress_percent"`
 	SpeedMBps       float64 `json:"speed_mbps"`
 	CurrentStep     string  `json:"current_step"`
@@ -425,7 +425,7 @@ func (r *runnerState) logLines(prefix, output string) {
 	}
 }
 
-func (r *runnerState) sendProgress(ctx context.Context, m contract.PostInstallManifest, state string, percent float64, step, errMsg string) {
+func (r *runnerState) sendProgress(ctx context.Context, m contract.PostInstallManifest, state contract.ClientState, percent float64, step, errMsg string) {
 	if strings.TrimSpace(m.ServerURL) == "" || strings.TrimSpace(m.ClientID) == "" {
 		return
 	}

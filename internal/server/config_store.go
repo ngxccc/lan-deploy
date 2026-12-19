@@ -12,7 +12,6 @@ import (
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
-	"lan-deploy/internal/protocol"
 )
 
 const maxConfigFileBytes = 1 << 20 // 1 MiB safety cap for config.json
@@ -21,14 +20,14 @@ const maxConfigFileBytes = 1 << 20 // 1 MiB safety cap for config.json
 var ErrConfigPersist = errors.New("failed to persist config")
 
 // ConfigPersistFunc writes a normalized DeployConfig durably before in-memory commit.
-type ConfigPersistFunc func(protocol.DeployConfig) error
+type ConfigPersistFunc func(contract.DeployConfig) error
 
 // ConfigStore owns deployment configuration normalization, validation, ProxyDHCP safety-gate
 // enforcement, secret masking, and atomic persistence.
 type ConfigStore struct {
 	mu              sync.RWMutex
-	mode            protocol.DHCPMode
-	config          protocol.DeployConfig
+	mode            contract.DHCPMode
+	config          contract.DeployConfig
 	persistFn       ConfigPersistFunc
 	persisted       bool
 	restored        bool
@@ -36,10 +35,10 @@ type ConfigStore struct {
 }
 
 // NewConfigStore constructs an in-memory or custom-persisted ConfigStore with invariants enforced.
-func NewConfigStore(mode protocol.DHCPMode, initial protocol.DeployConfig, persistFn ConfigPersistFunc) *ConfigStore {
+func NewConfigStore(mode contract.DHCPMode, initial contract.DeployConfig, persistFn ConfigPersistFunc) *ConfigStore {
 	mode = canonicalDHCPMode(mode)
 	cfg := normalizeConfig(initial)
-	if mode == protocol.DHCPModeProxy {
+	if mode == contract.DHCPModeProxy {
 		cfg.AutoApprove = false
 	}
 	initialPIN := ""
@@ -63,13 +62,13 @@ func NewConfigStore(mode protocol.DHCPMode, initial protocol.DeployConfig, persi
 // atomic disk persistence to path. Missing files return defaults with restored=false and err=nil.
 // Corrupt or invalid files are left untouched on disk while returning a usable default ConfigStore
 // alongside the load error.
-func OpenConfigStore(path string, mode protocol.DHCPMode) (*ConfigStore, []string, error) {
+func OpenConfigStore(path string, mode contract.DHCPMode) (*ConfigStore, []string, error) {
 	mode = canonicalDHCPMode(mode)
 	path = strings.TrimSpace(path)
 
-	store := NewConfigStore(mode, protocol.DefaultDeployConfig(), nil)
+	store := NewConfigStore(mode, contract.DefaultDeployConfig(), nil)
 	if path != "" {
-		store.persistFn = func(next protocol.DeployConfig) error {
+		store.persistFn = func(next contract.DeployConfig) error {
 			return writeConfigAtomic(path, store.mode, next)
 		}
 		store.persisted = true
@@ -104,7 +103,7 @@ func OpenConfigStore(path string, mode protocol.DHCPMode) (*ConfigStore, []strin
 }
 
 // Mode returns the canonical DHCP operating mode enforced by this store.
-func (s *ConfigStore) Mode() protocol.DHCPMode {
+func (s *ConfigStore) Mode() contract.DHCPMode {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.mode
@@ -140,24 +139,24 @@ func (s *ConfigStore) HasAdminPIN() bool {
 }
 
 // SetMode updates the active DHCP operating mode in-place, enforcing ProxyDHCP's AutoApprove=false gate.
-func (s *ConfigStore) SetMode(mode protocol.DHCPMode) {
+func (s *ConfigStore) SetMode(mode contract.DHCPMode) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mode = canonicalDHCPMode(mode)
-	if s.mode == protocol.DHCPModeProxy {
+	if s.mode == contract.DHCPModeProxy {
 		s.config.AutoApprove = false
 	}
 }
 
 // RuntimeNetwork returns a copy of any saved RuntimeNetworkConfig from config.json.
-func (s *ConfigStore) RuntimeNetwork() *protocol.RuntimeNetworkConfig {
+func (s *ConfigStore) RuntimeNetwork() *contract.RuntimeNetworkConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return cloneRuntimeNetwork(s.config.Network)
 }
 
 // SetRuntimeNetwork updates the active mode and optional persisted RuntimeNetworkConfig atomically.
-func (s *ConfigStore) SetRuntimeNetwork(netCfg *protocol.RuntimeNetworkConfig, persist bool) error {
+func (s *ConfigStore) SetRuntimeNetwork(netCfg *contract.RuntimeNetworkConfig, persist bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := cloneConfig(s.config)
@@ -171,7 +170,7 @@ func (s *ConfigStore) SetRuntimeNetwork(netCfg *protocol.RuntimeNetworkConfig, p
 			next.Network.Mode = nextMode
 		}
 	}
-	if nextMode == protocol.DHCPModeProxy {
+	if nextMode == contract.DHCPModeProxy {
 		next.AutoApprove = false
 	}
 	prevMode := s.mode
@@ -194,14 +193,14 @@ func (s *ConfigStore) Status() (persisted, restored bool) {
 }
 
 // Get returns a deep copy of the active DeployConfig (including raw SMB credentials for internal callers).
-func (s *ConfigStore) Get() protocol.DeployConfig {
+func (s *ConfigStore) Get() contract.DeployConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return cloneConfig(s.config)
 }
 
 // Masked returns a deep copy safe for REST/SSE responses with SMBPassword redacted.
-func (s *ConfigStore) Masked() protocol.DeployConfig {
+func (s *ConfigStore) Masked() contract.DeployConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return maskConfigSecrets(s.config)
@@ -244,12 +243,12 @@ func (s *ConfigStore) InitImageFromScanner(scanner *Scanner) {
 
 // Update validates, preserves or clears saved SMB secrets, normalizes, persists atomically,
 // and commits next only after persistence succeeds. Returns previous and committed configs.
-func (s *ConfigStore) Update(next protocol.DeployConfig, scanner *Scanner) (prev protocol.DeployConfig, committed protocol.DeployConfig, err error) {
+func (s *ConfigStore) Update(next contract.DeployConfig, scanner *Scanner) (prev contract.DeployConfig, committed contract.DeployConfig, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if err := validateDeployConfig(s.mode, next); err != nil {
-		return protocol.DeployConfig{}, protocol.DeployConfig{}, err
+		return contract.DeployConfig{}, contract.DeployConfig{}, err
 	}
 
 	// Preserve saved SMB password when omitted unless explicitly cleared or SMBShareURL is emptied.
@@ -267,7 +266,7 @@ func (s *ConfigStore) Update(next protocol.DeployConfig, scanner *Scanner) (prev
 	}
 	if newPIN := strings.TrimSpace(next.AdminPIN); newPIN != "" {
 		if len(newPIN) < 4 || len(newPIN) > 64 {
-			return protocol.DeployConfig{}, protocol.DeployConfig{}, fmt.Errorf("mã PIN Admin phải dài từ 4 đến 64 ký tự")
+			return contract.DeployConfig{}, contract.DeployConfig{}, fmt.Errorf("mã PIN Admin phải dài từ 4 đến 64 ký tự")
 		}
 		next.AdminPINHash = HashAdminPIN(newPIN)
 		next.AdminPIN = ""
@@ -276,7 +275,7 @@ func (s *ConfigStore) Update(next protocol.DeployConfig, scanner *Scanner) (prev
 		next.AdminPIN = ""
 	}
 	next = normalizeConfig(next)
-	if s.mode == protocol.DHCPModeProxy {
+	if s.mode == contract.DHCPModeProxy {
 		next.AutoApprove = false
 	}
 
@@ -290,7 +289,7 @@ func (s *ConfigStore) Update(next protocol.DeployConfig, scanner *Scanner) (prev
 	// Persist before committing in-memory state so disk failures never leave mutated config.
 	if s.persistFn != nil {
 		if err := s.persistFn(cloneConfig(next)); err != nil {
-			return protocol.DeployConfig{}, protocol.DeployConfig{}, fmt.Errorf("%w: %v", ErrConfigPersist, err)
+			return contract.DeployConfig{}, contract.DeployConfig{}, fmt.Errorf("%w: %v", ErrConfigPersist, err)
 		}
 	}
 
@@ -299,15 +298,15 @@ func (s *ConfigStore) Update(next protocol.DeployConfig, scanner *Scanner) (prev
 	return prev, cloneConfig(s.config), nil
 }
 
-func canonicalDHCPMode(mode protocol.DHCPMode) protocol.DHCPMode {
-	if mode == protocol.DHCPModeStandalone {
-		return protocol.DHCPModeStandalone
+func canonicalDHCPMode(mode contract.DHCPMode) contract.DHCPMode {
+	if mode == contract.DHCPModeStandalone {
+		return contract.DHCPModeStandalone
 	}
-	return protocol.DHCPModeProxy
+	return contract.DHCPModeProxy
 }
 
-func readConfigFile(path string, mode protocol.DHCPMode) (protocol.DeployConfig, bool, []string, error) {
-	def := protocol.DefaultDeployConfig()
+func readConfigFile(path string, mode contract.DHCPMode) (contract.DeployConfig, bool, []string, error) {
+	def := contract.DefaultDeployConfig()
 
 	f, err := os.Open(path)
 	if err != nil {
@@ -332,7 +331,7 @@ func readConfigFile(path string, mode protocol.DHCPMode) (protocol.DeployConfig,
 	}
 
 	var warnings []string
-	if mode == protocol.DHCPModeProxy && cfg.AutoApprove {
+	if mode == contract.DHCPModeProxy && cfg.AutoApprove {
 		cfg.AutoApprove = false
 		warnings = append(warnings, "config.json đang bật auto_approve=true nhưng máy chủ chạy ProxyDHCP — đã tự động ép tắt auto_approve để bảo vệ mạng LAN")
 	}
@@ -342,21 +341,21 @@ func readConfigFile(path string, mode protocol.DHCPMode) (protocol.DeployConfig,
 	}
 
 	cfg = normalizeConfig(cfg)
-	if mode == protocol.DHCPModeProxy {
+	if mode == contract.DHCPModeProxy {
 		cfg.AutoApprove = false
 	}
 	return cfg, true, warnings, nil
 }
 
-func writeConfigAtomic(path string, mode protocol.DHCPMode, cfg protocol.DeployConfig) error {
+func writeConfigAtomic(path string, mode contract.DHCPMode, cfg contract.DeployConfig) error {
 	if path == "" {
 		return errors.New("config path is empty")
 	}
-	if mode != protocol.DHCPModeStandalone {
+	if mode != contract.DHCPModeStandalone {
 		cfg.AutoApprove = false
 	}
 	cfg = normalizeConfig(cfg)
-	if mode != protocol.DHCPModeStandalone {
+	if mode != contract.DHCPModeStandalone {
 		cfg.AutoApprove = false
 	}
 
@@ -403,8 +402,8 @@ func writeConfigAtomic(path string, mode protocol.DHCPMode, cfg protocol.DeployC
 	return nil
 }
 
-func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
-	def := protocol.DefaultDeployConfig()
+func normalizeConfig(cfg contract.DeployConfig) contract.DeployConfig {
+	def := contract.DefaultDeployConfig()
 	if cfg.Engine == "" {
 		cfg.Engine = def.Engine
 	}
@@ -415,7 +414,7 @@ func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 		cfg.CSizeGB = def.CSizeGB
 	}
 	if len(cfg.CustomPartitions) > 0 {
-		cfg.CustomPartitions = protocol.NormalizeCustomPartitions(cfg.CustomPartitions)
+		cfg.CustomPartitions = contract.NormalizeCustomPartitions(cfg.CustomPartitions)
 	}
 	if cfg.MaxConcurrency <= 0 {
 		cfg.MaxConcurrency = def.MaxConcurrency
@@ -435,7 +434,7 @@ func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	if cfg.TBIImagePartID == "" {
 		cfg.TBIImagePartID = def.TBIImagePartID
 	}
-	cfg.SMBShareURL = protocol.NormalizeSMBShareURL(cfg.SMBShareURL)
+	cfg.SMBShareURL = contract.NormalizeSMBShareURL(cfg.SMBShareURL)
 	cfg.SMBUsername = strings.TrimSpace(cfg.SMBUsername)
 	if cfg.SMBShareURL == "" {
 		cfg.SMBPassword = ""
@@ -463,9 +462,9 @@ func normalizeConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	return cloneConfig(cfg)
 }
 
-func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
+func cloneConfig(cfg contract.DeployConfig) contract.DeployConfig {
 	out := cfg
-	out.CustomPartitions = protocol.CloneCustomPartitions(cfg.CustomPartitions)
+	out.CustomPartitions = contract.CloneCustomPartitions(cfg.CustomPartitions)
 	if cfg.PostInstall.Scripts != nil {
 		out.PostInstall.Scripts = make([]string, len(cfg.PostInstall.Scripts))
 		copy(out.PostInstall.Scripts, cfg.PostInstall.Scripts)
@@ -483,7 +482,7 @@ func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 		copy(out.PostInstall.BuiltinTasks, cfg.PostInstall.BuiltinTasks)
 	}
 	if cfg.PostInstall.DriverModelRules != nil {
-		out.PostInstall.DriverModelRules = make([]protocol.ModelDriverRule, len(cfg.PostInstall.DriverModelRules))
+		out.PostInstall.DriverModelRules = make([]contract.ModelDriverRule, len(cfg.PostInstall.DriverModelRules))
 		copy(out.PostInstall.DriverModelRules, cfg.PostInstall.DriverModelRules)
 	}
 	if cfg.PostInstall.Office365 != nil {
@@ -493,7 +492,7 @@ func cloneConfig(cfg protocol.DeployConfig) protocol.DeployConfig {
 	return out
 }
 
-func cloneRuntimeNetwork(in *protocol.RuntimeNetworkConfig) *protocol.RuntimeNetworkConfig {
+func cloneRuntimeNetwork(in *contract.RuntimeNetworkConfig) *contract.RuntimeNetworkConfig {
 	if in == nil {
 		return nil
 	}
@@ -510,7 +509,7 @@ func cloneRuntimeNetwork(in *protocol.RuntimeNetworkConfig) *protocol.RuntimeNet
 	return &cpy
 }
 
-func maskConfigSecrets(cfg protocol.DeployConfig) protocol.DeployConfig {
+func maskConfigSecrets(cfg contract.DeployConfig) contract.DeployConfig {
 	out := cloneConfig(cfg)
 	out.HasSMBPassword = out.SMBPassword != ""
 	out.SMBPassword = ""
@@ -524,25 +523,25 @@ func maskConfigSecrets(cfg protocol.DeployConfig) protocol.DeployConfig {
 	return out
 }
 
-func validateDeployConfig(mode protocol.DHCPMode, cfg protocol.DeployConfig) error {
-	if mode == protocol.DHCPModeProxy && cfg.AutoApprove {
+func validateDeployConfig(mode contract.DHCPMode, cfg contract.DeployConfig) error {
+	if mode == contract.DHCPModeProxy && cfg.AutoApprove {
 		return errors.New("không thể bật Auto-Approve khi đang chạy chế độ ProxyDHCP (bảo vệ máy lạ trong mạng LAN)")
 	}
 	if cfg.MaxConcurrency < 1 || cfg.MaxConcurrency > 20 {
 		return errors.New("số máy bung đồng thời (MaxConcurrency) phải từ 1 đến 20")
 	}
-	if cfg.LayoutMode != "" && cfg.LayoutMode != protocol.LayoutSplitCD && cfg.LayoutMode != protocol.LayoutFullC && cfg.LayoutMode != protocol.LayoutCustom {
+	if cfg.LayoutMode != "" && cfg.LayoutMode != contract.LayoutSplitCD && cfg.LayoutMode != contract.LayoutFullC && cfg.LayoutMode != contract.LayoutCustom {
 		return fmt.Errorf("chế độ chia ổ đĩa không hợp lệ: %s", cfg.LayoutMode)
 	}
-	if cfg.LayoutMode == protocol.LayoutCustom {
-		if err := protocol.ValidateCustomPartitions(cfg.CustomPartitions); err != nil {
+	if cfg.LayoutMode == contract.LayoutCustom {
+		if err := contract.ValidateCustomPartitions(cfg.CustomPartitions); err != nil {
 			return err
 		}
 	}
-	if cfg.PostAction != "" && cfg.PostAction != protocol.PostActionReboot && cfg.PostAction != protocol.PostActionShutdown && cfg.PostAction != protocol.PostActionIdle {
+	if cfg.PostAction != "" && cfg.PostAction != contract.PostActionReboot && cfg.PostAction != contract.PostActionShutdown && cfg.PostAction != contract.PostActionIdle {
 		return fmt.Errorf("hành động sau khi bung không hợp lệ: %s", cfg.PostAction)
 	}
-	if err := protocol.ValidateSMBConfig(cfg.SMBShareURL, cfg.SMBUsername, cfg.SMBPassword); err != nil {
+	if err := contract.ValidateSMBConfig(cfg.SMBShareURL, cfg.SMBUsername, cfg.SMBPassword); err != nil {
 		return err
 	}
 	if cfg.MulticastMinClients != 0 && (cfg.MulticastMinClients < 1 || cfg.MulticastMinClients > 100) {

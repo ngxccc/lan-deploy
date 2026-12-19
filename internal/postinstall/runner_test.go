@@ -24,7 +24,7 @@ import (
 
 type recordedProgress struct {
 	ClientID        string  `json:"client_id"`
-	State           string  `json:"state"`
+	State           contract.ClientState  `json:"state"`
 	ProgressPercent float64 `json:"progress_percent"`
 	CurrentStep     string  `json:"current_step"`
 	ErrorMessage    string  `json:"error_message"`
@@ -965,7 +965,6 @@ func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
 	})
 }
 
-
 func TestRunWithDepsSelectableExplorerUtilityTasks(t *testing.T) {
 	ms := newMockServer(t, nil, nil, nil)
 	baseDir := t.TempDir()
@@ -1068,7 +1067,6 @@ func TestRunWithDepsSelectableExplorerUtilityTasks(t *testing.T) {
 		t.Errorf("expected 2 reg.exe delete calls for Explorer Bags/BagMRU, got %+v", cmds)
 	}
 }
-
 
 func TestRunWithDepsSelectableFullWindowsUtilityCategories(t *testing.T) {
 	ms := newMockServer(t, nil, nil, nil)

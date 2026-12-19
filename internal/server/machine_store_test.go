@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 func TestMachineStoreRoundTripAndValidation(t *testing.T) {
@@ -18,7 +18,7 @@ func TestMachineStoreRoundTripAndValidation(t *testing.T) {
 	}
 
 	// Reject invalid NetBIOS hostname
-	if _, err := store.Set("AA:BB:CC:DD:EE:FF", protocol.MachineIdentity{
+	if _, err := store.Set("AA:BB:CC:DD:EE:FF", contract.MachineIdentity{
 		Label:           "Phòng 2 - Máy 01",
 		DefaultHostname: "BAD_HOST_NAME_TOO_LONG",
 	}); err == nil {
@@ -26,7 +26,7 @@ func TestMachineStoreRoundTripAndValidation(t *testing.T) {
 	}
 
 	// Valid save
-	saved, err := store.Set("AA:BB:CC:DD:EE:FF", protocol.MachineIdentity{
+	saved, err := store.Set("AA:BB:CC:DD:EE:FF", contract.MachineIdentity{
 		Label:           "Phòng 2 - Máy 01",
 		DefaultHostname: "P2-M01",
 		Notes:           "Đã thay SSD NVMe",
@@ -52,7 +52,7 @@ func TestMachineStoreRoundTripAndValidation(t *testing.T) {
 	}
 
 	// Clearing all fields deletes the record
-	if _, err := reopened.Set("aa:bb:cc:dd:ee:ff", protocol.MachineIdentity{}); err != nil {
+	if _, err := reopened.Set("aa:bb:cc:dd:ee:ff", contract.MachineIdentity{}); err != nil {
 		t.Fatalf("clear identity failed: %v", err)
 	}
 	if _, ok := reopened.Get("aa-bb-cc-dd-ee-ff"); ok {

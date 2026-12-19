@@ -5,8 +5,8 @@ import (
 	"net"
 	"strings"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/mcast"
-	"lan-deploy/internal/protocol"
 )
 
 const (
@@ -25,12 +25,12 @@ const (
 
 // ProbeServerNIC inspects the local server interface matching ifaceName or serverIP
 // using pure Go stdlib (Linux sysfs / Windows iphlpapi GetIfEntry2).
-func ProbeServerNIC(ifaceName, serverIP string) protocol.ServerNetworkInfo {
+func ProbeServerNIC(ifaceName, serverIP string) contract.ServerNetworkInfo {
 	iface := resolveServerInterface(ifaceName, serverIP)
 	name := strings.TrimSpace(ifaceName)
 	ip := strings.TrimSpace(serverIP)
 
-	info := protocol.ServerNetworkInfo{
+	info := contract.ServerNetworkInfo{
 		InterfaceName: name,
 		IP:            ip,
 	}
@@ -121,8 +121,8 @@ func ComputeAutoMulticastCeilingBps(serverSpeedMbps int, clientSpeedsMbps []int,
 
 	// 80% of lowest negotiated link speed in bytes/sec (1 Mbps = 125,000 B/s -> 80% = 100,000 B/s).
 	bps := int64(minSpeed) * 100000
-	const minFloorBps int64 = 1 * 1024 * 1024   // 1 MB/s (~8 Mbps)
-	const maxCapBps int64 = 500 * 1024 * 1024   // 500 MB/s (~4 Gbps) safe upper cap for UDP bursts
+	const minFloorBps int64 = 1 * 1024 * 1024 // 1 MB/s (~8 Mbps)
+	const maxCapBps int64 = 500 * 1024 * 1024 // 500 MB/s (~4 Gbps) safe upper cap for UDP bursts
 	if bps < minFloorBps {
 		bps = minFloorBps
 	}
@@ -135,10 +135,10 @@ func ComputeAutoMulticastCeilingBps(serverSpeedMbps int, clientSpeedsMbps []int,
 // EvaluateClientNetwork inspects passive NIC telemetry, active HTTP probe metrics,
 // and live deploy speed to produce actionable warnings and bottleneck classification.
 func EvaluateClientNetwork(
-	nic *protocol.NICInfo,
-	probe *protocol.ClientNetworkProbe,
+	nic *contract.NICInfo,
+	probe *contract.ClientNetworkProbe,
 	speedMBps float64,
-	state protocol.ClientState,
+	state contract.ClientState,
 	diskMediaType string,
 ) (warnings []string, bottleneck string) {
 	var totalErrs uint64
@@ -177,7 +177,7 @@ func EvaluateClientNetwork(
 		}
 	}
 
-	if state == protocol.StateDeploying && speedMBps > 0 {
+	if state == contract.StateDeploying && speedMBps > 0 {
 		speedMbps := speedMBps * 8.0
 		switch {
 		case nic != nil && nic.SpeedMbps > 0 && nic.SpeedMbps <= 100 && speedMbps >= float64(nic.SpeedMbps)*0.65:
@@ -198,17 +198,17 @@ func EvaluateClientNetwork(
 
 // EvaluateServerAlerts generates structured, prioritized alerts for the Overview Network Health bar.
 func EvaluateServerAlerts(
-	srv protocol.ServerNetworkInfo,
-	mcProbe protocol.MulticastProbeReport,
-	mcStatus protocol.MulticastStatus,
-	clients []protocol.ClientStatus,
+	srv contract.ServerNetworkInfo,
+	mcProbe contract.MulticastProbeReport,
+	mcStatus contract.MulticastStatus,
+	clients []contract.ClientStatus,
 	throttled bool,
 	throttleReason string,
-) []protocol.NetworkAlert {
-	alerts := make([]protocol.NetworkAlert, 0)
+) []contract.NetworkAlert {
+	alerts := make([]contract.NetworkAlert, 0)
 
 	if srv.IsWireless {
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "warn",
 			Code:       "server_wifi",
 			Message:    fmt.Sprintf("Máy chủ đang phát qua Wi-Fi (%s).", srv.InterfaceName),
@@ -216,7 +216,7 @@ func EvaluateServerAlerts(
 		})
 	}
 	if srv.SpeedMbps > 0 && srv.SpeedMbps <= 100 {
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "warn",
 			Code:       "server_100m",
 			Message:    fmt.Sprintf("Card mạng máy chủ (%s) chỉ đạt %d Mbps.", srv.InterfaceName, srv.SpeedMbps),
@@ -224,7 +224,7 @@ func EvaluateServerAlerts(
 		})
 	}
 	if strings.EqualFold(strings.TrimSpace(srv.Duplex), "half") {
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "error",
 			Code:       "server_half_duplex",
 			Message:    fmt.Sprintf("Card mạng máy chủ (%s) đang chạy Half-Duplex.", srv.InterfaceName),
@@ -232,7 +232,7 @@ func EvaluateServerAlerts(
 		})
 	}
 	if srvErrs := srv.RXErrors + srv.TXErrors + srv.RXDropped + srv.TXDropped; srvErrs > 0 {
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "warn",
 			Code:       "server_nic_errors",
 			Message:    fmt.Sprintf("Card mạng máy chủ ghi nhận %d lỗi/rớt gói.", srvErrs),
@@ -241,21 +241,21 @@ func EvaluateServerAlerts(
 	}
 
 	if !mcProbe.SocketOK && strings.TrimSpace(mcProbe.SocketError) != "" {
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "error",
 			Code:       "multicast_socket_error",
 			Message:    "Không mở được socket Multicast trên máy chủ: " + mcProbe.SocketError,
 			Suggestion: "Kiểm tra tường lửa Windows Firewall hoặc chọn lại card mạng LAN cho máy chủ.",
 		})
 	} else if mcProbe.Status == "unsupported" {
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "error",
 			Code:       "multicast_unsupported",
 			Message:    mcProbe.Summary,
 			Suggestion: mcProbe.Recommendation,
 		})
 	} else if mcProbe.Status == "degraded" {
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "warn",
 			Code:       "multicast_degraded",
 			Message:    mcProbe.Summary,
@@ -269,7 +269,7 @@ func EvaluateServerAlerts(
 		if mcStatus.TopNackClientName != "" {
 			msg += fmt.Sprintf(" Máy NACK cao nhất: %s (%d gói).", mcStatus.TopNackClientName, mcStatus.TopNackCount)
 		}
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "warn",
 			Code:       "multicast_high_retransmit",
 			ClientID:   mcStatus.TopNackClientID,
@@ -279,7 +279,7 @@ func EvaluateServerAlerts(
 	}
 
 	if throttled {
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "info",
 			Code:       "unicast_throttled",
 			Message:    throttleReason,
@@ -290,7 +290,7 @@ func EvaluateServerAlerts(
 	slowClients := 0
 	var firstSlowID, firstSlowName string
 	for _, c := range clients {
-		if c.State == protocol.StateCompleted || c.State == protocol.StateRejected {
+		if c.State == contract.StateCompleted || c.State == contract.StateRejected {
 			continue
 		}
 		if c.Registration.NIC != nil && c.Registration.NIC.SpeedMbps > 0 && c.Registration.NIC.SpeedMbps <= 100 {
@@ -306,7 +306,7 @@ func EvaluateServerAlerts(
 	}
 	if slowClients > 0 {
 		msg := fmt.Sprintf("Phát hiện %d máy trạm đang chạy link ≤ 100 Mbps (ví dụ: %s).", slowClients, firstSlowName)
-		alerts = append(alerts, protocol.NetworkAlert{
+		alerts = append(alerts, contract.NetworkAlert{
 			Severity:   "warn",
 			Code:       "slow_clients_detected",
 			ClientID:   firstSlowID,
@@ -321,12 +321,12 @@ func EvaluateServerAlerts(
 // ClassifyMulticastProbe summarizes per-client multicast mini-burst results and server NIC status
 // into a 3-level readiness verdict ("good", "degraded", "unsupported").
 func ClassifyMulticastProbe(
-	srv protocol.ServerNetworkInfo,
+	srv contract.ServerNetworkInfo,
 	socketOK bool,
 	socketErr string,
-	results []protocol.MulticastProbeClientResult,
-) protocol.MulticastProbeReport {
-	report := protocol.MulticastProbeReport{
+	results []contract.MulticastProbeClientResult,
+) contract.MulticastProbeReport {
+	report := contract.MulticastProbeReport{
 		SocketOK:     socketOK,
 		SocketError:  strings.TrimSpace(socketErr),
 		TotalClients: len(results),

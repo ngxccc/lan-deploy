@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 // ClientArch represents the PXE Client System Architecture Type (DHCP Option 93, RFC 4578).
@@ -55,7 +55,7 @@ func SelectBootFile(arch ClientArch, isIPXE bool, serverIP string, httpPort int)
 	case ArchUEFI64, ArchUEFIBCS:
 		return "shimx64.efi"
 	case ArchUEFIHTTP64:
-		return fmt.Sprintf("http://%s:%d%sshimx64.efi", serverIP, httpPort, protocol.RouteBootAssetsPrefix)
+		return fmt.Sprintf("http://%s:%d%sshimx64.efi", serverIP, httpPort, contract.RouteBootAssetsPrefix)
 	default:
 		return "undionly.kpxe"
 	}
@@ -95,8 +95,8 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 
 	b.WriteString(":linux-deploy\n")
 	b.WriteString("echo Booting Linux Deploy Agent...\n")
-	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.gz\n", baseURL, protocol.RouteBootAssetsPrefix, baseURL))
-	b.WriteString(fmt.Sprintf("initrd %s%sinitramfs.cpio.gz\n", baseURL, protocol.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
+	b.WriteString(fmt.Sprintf("initrd %s%sinitramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix))
 	b.WriteString("boot || goto failed\n\n")
 
 	for i, iso := range winpeISOs {
@@ -105,7 +105,7 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 			continue
 		}
 		escaped := escapeURLPath(cleanName)
-		isoURL := fmt.Sprintf("%s%s%s", baseURL, protocol.RouteWinPEPrefix, escaped)
+		isoURL := fmt.Sprintf("%s%s%s", baseURL, contract.RouteWinPEPrefix, escaped)
 
 		b.WriteString(fmt.Sprintf(":winpe-%d\n", i))
 		b.WriteString(fmt.Sprintf("echo Booting WinPE ISO (%s)...\n", cleanName))
@@ -113,7 +113,7 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 
 		b.WriteString(fmt.Sprintf(":winpe-%d-wimboot\n", i))
 		b.WriteString(fmt.Sprintf("echo Falling back to wimboot for %s...\n", cleanName))
-		b.WriteString(fmt.Sprintf("kernel %s%swimboot\n", baseURL, protocol.RouteBootAssetsPrefix))
+		b.WriteString(fmt.Sprintf("kernel %s%swimboot\n", baseURL, contract.RouteBootAssetsPrefix))
 		b.WriteString(fmt.Sprintf("initrd %s %s\n", isoURL, cleanName))
 		b.WriteString("boot || goto failed\n\n")
 	}
@@ -153,9 +153,9 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 
 	b.WriteString("menuentry 'Linux Deploy Agent' {\n")
 	b.WriteString("    echo 'Loading Linux Deploy Agent kernel...'\n")
-	b.WriteString(fmt.Sprintf("    linux %s%svmlinuz server=%s quiet console=ttyS0 console=tty0\n", httpHost, protocol.RouteBootAssetsPrefix, serverURL))
+	b.WriteString(fmt.Sprintf("    linux %s%svmlinuz server=%s quiet console=ttyS0 console=tty0\n", httpHost, contract.RouteBootAssetsPrefix, serverURL))
 	b.WriteString("    echo 'Loading initial ramdisk...'\n")
-	b.WriteString(fmt.Sprintf("    initrd %s%sinitramfs.cpio.gz\n", httpHost, protocol.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("    initrd %s%sinitramfs.cpio.gz\n", httpHost, contract.RouteBootAssetsPrefix))
 	b.WriteString("}\n")
 
 	for _, iso := range winpeISOs {
@@ -167,7 +167,7 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 		escaped := escapeURLPath(cleanName)
 		b.WriteString(fmt.Sprintf("\nmenuentry 'WinPE ISO: %s' {\n", safeLabel))
 		b.WriteString(fmt.Sprintf("    echo 'Loading WinPE ISO (%s)...'\n", safeLabel))
-	b.WriteString(fmt.Sprintf("    loopback loop %s%s%s\n", httpHost, protocol.RouteWinPEPrefix, escaped))
+		b.WriteString(fmt.Sprintf("    loopback loop %s%s%s\n", httpHost, contract.RouteWinPEPrefix, escaped))
 		b.WriteString("    chainloader (loop)/efi/boot/bootx64.efi\n")
 		b.WriteString("}\n")
 	}

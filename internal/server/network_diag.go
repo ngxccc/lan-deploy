@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/mcast"
 	"lan-deploy/internal/netdiag"
-	"lan-deploy/internal/protocol"
 )
 
 const (
@@ -24,14 +24,14 @@ type activeMulticastProbe struct {
 	groupAddr  string
 	clients    map[string]bool
 	dispatched map[string]bool
-	results    map[string]protocol.MulticastProbeClientResult
+	results    map[string]contract.MulticastProbeClientResult
 	cancel     context.CancelFunc
 	allDoneCh  chan struct{}
 	closed     bool
 }
 
 // SetServerNICOverride overrides local NIC probing for deterministic tests.
-func (q *QueueManager) SetServerNICOverride(info *protocol.ServerNetworkInfo) {
+func (q *QueueManager) SetServerNICOverride(info *contract.ServerNetworkInfo) {
 	q.mu.Lock()
 	if info == nil {
 		q.serverNICOverride = nil
@@ -42,7 +42,7 @@ func (q *QueueManager) SetServerNICOverride(info *protocol.ServerNetworkInfo) {
 	q.mu.Unlock()
 }
 
-func (q *QueueManager) getServerNICLocked(forceRefresh bool, fallbackIP, fallbackIface string) protocol.ServerNetworkInfo {
+func (q *QueueManager) getServerNICLocked(forceRefresh bool, fallbackIP, fallbackIface string) contract.ServerNetworkInfo {
 	if q.serverNICOverride != nil {
 		return *q.serverNICOverride
 	}
@@ -68,73 +68,73 @@ func (q *QueueManager) enqueueNetProbeLocked(clientID string) {
 	if clientID == "" {
 		return
 	}
-	if q.activeHTTPProbeClient == clientID {
+	if q.probes.activeHTTPClient == clientID {
 		return
 	}
-	for _, existing := range q.netProbeQueue {
+	for _, existing := range q.probes.queue {
 		if existing == clientID {
 			return
 		}
 	}
-	q.netProbeQueue = append(q.netProbeQueue, clientID)
+	q.probes.queue = append(q.probes.queue, clientID)
 }
 
 func (q *QueueManager) removeFromNetProbeQueueLocked(clientID string) {
-	out := q.netProbeQueue[:0]
-	for _, id := range q.netProbeQueue {
+	out := q.probes.queue[:0]
+	for _, id := range q.probes.queue {
 		if id != clientID {
 			out = append(out, id)
 		}
 	}
-	q.netProbeQueue = out
-	if q.activeHTTPProbeClient == clientID {
-		q.activeHTTPProbeClient = ""
-		q.activeHTTPProbeID = ""
-		q.activeHTTPProbeSentAt = time.Time{}
+	q.probes.queue = out
+	if q.probes.activeHTTPClient == clientID {
+		q.probes.activeHTTPClient = ""
+		q.probes.activeHTTPID = ""
+		q.probes.activeHTTPSentAt = time.Time{}
 	}
 }
 
-func (q *QueueManager) nextProbeDirectiveLocked(c *protocol.ClientStatus, serverBaseURL string, now time.Time) *protocol.NetworkProbeDirective {
-	if c == nil || c.State != protocol.StatePendingApproval {
+func (q *QueueManager) nextProbeDirectiveLocked(c *contract.ClientStatus, serverBaseURL string, now time.Time) *contract.NetworkProbeDirective {
+	if c == nil || c.State != contract.StatePendingApproval {
 		return nil
 	}
 
 	// Priority 1: Active on-demand Multicast readiness mini-burst probe.
-	if q.activeMCProbe != nil && q.activeMCProbe.clients[c.ID] && !q.activeMCProbe.dispatched[c.ID] {
-		q.activeMCProbe.dispatched[c.ID] = true
-		return &protocol.NetworkProbeDirective{
+	if q.probes.activeMC != nil && q.probes.activeMC.clients[c.ID] && !q.probes.activeMC.dispatched[c.ID] {
+		q.probes.activeMC.dispatched[c.ID] = true
+		return &contract.NetworkProbeDirective{
 			Type:    "multicast",
-			ProbeID: q.activeMCProbe.id,
-			Multicast: &protocol.MulticastTask{
-				SessionID: q.activeMCProbe.id,
+			ProbeID: q.probes.activeMC.id,
+			Multicast: &contract.MulticastTask{
+				SessionID: q.probes.activeMC.id,
 				ServerIP:  q.serverIP,
-				GroupAddr: q.activeMCProbe.groupAddr,
-				PortBase:  q.activeMCProbe.portBase,
+				GroupAddr: q.probes.activeMC.groupAddr,
+				PortBase:  q.probes.activeMC.portBase,
 			},
 		}
 	}
 
 	// Priority 2: Queued 1-at-a-time lightweight HTTP probe when no deploy or multicast wave is active.
-	if q.activeWave != nil || q.activeMCProbe != nil || q.countActiveLocked() > 0 {
+	if q.waves.active != nil || q.probes.activeMC != nil || q.countActiveLocked() > 0 {
 		return nil
 	}
 
 	// Reclaim stale HTTP probe slot if the previous client disappeared or changed state.
-	if q.activeHTTPProbeClient != "" {
-		prev, ok := q.clients[q.activeHTTPProbeClient]
-		if !ok || prev.State != protocol.StatePendingApproval || now.Sub(q.activeHTTPProbeSentAt) > httpProbeStaleWait {
-			q.activeHTTPProbeClient = ""
-			q.activeHTTPProbeID = ""
-			q.activeHTTPProbeSentAt = time.Time{}
+	if q.probes.activeHTTPClient != "" {
+		prev, ok := q.clients[q.probes.activeHTTPClient]
+		if !ok || prev.State != contract.StatePendingApproval || now.Sub(q.probes.activeHTTPSentAt) > httpProbeStaleWait {
+			q.probes.activeHTTPClient = ""
+			q.probes.activeHTTPID = ""
+			q.probes.activeHTTPSentAt = time.Time{}
 		}
 	}
-	if q.activeHTTPProbeClient != "" {
+	if q.probes.activeHTTPClient != "" {
 		return nil
 	}
 
 	// Pop c.ID directly if it is in the probe queue (eliminates head-of-line delay while preserving 1-at-a-time).
 	foundIdx := -1
-	for i, id := range q.netProbeQueue {
+	for i, id := range q.probes.queue {
 		if id == c.ID {
 			foundIdx = i
 			break
@@ -143,25 +143,25 @@ func (q *QueueManager) nextProbeDirectiveLocked(c *protocol.ClientStatus, server
 	if foundIdx < 0 {
 		return nil
 	}
-	q.netProbeQueue = append(q.netProbeQueue[:foundIdx], q.netProbeQueue[foundIdx+1:]...)
+	q.probes.queue = append(q.probes.queue[:foundIdx], q.probes.queue[foundIdx+1:]...)
 
-	q.netProbeSeq++
-	probeID := fmt.Sprintf("http-probe-%d", q.netProbeSeq)
-	q.activeHTTPProbeClient = c.ID
-	q.activeHTTPProbeID = probeID
-	q.activeHTTPProbeSentAt = now
+	q.probes.seq++
+	probeID := fmt.Sprintf("http-probe-%d", q.probes.seq)
+	q.probes.activeHTTPClient = c.ID
+	q.probes.activeHTTPID = probeID
+	q.probes.activeHTTPSentAt = now
 
 	base := strings.TrimRight(strings.TrimSpace(serverBaseURL), "/")
-	return &protocol.NetworkProbeDirective{
+	return &contract.NetworkProbeDirective{
 		Type:    "http",
 		ProbeID: probeID,
-		URL:     base + protocol.RouteNetProbe,
+		URL:     base + contract.RouteNetProbe,
 		Bytes:   netdiag.DefaultHTTPProbeBytes,
 	}
 }
 
 // ReportClientNetProbe records active HTTP RTT & throughput probe metrics reported by a client.
-func (q *QueueManager) ReportClientNetProbe(clientID string, probe protocol.ClientNetworkProbe) error {
+func (q *QueueManager) ReportClientNetProbe(clientID string, probe contract.ClientNetworkProbe) error {
 	q.mu.Lock()
 	c, ok := q.findClientLocked(clientID)
 	if !ok {
@@ -174,10 +174,10 @@ func (q *QueueManager) ReportClientNetProbe(clientID string, probe protocol.Clie
 	cp := probe
 	c.NetworkProbe = &cp
 	c.LastSeen = time.Now()
-	if q.activeHTTPProbeClient == c.ID {
-		q.activeHTTPProbeClient = ""
-		q.activeHTTPProbeID = ""
-		q.activeHTTPProbeSentAt = time.Time{}
+	if q.probes.activeHTTPClient == c.ID {
+		q.probes.activeHTTPClient = ""
+		q.probes.activeHTTPID = ""
+		q.probes.activeHTTPSentAt = time.Time{}
 	}
 	evaluateClientNetworkLocked(c)
 	obs := q.snapshotObserversLocked()
@@ -195,7 +195,7 @@ func (q *QueueManager) TriggerClientNetProbe(clientID string) error {
 		q.mu.Unlock()
 		return fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
-	if c.State != protocol.StatePendingApproval {
+	if c.State != contract.StatePendingApproval {
 		q.mu.Unlock()
 		return fmt.Errorf("chỉ có thể đo đường truyền khi máy trạm đang ở trạng thái chờ duyệt (%s)", c.State)
 	}
@@ -214,7 +214,7 @@ func (q *QueueManager) TriggerAllNetProbes() int {
 	queued := 0
 	for _, id := range q.clientOrder {
 		c, ok := q.clients[id]
-		if !ok || c.State != protocol.StatePendingApproval {
+		if !ok || c.State != contract.StatePendingApproval {
 			continue
 		}
 		q.enqueueNetProbeLocked(c.ID)
@@ -228,8 +228,8 @@ func (q *QueueManager) TriggerAllNetProbes() int {
 }
 
 // RefreshStaticMulticastReadiness updates server NIC and socket readiness when no mini-burst has run yet.
-func (q *QueueManager) refreshStaticMulticastLocked(srv protocol.ServerNetworkInfo, cfg protocol.DeployConfig) {
-	if q.activeMCProbe != nil {
+func (q *QueueManager) refreshStaticMulticastLocked(srv contract.ServerNetworkInfo, cfg contract.DeployConfig) {
+	if q.probes.activeMC != nil {
 		return
 	}
 	portBase := cfg.MulticastPortBase
@@ -245,24 +245,24 @@ func (q *QueueManager) refreshStaticMulticastLocked(srv protocol.ServerNetworkIn
 			socketErr = err.Error()
 		}
 	}
-	if q.mcProbeReport.CheckedAt == nil {
-		q.mcProbeReport = netdiag.ClassifyMulticastProbe(srv, socketOK, socketErr, nil)
+	if q.probes.mcReport.CheckedAt == nil {
+		q.probes.mcReport = netdiag.ClassifyMulticastProbe(srv, socketOK, socketErr, nil)
 	} else {
-		q.mcProbeReport.SocketOK = socketOK
-		q.mcProbeReport.SocketError = socketErr
+		q.probes.mcReport.SocketOK = socketOK
+		q.probes.mcReport.SocketError = socketErr
 	}
 }
 
 // StartMulticastProbe checks server socket/NIC readiness and, when pending clients exist,
 // runs an in-memory ~1.5 MiB LDMC mini-burst test across all pending clients without touching client disks.
-func (q *QueueManager) StartMulticastProbe() (protocol.MulticastProbeReport, error) {
+func (q *QueueManager) StartMulticastProbe() (contract.MulticastProbeReport, error) {
 	q.mu.Lock()
-	if q.activeWave != nil {
+	if q.waves.active != nil {
 		q.mu.Unlock()
-		return protocol.MulticastProbeReport{}, errors.New("đang có đợt phát Multicast chạy — chờ hoàn tất trước khi kiểm tra Multicast")
+		return contract.MulticastProbeReport{}, errors.New("đang có đợt phát Multicast chạy — chờ hoàn tất trước khi kiểm tra Multicast")
 	}
-	if q.activeMCProbe != nil {
-		rep := cloneMulticastProbeReport(q.mcProbeReport)
+	if q.probes.activeMC != nil {
+		rep := cloneMulticastProbeReport(q.probes.mcReport)
 		q.mu.Unlock()
 		return rep, nil
 	}
@@ -286,10 +286,10 @@ func (q *QueueManager) StartMulticastProbe() (protocol.MulticastProbeReport, err
 	}
 
 	now := time.Now()
-	pendingClients := make([]*protocol.ClientStatus, 0)
+	pendingClients := make([]*contract.ClientStatus, 0)
 	for _, id := range q.clientOrder {
 		c, ok := q.clients[id]
-		if !ok || c.State != protocol.StatePendingApproval {
+		if !ok || c.State != contract.StatePendingApproval {
 			continue
 		}
 		pendingClients = append(pendingClients, c)
@@ -298,17 +298,17 @@ func (q *QueueManager) StartMulticastProbe() (protocol.MulticastProbeReport, err
 	if !socketOK || len(pendingClients) == 0 {
 		report := netdiag.ClassifyMulticastProbe(srv, socketOK, socketErr, nil)
 		report.CheckedAt = &now
-		q.mcProbeReport = report
+		q.probes.mcReport = report
 		obs := q.snapshotObserversLocked()
 		q.mu.Unlock()
 		notifyObservers(obs)
 		return cloneMulticastProbeReport(report), nil
 	}
 
-	q.netProbeSeq++
-	probeID := fmt.Sprintf("mc-probe-%d", q.netProbeSeq)
+	q.probes.seq++
+	probeID := fmt.Sprintf("mc-probe-%d", q.probes.seq)
 	clientSet := make(map[string]bool, len(pendingClients))
-	clientMeta := make(map[string]protocol.MulticastProbeClientResult, len(pendingClients))
+	clientMeta := make(map[string]contract.MulticastProbeClientResult, len(pendingClients))
 	clientSpeeds := make([]int, 0, len(pendingClients))
 	for _, c := range pendingClients {
 		clientSet[c.ID] = true
@@ -317,7 +317,7 @@ func (q *QueueManager) StartMulticastProbe() (protocol.MulticastProbeReport, err
 			spd = c.Registration.NIC.SpeedMbps
 			clientSpeeds = append(clientSpeeds, spd)
 		}
-		clientMeta[c.ID] = protocol.MulticastProbeClientResult{
+		clientMeta[c.ID] = contract.MulticastProbeClientResult{
 			ProbeID:       probeID,
 			ClientID:      c.ID,
 			DisplayName:   resolveClientDisplayName(c),
@@ -332,12 +332,12 @@ func (q *QueueManager) StartMulticastProbe() (protocol.MulticastProbeReport, err
 		groupAddr:  groupAddr,
 		clients:    clientSet,
 		dispatched: make(map[string]bool, len(pendingClients)),
-		results:    make(map[string]protocol.MulticastProbeClientResult, len(pendingClients)),
+		results:    make(map[string]contract.MulticastProbeClientResult, len(pendingClients)),
 		cancel:     cancel,
 		allDoneCh:  make(chan struct{}),
 	}
-	q.activeMCProbe = probe
-	q.mcProbeReport = protocol.MulticastProbeReport{
+	q.probes.activeMC = probe
+	q.probes.mcReport = contract.MulticastProbeReport{
 		Status:       "running",
 		SocketOK:     true,
 		TotalClients: len(pendingClients),
@@ -382,7 +382,7 @@ func (q *QueueManager) StartMulticastProbe() (protocol.MulticastProbeReport, err
 		grace.Stop()
 
 		q.mu.Lock()
-		results := make([]protocol.MulticastProbeClientResult, 0, len(clientMeta))
+		results := make([]contract.MulticastProbeClientResult, 0, len(clientMeta))
 		for id, baseMeta := range clientMeta {
 			if reported, ok := probe.results[id]; ok {
 				if reported.DisplayName == "" {
@@ -407,20 +407,20 @@ func (q *QueueManager) StartMulticastProbe() (protocol.MulticastProbeReport, err
 		finishedAt := time.Now()
 		report := netdiag.ClassifyMulticastProbe(srv, true, "", results)
 		report.CheckedAt = &finishedAt
-		q.mcProbeReport = report
-		if q.activeMCProbe == probe {
-			q.activeMCProbe = nil
+		q.probes.mcReport = report
+		if q.probes.activeMC == probe {
+			q.probes.activeMC = nil
 		}
 		doneObs := q.snapshotObserversLocked()
 		q.mu.Unlock()
 		notifyObservers(doneObs)
 	}()
 
-	return cloneMulticastProbeReport(q.mcProbeReport), nil
+	return cloneMulticastProbeReport(q.probes.mcReport), nil
 }
 
 // ReportClientMulticastProbe records a client's result from an active multicast mini-burst probe.
-func (q *QueueManager) ReportClientMulticastProbe(clientID string, res protocol.MulticastProbeClientResult) error {
+func (q *QueueManager) ReportClientMulticastProbe(clientID string, res contract.MulticastProbeClientResult) error {
 	q.mu.Lock()
 	c, ok := q.findClientLocked(clientID)
 	if !ok {
@@ -435,11 +435,11 @@ func (q *QueueManager) ReportClientMulticastProbe(clientID string, res protocol.
 	if res.LinkSpeedMbps == 0 && c.Registration.NIC != nil {
 		res.LinkSpeedMbps = c.Registration.NIC.SpeedMbps
 	}
-	if q.activeMCProbe != nil && (res.ProbeID == "" || res.ProbeID == q.activeMCProbe.id) {
-		q.activeMCProbe.results[c.ID] = res
-		if len(q.activeMCProbe.results) >= len(q.activeMCProbe.clients) && !q.activeMCProbe.closed {
-			q.activeMCProbe.closed = true
-			close(q.activeMCProbe.allDoneCh)
+	if q.probes.activeMC != nil && (res.ProbeID == "" || res.ProbeID == q.probes.activeMC.id) {
+		q.probes.activeMC.results[c.ID] = res
+		if len(q.probes.activeMC.results) >= len(q.probes.activeMC.clients) && !q.probes.activeMC.closed {
+			q.probes.activeMC.closed = true
+			close(q.probes.activeMC.allDoneCh)
 		}
 	}
 	q.mu.Unlock()
@@ -455,15 +455,15 @@ func (q *QueueManager) KickMulticastClient(clientID string) error {
 		q.mu.Unlock()
 		return fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
-	if q.activeWave == nil || !q.activeWave.clients[c.ID] {
+	if q.waves.active == nil || !q.waves.active.clients[c.ID] {
 		q.mu.Unlock()
 		return fmt.Errorf("máy trạm %s không nằm trong đợt phát Multicast đang hoạt động", c.ID)
 	}
-	waveID := q.activeWave.id
+	waveID := q.waves.active.id
 	mcSvc := q.multicast
 	now := time.Now()
 	q.detachClientFromWaveLocked(c.ID)
-	c.State = protocol.StateFailed
+	c.State = contract.StateFailed
 	c.SpeedMBps = 0
 	c.QueuePosition = 0
 	c.MulticastKicked = true
@@ -482,17 +482,17 @@ func (q *QueueManager) KickMulticastClient(clientID string) error {
 
 func (q *QueueManager) updateMulticastWaveStats(sessionID string, st mcast.SenderStats) {
 	q.mu.Lock()
-	if q.activeWave == nil || q.activeWave.id != sessionID {
+	if q.waves.active == nil || q.waves.active.id != sessionID {
 		q.mu.Unlock()
 		return
 	}
-	q.activeWave.stats = st
+	q.waves.active.stats = st
 	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
 	notifyObservers(obs)
 }
 
-func evaluateClientNetworkLocked(c *protocol.ClientStatus) {
+func evaluateClientNetworkLocked(c *contract.ClientStatus) {
 	if c == nil {
 		return
 	}
@@ -507,14 +507,14 @@ func evaluateClientNetworkLocked(c *protocol.ClientStatus) {
 	c.Bottleneck = bneck
 }
 
-func cloneMulticastProbeReport(r protocol.MulticastProbeReport) protocol.MulticastProbeReport {
+func cloneMulticastProbeReport(r contract.MulticastProbeReport) contract.MulticastProbeReport {
 	out := r
 	if r.CheckedAt != nil {
 		t := *r.CheckedAt
 		out.CheckedAt = &t
 	}
 	if r.Clients != nil {
-		out.Clients = make([]protocol.MulticastProbeClientResult, len(r.Clients))
+		out.Clients = make([]contract.MulticastProbeClientResult, len(r.Clients))
 		copy(out.Clients, r.Clients)
 	}
 	return out

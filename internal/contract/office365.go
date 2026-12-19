@@ -250,12 +250,12 @@ func Office365ExcludedApps(cfg *Office365Config) []string {
 }
 
 type odtXMLConfig struct {
-	XMLName    xml.Name        `xml:"Configuration"`
-	Add        odtXMLAdd       `xml:"Add"`
-	RemoveMSI  *odtXMLEmpty    `xml:"RemoveMSI,omitempty"`
-	Updates    odtXMLUpdates   `xml:"Updates"`
-	Display    odtXMLDisplay   `xml:"Display"`
-	Properties []odtXMLProp    `xml:"Property"`
+	XMLName    xml.Name      `xml:"Configuration"`
+	Add        odtXMLAdd     `xml:"Add"`
+	RemoveMSI  *odtXMLEmpty  `xml:"RemoveMSI,omitempty"`
+	Updates    odtXMLUpdates `xml:"Updates"`
+	Display    odtXMLDisplay `xml:"Display"`
+	Properties []odtXMLProp  `xml:"Property"`
 }
 
 type odtXMLAdd struct {

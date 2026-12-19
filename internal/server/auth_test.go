@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"lan-deploy/internal/contract"
-	"lan-deploy/internal/protocol"
 )
 
 func newAdminTestRequest(method, target string, body io.Reader) *http.Request {
@@ -22,7 +21,7 @@ func newAdminTestRequest(method, target string, body io.Reader) *http.Request {
 
 func TestAdminAuthLoopbackVsLANAndSessionLifecycle(t *testing.T) {
 	tmp := t.TempDir()
-	cfgStore, _, err := OpenConfigStore(filepath.Join(tmp, "config.json"), protocol.DHCPModeProxy)
+	cfgStore, _, err := OpenConfigStore(filepath.Join(tmp, "config.json"), contract.DHCPModeProxy)
 	if err != nil {
 		t.Fatalf("OpenConfigStore failed: %v", err)
 	}
@@ -77,7 +76,7 @@ func TestAdminAuthLoopbackVsLANAndSessionLifecycle(t *testing.T) {
 
 	// 3. Public bootstrap scripts remain accessible from LAN without login.
 	for _, pubPath := range []string{
-		protocol.RouteLANFixCmd,
+		contract.RouteLANFixCmd,
 		contract.RouteWinInstallAgentCmd,
 		contract.RouteWinUninstallAgentCmd,
 		contract.RouteWinRunCmd,

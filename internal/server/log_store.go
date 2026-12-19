@@ -6,8 +6,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
-	"lan-deploy/internal/protocol"
 )
 
 const clientLogTruncatedBanner = "[... log truncated to last 64 KiB ...]\n"
@@ -71,14 +71,14 @@ func (s *PostInstallLogStore) Put(clientID string, raw []byte, now time.Time) (s
 }
 
 // Get returns the stored log response for clientID.
-func (s *PostInstallLogStore) Get(clientID string) (protocol.ClientLogResponse, bool) {
+func (s *PostInstallLogStore) Get(clientID string) (contract.ClientLogResponse, bool) {
 	s.mu.RLock()
 	entry, ok := s.entries[clientID]
 	s.mu.RUnlock()
 	if !ok {
-		return protocol.ClientLogResponse{}, false
+		return contract.ClientLogResponse{}, false
 	}
-	return protocol.ClientLogResponse{
+	return contract.ClientLogResponse{
 		ClientID:  clientID,
 		Log:       entry.text,
 		SizeBytes: entry.sizeBytes,

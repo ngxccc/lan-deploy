@@ -187,4 +187,65 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
     expect(html).toContain("bootassets/initramfs.cpio.gz");
     expect(html).toContain("Cần cập nhật");
   });
+
+  test("PXEQueueTab renders MulticastProbeReport details and full current_step without truncate", () => {
+    const longStep = "Waiting for Windows Post-Install drivers & scripts (installing NVIDIA display driver 560.94)";
+    const customSnapshot: ServerSnapshot = {
+      ...snapshot,
+      clients: (snapshot.clients ?? []).map((c, idx) =>
+        idx === 0 ? { ...c, current_step: longStep } : c
+      ),
+      network: {
+        ...snapshot.network,
+        multicast_probe: {
+          status: "degraded",
+          socket_ok: true,
+          checked_at: "2026-12-19T10:00:00Z",
+          summary: "2/2 máy nhận gói Multicast nhưng tỉ lệ mất gói 2.4%",
+          recommendation: "Kiểm tra IGMP Snooping trên switch hoặc hạ bitrate.",
+          total_clients: 2,
+          reachable_clients: 2,
+          avg_loss_percent: 2.4,
+          min_throughput_mbps: 68.5,
+          clients: [
+            {
+              client_id: "c-01",
+              display_name: "PC-01",
+              link_speed_mbps: 1000,
+              packets_sent: 100,
+              packets_received: 98,
+              loss_percent: 2.0,
+              throughput_mbps: 72.3,
+              rtt_ms: 1.4,
+              status: "degraded",
+            },
+          ],
+        },
+      },
+    };
+
+    const html = renderToStaticMarkup(
+      <PXEQueueTab
+        snapshot={customSnapshot}
+        selectedDisks={{}}
+        onSelectDisk={noop}
+        onApproveClient={noop}
+        onApproveAll={noop}
+        onClientAction={noop}
+        onInspectHardware={noop}
+        onOpenLogs={noop}
+        onMulticastAction={noop}
+      />
+    );
+    const decoded = decodeHTML(html);
+
+    expect(decoded).toContain("Kết quả đo Multicast");
+    expect(decoded).toContain("2/2 máy nhận gói Multicast nhưng tỉ lệ mất gói 2.4%");
+    expect(decoded).toContain("Kiểm tra IGMP Snooping trên switch hoặc hạ bitrate.");
+    expect(decoded).toContain("PC-01");
+    expect(decoded).toContain("98/100");
+    expect(decoded).toContain("72.3 MB/s");
+    expect(decoded).toContain(longStep);
+    expect(html).not.toContain("max-w-[260px] truncate");
+  });
 });

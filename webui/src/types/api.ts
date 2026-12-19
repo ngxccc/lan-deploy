@@ -319,6 +319,45 @@ export interface MulticastStatus {
   top_nack_count?: number;
 }
 
+export type MulticastProbeStatus = "unknown" | "running" | "good" | "degraded" | "unsupported";
+
+export interface MulticastProbeClientResult {
+  probe_id?: string;
+  client_id: string;
+  display_name?: string;
+  link_speed_mbps?: number;
+  packets_sent?: number;
+  packets_received?: number;
+  nack_chunks?: number;
+  loss_percent: number;
+  throughput_mbps?: number;
+  rtt_ms?: number;
+  status?: MulticastProbeStatus;
+  error?: string;
+}
+
+export interface MulticastProbeReport {
+  status: MulticastProbeStatus;
+  socket_ok: boolean;
+  socket_error?: string;
+  checked_at?: string;
+  summary?: string;
+  recommendation?: string;
+  total_clients?: number;
+  reachable_clients?: number;
+  avg_loss_percent?: number;
+  min_throughput_mbps?: number;
+  clients?: MulticastProbeClientResult[];
+}
+
+export interface ClientLogResponse {
+  client_id: string;
+  log: string;
+  size_bytes: number;
+  truncated: boolean;
+  updated_at: string;
+}
+
 export interface NetworkHealthSnapshot {
   server?: Record<string, unknown>;
   auto_tune_enabled?: boolean;
@@ -327,7 +366,7 @@ export interface NetworkHealthSnapshot {
   concurrency_throttled?: boolean;
   concurrency_throttle_reason?: string;
   active_probe_client_id?: string;
-  multicast_probe?: Record<string, unknown>;
+  multicast_probe?: MulticastProbeReport;
   alerts?: Array<Record<string, unknown>>;
 }
 

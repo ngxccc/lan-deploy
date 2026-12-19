@@ -23,12 +23,12 @@ export function LogViewerDialog({
 }: LogViewerDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-w-4xl">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <pre className="max-h-[60vh] overflow-auto rounded-md border border-border bg-black/90 p-3 font-mono text-xs text-zinc-200 whitespace-pre-wrap">
+        <pre className="max-h-[75vh] overflow-auto rounded-md border border-border bg-black/90 p-3 font-mono text-xs leading-relaxed text-zinc-200 whitespace-pre-wrap break-words">
           {content}
         </pre>
       </DialogContent>

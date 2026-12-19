@@ -368,12 +368,12 @@ export function WindowsLabView({
                                         ? "Đang gỡ"
                                         : "Offline"}
                                 </Badge>
-                                {a.current_step && (
-                                  <span className="max-w-[220px] truncate text-xs text-muted-foreground">
-                                    {a.current_step}
-                                  </span>
-                                )}
                               </div>
+                              {a.current_step && (
+                                <div className="mt-1 max-w-lg break-words whitespace-pre-wrap text-xs text-muted-foreground">
+                                  {a.current_step}
+                                </div>
+                              )}
                               {a.state === "busy" && (
                                 <Progress
                                   value={Math.round(a.progress_percent || 0)}

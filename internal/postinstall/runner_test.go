@@ -1321,7 +1321,6 @@ func TestExplorerFolderOptionsBuiltinTasks(t *testing.T) {
 		contract.BuiltinTaskExplorerNavExpandCurrent,
 		contract.BuiltinTaskExplorerNavShowAllFolders,
 		contract.BuiltinTaskExplorerShowProtectedOSFiles,
-		contract.BuiltinTaskExplorerEnableCheckboxSelect,
 		contract.BuiltinTaskExplorerRestorePreviousFolders,
 	}
 	for _, id := range tasks {
@@ -1343,7 +1342,6 @@ func TestExplorerFolderOptionsBuiltinTasks(t *testing.T) {
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPaneExpandToCurrentFolder`:  1,
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPaneShowAllFolders`:         1,
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowSuperHidden`:               1,
-		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\AutoCheckSelect`:               1,
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\PersistBrowsers`:               1,
 	}
 	for k, wantVal := range want {

@@ -91,8 +91,6 @@ func (r *runnerState) executeBuiltinTask(ctx context.Context, taskID string) err
 		return r.taskExplorerNavShowAllFolders()
 	case contract.BuiltinTaskExplorerShowProtectedOSFiles:
 		return r.taskExplorerShowProtectedOSFiles()
-	case contract.BuiltinTaskExplorerEnableCheckboxSelect:
-		return r.taskExplorerEnableCheckboxSelect()
 	case contract.BuiltinTaskExplorerRestorePreviousFolders:
 		return r.taskExplorerRestorePreviousFolders()
 	case contract.BuiltinTaskTaskbarAlignLeft:
@@ -721,14 +719,6 @@ func (r *runnerState) taskExplorerShowProtectedOSFiles() error {
 	return nil
 }
 
-func (r *runnerState) taskExplorerEnableCheckboxSelect() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "AutoCheckSelect", 1); err != nil {
-		return fmt.Errorf("explorer enable checkbox select registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\AutoCheckSelect = 1`)
-	return nil
-}
 
 func (r *runnerState) taskExplorerRestorePreviousFolders() error {
 	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`

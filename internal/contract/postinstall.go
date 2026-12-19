@@ -83,7 +83,6 @@ const (
 	BuiltinTaskExplorerNavExpandCurrent         = "explorer_nav_expand_current"
 	BuiltinTaskExplorerNavShowAllFolders        = "explorer_nav_show_all_folders"
 	BuiltinTaskExplorerShowProtectedOSFiles     = "explorer_show_protected_os_files"
-	BuiltinTaskExplorerEnableCheckboxSelect     = "explorer_enable_checkbox_select"
 	BuiltinTaskExplorerRestorePreviousFolders   = "explorer_restore_previous_folders"
 
 	// Group 3: ui_input (Taskbar, Giao diện & Chuột/Phím)
@@ -310,12 +309,6 @@ var builtinTaskCatalog = []BuiltinTaskSpec{
 		ID:          BuiltinTaskExplorerShowProtectedOSFiles,
 		Title:       "Hiện file hệ thống được bảo vệ (bỏ ẩn Protected OS Files)",
 		Description: "Đặt ShowSuperHidden=1 (dành cho kỹ thuật viên cần xem bootmgr, pagefile, desktop.ini).",
-		Category:    "explorer",
-	},
-	{
-		ID:          BuiltinTaskExplorerEnableCheckboxSelect,
-		Title:       "Bật ô tick chọn nhiều tệp (Use check boxes to select items)",
-		Description: "Đặt AutoCheckSelect=1 để chọn nhiều tệp/thư mục nhanh bằng ô tích.",
 		Category:    "explorer",
 	},
 	{

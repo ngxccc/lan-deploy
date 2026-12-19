@@ -1,0 +1,121 @@
+import type { ReactNode } from "react";
+import { Download, ShieldCheck, Wrench } from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/index";
+
+interface BootstrapScriptItem {
+  href: string;
+  filename: string;
+  shortLabel: string;
+  title: string;
+  description: ReactNode;
+  primary?: boolean;
+  icon: "shield" | "wrench" | "download";
+}
+
+const BOOTSTRAP_SCRIPTS: BootstrapScriptItem[] = [
+  {
+    href: "/win/install-agent.cmd",
+    filename: "lan-deploy-install-agent.cmd",
+    shortLabel: "Cài Agent + Tự sửa LAN (.cmd)",
+    title: "Cài Agent + Tự sửa LAN (Khuyên dùng)",
+    description:
+      "Chạy 1 lần với quyền Administrator: tự động chuyển mạng Public → Private, mở Ping & SMB 445, tải và cài LAN Deploy Windows Service.",
+    primary: true,
+    icon: "shield",
+  },
+  {
+    href: "/lan/fix.cmd",
+    filename: "lan-deploy-fix-lan.cmd",
+    shortLabel: "Sửa mạng LAN / Firewall (.cmd)",
+    title: "Chỉ sửa mạng LAN & Firewall",
+    description:
+      "Chẩn đoán 4 bước trước/sau khi sửa, xuất báo cáo chi tiết ra file text mà không cài thêm Service.",
+    icon: "wrench",
+  },
+  {
+    href: "/win/run.cmd",
+    filename: "lan-deploy-run.cmd",
+    shortLabel: "Chạy Post-Install 1 lần (.cmd)",
+    title: "Chạy Post-Install 1 lần (One-shot)",
+    description:
+      "Tải và chạy ngay các tác vụ Post-Install đã cấu hình trên Server mà không cài Service chạy nền.",
+    icon: "download",
+  },
+  {
+    href: "/win/uninstall-agent.cmd",
+    filename: "lan-deploy-uninstall-agent.cmd",
+    shortLabel: "Gỡ cài đặt Agent (.cmd)",
+    title: "Gỡ cài đặt Agent",
+    description: (
+      <>
+        Dừng Windows Service, gỡ sạch <code>LanDeployAgent</code> và xóa thư mục{" "}
+        <code>C:\ProgramData\LanDeploy</code>.
+      </>
+    ),
+    icon: "download",
+  },
+];
+
+function renderIcon(icon: BootstrapScriptItem["icon"]) {
+  if (icon === "shield") return <ShieldCheck className="size-4" />;
+  if (icon === "wrench") return <Wrench className="size-4" />;
+  return <Download className="size-4" />;
+}
+
+interface ScriptDownloadGridProps {
+  variant?: "compact" | "cards";
+}
+
+export function ScriptDownloadGrid({ variant = "cards" }: ScriptDownloadGridProps) {
+  if (variant === "compact") {
+    return (
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        {BOOTSTRAP_SCRIPTS.map((item) => (
+          <a
+            key={item.href}
+            href={item.href}
+            download
+            className={
+              item.primary
+                ? "inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition hover:bg-primary/90"
+                : "inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition hover:bg-accent"
+            }
+          >
+            {renderIcon(item.icon)}
+            {item.shortLabel}
+          </a>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      {BOOTSTRAP_SCRIPTS.map((item) => (
+        <Card key={item.href}>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              {item.icon !== "download" && renderIcon(item.icon)}
+              {item.title}
+            </CardTitle>
+            <CardDescription>{item.description}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <a
+              href={item.href}
+              download
+              className={
+                item.primary
+                  ? "inline-flex h-9 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                  : "inline-flex h-9 items-center justify-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-accent"
+              }
+            >
+              <Download className="size-4" />
+              Tải {item.filename}
+            </a>
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
+}

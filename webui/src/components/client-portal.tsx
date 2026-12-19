@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Download, Lock, Monitor, ShieldCheck, Wrench } from "lucide-react";
+import { Download, Lock, Monitor } from "lucide-react";
 import {
   Alert,
   AlertDescription,
@@ -12,6 +12,7 @@ import {
   Input,
   Separator,
 } from "@/index";
+import { ScriptDownloadGrid } from "@/components/script-download-grid";
 
 interface ClientPortalProps {
   onLoginSuccess: (isLoopback: boolean) => void;
@@ -70,40 +71,7 @@ export function ClientPortal({ onLoginSuccess }: ClientPortalProps) {
               <Download className="size-3.5" />
               Tải script cho máy Windows
             </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <a
-                href="/win/install-agent.cmd"
-                download
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition hover:bg-primary/90"
-              >
-                <ShieldCheck className="size-4" />
-                Cài Agent + Tự sửa LAN (.cmd)
-              </a>
-              <a
-                href="/lan/fix.cmd"
-                download
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition hover:bg-accent"
-              >
-                <Wrench className="size-4" />
-                Sửa mạng LAN / Firewall (.cmd)
-              </a>
-              <a
-                href="/win/run.cmd"
-                download
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition hover:bg-accent"
-              >
-                <Download className="size-4" />
-                Chạy Post-Install 1 lần (.cmd)
-              </a>
-              <a
-                href="/win/uninstall-agent.cmd"
-                download
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition hover:bg-accent"
-              >
-                <Download className="size-4" />
-                Gỡ cài đặt Agent (.cmd)
-              </a>
-            </div>
+            <ScriptDownloadGrid variant="compact" />
           </div>
 
           <Separator />

@@ -11,13 +11,13 @@ import {
   X,
 } from "lucide-react";
 import { Badge, Button, Toaster, toast } from "@/index";
-import { ClientPortal } from "@/components/ClientPortal";
+import { ClientPortal } from "@/components/client-portal";
 import { apiRequest } from "@/lib/api";
 import type { AuthStatus, ConsoleLogEntry, ServerSnapshot } from "@/types/api";
-import { OverviewView, type NavSection } from "@/views/OverviewView";
-import { PXEWorkflowView } from "@/views/PXEWorkflowView";
-import { SystemView } from "@/views/SystemView";
-import { WindowsLabView } from "@/views/WindowsLabView";
+import { OverviewView, type NavSection } from "@/views/overview-view";
+import { PXEWorkflowView } from "@/views/pxe-workflow-view";
+import { SystemView } from "@/views/system-view";
+import { WindowsLabView } from "@/views/windows-lab-view";
 
 const NAV_ITEMS: Array<{
   id: NavSection;

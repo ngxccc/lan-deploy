@@ -97,7 +97,7 @@ export function PXEConfigTab({
               onChange={(e) => onPatchDraft({ layout_mode: e.target.value as LayoutMode })}
             >
               <option value="split_cd">Chia 2 ổ C: (Windows) + D: (Data)</option>
-              <option value="single_c">Gộp 1 ổ C: duy nhất (toàn bộ đĩa)</option>
+              <option value="full_c">Gộp 1 ổ C: duy nhất (toàn bộ đĩa)</option>
               <option value="custom">Tùy chỉnh nhiều phân vùng (1–4 ổ)</option>
             </NativeSelect>
           </div>

@@ -42,7 +42,6 @@ export function useDraftConfig(source: DeployConfig) {
         label: cur.length === 0 ? "Windows" : `Data${cur.length}`,
         size_gb: 100,
         fill_remaining: true,
-        fs_type: "ntfs",
       },
     ];
     patchDraft({ custom_partitions: next });

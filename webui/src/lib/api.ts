@@ -105,6 +105,7 @@ export const UTILITY_GROUP_LABELS: Record<string, string> = {
   performance: "Hiệu năng & Nguồn điện",
   privacy: "Quyền riêng tư & Gỡ Bloatware",
   explorer: "Giao diện & File Explorer",
+  ui_input: "Giao diện, Bàn phím & Trải nghiệm",
   system: "Hệ thống & Mạng phòng máy",
 };
 
@@ -117,7 +118,7 @@ export function groupBuiltinTasks(
     if (!buckets[cat]) buckets[cat] = [];
     buckets[cat].push(t);
   }
-  const order = ["performance", "system", "privacy", "explorer"];
+  const order = ["performance", "system", "privacy", "explorer", "ui_input"];
   const keys = [
     ...order.filter((k) => buckets[k]?.length),
     ...Object.keys(buckets).filter((k) => !order.includes(k)),

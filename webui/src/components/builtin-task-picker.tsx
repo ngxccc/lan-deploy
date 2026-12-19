@@ -29,13 +29,17 @@ export function BuiltinTaskPicker({
             </div>
             <div className="space-y-1.5">
               {grp.items.map((t) => (
-                <label key={t.id} className="flex cursor-pointer items-start gap-2 text-xs">
+                <label
+                  key={t.id}
+                  title={t.description || t.title}
+                  className="flex cursor-pointer items-start gap-2 text-xs"
+                >
                   <Checkbox
                     checked={selected.includes(t.id)}
                     onCheckedChange={() => onToggle(t.id)}
                     className="mt-0.5"
                   />
-                  <span>{t.name}</span>
+                  <span>{t.title}</span>
                 </label>
               ))}
             </div>

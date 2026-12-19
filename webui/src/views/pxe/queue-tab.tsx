@@ -48,18 +48,20 @@ export function PXEQueueTab({
 
   return (
     <div className="space-y-4">
-      {mc.active && (
+      {(mc.active || mc.waiting_clients > 0) && (
         <Alert>
           <Radio className="size-4" />
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>
-              Đợt Multicast ({mc.image_name}): <strong>{mc.joined_clients}</strong> máy tham gia ·{" "}
-              {mc.phase === "waiting"
-                ? `Chờ thêm ${mc.wait_remaining_sec}s`
-                : `${Math.round(mc.progress_percent || 0)}% (${(mc.rate_mbps || 0).toFixed(1)} MB/s)`}
+              Đợt Multicast ({mc.image_name || snapshot.config.image_name || "PXE"}):{" "}
+              <strong>{mc.active ? mc.active_clients : mc.waiting_clients}</strong> máy tham gia ·{" "}
+              {!mc.active
+                ? `Đang chờ gom máy (${mc.waiting_clients} máy chờ)`
+                : `${(mc.total_bytes ?? 0) > 0 ? Math.round(((mc.bytes_sent ?? 0) / (mc.total_bytes ?? 1)) * 100) : 0}% (${(mc.speed_mbps || 0).toFixed(1)} MB/s)`}
+              {mc.last_error ? ` · Lỗi: ${mc.last_error}` : ""}
             </span>
             <div className="flex gap-2">
-              {mc.phase === "waiting" && (
+              {!mc.active && mc.waiting_clients > 0 && (
                 <Button
                   size="sm"
                   onClick={() =>
@@ -197,7 +199,10 @@ export function PXEQueueTab({
                             </div>
                           )}
                           {c.error_message && (
-                            <div className="mt-0.5 max-w-[260px] truncate text-xs text-destructive">
+                            <div
+                              title={c.error_message}
+                              className="mt-0.5 max-w-md break-words text-xs text-destructive"
+                            >
                               {c.error_message}
                             </div>
                           )}

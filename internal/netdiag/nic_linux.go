@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
-func probeOSNIC(iface *net.Interface, info *protocol.ServerNetworkInfo) {
+func probeOSNIC(iface *net.Interface, info *contract.ServerNetworkInfo) {
 	if info == nil {
 		return
 	}
@@ -27,7 +27,7 @@ func probeOSNIC(iface *net.Interface, info *protocol.ServerNetworkInfo) {
 }
 
 // ProbeLinuxSysClassNet populates NIC link/error metrics from a Linux sysfs /sys/class/net directory.
-func ProbeLinuxSysClassNet(sysClassNetDir, ifaceName string, info *protocol.ServerNetworkInfo) {
+func ProbeLinuxSysClassNet(sysClassNetDir, ifaceName string, info *contract.ServerNetworkInfo) {
 	if info == nil || strings.TrimSpace(ifaceName) == "" {
 		return
 	}

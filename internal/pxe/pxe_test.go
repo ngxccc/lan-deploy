@@ -14,7 +14,7 @@ import (
 	"time"
 	"unsafe"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 func TestDetectClientArch(t *testing.T) {
@@ -174,7 +174,7 @@ func TestDHCPPacketParseAndBuild(t *testing.T) {
 func TestProxyDHCPOfferAndPort4011Ack(t *testing.T) {
 	srvIP := net.IPv4(192, 168, 1, 20).To4()
 	svc := NewService(Config{
-		Mode:     protocol.DHCPModeProxy,
+		Mode:     contract.DHCPModeProxy,
 		ServerIP: srvIP,
 		HTTPPort: 8080,
 	}, nil)
@@ -262,7 +262,7 @@ func TestStandaloneDHCPLeaseAllocation(t *testing.T) {
 	dns := net.IPv4(8, 8, 8, 8).To4()
 
 	svc := NewService(Config{
-		Mode:       protocol.DHCPModeStandalone,
+		Mode:       contract.DHCPModeStandalone,
 		ServerIP:   srvIP,
 		HTTPPort:   8080,
 		PoolStart:  poolStart,
@@ -488,7 +488,7 @@ func TestTFTPEndToEndTransfer(t *testing.T) {
 	}
 
 	svc := NewService(Config{
-		Mode:          protocol.DHCPModeProxy,
+		Mode:          contract.DHCPModeProxy,
 		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
 		HTTPPort:      8080,
 		BootAssetsDir: assetsDir,
@@ -623,7 +623,7 @@ func TestGenerateGRUBConfig(t *testing.T) {
 
 func TestServiceLifecycle(t *testing.T) {
 	svc := NewService(Config{
-		Mode:          protocol.DHCPModeProxy,
+		Mode:          contract.DHCPModeProxy,
 		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
 		HTTPPort:      8080,
 		BootAssetsDir: t.TempDir(),
@@ -727,7 +727,7 @@ func TestStandaloneDHCPInformReply(t *testing.T) {
 		t.Fatalf("newLeasePool: %v", err)
 	}
 	eng := newDHCPEngine(Config{
-		Mode:       protocol.DHCPModeStandalone,
+		Mode:       contract.DHCPModeStandalone,
 		ServerIP:   srvIP,
 		HTTPPort:   8080,
 		SubnetMask: net.IPv4(255, 255, 255, 0),
@@ -800,7 +800,7 @@ func TestTFTPSymlinkEscapeAndWRQRejection(t *testing.T) {
 	_ = os.Symlink(filepath.Join(assetsDir, "missing-target"), danglingLink)
 
 	svc := NewService(Config{
-		Mode:          protocol.DHCPModeProxy,
+		Mode:          contract.DHCPModeProxy,
 		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
 		HTTPPort:      8080,
 		BootAssetsDir: assetsDir,
@@ -870,7 +870,7 @@ func TestServiceContextCancelClearsIsRunning(t *testing.T) {
 	}
 
 	svc := NewService(Config{
-		Mode:          protocol.DHCPModeStandalone,
+		Mode:          contract.DHCPModeStandalone,
 		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
 		SubnetMask:    net.IPv4(255, 255, 255, 0).To4(),
 		PoolStart:     net.IPv4(127, 0, 0, 50).To4(),
@@ -907,7 +907,7 @@ func TestStandaloneDHCPUEFIPXEAndHTTPClient(t *testing.T) {
 	poolEnd := net.IPv4(192, 168, 55, 60).To4()
 
 	svc := NewService(Config{
-		Mode:       protocol.DHCPModeStandalone,
+		Mode:       contract.DHCPModeStandalone,
 		ServerIP:   srvIP,
 		HTTPPort:   8080,
 		PoolStart:  poolStart,
@@ -982,7 +982,7 @@ func TestStandaloneDHCPUEFIPXEAndHTTPClient(t *testing.T) {
 
 	// 3. ProxyDHCP (buildProxyReply) still includes Option 60 "PXEClient" and Option 43 (USE_BOOTFILE).
 	proxyEngine := newDHCPEngine(Config{
-		Mode:     protocol.DHCPModeProxy,
+		Mode:     contract.DHCPModeProxy,
 		ServerIP: srvIP,
 		HTTPPort: 8080,
 	}, nil, nil)
@@ -1021,7 +1021,7 @@ func TestTFTPSuppressesOptionalBootProbeLogs(t *testing.T) {
 	}
 
 	svc := NewService(Config{
-		Mode:          protocol.DHCPModeProxy,
+		Mode:          contract.DHCPModeProxy,
 		ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
 		HTTPPort:      8080,
 		BootAssetsDir: assetsDir,

@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/mcast"
-	"lan-deploy/internal/protocol"
 )
 
 func TestComputeAutoMulticastCeilingBps(t *testing.T) {
@@ -36,18 +36,18 @@ func TestComputeAutoMulticastCeilingBps(t *testing.T) {
 
 func TestEvaluateClientNetworkBottleneckAndWarnings(t *testing.T) {
 	// 100 Mbps Half-Duplex client with errors -> network bottleneck + warnings.
-	nic := &protocol.NICInfo{
+	nic := &contract.NICInfo{
 		Name:      "eth0",
 		SpeedMbps: 100,
 		Duplex:    "half",
 		MTU:       1400,
 		RXErrors:  7,
 	}
-	probe := &protocol.ClientNetworkProbe{
+	probe := &contract.ClientNetworkProbe{
 		RTTMs:          25.5,
 		ThroughputMbps: 72,
 	}
-	warns, bneck := EvaluateClientNetwork(nic, probe, 9.5, protocol.StateDeploying, "ssd")
+	warns, bneck := EvaluateClientNetwork(nic, probe, 9.5, contract.StateDeploying, "ssd")
 	if bneck != "network" {
 		t.Fatalf("expected network bottleneck, got %q", bneck)
 	}
@@ -56,18 +56,18 @@ func TestEvaluateClientNetworkBottleneckAndWarnings(t *testing.T) {
 	}
 
 	// 1 Gbps clean link + fast HTTP probe + slow HDD deploy -> disk bottleneck.
-	gigNIC := &protocol.NICInfo{
+	gigNIC := &contract.NICInfo{
 		Name:      "eth0",
 		SpeedMbps: 1000,
 		Duplex:    "full",
 		MTU:       1500,
 		LinkUp:    true,
 	}
-	gigProbe := &protocol.ClientNetworkProbe{
+	gigProbe := &contract.ClientNetworkProbe{
 		RTTMs:          0.4,
 		ThroughputMbps: 920,
 	}
-	warns, bneck = EvaluateClientNetwork(gigNIC, gigProbe, 18.0, protocol.StateDeploying, "hdd")
+	warns, bneck = EvaluateClientNetwork(gigNIC, gigProbe, 18.0, contract.StateDeploying, "hdd")
 	if bneck != "disk" {
 		t.Fatalf("expected disk bottleneck, got %q", bneck)
 	}
@@ -76,11 +76,11 @@ func TestEvaluateClientNetworkBottleneckAndWarnings(t *testing.T) {
 	}
 
 	// 1 Gbps NIC but probe only gets 92 Mbps -> switch/uplink warning.
-	uplinkProbe := &protocol.ClientNetworkProbe{
+	uplinkProbe := &contract.ClientNetworkProbe{
 		RTTMs:          0.8,
 		ThroughputMbps: 92,
 	}
-	warns, _ = EvaluateClientNetwork(gigNIC, uplinkProbe, 0, protocol.StatePendingApproval, "ssd")
+	warns, _ = EvaluateClientNetwork(gigNIC, uplinkProbe, 0, contract.StatePendingApproval, "ssd")
 	foundUplink := false
 	for _, w := range warns {
 		if strings.Contains(w, "1 Gbps") && strings.Contains(w, "100 Mbps") {
@@ -93,7 +93,7 @@ func TestEvaluateClientNetworkBottleneckAndWarnings(t *testing.T) {
 }
 
 func TestClassifyMulticastProbe(t *testing.T) {
-	srvGig := protocol.ServerNetworkInfo{InterfaceName: "eth0", SpeedMbps: 1000, Duplex: "full", LinkUp: true}
+	srvGig := contract.ServerNetworkInfo{InterfaceName: "eth0", SpeedMbps: 1000, Duplex: "full", LinkUp: true}
 
 	// Socket error -> unsupported.
 	rep := ClassifyMulticastProbe(srvGig, false, "permission denied", nil)
@@ -102,7 +102,7 @@ func TestClassifyMulticastProbe(t *testing.T) {
 	}
 
 	// Clean 1 Gbps clients -> good.
-	rep = ClassifyMulticastProbe(srvGig, true, "", []protocol.MulticastProbeClientResult{
+	rep = ClassifyMulticastProbe(srvGig, true, "", []contract.MulticastProbeClientResult{
 		{ClientID: "c1", LinkSpeedMbps: 1000, PacketsSent: 100, PacketsReceived: 100, LossPercent: 0, ThroughputMbps: 780},
 		{ClientID: "c2", LinkSpeedMbps: 1000, PacketsSent: 100, PacketsReceived: 100, LossPercent: 0.4, ThroughputMbps: 750},
 	})
@@ -111,7 +111,7 @@ func TestClassifyMulticastProbe(t *testing.T) {
 	}
 
 	// One 100M client -> degraded.
-	rep = ClassifyMulticastProbe(srvGig, true, "", []protocol.MulticastProbeClientResult{
+	rep = ClassifyMulticastProbe(srvGig, true, "", []contract.MulticastProbeClientResult{
 		{ClientID: "c1", LinkSpeedMbps: 1000, PacketsSent: 100, PacketsReceived: 100, LossPercent: 0, ThroughputMbps: 780},
 		{ClientID: "c2", LinkSpeedMbps: 100, PacketsSent: 100, PacketsReceived: 100, LossPercent: 0.2, ThroughputMbps: 90},
 	})
@@ -120,11 +120,10 @@ func TestClassifyMulticastProbe(t *testing.T) {
 	}
 
 	// Zero reachable -> unsupported.
-	rep = ClassifyMulticastProbe(srvGig, true, "", []protocol.MulticastProbeClientResult{
+	rep = ClassifyMulticastProbe(srvGig, true, "", []contract.MulticastProbeClientResult{
 		{ClientID: "c1", LinkSpeedMbps: 1000, Error: "timeout"},
 	})
 	if rep.Status != "unsupported" || rep.ReachableClients != 0 {
 		t.Fatalf("expected unsupported/0, got %+v", rep)
 	}
 }
-

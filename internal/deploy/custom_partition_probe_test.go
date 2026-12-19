@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 func TestPlanDiskPartitionsCustomMBRAndGPT(t *testing.T) {
 	const gib = 1024 * 1024 * 1024
 
 	// 1. 4-partition Custom UEFI GPT on 500 GiB NVMe; D=60G, E=200G (largest non-C!), F=remaining (~140G)
-	nvme500 := protocol.DiskInfo{
+	nvme500 := contract.DiskInfo{
 		Path:      "/dev/nvme0n1",
 		Model:     "WD Blue SN570 500GB",
 		SizeBytes: 500 * gib,
@@ -22,9 +22,9 @@ func TestPlanDiskPartitionsCustomMBRAndGPT(t *testing.T) {
 	}
 	planGPT, err := PlanDiskPartitions(PartitionPlanRequest{
 		Disk:       nvme500,
-		Firmware:   protocol.FirmwareUEFI,
-		LayoutMode: protocol.LayoutCustom,
-		CustomPartitions: []protocol.PartitionSpec{
+		Firmware:   contract.FirmwareUEFI,
+		LayoutMode: contract.LayoutCustom,
+		CustomPartitions: []contract.PartitionSpec{
 			{Label: "Win11", SizeGB: 100},
 			{Label: "Apps", SizeGB: 60},
 			{Label: "BigData", SizeGB: 200},
@@ -68,7 +68,7 @@ func TestPlanDiskPartitionsCustomMBRAndGPT(t *testing.T) {
 	}
 
 	// 2. 3-partition Custom Legacy MBR without FillRemaining (leaving unallocated tail space)
-	sata256 := protocol.DiskInfo{
+	sata256 := contract.DiskInfo{
 		Path:      "/dev/sda",
 		Model:     "Crucial MX500",
 		SizeBytes: 256 * gib,
@@ -77,9 +77,9 @@ func TestPlanDiskPartitionsCustomMBRAndGPT(t *testing.T) {
 	}
 	planMBR, err := PlanDiskPartitions(PartitionPlanRequest{
 		Disk:       sata256,
-		Firmware:   protocol.FirmwareLegacy,
-		LayoutMode: protocol.LayoutCustom,
-		CustomPartitions: []protocol.PartitionSpec{
+		Firmware:   contract.FirmwareLegacy,
+		LayoutMode: contract.LayoutCustom,
+		CustomPartitions: []contract.PartitionSpec{
 			{Label: "Windows", SizeGB: 100},
 			{Label: "Data", SizeGB: 80},
 			{Label: "Cache", SizeGB: 40},
@@ -112,16 +112,16 @@ func TestPlanDiskPartitionsCustomMBRAndGPT(t *testing.T) {
 	}
 
 	// 3. Hard-block when custom partitions exceed usable capacity
-	ssd120 := protocol.DiskInfo{
+	ssd120 := contract.DiskInfo{
 		Path:      "/dev/sda",
 		SizeBytes: 120 * 1000 * 1000 * 1000, // ~111.7 GiB usable
 		Transport: "sata",
 	}
 	assessOver := AssessDiskPlan(PartitionPlanRequest{
 		Disk:       ssd120,
-		Firmware:   protocol.FirmwareUEFI,
-		LayoutMode: protocol.LayoutCustom,
-		CustomPartitions: []protocol.PartitionSpec{
+		Firmware:   contract.FirmwareUEFI,
+		LayoutMode: contract.LayoutCustom,
+		CustomPartitions: []contract.PartitionSpec{
 			{Label: "Windows", SizeGB: 80},
 			{Label: "Data", SizeGB: 40}, // total 120 GiB > ~111.5 GiB usable
 		},
@@ -131,9 +131,9 @@ func TestPlanDiskPartitionsCustomMBRAndGPT(t *testing.T) {
 	}
 	if _, err := PlanDiskPartitions(PartitionPlanRequest{
 		Disk:       ssd120,
-		Firmware:   protocol.FirmwareUEFI,
-		LayoutMode: protocol.LayoutCustom,
-		CustomPartitions: []protocol.PartitionSpec{
+		Firmware:   contract.FirmwareUEFI,
+		LayoutMode: contract.LayoutCustom,
+		CustomPartitions: []contract.PartitionSpec{
 			{Label: "Windows", SizeGB: 80},
 			{Label: "Data", SizeGB: 40},
 		},
@@ -142,16 +142,16 @@ func TestPlanDiskPartitionsCustomMBRAndGPT(t *testing.T) {
 	}
 
 	// 4. Hard-block when FillRemaining partition has < 1 GiB remaining
-	disk100 := protocol.DiskInfo{
+	disk100 := contract.DiskInfo{
 		Path:      "/dev/sda",
 		SizeBytes: 100 * gib, // usable ~99.8 GiB on UEFI
 		Transport: "sata",
 	}
 	assessTightFill := AssessDiskPlan(PartitionPlanRequest{
 		Disk:       disk100,
-		Firmware:   protocol.FirmwareUEFI,
-		LayoutMode: protocol.LayoutCustom,
-		CustomPartitions: []protocol.PartitionSpec{
+		Firmware:   contract.FirmwareUEFI,
+		LayoutMode: contract.LayoutCustom,
+		CustomPartitions: []contract.PartitionSpec{
 			{Label: "Windows", SizeGB: 99},
 			{Label: "Data", FillRemaining: true}, // < 1 GiB left!
 		},
@@ -161,7 +161,7 @@ func TestPlanDiskPartitionsCustomMBRAndGPT(t *testing.T) {
 	}
 
 	// 5. Removable USB disk blocked by default, permitted with explicit AllowRemovableDisk=true
-	usb256 := protocol.DiskInfo{
+	usb256 := contract.DiskInfo{
 		Path:      "/dev/sdb",
 		Model:     "SanDisk Extreme Pro",
 		SizeBytes: 256 * gib,
@@ -170,15 +170,15 @@ func TestPlanDiskPartitionsCustomMBRAndGPT(t *testing.T) {
 	}
 	if _, err := PlanDiskPartitions(PartitionPlanRequest{
 		Disk:       usb256,
-		Firmware:   protocol.FirmwareUEFI,
-		LayoutMode: protocol.LayoutFullC,
+		Firmware:   contract.FirmwareUEFI,
+		LayoutMode: contract.LayoutFullC,
 	}); err == nil {
 		t.Fatal("USB disk must be blocked when AllowRemovableDisk=false")
 	}
 	if _, err := PlanDiskPartitions(PartitionPlanRequest{
 		Disk:               usb256,
-		Firmware:           protocol.FirmwareUEFI,
-		LayoutMode:         protocol.LayoutFullC,
+		Firmware:           contract.FirmwareUEFI,
+		LayoutMode:         contract.LayoutFullC,
 		AllowRemovableDisk: true,
 	}); err != nil {
 		t.Fatalf("USB disk should be allowed when AllowRemovableDisk=true, got %v", err)

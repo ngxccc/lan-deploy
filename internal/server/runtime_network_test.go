@@ -7,19 +7,19 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 type stubRuntimeNetworkController struct {
-	status   protocol.RuntimeNetworkStatus
+	status   contract.RuntimeNetworkStatus
 	applyCnt int
 }
 
-func (s *stubRuntimeNetworkController) Status() protocol.RuntimeNetworkStatus {
+func (s *stubRuntimeNetworkController) Status() contract.RuntimeNetworkStatus {
 	return s.status
 }
 
-func (s *stubRuntimeNetworkController) Apply(req protocol.RuntimeNetworkUpdateRequest) (protocol.RuntimeNetworkStatus, error) {
+func (s *stubRuntimeNetworkController) Apply(req contract.RuntimeNetworkUpdateRequest) (contract.RuntimeNetworkStatus, error) {
 	s.applyCnt++
 	s.status.Mode = req.Mode
 	s.status.Interface = req.Interface
@@ -35,15 +35,15 @@ func (s *stubRuntimeNetworkController) Apply(req protocol.RuntimeNetworkUpdateRe
 }
 
 func TestHTTPHandlerRuntimeNetworkBusyConflictAndApply(t *testing.T) {
-	cfgStore := NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil)
+	cfgStore := NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil)
 	q := NewQueueManager(QueueOptions{
 		ConfigStore:   cfgStore,
 		ServerIP:      "192.168.1.10",
 		InterfaceName: "eth0",
 	})
 	ctrl := &stubRuntimeNetworkController{
-		status: protocol.RuntimeNetworkStatus{
-			Mode:       protocol.DHCPModeProxy,
+		status: contract.RuntimeNetworkStatus{
+			Mode:       contract.DHCPModeProxy,
 			Interface:  "eth0",
 			IP:         "192.168.1.10",
 			HTTPPort:   8080,
@@ -61,13 +61,13 @@ func TestHTTPHandlerRuntimeNetworkBusyConflictAndApply(t *testing.T) {
 	defer h.Close()
 
 	// 1. Apply when idle -> 200 OK and updates handler's serverIP.
-	body, _ := json.Marshal(protocol.RuntimeNetworkUpdateRequest{
-		Mode:       protocol.DHCPModeStandalone,
+	body, _ := json.Marshal(contract.RuntimeNetworkUpdateRequest{
+		Mode:       contract.DHCPModeStandalone,
 		Interface:  "eth1",
 		IP:         "192.168.50.1",
 		PXEEnabled: true,
 	})
-	req := newAdminTestRequest(http.MethodPost, protocol.RouteRuntimeNetwork, bytes.NewReader(body))
+	req := newAdminTestRequest(http.MethodPost, contract.RouteRuntimeNetwork, bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -79,13 +79,13 @@ func TestHTTPHandlerRuntimeNetworkBusyConflictAndApply(t *testing.T) {
 
 	// 2. Inject a deploying client -> POST /api/runtime/network must return 409 Conflict.
 	q.mu.Lock()
-	q.clients["aa:bb:cc:dd:ee:ff"] = &protocol.ClientStatus{
+	q.clients["aa:bb:cc:dd:ee:ff"] = &contract.ClientStatus{
 		ID:    "aa:bb:cc:dd:ee:ff",
-		State: protocol.StateDeploying,
+		State: contract.StateDeploying,
 	}
 	q.mu.Unlock()
 
-	req2 := newAdminTestRequest(http.MethodPost, protocol.RouteRuntimeNetwork, bytes.NewReader(body))
+	req2 := newAdminTestRequest(http.MethodPost, contract.RouteRuntimeNetwork, bytes.NewReader(body))
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusConflict {

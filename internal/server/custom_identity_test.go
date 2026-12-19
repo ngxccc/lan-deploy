@@ -8,13 +8,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 func TestCustomPartitionsCapacityBlockAndPartialApproveAll(t *testing.T) {
 	const gib = 1024 * 1024 * 1024
 	dir := t.TempDir()
-	cfgStore, _, err := OpenConfigStore(filepath.Join(dir, "config.json"), protocol.DHCPModeProxy)
+	cfgStore, _, err := OpenConfigStore(filepath.Join(dir, "config.json"), contract.DHCPModeProxy)
 	if err != nil {
 		t.Fatalf("OpenConfigStore: %v", err)
 	}
@@ -31,8 +31,8 @@ func TestCustomPartitionsCapacityBlockAndPartialApproveAll(t *testing.T) {
 
 	// Configure global Custom Layout: C=100 GiB, D=80 GiB, E=FillRemaining (needs >= 181 GiB usable)
 	cfg := qm.Config()
-	cfg.LayoutMode = protocol.LayoutCustom
-	cfg.CustomPartitions = []protocol.PartitionSpec{
+	cfg.LayoutMode = contract.LayoutCustom
+	cfg.CustomPartitions = []contract.PartitionSpec{
 		{Label: "Windows", SizeGB: 100},
 		{Label: "Apps", SizeGB: 80},
 		{Label: "Data", FillRemaining: true},
@@ -42,12 +42,12 @@ func TestCustomPartitionsCapacityBlockAndPartialApproveAll(t *testing.T) {
 	}
 
 	// Client 1: 500 GiB NVMe -> fits cleanly
-	cBig := qm.RegisterClient(protocol.ClientRegistration{
+	cBig := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:01",
 		IP:       "192.168.1.101",
 		Model:    "Dell OptiPlex 7090",
-		Firmware: protocol.FirmwareUEFI,
-		Disks: []protocol.DiskInfo{{
+		Firmware: contract.FirmwareUEFI,
+		Disks: []contract.DiskInfo{{
 			Path:      "/dev/nvme0n1",
 			Model:     "WD SN730 500GB",
 			SizeBytes: 500 * gib,
@@ -60,12 +60,12 @@ func TestCustomPartitionsCapacityBlockAndPartialApproveAll(t *testing.T) {
 	}
 
 	// Client 2: 120 GB SSD -> exceeds 181 GiB custom layout -> hard CapacityError!
-	cSmall := qm.RegisterClient(protocol.ClientRegistration{
+	cSmall := qm.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:02",
 		IP:       "192.168.1.102",
 		Model:    "HP ProDesk 400",
-		Firmware: protocol.FirmwareUEFI,
-		Disks: []protocol.DiskInfo{{
+		Firmware: contract.FirmwareUEFI,
+		Disks: []contract.DiskInfo{{
 			Path:      "/dev/sda",
 			Model:     "Kingston A400 120GB",
 			SizeBytes: 120 * 1000 * 1000 * 1000,
@@ -78,7 +78,7 @@ func TestCustomPartitionsCapacityBlockAndPartialApproveAll(t *testing.T) {
 	}
 
 	// Direct ApproveClient on cSmall MUST fail hard
-	if err := qm.ApproveClient(cSmall.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda"}); err == nil {
+	if err := qm.ApproveClient(cSmall.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda"}); err == nil {
 		t.Fatal("expected ApproveClient to hard-block oversized custom layout")
 	}
 
@@ -89,17 +89,17 @@ func TestCustomPartitionsCapacityBlockAndPartialApproveAll(t *testing.T) {
 	}
 	stBig, _ := qm.GetClient(cBig.ID)
 	stSmall, _ := qm.GetClient(cSmall.ID)
-	if stBig.State != protocol.StateDeploying {
+	if stBig.State != contract.StateDeploying {
 		t.Fatalf("expected cBig deploying, got %s", stBig.State)
 	}
-	if stSmall.State != protocol.StatePendingApproval {
+	if stSmall.State != contract.StatePendingApproval {
 		t.Fatalf("expected cSmall to remain pending_approval, got %s", stSmall.State)
 	}
 
 	// Per-client LayoutOverride on cSmall (C=60 GiB, D=FillRemaining) clears CapacityError and succeeds!
-	override := &protocol.ClientLayoutOverride{
-		LayoutMode: protocol.LayoutCustom,
-		CustomPartitions: []protocol.PartitionSpec{
+	override := &contract.ClientLayoutOverride{
+		LayoutMode: contract.LayoutCustom,
+		CustomPartitions: []contract.PartitionSpec{
 			{Label: "WinLite", SizeGB: 60},
 			{Label: "Data", FillRemaining: true},
 		},
@@ -111,14 +111,14 @@ func TestCustomPartitionsCapacityBlockAndPartialApproveAll(t *testing.T) {
 	if updatedSmall.CapacityError != "" {
 		t.Fatalf("expected CapacityError cleared after per-client override, got %q", updatedSmall.CapacityError)
 	}
-	if err := qm.ApproveClient(cSmall.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
+	if err := qm.ApproveClient(cSmall.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
 		t.Fatalf("ApproveClient after per-client override failed: %v", err)
 	}
 	poll, err := qm.PollClient(cSmall.ID, "http://192.168.1.10:8080")
 	if err != nil || poll.Task == nil {
 		t.Fatalf("PollClient failed: %v", err)
 	}
-	if poll.Task.LayoutMode != protocol.LayoutCustom || len(poll.Task.CustomPartitions) != 2 || poll.Task.CustomPartitions[0].SizeGB != 60 {
+	if poll.Task.LayoutMode != contract.LayoutCustom || len(poll.Task.CustomPartitions) != 2 || poll.Task.CustomPartitions[0].SizeGB != 60 {
 		t.Fatalf("PollClient task did not carry per-client custom override: %+v", poll.Task)
 	}
 }
@@ -140,15 +140,15 @@ func TestMachineIdentityPriorityAndUSBUnlockHTTP(t *testing.T) {
 	defer handler.Close()
 
 	// 1. Register with ExistingHostname + USB-only disk + raw PCI GPU ID
-	c := qm.RegisterClient(protocol.ClientRegistration{
+	c := qm.RegisterClient(contract.ClientRegistration{
 		MAC:              "11:22:33:44:55:66",
 		IP:               "192.168.1.105",
 		Model:            "Lenovo ThinkCentre M720",
 		AssetTag:         "TAG-09",
 		ExistingHostname: "OLD-LAB-05",
-		Firmware:         protocol.FirmwareUEFI,
-		GPUs:             []protocol.GPUInfo{{VendorID: "8086", DeviceID: "3e92"}},
-		Disks: []protocol.DiskInfo{{
+		Firmware:         contract.FirmwareUEFI,
+		GPUs:             []contract.GPUInfo{{VendorID: "8086", DeviceID: "3e92"}},
+		Disks: []contract.DiskInfo{{
 			Path:      "/dev/sdb",
 			Model:     "SanDisk USB SSD",
 			SizeBytes: 256 * gib,
@@ -167,7 +167,7 @@ func TestMachineIdentityPriorityAndUSBUnlockHTTP(t *testing.T) {
 	}
 
 	// 2. Update identity via HTTP POST /api/clients/{id}/identity
-	body, _ := json.Marshal(protocol.MachineIdentity{
+	body, _ := json.Marshal(contract.MachineIdentity{
 		Label:           "Phòng 3 - Máy 05",
 		DefaultHostname: "P3-M05",
 		Notes:           "Bàn đầu dãy A",
@@ -178,7 +178,7 @@ func TestMachineIdentityPriorityAndUSBUnlockHTTP(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("identity POST status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var updated protocol.ClientStatus
+	var updated contract.ClientStatus
 	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("decode identity response: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestMachineIdentityPriorityAndUSBUnlockHTTP(t *testing.T) {
 	}
 
 	// 3. Approving USB disk without allow_removable_disk fails (400)
-	approveBody, _ := json.Marshal(protocol.ApproveClientRequest{
+	approveBody, _ := json.Marshal(contract.ApproveClientRequest{
 		TargetDisk:         "/dev/sdb",
 		AllowRemovableDisk: false,
 	})
@@ -199,7 +199,7 @@ func TestMachineIdentityPriorityAndUSBUnlockHTTP(t *testing.T) {
 	}
 
 	// 4. Approving USB disk WITH allow_removable_disk=true succeeds (200)
-	approveBodyOK, _ := json.Marshal(protocol.ApproveClientRequest{
+	approveBodyOK, _ := json.Marshal(contract.ApproveClientRequest{
 		TargetDisk:         "/dev/sdb",
 		AllowRemovableDisk: true,
 	})

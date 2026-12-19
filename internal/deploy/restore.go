@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 // RestoreTransport identifies how an image is delivered into the imaging engine.
@@ -33,7 +33,7 @@ type RestorePlan struct {
 	ImageFileName          string
 	BinaryPath             string
 	Request                RestoreRequest
-	Multicast              *protocol.MulticastTask
+	Multicast              *contract.MulticastTask
 	SMBShareURL            string
 }
 
@@ -42,9 +42,9 @@ type RestorePlan struct {
 // or HTTP download), and computes whether the target disk must be partitioned before
 // acquiring the image (only when low-RAM local staging may require D:).
 func PlanRestore(
-	task *protocol.DeployTask,
+	task *contract.DeployTask,
 	plan *PartitionPlan,
-	probedDisks []protocol.DiskInfo,
+	probedDisks []contract.DiskInfo,
 	binaryPath string,
 ) (*RestorePlan, error) {
 	if task == nil {

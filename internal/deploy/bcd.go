@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 // Exact placeholder constants coordinated with internal/bcdgen.
@@ -298,7 +298,7 @@ func InstallBootloader(
 	}
 
 	switch plan.Firmware {
-	case protocol.FirmwareUEFI:
+	case contract.FirmwareUEFI:
 		if strings.TrimSpace(espMount) == "" {
 			return fmt.Errorf("install bootloader: ESP mount path is required for UEFI")
 		}
@@ -359,7 +359,7 @@ func InstallBootloader(
 		}
 		return nil
 
-	case protocol.FirmwareLegacy:
+	case contract.FirmwareLegacy:
 		bootmgrSrc := filepath.Join(winMount, "Windows", "Boot", "PCAT", "bootmgr")
 		bootmgrDst := filepath.Join(winMount, "bootmgr")
 		fontsSrc := filepath.Join(winMount, "Windows", "Boot", "Fonts")

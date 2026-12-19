@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/netdiag"
-	"lan-deploy/internal/protocol"
 )
 
 var errLANScanInProgress = errors.New("đang quét mạng LAN, vui lòng chờ hoàn tất")
@@ -17,11 +17,11 @@ var errLANScanInProgress = errors.New("đang quét mạng LAN, vui lòng chờ h
 // LANScanManager coordinates on-demand subnet scans and enriches discovered hosts
 // with known machines.json identities and active PXE client telemetry.
 type LANScanManager struct {
-	mu          sync.Mutex
-	queue       *QueueManager
-	scanFn      func(ctx context.Context, serverIP string) (netdiag.LANScanResult, error)
-	scanning    bool
-	report      protocol.LANScanReport
+	mu       sync.Mutex
+	queue    *QueueManager
+	scanFn   func(ctx context.Context, serverIP string) (netdiag.LANScanResult, error)
+	scanning bool
+	report   contract.LANScanReport
 }
 
 // NewLANScanManager constructs a LANScanManager backed by netdiag.ScanLocalSubnet.
@@ -33,16 +33,16 @@ func NewLANScanManager(queue *QueueManager) *LANScanManager {
 				ServerIP: serverIP,
 			})
 		},
-		report: protocol.LANScanReport{
-			Hosts: []protocol.LANScanHost{},
+		report: contract.LANScanReport{
+			Hosts: []contract.LANScanHost{},
 		},
 	}
 }
 
 // Status returns a deep-copied snapshot of the latest LAN scan state.
-func (m *LANScanManager) Status(serverIP string, httpPort int) protocol.LANScanReport {
+func (m *LANScanManager) Status(serverIP string, httpPort int) contract.LANScanReport {
 	if m == nil {
-		return protocol.LANScanReport{Hosts: []protocol.LANScanHost{}}
+		return contract.LANScanReport{Hosts: []contract.LANScanHost{}}
 	}
 	m.mu.Lock()
 	out := m.report
@@ -56,27 +56,27 @@ func (m *LANScanManager) Status(serverIP string, httpPort int) protocol.LANScanR
 		out.CompletedAt = &t
 	}
 	if m.report.Hosts != nil {
-		out.Hosts = make([]protocol.LANScanHost, len(m.report.Hosts))
+		out.Hosts = make([]contract.LANScanHost, len(m.report.Hosts))
 		copy(out.Hosts, m.report.Hosts)
 	} else {
-		out.Hosts = []protocol.LANScanHost{}
+		out.Hosts = []contract.LANScanHost{}
 	}
 	m.mu.Unlock()
 
 	if ip := strings.TrimSpace(serverIP); ip != "" && httpPort > 0 {
-		out.FixCmdURL = fmt.Sprintf("http://%s:%d%s", ip, httpPort, protocol.RouteLANFixCmd)
+		out.FixCmdURL = fmt.Sprintf("http://%s:%d%s", ip, httpPort, contract.RouteLANFixCmd)
 	}
 	return out
 }
 
 // StartScan starts an asynchronous subnet discovery sweep and notifies onChange on start & finish.
-func (m *LANScanManager) StartScan(serverIP string, httpPort int, onChange func()) (protocol.LANScanReport, error) {
+func (m *LANScanManager) StartScan(serverIP string, httpPort int, onChange func()) (contract.LANScanReport, error) {
 	if m == nil {
-		return protocol.LANScanReport{}, errors.New("LANScanManager chưa được khởi tạo")
+		return contract.LANScanReport{}, errors.New("LANScanManager chưa được khởi tạo")
 	}
 	ip := strings.TrimSpace(serverIP)
 	if ip == "" {
-		return protocol.LANScanReport{}, errors.New("chưa xác định được địa chỉ IPv4 máy chủ để quét mạng LAN")
+		return contract.LANScanReport{}, errors.New("chưa xác định được địa chỉ IPv4 máy chủ để quét mạng LAN")
 	}
 
 	now := time.Now().UTC()
@@ -120,21 +120,21 @@ func (m *LANScanManager) runScan(serverIP string, onChange func()) {
 		return
 	}
 
-	knownMachines := map[string]protocol.MachineIdentity{}
-	pxeByMAC := map[string]protocol.ClientStatus{}
+	knownMachines := map[string]contract.MachineIdentity{}
+	pxeByMAC := map[string]contract.ClientStatus{}
 	if m.queue != nil {
 		knownMachines = m.queue.KnownMachines()
 		pxeByMAC = m.queue.ClientSnapshotByMAC()
 	}
 
-	hosts := make([]protocol.LANScanHost, 0, len(res.Hosts))
+	hosts := make([]contract.LANScanHost, 0, len(res.Hosts))
 	knownCount := 0
 	fwSuspectedCount := 0
 
 	for _, h := range res.Hosts {
 		macDisplay := strings.ToLower(strings.TrimSpace(h.MAC))
 		macKey := normalizeClientID(macDisplay)
-		entry := protocol.LANScanHost{
+		entry := contract.LANScanHost{
 			IP:                h.IP,
 			MAC:               macDisplay,
 			Hostname:          h.Hostname,
@@ -201,31 +201,14 @@ func (m *LANScanManager) runScan(serverIP string, onChange func()) {
 //     reachability results, saving a full report to %TEMP%\lan-deploy-fix-lan-report.txt.
 func RenderLANFixCmd(serverURL string) string {
 	baseURL := strings.TrimRight(strings.TrimSpace(serverURL), "/")
-	var b strings.Builder
-	w := func(line string) {
-		b.WriteString(line)
-		b.WriteString("\r\n")
-	}
-
-	w("@echo off")
-	w("setlocal EnableExtensions")
-	w("chcp 65001 >nul 2>&1")
-	w("title LAN Deploy - Chan doan ^& Tu dong sua mang LAN / Firewall phong may")
-	w("")
-	w("net session >nul 2>&1")
-	w("if not %errorlevel%==0 (")
-	w("    echo [LOI] Vui long nhap chuot phai vao file .cmd nay va chon \"Run as administrator\".")
-	w("    pause")
-	w("    exit /b 1")
-	w(")")
-	w("")
-	w("set \"REPORT=%TEMP%\\lan-deploy-fix-lan-report.txt\"")
-	w("set \"PS1=%TEMP%\\lan-deploy-fix-lan.ps1\"")
-	w("if exist \"%REPORT%\" del /f /q \"%REPORT%\" >nul 2>&1")
-	w("")
-	w("echo Dang chay chan doan ^& sua mang LAN (bao cao se luu tai %REPORT%)...")
-	w("")
-	w("> \"%PS1%\" (")
+	b := newCmdScript("LAN Deploy - Chan doan & Tu dong sua mang LAN / Firewall phong may", false)
+	b.RequireAdmin(`[LOI] Vui long nhap chuot phai vao file .cmd nay va chon "Run as administrator".`)
+	b.Line(`set "REPORT=%TEMP%\lan-deploy-fix-lan-report.txt"`)
+	b.Line(`set "PS1=%TEMP%\lan-deploy-fix-lan.ps1"`)
+	b.Line(`if exist "%REPORT%" del /f /q "%REPORT%" >nul 2>&1`)
+	b.Blank()
+	b.Echo("Dang chay chan doan & sua mang LAN (bao cao se luu tai %REPORT%)...")
+	b.Blank()
 	psLines := []string{
 		"$ErrorActionPreference = 'Continue'",
 		"$reportPath = $env:REPORT",
@@ -331,28 +314,11 @@ func RenderLANFixCmd(serverURL string) string {
 		"}",
 		"try { $lines | Set-Content -Path $reportPath -Encoding UTF8; Write-Host ('Da luu bao cao chi tiet tai: ' + $reportPath) } catch {}",
 	}
-	for _, ln := range psLines {
-		if ln == "" {
-			w("    echo.")
-			continue
-		}
-		// Escape batch special chars inside (...) redirection block: ^, &, |, <, >, ), %
-		esc := strings.NewReplacer(
-			"^", "^^",
-			"&", "^&",
-			"|", "^|",
-			"<", "^<",
-			">", "^>",
-			")", "^)",
-			"%", "%%",
-		).Replace(ln)
-		w("    echo " + esc)
-	}
-	w(")")
-	w("")
-	w("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%PS1%\"")
-	w("del /f /q \"%PS1%\" >nul 2>&1")
-	w("echo.")
-	w("pause")
+	b.WritePSFile("PS1", psLines)
+	b.Blank()
+	b.Line(`powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%PS1%"`)
+	b.Line(`del /f /q "%PS1%" >nul 2>&1`)
+	b.Echo("")
+	b.Line("pause")
 	return b.String()
 }

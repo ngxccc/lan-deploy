@@ -8,22 +8,22 @@ import (
 	"testing"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/netdiag"
-	"lan-deploy/internal/protocol"
 )
 
 func TestLANScanManagerEnrichmentAndHTTPRoutes(t *testing.T) {
 	ms := NewMachineStore(nil)
-	_, err := ms.Set("aa:bb:cc:dd:ee:20", protocol.MachineIdentity{
-		Label: "LAB-PC-01",
-		DefaultHostname:    "PC-01",
+	_, err := ms.Set("aa:bb:cc:dd:ee:20", contract.MachineIdentity{
+		Label:           "LAB-PC-01",
+		DefaultHostname: "PC-01",
 	})
 	if err != nil {
 		t.Fatalf("MachineStore.Set: %v", err)
 	}
 
 	qm := NewQueueManager(QueueOptions{
-		ConfigStore:  NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		ConfigStore:  NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil),
 		MachineStore: ms,
 	})
 	h := NewHTTPHandler(qm, nil, HTTPOptions{
@@ -46,7 +46,7 @@ func TestLANScanManagerEnrichmentAndHTTPRoutes(t *testing.T) {
 
 	// Trigger POST /api/lan/scan
 	rec := httptest.NewRecorder()
-	req := newAdminTestRequest(http.MethodPost, protocol.RouteLANScan, nil)
+	req := newAdminTestRequest(http.MethodPost, contract.RouteLANScan, nil)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted from POST /api/lan/scan, got %d: %s", rec.Code, rec.Body.String())
@@ -54,7 +54,7 @@ func TestLANScanManagerEnrichmentAndHTTPRoutes(t *testing.T) {
 
 	// Wait briefly for mock goroutine to finish.
 	deadline := time.Now().Add(2 * time.Second)
-	var rep protocol.LANScanReport
+	var rep contract.LANScanReport
 	for time.Now().Before(deadline) {
 		rep = h.lanScanner.Status("192.168.50.10", 8080)
 		if !rep.Scanning && rep.OnlineCount == 3 {
@@ -74,7 +74,7 @@ func TestLANScanManagerEnrichmentAndHTTPRoutes(t *testing.T) {
 
 	// Verify GET /lan/fix.cmd
 	recFix := httptest.NewRecorder()
-	h.ServeHTTP(recFix, newAdminTestRequest(http.MethodGet, protocol.RouteLANFixCmd, nil))
+	h.ServeHTTP(recFix, newAdminTestRequest(http.MethodGet, contract.RouteLANFixCmd, nil))
 	if recFix.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from GET /lan/fix.cmd, got %d", recFix.Code)
 	}

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 const (
@@ -21,28 +21,28 @@ const (
 )
 
 var dmiGarbageStrings = map[string]struct{}{
-	"to be filled by o.e.m.":    {},
-	"default string":            {},
-	"system product name":       {},
-	"system manufacturer":       {},
-	"system serial number":      {},
-	"system version":            {},
-	"base board product name":   {},
-	"base board manufacturer":   {},
-	"chassis asset tag":         {},
-	"not specified":             {},
-	"not applicable":            {},
-	"none":                      {},
-	"n/a":                       {},
-	"o.e.m.":                    {},
-	"oem":                       {},
-	"invalid":                   {},
-	"unknown":                   {},
-	"00000000":                  {},
-	"123456789":                 {},
-	"type1productconfigid":      {},
-	"filled by o.e.m.":          {},
-	"to be filled by oem":       {},
+	"to be filled by o.e.m.":            {},
+	"default string":                    {},
+	"system product name":               {},
+	"system manufacturer":               {},
+	"system serial number":              {},
+	"system version":                    {},
+	"base board product name":           {},
+	"base board manufacturer":           {},
+	"chassis asset tag":                 {},
+	"not specified":                     {},
+	"not applicable":                    {},
+	"none":                              {},
+	"n/a":                               {},
+	"o.e.m.":                            {},
+	"oem":                               {},
+	"invalid":                           {},
+	"unknown":                           {},
+	"00000000":                          {},
+	"123456789":                         {},
+	"type1productconfigid":              {},
+	"filled by o.e.m.":                  {},
+	"to be filled by oem":               {},
 	"standard pc (i440fx + piix, 1996)": {},
 }
 
@@ -166,13 +166,13 @@ func readUint64File(path string) uint64 {
 	return v
 }
 
-func detectNICInfo(sysClassNetDir, ifaceName string) *protocol.NICInfo {
+func detectNICInfo(sysClassNetDir, ifaceName string) *contract.NICInfo {
 	ifaceName = strings.TrimSpace(ifaceName)
 	if ifaceName == "" {
 		return nil
 	}
 	nicDir := filepath.Join(sysClassNetDir, ifaceName)
-	info := &protocol.NICInfo{Name: ifaceName}
+	info := &contract.NICInfo{Name: ifaceName}
 
 	if speedStr := readTrimmedFile(filepath.Join(nicDir, "speed")); speedStr != "" {
 		if spd, err := strconv.Atoi(speedStr); err == nil && spd > 0 {
@@ -207,17 +207,17 @@ func detectNICInfo(sysClassNetDir, ifaceName string) *protocol.NICInfo {
 }
 
 // ProbeNICStats reads fresh sysfs link and error counters for ifaceName on Linux.
-func ProbeNICStats(ifaceName string) *protocol.NICInfo {
+func ProbeNICStats(ifaceName string) *contract.NICInfo {
 	return detectNICInfo("/sys/class/net", ifaceName)
 }
 
 // scanPCIGPUs reads PCI VGA/3D/Display controllers directly from /sys/bus/pci/devices without lspci/pci.ids.
-func scanPCIGPUs(sysBusPCIDir string) []protocol.GPUInfo {
+func scanPCIGPUs(sysBusPCIDir string) []contract.GPUInfo {
 	entries, err := os.ReadDir(sysBusPCIDir)
 	if err != nil {
 		return nil
 	}
-	var gpus []protocol.GPUInfo
+	var gpus []contract.GPUInfo
 	for _, entry := range entries {
 		devDir := filepath.Join(sysBusPCIDir, entry.Name())
 		classStr := strings.ToLower(strings.TrimSpace(readTrimmedFile(filepath.Join(devDir, "class"))))
@@ -229,7 +229,7 @@ func scanPCIGPUs(sysBusPCIDir string) []protocol.GPUInfo {
 		if vendorID == "" && deviceID == "" {
 			continue
 		}
-		gpus = append(gpus, protocol.GPUInfo{
+		gpus = append(gpus, contract.GPUInfo{
 			VendorID: vendorID,
 			DeviceID: deviceID,
 			Name:     ResolveGPUName(vendorID, deviceID),
@@ -326,12 +326,12 @@ func probeBlkid(ctx context.Context) map[string]blkidEntry {
 	return parseBlkidExport(string(out))
 }
 
-func scanDiskPartitions(diskName, blockDir, devDir string, blkidMap map[string]blkidEntry) []protocol.DiskPartitionInfo {
+func scanDiskPartitions(diskName, blockDir, devDir string, blkidMap map[string]blkidEntry) []contract.DiskPartitionInfo {
 	entries, err := os.ReadDir(blockDir)
 	if err != nil {
 		return nil
 	}
-	var parts []protocol.DiskPartitionInfo
+	var parts []contract.DiskPartitionInfo
 	for _, e := range entries {
 		pname := e.Name()
 		if !strings.HasPrefix(pname, diskName) || pname == diskName {
@@ -347,7 +347,7 @@ func scanDiskPartitions(diskName, blockDir, devDir string, blkidMap map[string]b
 			continue
 		}
 		devPath := filepath.ToSlash(filepath.Join(devDir, pname))
-		info := protocol.DiskPartitionInfo{
+		info := contract.DiskPartitionInfo{
 			Path:      devPath,
 			SizeBytes: sectors * sectorSizeBytes,
 		}
@@ -366,7 +366,7 @@ func scanDiskPartitions(diskName, blockDir, devDir string, blkidMap map[string]b
 // probeExistingWindowsHostname performs a bounded, read-only boot-time probe on existing NTFS
 // partitions (>= 15 GiB, max 4 partitions, 2s/part, 4s total cap) to read the installed Windows
 // ComputerName from Windows/System32/config/SYSTEM. Returns "" silently on any error or timeout.
-func probeExistingWindowsHostname(ctx context.Context, disks []protocol.DiskInfo) string {
+func probeExistingWindowsHostname(ctx context.Context, disks []contract.DiskInfo) string {
 	ntfsBin, err := exec.LookPath("ntfs-3g")
 	if err != nil {
 		return ""
@@ -447,7 +447,7 @@ func probeSingleNTFSHostname(parentCtx context.Context, ntfsBin, hivexBin, partP
 			continue
 		}
 		candidate := strings.TrimSpace(strings.Trim(string(out), "\"\r\n\x00"))
-		if candidate != "" && protocol.ValidateNetBIOSHostname(candidate) == nil {
+		if candidate != "" && contract.ValidateNetBIOSHostname(candidate) == nil {
 			return candidate
 		}
 	}

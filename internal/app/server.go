@@ -16,9 +16,9 @@ import (
 	"syscall"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/desktop"
 	"lan-deploy/internal/hostops"
-	"lan-deploy/internal/protocol"
 	"lan-deploy/internal/pxe"
 	"lan-deploy/internal/server"
 )
@@ -29,7 +29,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	if stderr != nil {
 		fs.SetOutput(stderr)
 	}
-	modeFlag := fs.String("mode", string(protocol.DHCPModeProxy), "Chế độ DHCP: proxy (mạng LAN có sẵn router) hoặc standalone (mạng phòng máy cô lập)")
+	modeFlag := fs.String("mode", string(contract.DHCPModeProxy), "Chế độ DHCP: proxy (mạng LAN có sẵn router) hoặc standalone (mạng phòng máy cô lập)")
 	ipFlag := fs.String("ip", "", "Địa chỉ IPv4 máy chủ (để trống để tự động nhận diện hoặc đọc từ config.json)")
 	ifaceFlag := fs.String("iface", "", "Tên card mạng (ví dụ: eth0, Ethernet)")
 	httpPortFlag := fs.Int("http-port", 8080, "Cổng HTTP cho Web UI và tải ảnh")
@@ -51,8 +51,8 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		visited[f.Name] = true
 	})
 
-	dhcpMode := protocol.DHCPMode(strings.ToLower(strings.TrimSpace(*modeFlag)))
-	if visited["mode"] && dhcpMode != protocol.DHCPModeProxy && dhcpMode != protocol.DHCPModeStandalone {
+	dhcpMode := contract.DHCPMode(strings.ToLower(strings.TrimSpace(*modeFlag)))
+	if visited["mode"] && dhcpMode != contract.DHCPModeProxy && dhcpMode != contract.DHCPModeStandalone {
 		return fmt.Errorf("chế độ -mode không hợp lệ (%q): chỉ hỗ trợ 'proxy' hoặc 'standalone'", *modeFlag)
 	}
 
@@ -73,7 +73,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	}
 
 	// Open ConfigStore using initial mode (re-synced once RuntimeNetworkManager resolves saved vs CLI mode).
-	initialStoreMode := protocol.DHCPModeProxy
+	initialStoreMode := contract.DHCPModeProxy
 	if visited["mode"] {
 		initialStoreMode = dhcpMode
 	}
@@ -213,7 +213,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		GRUBGenerator: func() string {
 			return pxe.GenerateGRUBConfig(rtNet.CurrentServerIP(), *httpPortFlag, scanner.ScanWinPEISOs())
 		},
-		PXEActive:      rtNet.IsPXEActive,
+		PXEActive:       rtNet.IsPXEActive,
 		RuntimeNetwork:  rtNet,
 		DiscoveryActive: discSvc.IsRunning,
 		ServerUpdater:   srvUpdater,
@@ -324,9 +324,9 @@ func resolveStandalonePool(serverIP net.IP, startFlag, endFlag string) (net.IP, 
 	return startIP, endIP
 }
 
-func printBanner(w io.Writer, st protocol.RuntimeNetworkStatus, rootDir string, openBrowser bool, scanner *server.Scanner) {
+func printBanner(w io.Writer, st contract.RuntimeNetworkStatus, rootDir string, openBrowser bool, scanner *server.Scanner) {
 	modeLabel := "ProxyDHCP (An toàn mạng LAN trường học — Bắt buộc duyệt tay)"
-	if st.Mode == protocol.DHCPModeStandalone {
+	if st.Mode == contract.DHCPModeStandalone {
 		modeLabel = fmt.Sprintf("Standalone DHCP (Phòng máy cô lập — Dải %s - %s)", st.PoolStart, st.PoolEnd)
 	}
 
@@ -351,7 +351,7 @@ func printBanner(w io.Writer, st protocol.RuntimeNetworkStatus, rootDir string, 
 
 	tbStatus := "CHƯA CÓ (chép vào plugins/terabyte/imagel)"
 	for _, p := range plugins {
-		if p.Engine == protocol.EngineTeraByte && p.Available {
+		if p.Engine == contract.EngineTeraByte && p.Available {
 			tbStatus = "SẴN SÀNG"
 		}
 	}

@@ -5,7 +5,7 @@ import (
 	"net"
 	"strings"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 // dhcpEngine implements pure, socket-free ProxyDHCP (ports 67 & 4011) and Standalone DHCP packet handling.
@@ -36,7 +36,7 @@ func (e *dhcpEngine) handlePacket(req *dhcpPacket, isProxyPort bool) []byte {
 	if isProxyPort {
 		return e.handleProxyPort4011(req)
 	}
-	if e.cfg.Mode == protocol.DHCPModeStandalone {
+	if e.cfg.Mode == contract.DHCPModeStandalone {
 		return e.handleStandaloneDHCP(req)
 	}
 	return e.handleProxyDHCP67(req)

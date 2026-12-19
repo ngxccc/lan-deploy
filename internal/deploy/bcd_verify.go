@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 const (
@@ -374,7 +374,7 @@ func isAllZero(b []byte) bool {
 //   - [0x34..0x37] PartitionStyle: 0 = GPT, 1 = MBR
 //   - [0x38..0x47] Disk GUID (GPT) or 4-byte LE MBR disk signature + 12 zero bytes (MBR)
 //   - [0x48..0x57] 16 zero bytes
-func ValidateBCDPartitionDescriptor(elem []byte, fw protocol.FirmwareMode) error {
+func ValidateBCDPartitionDescriptor(elem []byte, fw contract.FirmwareMode) error {
 	if len(elem) != bcdPartitionElemSize {
 		return fmt.Errorf("descriptor length=%d, want %d (physical BcdDevicePartitionData)", len(elem), bcdPartitionElemSize)
 	}
@@ -402,7 +402,7 @@ func ValidateBCDPartitionDescriptor(elem []byte, fw protocol.FirmwareMode) error
 
 	style := binary.LittleEndian.Uint32(elem[0x34:0x38])
 	switch fw {
-	case protocol.FirmwareUEFI:
+	case contract.FirmwareUEFI:
 		if style != bcdPartitionStyleGPT {
 			return fmt.Errorf("PartitionStyle=%d at +0x34, want %d (GPT)", style, bcdPartitionStyleGPT)
 		}
@@ -412,7 +412,7 @@ func ValidateBCDPartitionDescriptor(elem []byte, fw protocol.FirmwareMode) error
 		if isAllZero(elem[0x38:0x48]) {
 			return fmt.Errorf("GPT DiskGUID at +0x38 is all zero")
 		}
-	case protocol.FirmwareLegacy:
+	case contract.FirmwareLegacy:
 		if style != bcdPartitionStyleMBR {
 			return fmt.Errorf("PartitionStyle=%d at +0x34, want %d (MBR)", style, bcdPartitionStyleMBR)
 		}
@@ -436,7 +436,7 @@ func ValidateBCDPartitionDescriptor(elem []byte, fw protocol.FirmwareMode) error
 
 // VerifyBCDDeviceDescriptors walks Objects/*/Elements/{11000001,21000001} in a BCD REGF hive
 // and validates that every device/osdevice descriptor matches the exact physical GPT or MBR layout.
-func VerifyBCDDeviceDescriptors(hive []byte, fw protocol.FirmwareMode) error {
+func VerifyBCDDeviceDescriptors(hive []byte, fw contract.FirmwareMode) error {
 	if err := VerifyREGFChecksum(hive); err != nil {
 		return fmt.Errorf("verify BCD device descriptors: %w", err)
 	}

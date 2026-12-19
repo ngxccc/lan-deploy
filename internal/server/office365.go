@@ -26,9 +26,9 @@ const (
 )
 
 var (
-	errOffice365UnsupportedOS     = errors.New("tải bộ cài Office tự động bằng ODT chỉ hỗ trợ trên Windows Server (trên Linux hãy chạy ODT trên 1 máy Windows rồi chép thư mục postinstall/office365/ vào máy chủ)")
+	errOffice365UnsupportedOS      = errors.New("tải bộ cài Office tự động bằng ODT chỉ hỗ trợ trên Windows Server (trên Linux hãy chạy ODT trên 1 máy Windows rồi chép thư mục postinstall/office365/ vào máy chủ)")
 	errOffice365AlreadyDownloading = errors.New("máy chủ đang tải bộ cài Office, vui lòng chờ hoàn tất")
-	odtDirectLinkRe               = regexp.MustCompile(`https://download\.microsoft\.com/download/[A-Za-z0-9/_\-\.]+/officedeploymenttool_[A-Za-z0-9\-\.]+\.exe`)
+	odtDirectLinkRe                = regexp.MustCompile(`https://download\.microsoft\.com/download/[A-Za-z0-9/_\-\.]+/officedeploymenttool_[A-Za-z0-9\-\.]+\.exe`)
 )
 
 // Office365Manager manages the server-side postinstall/office365/ ODT cache,
@@ -402,26 +402,11 @@ func RenderOffice365InstallCmd(mode, serverURL, smbShareURL, smbUser, smbPass st
 		norm = &def
 	}
 
-	var b strings.Builder
-	w := func(line string) {
-		b.WriteString(line)
-		b.WriteString("\r\n")
-	}
-
-	w("@echo off")
-	w("setlocal EnableExtensions EnableDelayedExpansion")
-	w("chcp 65001 >nul 2>&1")
-	w("title LAN Deploy - Cai dat Microsoft Office qua mang LAN")
-	w("")
-	w("REM 1. Kiem tra quyen Administrator")
-	w("net session >nul 2>&1")
-	w("if not %errorlevel%==0 (")
-	w("    echo [LOI] Vui long nhap chuot phai vao file .cmd va chon \"Run as administrator\".")
-	w("    pause")
-	w("    exit /b 1")
-	w(")")
-	w("")
-	w("echo === LAN Deploy: Tu dong sua mang LAN ^& Firewall (Private + Ping/SMB noi bo) ===")
+	b := newCmdScript("LAN Deploy - Cai dat Microsoft Office qua mang LAN", true)
+	w := b.Line
+	b.Line("REM 1. Kiem tra quyen Administrator")
+	b.RequireAdmin(`[LOI] Vui long nhap chuot phai vao file .cmd va chon "Run as administrator".`)
+	b.Echo("=== LAN Deploy: Tu dong sua mang LAN & Firewall (Private + Ping/SMB noi bo) ===")
 	w("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"Get-NetConnectionProfile | Where-Object {$_.NetworkCategory -eq 'Public'} | Set-NetConnectionProfile -NetworkCategory Private\" >nul 2>&1")
 	w("netsh advfirewall firewall delete rule name=\"LanDeploy-LAN-ICMPv4-In\" >nul 2>&1")
 	w("netsh advfirewall firewall add rule name=\"LanDeploy-LAN-ICMPv4-In\" dir=in action=allow protocol=icmpv4:8,any remoteip=localsubnet profile=any >nul 2>&1")

@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/mcast"
-	"lan-deploy/internal/protocol"
 )
 
 // RestoreRequest holds all parameters required by a DeployEngine to restore an image
@@ -22,13 +22,13 @@ type RestoreRequest struct {
 	TargetPartIndex int
 	ImagePartID     string
 	AllowScaleDown  bool
-	Firmware        protocol.FirmwareMode
-	ProbedDisks     []protocol.DiskInfo
+	Firmware        contract.FirmwareMode
+	ProbedDisks     []contract.DiskInfo
 }
 
 // DeployEngine abstracts the disk/partition imaging backend (TeraByte imagel, partclone, wimlib).
 type DeployEngine interface {
-	Name() protocol.EngineType
+	Name() contract.EngineType
 	BuildCommand(binaryPath string, req RestoreRequest) (CommandSpec, error)
 }
 
@@ -40,13 +40,13 @@ type StreamingEngine interface {
 }
 
 // GetEngine returns the DeployEngine implementation for the requested engine type.
-func GetEngine(t protocol.EngineType) (DeployEngine, error) {
+func GetEngine(t contract.EngineType) (DeployEngine, error) {
 	switch t {
-	case protocol.EngineTeraByte:
+	case contract.EngineTeraByte:
 		return &TeraByteAdapter{}, nil
-	case protocol.EnginePartclone:
+	case contract.EnginePartclone:
 		return &PartcloneAdapter{}, nil
-	case protocol.EngineWimlib:
+	case contract.EngineWimlib:
 		return &WimlibAdapter{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported deploy engine: %q", t)
@@ -115,7 +115,7 @@ func parseBlockDevice(diskPath string) (parsedBlockDev, error) {
 // cannot be inferred safely without live discovery, so this function fails closed.
 // On a single bus family, all probed disks in that family (including removable USB sd* devices) are
 // ordered deterministically so an internal /dev/sdb behind a USB /dev/sda resolves to l1 rather than l0.
-func ResolveTeraByteDiskID(targetDisk string, probedDisks []protocol.DiskInfo) (string, error) {
+func ResolveTeraByteDiskID(targetDisk string, probedDisks []contract.DiskInfo) (string, error) {
 	target, err := parseBlockDevice(targetDisk)
 	if err != nil {
 		return "", err
@@ -247,8 +247,8 @@ func parsePercent(line string) (float64, bool) {
 // partition table the agent has just created.
 type TeraByteAdapter struct{}
 
-func (a *TeraByteAdapter) Name() protocol.EngineType {
-	return protocol.EngineTeraByte
+func (a *TeraByteAdapter) Name() contract.EngineType {
+	return contract.EngineTeraByte
 }
 
 func (a *TeraByteAdapter) BuildCommand(binaryPath string, req RestoreRequest) (CommandSpec, error) {
@@ -296,8 +296,8 @@ func (a *TeraByteAdapter) BuildCommand(binaryPath string, req RestoreRequest) (C
 // via a shell-free os/exec pipeline (`zstd -dc <img.zst> | partclone.ntfs -r -s - -o <part>`).
 type PartcloneAdapter struct{}
 
-func (a *PartcloneAdapter) Name() protocol.EngineType {
-	return protocol.EnginePartclone
+func (a *PartcloneAdapter) Name() contract.EngineType {
+	return contract.EnginePartclone
 }
 
 func (a *PartcloneAdapter) BuildCommand(binaryPath string, req RestoreRequest) (CommandSpec, error) {
@@ -370,8 +370,8 @@ func (a *PartcloneAdapter) BuildStreamCommand(binaryPath string, req RestoreRequ
 // using `wimlib-imagex apply <wim> <index> <part>`.
 type WimlibAdapter struct{}
 
-func (a *WimlibAdapter) Name() protocol.EngineType {
-	return protocol.EngineWimlib
+func (a *WimlibAdapter) Name() contract.EngineType {
+	return contract.EngineWimlib
 }
 
 func (a *WimlibAdapter) BuildCommand(binaryPath string, req RestoreRequest) (CommandSpec, error) {

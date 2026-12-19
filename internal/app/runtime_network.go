@@ -10,14 +10,14 @@ import (
 	"strings"
 	"sync"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/pxe"
 	"lan-deploy/internal/server"
 )
 
 // CLIStartupNetwork carries CLI flags parsed by RunServer along with explicit-presence markers (via fs.Visit).
 type CLIStartupNetwork struct {
-	Mode         protocol.DHCPMode
+	Mode         contract.DHCPMode
 	IP           string
 	Interface    string
 	PoolStart    string
@@ -62,7 +62,7 @@ type RuntimeNetworkManager struct {
 	runCtx        context.Context
 	opts          RuntimeNetworkOptions
 	pxeSvc        pxeServiceHandle
-	mode          protocol.DHCPMode
+	mode          contract.DHCPMode
 	ifaceName     string
 	serverIP      string
 	poolStart     string
@@ -91,7 +91,7 @@ func NewRuntimeNetworkManager(cli CLIStartupNetwork, opts RuntimeNetworkOptions)
 	}
 
 	nics, _ := opts.ListNICs()
-	var saved *protocol.RuntimeNetworkConfig
+	var saved *contract.RuntimeNetworkConfig
 	if opts.ConfigStore != nil {
 		saved = opts.ConfigStore.RuntimeNetwork()
 	}
@@ -117,7 +117,7 @@ func NewRuntimeNetworkManager(cli CLIStartupNetwork, opts RuntimeNetworkOptions)
 }
 
 type resolvedStartup struct {
-	mode          protocol.DHCPMode
+	mode          contract.DHCPMode
 	ifaceName     string
 	serverIP      string
 	poolStart     string
@@ -129,9 +129,9 @@ type resolvedStartup struct {
 	cliOverridden bool
 }
 
-func resolveStartupNetwork(cli CLIStartupNetwork, saved *protocol.RuntimeNetworkConfig, nics []pxe.NetworkInterfaceInfo) (resolvedStartup, error) {
+func resolveStartupNetwork(cli CLIStartupNetwork, saved *contract.RuntimeNetworkConfig, nics []pxe.NetworkInterfaceInfo) (resolvedStartup, error) {
 	out := resolvedStartup{
-		mode:          protocol.DHCPModeProxy,
+		mode:          contract.DHCPModeProxy,
 		mask:          "255.255.255.0",
 		pxeEnabled:    true,
 		initialState:  "disabled",
@@ -140,7 +140,7 @@ func resolveStartupNetwork(cli CLIStartupNetwork, saved *protocol.RuntimeNetwork
 
 	// Start from saved config.json Network settings when available.
 	if saved != nil {
-		if saved.Mode == protocol.DHCPModeStandalone || saved.Mode == protocol.DHCPModeProxy {
+		if saved.Mode == contract.DHCPModeStandalone || saved.Mode == contract.DHCPModeProxy {
 			out.mode = saved.Mode
 		}
 		out.ifaceName = strings.TrimSpace(saved.Interface)
@@ -186,7 +186,7 @@ func resolveStartupNetwork(cli CLIStartupNetwork, saved *protocol.RuntimeNetwork
 
 	// Rogue-DHCP guard: if restoring saved Standalone without explicit CLI override,
 	// verify the saved NIC + IPv4 still exist on this machine.
-	if !out.cliOverridden && saved != nil && out.mode == protocol.DHCPModeStandalone && out.pxeEnabled {
+	if !out.cliOverridden && saved != nil && out.mode == contract.DHCPModeStandalone && out.pxeEnabled {
 		if !matchesActiveNIC(nics, out.ifaceName, out.serverIP) {
 			fallbackIP, fallbackIface := pickDefaultNIC(nics)
 			out.standbyReason = fmt.Sprintf(
@@ -277,26 +277,26 @@ func (m *RuntimeNetworkManager) Stop() error {
 }
 
 // Apply validates, hot-restarts PXE (or stops it), updates QueueManager and ConfigStore, and returns live status.
-func (m *RuntimeNetworkManager) Apply(req protocol.RuntimeNetworkUpdateRequest) (protocol.RuntimeNetworkStatus, error) {
-	mode := protocol.DHCPMode(strings.ToLower(strings.TrimSpace(string(req.Mode))))
-	if mode != protocol.DHCPModeProxy && mode != protocol.DHCPModeStandalone {
-		return protocol.RuntimeNetworkStatus{}, fmt.Errorf("chế độ DHCP không hợp lệ (%q): chỉ hỗ trợ 'proxy' hoặc 'standalone'", req.Mode)
+func (m *RuntimeNetworkManager) Apply(req contract.RuntimeNetworkUpdateRequest) (contract.RuntimeNetworkStatus, error) {
+	mode := contract.DHCPMode(strings.ToLower(strings.TrimSpace(string(req.Mode))))
+	if mode != contract.DHCPModeProxy && mode != contract.DHCPModeStandalone {
+		return contract.RuntimeNetworkStatus{}, fmt.Errorf("chế độ DHCP không hợp lệ (%q): chỉ hỗ trợ 'proxy' hoặc 'standalone'", req.Mode)
 	}
 
 	nics, _ := m.opts.ListNICs()
 	ipStr := strings.TrimSpace(req.IP)
 	ifaceStr := strings.TrimSpace(req.Interface)
 	if ipStr == "" && ifaceStr == "" {
-		return protocol.RuntimeNetworkStatus{}, errors.New("vui lòng chọn card mạng hoặc nhập địa chỉ IPv4 máy chủ")
+		return contract.RuntimeNetworkStatus{}, errors.New("vui lòng chọn card mạng hoặc nhập địa chỉ IPv4 máy chủ")
 	}
 
 	resolvedIP, resolvedIface, err := resolveServerNetworkFromNICs(ipStr, ifaceStr, nics)
 	if err != nil {
-		return protocol.RuntimeNetworkStatus{}, err
+		return contract.RuntimeNetworkStatus{}, err
 	}
 	ip4 := net.ParseIP(resolvedIP).To4()
 	if ip4 == nil {
-		return protocol.RuntimeNetworkStatus{}, fmt.Errorf("địa chỉ IPv4 không hợp lệ: %s", resolvedIP)
+		return contract.RuntimeNetworkStatus{}, fmt.Errorf("địa chỉ IPv4 không hợp lệ: %s", resolvedIP)
 	}
 
 	maskStr := strings.TrimSpace(req.Mask)
@@ -304,18 +304,18 @@ func (m *RuntimeNetworkManager) Apply(req protocol.RuntimeNetworkUpdateRequest) 
 		maskStr = "255.255.255.0"
 	}
 	if net.ParseIP(maskStr).To4() == nil {
-		return protocol.RuntimeNetworkStatus{}, fmt.Errorf("subnet mask không hợp lệ: %s", maskStr)
+		return contract.RuntimeNetworkStatus{}, fmt.Errorf("subnet mask không hợp lệ: %s", maskStr)
 	}
 
 	poolStartStr := strings.TrimSpace(req.PoolStart)
 	poolEndStr := strings.TrimSpace(req.PoolEnd)
-	if mode == protocol.DHCPModeStandalone {
+	if mode == contract.DHCPModeStandalone {
 		ps, pe := resolveStandalonePool(ip4, poolStartStr, poolEndStr)
 		if ps == nil || pe == nil {
-			return protocol.RuntimeNetworkStatus{}, errors.New("dải IP cấp phát (Pool Start / Pool End) không hợp lệ")
+			return contract.RuntimeNetworkStatus{}, errors.New("dải IP cấp phát (Pool Start / Pool End) không hợp lệ")
 		}
 		if binary.BigEndian.Uint32(ps) > binary.BigEndian.Uint32(pe) {
-			return protocol.RuntimeNetworkStatus{}, fmt.Errorf("Pool Start (%s) phải nhỏ hơn hoặc bằng Pool End (%s)", ps.String(), pe.String())
+			return contract.RuntimeNetworkStatus{}, fmt.Errorf("Pool Start (%s) phải nhỏ hơn hoặc bằng Pool End (%s)", ps.String(), pe.String())
 		}
 		poolStartStr = ps.String()
 		poolEndStr = pe.String()
@@ -368,7 +368,7 @@ func (m *RuntimeNetworkManager) Apply(req protocol.RuntimeNetworkUpdateRequest) 
 	}
 	if m.opts.ConfigStore != nil {
 		pxeOn := m.pxeEnabled
-		netCfg := &protocol.RuntimeNetworkConfig{
+		netCfg := &contract.RuntimeNetworkConfig{
 			Mode:       m.mode,
 			Interface:  m.ifaceName,
 			IP:         m.serverIP,
@@ -389,14 +389,14 @@ func (m *RuntimeNetworkManager) Apply(req protocol.RuntimeNetworkUpdateRequest) 
 }
 
 // Status returns a live snapshot of the server's runtime network configuration and selectable NICs.
-func (m *RuntimeNetworkManager) Status() protocol.RuntimeNetworkStatus {
+func (m *RuntimeNetworkManager) Status() contract.RuntimeNetworkStatus {
 	nics, _ := m.opts.ListNICs()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.buildStatusLocked(nics)
 }
 
-func (m *RuntimeNetworkManager) buildStatusLocked(nics []pxe.NetworkInterfaceInfo) protocol.RuntimeNetworkStatus {
+func (m *RuntimeNetworkManager) buildStatusLocked(nics []pxe.NetworkInterfaceInfo) contract.RuntimeNetworkStatus {
 	active := m.pxeSvc != nil && m.pxeSvc.IsRunning()
 	state := m.pxeState
 	if active {
@@ -405,9 +405,9 @@ func (m *RuntimeNetworkManager) buildStatusLocked(nics []pxe.NetworkInterfaceInf
 		state = "disabled"
 	}
 
-	ifaceOpts := make([]protocol.NetworkInterfaceOption, 0, len(nics))
+	ifaceOpts := make([]contract.NetworkInterfaceOption, 0, len(nics))
 	for _, n := range nics {
-		ifaceOpts = append(ifaceOpts, protocol.NetworkInterfaceOption{
+		ifaceOpts = append(ifaceOpts, contract.NetworkInterfaceOption{
 			Name:    n.Name,
 			IP:      n.IP,
 			Netmask: cidrToNetmask(n.CIDR),
@@ -415,7 +415,7 @@ func (m *RuntimeNetworkManager) buildStatusLocked(nics []pxe.NetworkInterfaceInf
 		})
 	}
 
-	return protocol.RuntimeNetworkStatus{
+	return contract.RuntimeNetworkStatus{
 		Mode:          m.mode,
 		Interface:     m.ifaceName,
 		IP:            m.serverIP,
@@ -446,7 +446,7 @@ func (m *RuntimeNetworkManager) CurrentInterface() string {
 	return m.ifaceName
 }
 
-func (m *RuntimeNetworkManager) CurrentMode() protocol.DHCPMode {
+func (m *RuntimeNetworkManager) CurrentMode() contract.DHCPMode {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.mode

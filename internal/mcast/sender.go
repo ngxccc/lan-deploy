@@ -16,25 +16,25 @@ import (
 
 // SenderConfig configures a native Go reliable multicast wave sender.
 type SenderConfig struct {
-	SessionID       string
-	GroupAddr       string // defaults to GroupAddrForPort(PortBase)
-	ServerIP        string // optional local bind IPv4 for selecting outbound LAN NIC
-	InterfaceName   string // optional NIC name (logging/fallback)
-	PortBase        int    // even UDP port base: data=PortBase, control=PortBase+1 (default 9000)
-	MinReceivers    int    // minimum receivers before starting after MinWait (default 1)
-	MinWait         time.Duration
-	MaxWait         time.Duration
+	SessionID                 string
+	GroupAddr                 string // defaults to GroupAddrForPort(PortBase)
+	ServerIP                  string // optional local bind IPv4 for selecting outbound LAN NIC
+	InterfaceName             string // optional NIC name (logging/fallback)
+	PortBase                  int    // even UDP port base: data=PortBase, control=PortBase+1 (default 9000)
+	MinReceivers              int    // minimum receivers before starting after MinWait (default 1)
+	MinWait                   time.Duration
+	MaxWait                   time.Duration
 	MaxBitrate                string // optional user bitrate cap e.g. "80m", "800m"
 	InitialBitrateBytesPerSec int64  // optional auto-computed ceiling when MaxBitrate is empty
 	MinBitrateBytesPerSec     int64  // optional AIMD floor in bytes/sec
 	AdaptiveBitrate           bool   // enable AIMD dynamic bitrate control
 	ChunkSize                 int
-	BlockChunks     int
-	AckTimeout      time.Duration
-	MaxBlockRetries int
-	MaxSilentRounds int
-	OnProgress      func(SenderStats)
-	Logf            func(string, ...interface{})
+	BlockChunks               int
+	AckTimeout                time.Duration
+	MaxBlockRetries           int
+	MaxSilentRounds           int
+	OnProgress                func(SenderStats)
+	Logf                      func(string, ...interface{})
 
 	// DataHook is an optional test hook invoked before each outbound data/control multicast packet.
 	// Returning false drops that datagram (used for deterministic packet-loss unit tests).
@@ -428,14 +428,14 @@ rendezvousLoop:
 	blockBuf := make([]byte, blockCapacity)
 	streamHash := sha256.New()
 	var (
-		blockID        uint32
-		bytesSent      int64
-		totalChunks    int64
-		retransmits    int64
-		evictedCount   int
-		cleanBlocks    int
-		transferStart  = time.Now()
-		lastProgress   = transferStart
+		blockID       uint32
+		bytesSent     int64
+		totalChunks   int64
+		retransmits   int64
+		evictedCount  int
+		cleanBlocks   int
+		transferStart = time.Now()
+		lastProgress  = transferStart
 	)
 
 	kickedByAddr := make(map[string]string)

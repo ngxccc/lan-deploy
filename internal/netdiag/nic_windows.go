@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 const (
@@ -68,7 +68,7 @@ var (
 	procGetIfEntry = modIPHlpAPI.NewProc("GetIfEntry2")
 )
 
-func probeOSNIC(iface *net.Interface, info *protocol.ServerNetworkInfo) {
+func probeOSNIC(iface *net.Interface, info *contract.ServerNetworkInfo) {
 	if iface == nil || info == nil || iface.Index <= 0 {
 		return
 	}

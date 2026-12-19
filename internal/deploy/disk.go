@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 const (
@@ -40,11 +40,11 @@ const (
 
 // PartitionPlanRequest contains all inputs needed to assess capacity and generate a deterministic disk plan.
 type PartitionPlanRequest struct {
-	Disk               protocol.DiskInfo
-	Firmware           protocol.FirmwareMode
-	LayoutMode         protocol.PartitionLayoutMode
+	Disk               contract.DiskInfo
+	Firmware           contract.FirmwareMode
+	LayoutMode         contract.PartitionLayoutMode
 	CSizeGB            int
-	CustomPartitions   []protocol.PartitionSpec
+	CustomPartitions   []contract.PartitionSpec
 	AllowScaleDown     bool
 	AllowRemovableDisk bool
 	ImageSizeBytes     int64
@@ -65,7 +65,7 @@ type ResolvedPartition struct {
 type DiskAssessment struct {
 	UsableBytes      uint64
 	UsableGiB        float64
-	EffectiveLayout  protocol.PartitionLayoutMode
+	EffectiveLayout  contract.PartitionLayoutMode
 	EffectiveCSizeGB int
 	StartBytes       uint64
 	Partitions       []ResolvedPartition
@@ -76,7 +76,7 @@ type DiskAssessment struct {
 // PartitionPlan defines the deterministic partition layout, disk identifiers, and
 // exact shell-free commands to initialize a clean disk before restoring Windows.
 type PartitionPlan struct {
-	Firmware              protocol.FirmwareMode
+	Firmware              contract.FirmwareMode
 	DiskPath              string
 	DiskSignature         uint32 // 4-byte MBR signature (Legacy)
 	DiskGUID              string // RFC 4122 UUID (UEFI GPT)
@@ -87,7 +87,7 @@ type PartitionPlan struct {
 	StagingPartPath       string // largest non-C: NTFS partition for low-RAM image staging
 	WindowsPartIndex      int
 	WindowsPartStartBytes uint64
-	EffectiveLayout       protocol.PartitionLayoutMode
+	EffectiveLayout       contract.PartitionLayoutMode
 	EffectiveCSizeGB      int
 	Partitions            []ResolvedPartition
 	Warnings              []string
@@ -96,14 +96,14 @@ type PartitionPlan struct {
 
 // ProbeHardware gathers DMI hardware info, CPU/GPU/NIC specs, firmware/Secure Boot status,
 // memory, network identity, all block devices with existing partitions, and existing Windows ComputerName.
-func ProbeHardware(serverIP string) protocol.ClientRegistration {
+func ProbeHardware(serverIP string) contract.ClientRegistration {
 	const dmiDir = "/sys/class/dmi/id"
 	cpuModel, cpuCores, cpuThreads := readCPUInfo("/proc/cpuinfo")
 	blkidMap := probeBlkid(context.Background())
 	disks := scanBlockDevicesWithBlkid("/sys/block", "/dev", blkidMap)
 	ipAddr, macAddr, ifaceName := detectNetworkIdentity(serverIP)
 
-	reg := protocol.ClientRegistration{
+	reg := contract.ClientRegistration{
 		MAC:              macAddr,
 		IP:               ipAddr,
 		Model:            readCleanDMI(dmiDir, "product_name"),
@@ -163,11 +163,11 @@ func detectKernelFilesystem(procPath, fsName string) bool {
 	return HasKernelFilesystem(string(raw), fsName)
 }
 
-func detectFirmware(efiPath string) protocol.FirmwareMode {
+func detectFirmware(efiPath string) contract.FirmwareMode {
 	if fi, err := os.Stat(efiPath); err == nil && fi.IsDir() {
-		return protocol.FirmwareUEFI
+		return contract.FirmwareUEFI
 	}
-	return protocol.FirmwareLegacy
+	return contract.FirmwareLegacy
 }
 
 func detectSecureBoot(efivarsDir string) bool {
@@ -274,17 +274,17 @@ func shouldSkipBlockDevice(name string) bool {
 	return false
 }
 
-func scanBlockDevices(sysBlockDir, devDir string) []protocol.DiskInfo {
+func scanBlockDevices(sysBlockDir, devDir string) []contract.DiskInfo {
 	return scanBlockDevicesWithBlkid(sysBlockDir, devDir, nil)
 }
 
-func scanBlockDevicesWithBlkid(sysBlockDir, devDir string, blkidMap map[string]blkidEntry) []protocol.DiskInfo {
+func scanBlockDevicesWithBlkid(sysBlockDir, devDir string, blkidMap map[string]blkidEntry) []contract.DiskInfo {
 	entries, err := os.ReadDir(sysBlockDir)
 	if err != nil {
 		return nil
 	}
 
-	var disks []protocol.DiskInfo
+	var disks []contract.DiskInfo
 	for _, e := range entries {
 		name := e.Name()
 		if shouldSkipBlockDevice(name) {
@@ -311,7 +311,7 @@ func scanBlockDevicesWithBlkid(sysBlockDir, devDir string, blkidMap map[string]b
 		devPath := filepath.ToSlash(devFSPath)
 		partTable := detectPartitionTable(devFSPath)
 
-		disks = append(disks, protocol.DiskInfo{
+		disks = append(disks, contract.DiskInfo{
 			Path:       devPath,
 			Model:      model,
 			Serial:     readDiskSerial(blockDir),
@@ -376,13 +376,13 @@ func detectPartitionTable(devPath string) string {
 }
 
 // IsRemovableDisk reports whether a disk is flagged removable or connected over USB.
-func IsRemovableDisk(d protocol.DiskInfo) bool {
+func IsRemovableDisk(d contract.DiskInfo) bool {
 	return d.Removable || strings.EqualFold(strings.TrimSpace(d.Transport), "usb")
 }
 
 // SelectInternalDisks filters out removable media and USB storage devices.
-func SelectInternalDisks(disks []protocol.DiskInfo) []protocol.DiskInfo {
-	out := make([]protocol.DiskInfo, 0, len(disks))
+func SelectInternalDisks(disks []contract.DiskInfo) []contract.DiskInfo {
+	out := make([]contract.DiskInfo, 0, len(disks))
 	for _, d := range disks {
 		if IsRemovableDisk(d) {
 			continue
@@ -450,8 +450,8 @@ func MinRequiredDiskBytes(imageSizeBytes int64) uint64 {
 
 // UsableDiskBytes returns the Windows partition start offset and exact usable NTFS capacity
 // after subtracting firmware partition table / EFI / MSR / trailing alignment overhead.
-func UsableDiskBytes(diskSizeBytes uint64, fw protocol.FirmwareMode) (startBytes uint64, usableBytes uint64) {
-	if fw == protocol.FirmwareUEFI {
+func UsableDiskBytes(diskSizeBytes uint64, fw contract.FirmwareMode) (startBytes uint64, usableBytes uint64) {
+	if fw == contract.FirmwareUEFI {
 		startBytes = gptWinStartSector * sectorSizeBytes // 217 MiB
 	} else {
 		startBytes = mbrStartSector * sectorSizeBytes // 1 MiB
@@ -467,8 +467,8 @@ func round1(v float64) float64 {
 	return math.Round(v*10) / 10
 }
 
-func partIndexBase(fw protocol.FirmwareMode) int {
-	if fw == protocol.FirmwareUEFI {
+func partIndexBase(fw contract.FirmwareMode) int {
+	if fw == contract.FirmwareUEFI {
 		return 3
 	}
 	return 1
@@ -478,8 +478,8 @@ func partIndexBase(fw protocol.FirmwareMode) int {
 // using the exact same rules across Web UI, Server approval, and Agent execution.
 func AssessDiskPlan(req PartitionPlanRequest) DiskAssessment {
 	fw := req.Firmware
-	if fw != protocol.FirmwareUEFI {
-		fw = protocol.FirmwareLegacy
+	if fw != contract.FirmwareUEFI {
+		fw = contract.FirmwareLegacy
 	}
 	startBytes, usableBytes := UsableDiskBytes(req.Disk.SizeBytes, fw)
 	usableGiB := round1(float64(usableBytes) / float64(gibBytes))
@@ -509,14 +509,14 @@ func AssessDiskPlan(req PartitionPlanRequest) DiskAssessment {
 
 	layout := req.LayoutMode
 	if layout == "" {
-		layout = protocol.LayoutSplitCD
+		layout = contract.LayoutSplitCD
 	}
 	out.EffectiveLayout = layout
 
 	switch layout {
-	case protocol.LayoutCustom:
-		parts := protocol.NormalizeCustomPartitions(req.CustomPartitions)
-		if err := protocol.ValidateCustomPartitions(parts); err != nil {
+	case contract.LayoutCustom:
+		parts := contract.NormalizeCustomPartitions(req.CustomPartitions)
+		if err := contract.ValidateCustomPartitions(parts); err != nil {
 			out.BlockingError = err.Error()
 			return out
 		}
@@ -565,7 +565,7 @@ func AssessDiskPlan(req PartitionPlanRequest) DiskAssessment {
 				szGB = p.SizeGB
 			}
 			resolved[i] = ResolvedPartition{
-				Letter:        protocol.PartitionLetter(i),
+				Letter:        contract.PartitionLetter(i),
 				Label:         p.Label,
 				PartIndex:     partIdx,
 				PartPath:      FormatPartitionDevice(req.Disk.Path, partIdx),
@@ -594,7 +594,7 @@ func AssessDiskPlan(req PartitionPlanRequest) DiskAssessment {
 		out.Partitions = resolved
 		return out
 
-	case protocol.LayoutSplitCD, protocol.LayoutFullC:
+	case contract.LayoutSplitCD, contract.LayoutFullC:
 		cSizeGB := req.CSizeGB
 		if cSizeGB <= 0 {
 			cSizeGB = 100
@@ -604,11 +604,11 @@ func AssessDiskPlan(req PartitionPlanRequest) DiskAssessment {
 		effectiveCSizeGB := cSizeGB
 
 		canScaleDown := req.AllowScaleDown && (req.Disk.SizeBytes >= minScaleDownDiskBytes || (req.ImageSizeBytes > 0 && req.Disk.SizeBytes >= minRequired))
-		isDefaultSplit := layout == protocol.LayoutSplitCD && cSizeGB == 100 && req.ImageSizeBytes > 0
+		isDefaultSplit := layout == contract.LayoutSplitCD && cSizeGB == 100 && req.ImageSizeBytes > 0
 
 		if usableBytes < requestedCBytes {
 			if canScaleDown {
-				effectiveLayout = protocol.LayoutFullC
+				effectiveLayout = contract.LayoutFullC
 				effectiveCSizeGB = int(usableBytes / gibBytes)
 				if !isDefaultSplit {
 					out.Warnings = append(out.Warnings, fmt.Sprintf(
@@ -624,12 +624,12 @@ func AssessDiskPlan(req PartitionPlanRequest) DiskAssessment {
 				)
 				return out
 			}
-		} else if layout == protocol.LayoutSplitCD {
+		} else if layout == contract.LayoutSplitCD {
 			remaining := usableBytes - requestedCBytes
 			notEnoughForD := remaining < minDataPartBytes || (cSizeGB == 100 && req.Disk.SizeBytes <= 120*1000*1000*1000+gibBytes && remaining < 15*gibBytes)
 			if notEnoughForD {
 				if canScaleDown {
-					effectiveLayout = protocol.LayoutFullC
+					effectiveLayout = contract.LayoutFullC
 					effectiveCSizeGB = int(usableBytes / gibBytes)
 					out.Warnings = append(out.Warnings, fmt.Sprintf(
 						"ổ %s (%.1f GiB) không đủ dung lượng tách ổ D: sau khi dành %d GiB cho C: (còn %.1f GiB); tự động chuyển sang Full C:",
@@ -655,7 +655,7 @@ func AssessDiskPlan(req PartitionPlanRequest) DiskAssessment {
 		baseIdx := partIndexBase(fw)
 		out.EffectiveLayout = effectiveLayout
 		out.EffectiveCSizeGB = effectiveCSizeGB
-		if effectiveLayout == protocol.LayoutFullC {
+		if effectiveLayout == contract.LayoutFullC {
 			out.Partitions = []ResolvedPartition{
 				{
 					Letter:        "C",
@@ -701,10 +701,10 @@ func AssessDiskPlan(req PartitionPlanRequest) DiskAssessment {
 // PlanDiskPartitions computes a safe, deterministic MBR or GPT partition plan (1..4 NTFS partitions)
 // and exact shell-free partitioning/formatting commands for the target disk.
 func PlanDiskPartitions(req PartitionPlanRequest) (*PartitionPlan, error) {
-	if req.Firmware != protocol.FirmwareLegacy && req.Firmware != protocol.FirmwareUEFI {
+	if req.Firmware != contract.FirmwareLegacy && req.Firmware != contract.FirmwareUEFI {
 		return nil, fmt.Errorf("unsupported firmware mode: %q", req.Firmware)
 	}
-	if req.LayoutMode != protocol.LayoutSplitCD && req.LayoutMode != protocol.LayoutFullC && req.LayoutMode != protocol.LayoutCustom {
+	if req.LayoutMode != contract.LayoutSplitCD && req.LayoutMode != contract.LayoutFullC && req.LayoutMode != contract.LayoutCustom {
 		return nil, fmt.Errorf("unsupported partition layout mode: %q", req.LayoutMode)
 	}
 
@@ -740,7 +740,7 @@ func PlanDiskPartitions(req PartitionPlanRequest) (*PartitionPlan, error) {
 	}
 
 	switch req.Firmware {
-	case protocol.FirmwareLegacy:
+	case contract.FirmwareLegacy:
 		sig, err := randomNonZeroUint32()
 		if err != nil {
 			return nil, fmt.Errorf("generate MBR disk signature: %w", err)
@@ -777,7 +777,7 @@ func PlanDiskPartitions(req PartitionPlanRequest) (*PartitionPlan, error) {
 			})
 		}
 
-	case protocol.FirmwareUEFI:
+	case contract.FirmwareUEFI:
 		diskGUID, err := randomUUIDv4()
 		if err != nil {
 			return nil, fmt.Errorf("generate GPT disk GUID: %w", err)

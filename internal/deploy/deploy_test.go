@@ -15,12 +15,12 @@ import (
 	"strings"
 	"testing"
 
-	"lan-deploy/internal/protocol"
+	"lan-deploy/internal/contract"
 )
 
 func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	// 1. TeraByteAdapter MBR partition 1 on /dev/sda (no scale down)
-	tb, err := GetEngine(protocol.EngineTeraByte)
+	tb, err := GetEngine(contract.EngineTeraByte)
 	if err != nil {
 		t.Fatalf("GetEngine(terabyte): %v", err)
 	}
@@ -31,7 +31,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		TargetPartIndex: 1,
 		ImagePartID:     "0x1",
 		AllowScaleDown:  false,
-		Firmware:        protocol.FirmwareLegacy,
+		Firmware:        contract.FirmwareLegacy,
 	})
 	if err != nil {
 		t.Fatalf("TeraByte BuildCommand MBR: %v", err)
@@ -59,7 +59,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		TargetPartIndex: 3,
 		ImagePartID:     "0x1",
 		AllowScaleDown:  true,
-		Firmware:        protocol.FirmwareUEFI,
+		Firmware:        contract.FirmwareUEFI,
 	})
 	if err != nil {
 		t.Fatalf("TeraByte BuildCommand GPT NVMe: %v", err)
@@ -95,7 +95,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	}
 
 	// 3. PartcloneAdapter (.img.zst shell-free pipeline + uncompressed .partclone)
-	pc, err := GetEngine(protocol.EnginePartclone)
+	pc, err := GetEngine(contract.EnginePartclone)
 	if err != nil {
 		t.Fatalf("GetEngine(partclone): %v", err)
 	}
@@ -131,7 +131,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 	}
 
 	// 4. WimlibAdapter
-	wl, err := GetEngine(protocol.EngineWimlib)
+	wl, err := GetEngine(contract.EngineWimlib)
 	if err != nil {
 		t.Fatalf("GetEngine(wimlib): %v", err)
 	}
@@ -166,7 +166,7 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 	}
 
 	// SelectInternalDisks filters USB & removable
-	filtered := SelectInternalDisks([]protocol.DiskInfo{
+	filtered := SelectInternalDisks([]contract.DiskInfo{
 		{Path: "/dev/sda", Transport: "sata", Removable: false},
 		{Path: "/dev/sdb", Transport: "usb", Removable: false},
 		{Path: "/dev/sdc", Transport: "sata", Removable: true},
@@ -177,17 +177,17 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 	}
 
 	// 1. 120 GB SSD (~111.7 GiB decimal) -> auto scale-down to Full C: with warning
-	ssd120 := protocol.DiskInfo{
+	ssd120 := contract.DiskInfo{
 		Path:      "/dev/sda",
 		Model:     "Kingston 120GB SSD",
 		SizeBytes: 120 * 1000 * 1000 * 1000, // ~111.76 GiB
 		Transport: "sata",
 	}
-	plan120, err := PlanDiskPartitions(PartitionPlanRequest{Disk: ssd120, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
+	plan120, err := PlanDiskPartitions(PartitionPlanRequest{Disk: ssd120, Firmware: contract.FirmwareLegacy, LayoutMode: contract.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
 	if err != nil {
 		t.Fatalf("PlanPartitions 120GB SSD failed: %v", err)
 	}
-	if plan120.EffectiveLayout != protocol.LayoutFullC {
+	if plan120.EffectiveLayout != contract.LayoutFullC {
 		t.Errorf("120GB SSD expected EffectiveLayout=full_c, got %s", plan120.EffectiveLayout)
 	}
 	if plan120.StagingPartPath != "" {
@@ -202,17 +202,17 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 	}
 
 	// 2. 250 GB HDD Legacy MBR -> Split C+D
-	hdd250 := protocol.DiskInfo{
+	hdd250 := contract.DiskInfo{
 		Path:      "/dev/sda",
 		Model:     "WDC WD2500AAKX",
 		SizeBytes: 250 * 1000 * 1000 * 1000,
 		Transport: "sata",
 	}
-	plan250, err := PlanDiskPartitions(PartitionPlanRequest{Disk: hdd250, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
+	plan250, err := PlanDiskPartitions(PartitionPlanRequest{Disk: hdd250, Firmware: contract.FirmwareLegacy, LayoutMode: contract.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
 	if err != nil {
 		t.Fatalf("PlanPartitions 250GB HDD failed: %v", err)
 	}
-	if plan250.EffectiveLayout != protocol.LayoutSplitCD {
+	if plan250.EffectiveLayout != contract.LayoutSplitCD {
 		t.Errorf("250GB HDD expected split_cd, got %s", plan250.EffectiveLayout)
 	}
 	if plan250.WindowsPartPath != "/dev/sda1" || plan250.StagingPartPath != "/dev/sda2" {
@@ -224,13 +224,13 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 	}
 
 	// 3. 500 GB NVMe UEFI GPT -> ESP(1) + MSR(2) + C:(3) + D:(4)
-	nvme500 := protocol.DiskInfo{
+	nvme500 := contract.DiskInfo{
 		Path:      "/dev/nvme0n1",
 		Model:     "Samsung 970 EVO 500GB",
 		SizeBytes: 500 * 1000 * 1000 * 1000,
 		Transport: "nvme",
 	}
-	plan500, err := PlanDiskPartitions(PartitionPlanRequest{Disk: nvme500, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
+	plan500, err := PlanDiskPartitions(PartitionPlanRequest{Disk: nvme500, Firmware: contract.FirmwareUEFI, LayoutMode: contract.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
 	if err != nil {
 		t.Fatalf("PlanPartitions 500GB NVMe failed: %v", err)
 	}
@@ -284,41 +284,41 @@ func TestPlanPartitionsScenarios(t *testing.T) {
 	}
 
 	// 4. Full C mode on 500 GB NVMe (no D: partition)
-	planFullC, err := PlanDiskPartitions(PartitionPlanRequest{Disk: nvme500, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true})
+	planFullC, err := PlanDiskPartitions(PartitionPlanRequest{Disk: nvme500, Firmware: contract.FirmwareUEFI, LayoutMode: contract.LayoutFullC, CSizeGB: 100, AllowScaleDown: true})
 	if err != nil {
 		t.Fatalf("PlanPartitions Full C failed: %v", err)
 	}
-	if planFullC.StagingPartPath != "" || planFullC.EffectiveLayout != protocol.LayoutFullC {
+	if planFullC.StagingPartPath != "" || planFullC.EffectiveLayout != contract.LayoutFullC {
 		t.Errorf("Full C mode should not create D:, got layout=%s data=%s", planFullC.EffectiveLayout, planFullC.StagingPartPath)
 	}
 
 	// 5. Reject 16 GB disk (< 32 GiB)
-	smallDisk := protocol.DiskInfo{
+	smallDisk := contract.DiskInfo{
 		Path:      "/dev/sda",
 		SizeBytes: 16 * 1024 * 1024 * 1024,
 		Transport: "sata",
 	}
-	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: smallDisk, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true}); err == nil {
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: smallDisk, Firmware: contract.FirmwareLegacy, LayoutMode: contract.LayoutFullC, CSizeGB: 100, AllowScaleDown: true}); err == nil {
 		t.Errorf("expected error for 16 GiB disk")
 	}
 
 	// 6. Reject removable and USB disks
-	usbDisk := protocol.DiskInfo{
+	usbDisk := contract.DiskInfo{
 		Path:      "/dev/sdb",
 		SizeBytes: 256 * 1024 * 1024 * 1024,
 		Transport: "usb",
 		Removable: false,
 	}
-	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: usbDisk, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true}); err == nil {
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: usbDisk, Firmware: contract.FirmwareUEFI, LayoutMode: contract.LayoutFullC, CSizeGB: 100, AllowScaleDown: true}); err == nil {
 		t.Errorf("expected error for USB disk")
 	}
-	remDisk := protocol.DiskInfo{
+	remDisk := contract.DiskInfo{
 		Path:      "/dev/sdc",
 		SizeBytes: 256 * 1024 * 1024 * 1024,
 		Transport: "sata",
 		Removable: true,
 	}
-	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: remDisk, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true}); err == nil {
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: remDisk, Firmware: contract.FirmwareUEFI, LayoutMode: contract.LayoutFullC, CSizeGB: 100, AllowScaleDown: true}); err == nil {
 		t.Errorf("expected error for removable disk")
 	}
 
@@ -561,7 +561,7 @@ func TestInstallBootloaderUEFIOnTempDir(t *testing.T) {
 
 	patchedBCD := buildSyntheticREGFHive([]byte("test-bcd"))
 	plan := &PartitionPlan{
-		Firmware:        protocol.FirmwareUEFI,
+		Firmware:        contract.FirmwareUEFI,
 		DiskPath:        "/dev/nvme0n1",
 		ESPPartPath:     "/dev/nvme0n1p1",
 		WindowsPartPath: "/dev/nvme0n1p3",
@@ -647,13 +647,13 @@ func TestHostnameValidationAndRegFile(t *testing.T) {
 }
 
 func TestAssessDiskCapacityMatchesPlanPartitions(t *testing.T) {
-	ssd120 := protocol.DiskInfo{
+	ssd120 := contract.DiskInfo{
 		Path:      "/dev/sda",
 		Model:     "Kingston 120GB",
 		SizeBytes: 120 * 1000 * 1000 * 1000,
 		Transport: "sata",
 	}
-	reqScale := PartitionPlanRequest{Disk: ssd120, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true}
+	reqScale := PartitionPlanRequest{Disk: ssd120, Firmware: contract.FirmwareUEFI, LayoutMode: contract.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true}
 	aScale := AssessDiskPlan(reqScale)
 	plan, err := PlanDiskPartitions(reqScale)
 	if err != nil {
@@ -663,8 +663,8 @@ func TestAssessDiskCapacityMatchesPlanPartitions(t *testing.T) {
 		t.Fatalf("AssessDiskPlan warning %v drifted from PlanDiskPartitions %v", aScale.Warnings, plan.Warnings)
 	}
 
-	tiny := protocol.DiskInfo{Path: "/dev/sda", SizeBytes: 16 * 1024 * 1024 * 1024, Transport: "sata"}
-	aTiny := AssessDiskPlan(PartitionPlanRequest{Disk: tiny, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
+	tiny := contract.DiskInfo{Path: "/dev/sda", SizeBytes: 16 * 1024 * 1024 * 1024, Transport: "sata"}
+	aTiny := AssessDiskPlan(PartitionPlanRequest{Disk: tiny, Firmware: contract.FirmwareLegacy, LayoutMode: contract.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true})
 	if aTiny.BlockingError == "" {
 		t.Fatalf("expected blocking error for <32 GiB disk")
 	}
@@ -683,7 +683,7 @@ func TestResolveTeraByteDiskID(t *testing.T) {
 	}
 
 	// 2. USB stick at /dev/sda + internal SATA at /dev/sdb -> /dev/sdb must resolve to l1 (never l0)
-	usbPlusInternal := []protocol.DiskInfo{
+	usbPlusInternal := []contract.DiskInfo{
 		{Path: "/dev/sda", Transport: "usb", Removable: true},
 		{Path: "/dev/sdb", Transport: "sata", Removable: false},
 	}
@@ -692,7 +692,7 @@ func TestResolveTeraByteDiskID(t *testing.T) {
 	}
 
 	// 3. Multi-namespace NVMe sorted by controller then namespace
-	multiNVMe := []protocol.DiskInfo{
+	multiNVMe := []contract.DiskInfo{
 		{Path: "/dev/nvme1n1", Transport: "nvme", Removable: false},
 		{Path: "/dev/nvme0n2", Transport: "nvme", Removable: false},
 		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
@@ -709,7 +709,7 @@ func TestResolveTeraByteDiskID(t *testing.T) {
 	}
 
 	// 4. Multi-bus internal disks (SATA + NVMe) MUST fail closed
-	mixedInternal := []protocol.DiskInfo{
+	mixedInternal := []contract.DiskInfo{
 		{Path: "/dev/sda", Transport: "sata", Removable: false},
 		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
 	}
@@ -720,7 +720,7 @@ func TestResolveTeraByteDiskID(t *testing.T) {
 		t.Fatalf("expected multi-bus fail-closed error for /dev/sda, got %q", id)
 	}
 
-	usbPlusNVMe := []protocol.DiskInfo{
+	usbPlusNVMe := []contract.DiskInfo{
 		{Path: "/dev/sda", Transport: "usb", Removable: true},
 		{Path: "/dev/nvme0n1", Transport: "nvme", Removable: false},
 	}
@@ -934,7 +934,7 @@ func (s *stubCommandRunner) RunStream(context.Context, CommandSpec, func(string)
 func TestPlanRestoreTransportsAndPartitionOrder(t *testing.T) {
 	plan := &PartitionPlan{
 		DiskPath:         "/dev/sda",
-		Firmware:         protocol.FirmwareUEFI,
+		Firmware:         contract.FirmwareUEFI,
 		WindowsPartPath:  "/dev/sda3",
 		WindowsPartIndex: 3,
 		StagingPartPath:  "/dev/sda4",
@@ -942,24 +942,24 @@ func TestPlanRestoreTransportsAndPartitionOrder(t *testing.T) {
 
 	cases := []struct {
 		name           string
-		task           *protocol.DeployTask
+		task           *contract.DeployTask
 		wantTransport  RestoreTransport
 		wantPartBefore bool
 	}{
 		{
 			name: "partclone multicast stream",
-			task: &protocol.DeployTask{
-				Engine:    protocol.EnginePartclone,
+			task: &contract.DeployTask{
+				Engine:    contract.EnginePartclone,
 				ImageName: "win11.img.zst",
-				Multicast: &protocol.MulticastTask{SessionID: "w1", PortBase: 9000, ServerIP: "192.168.1.10", StreamToEngine: true},
+				Multicast: &contract.MulticastTask{SessionID: "w1", PortBase: 9000, ServerIP: "192.168.1.10", StreamToEngine: true},
 			},
 			wantTransport:  RestoreTransportMulticastStream,
 			wantPartBefore: false,
 		},
 		{
 			name: "partclone direct HTTP stream",
-			task: &protocol.DeployTask{
-				Engine:    protocol.EnginePartclone,
+			task: &contract.DeployTask{
+				Engine:    contract.EnginePartclone,
 				ImageName: "win11.img.zst",
 				ImageURL:  "/images/win11.img.zst",
 			},
@@ -968,8 +968,8 @@ func TestPlanRestoreTransportsAndPartitionOrder(t *testing.T) {
 		},
 		{
 			name: "SMB zero-copy partitions after mount",
-			task: &protocol.DeployTask{
-				Engine:      protocol.EnginePartclone,
+			task: &contract.DeployTask{
+				Engine:      contract.EnginePartclone,
 				ImageName:   "win11.img.zst",
 				SMBShareURL: "//192.168.1.10/images",
 			},
@@ -978,18 +978,18 @@ func TestPlanRestoreTransportsAndPartitionOrder(t *testing.T) {
 		},
 		{
 			name: "terabyte multicast file wave falls back even if StreamToEngine is true",
-			task: &protocol.DeployTask{
-				Engine:    protocol.EngineTeraByte,
+			task: &contract.DeployTask{
+				Engine:    contract.EngineTeraByte,
 				ImageName: "NVT.TBI",
-				Multicast: &protocol.MulticastTask{SessionID: "w2", PortBase: 9002, ServerIP: "192.168.1.10", StreamToEngine: true},
+				Multicast: &contract.MulticastTask{SessionID: "w2", PortBase: 9002, ServerIP: "192.168.1.10", StreamToEngine: true},
 			},
 			wantTransport:  RestoreTransportMulticastFile,
 			wantPartBefore: true,
 		},
 		{
 			name: "wimlib HTTP file download",
-			task: &protocol.DeployTask{
-				Engine:    protocol.EngineWimlib,
+			task: &contract.DeployTask{
+				Engine:    contract.EngineWimlib,
 				ImageName: "install.wim",
 				ImageURL:  "/images/install.wim",
 			},
@@ -1089,7 +1089,7 @@ func TestDeployCommandsUseCommandRunnerSeam(t *testing.T) {
 	}
 	legacyPlan := &PartitionPlan{
 		DiskPath:        "/dev/sda",
-		Firmware:        protocol.FirmwareLegacy,
+		Firmware:        contract.FirmwareLegacy,
 		WindowsPartPath: "/dev/sda1",
 	}
 	validHive := make([]byte, 4096)
@@ -1116,7 +1116,7 @@ func TestDeployCommandsUseCommandRunnerSeam(t *testing.T) {
 	}
 	uefiPlan := &PartitionPlan{
 		DiskPath:        "/dev/nvme0n1",
-		Firmware:        protocol.FirmwareUEFI,
+		Firmware:        contract.FirmwareUEFI,
 		WindowsPartPath: "/dev/nvme0n1p3",
 		ESPPartPath:     "/dev/nvme0n1p1",
 	}
@@ -1148,23 +1148,23 @@ func TestMinRequiredDiskBytesAndImageAwarePlanning(t *testing.T) {
 	}
 
 	// 2. Light 50 MiB image on 20 GiB disk with default Split C/D (100 GiB) silently scales to Full C: with 0 warnings.
-	disk20 := protocol.DiskInfo{Path: "/dev/vda", SizeBytes: 20 * gib, Transport: "virtio"}
-	plan20, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk20, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024})
+	disk20 := contract.DiskInfo{Path: "/dev/vda", SizeBytes: 20 * gib, Transport: "virtio"}
+	plan20, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk20, Firmware: contract.FirmwareLegacy, LayoutMode: contract.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024})
 	if err != nil {
 		t.Fatalf("PlanPartitionsForImage 20GiB + 50MiB failed: %v", err)
 	}
-	if plan20.EffectiveLayout != protocol.LayoutFullC {
+	if plan20.EffectiveLayout != contract.LayoutFullC {
 		t.Fatalf("expected LayoutFullC, got %s", plan20.EffectiveLayout)
 	}
 	if len(plan20.Warnings) != 0 {
 		t.Fatalf("expected 0 warnings for default Split C/D auto-fit on light image, got %v", plan20.Warnings)
 	}
-	if a := AssessDiskPlan(PartitionPlanRequest{Disk: disk20, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024}); len(a.Warnings) != 0 || a.BlockingError != "" {
+	if a := AssessDiskPlan(PartitionPlanRequest{Disk: disk20, Firmware: contract.FirmwareLegacy, LayoutMode: contract.LayoutSplitCD, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024}); len(a.Warnings) != 0 || a.BlockingError != "" {
 		t.Fatalf("expected AssessDiskPlan 0 warnings/errors, got warnings=%v err=%q", a.Warnings, a.BlockingError)
 	}
 
 	// 3. Explicit non-default CSizeGB (e.g. 60 GiB) on 20 GiB disk still emits scale-down warning.
-	planCustom, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk20, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutSplitCD, CSizeGB: 60, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024})
+	planCustom, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk20, Firmware: contract.FirmwareLegacy, LayoutMode: contract.LayoutSplitCD, CSizeGB: 60, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024})
 	if err != nil {
 		t.Fatalf("PlanPartitionsForImage custom CSizeGB failed: %v", err)
 	}
@@ -1173,14 +1173,14 @@ func TestMinRequiredDiskBytesAndImageAwarePlanning(t *testing.T) {
 	}
 
 	// 4. Reject 1 GiB disk even for tiny image (< 2 GiB floor).
-	disk1 := protocol.DiskInfo{Path: "/dev/vda", SizeBytes: 1 * gib, Transport: "virtio"}
-	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk1, Firmware: protocol.FirmwareLegacy, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024}); err == nil {
+	disk1 := contract.DiskInfo{Path: "/dev/vda", SizeBytes: 1 * gib, Transport: "virtio"}
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk1, Firmware: contract.FirmwareLegacy, LayoutMode: contract.LayoutFullC, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 50 * 1024 * 1024}); err == nil {
 		t.Fatal("expected error for 1 GiB disk (< 2 GiB minimum)")
 	}
 
 	// 5. Reject 40 GiB disk when 20 GiB image requires 50 GiB (2.5x).
-	disk40 := protocol.DiskInfo{Path: "/dev/vda", SizeBytes: 40 * gib, Transport: "virtio"}
-	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk40, Firmware: protocol.FirmwareUEFI, LayoutMode: protocol.LayoutFullC, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 20 * gib}); err == nil {
+	disk40 := contract.DiskInfo{Path: "/dev/vda", SizeBytes: 40 * gib, Transport: "virtio"}
+	if _, err := PlanDiskPartitions(PartitionPlanRequest{Disk: disk40, Firmware: contract.FirmwareUEFI, LayoutMode: contract.LayoutFullC, CSizeGB: 100, AllowScaleDown: true, ImageSizeBytes: 20 * gib}); err == nil {
 		t.Fatal("expected error for 40 GiB disk with 20 GiB image (50 GiB required)")
 	}
 }
@@ -1205,7 +1205,7 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		if err := VerifyBCDSystemStoreDescription(raw); err != nil {
 			t.Fatalf("UEFI BCD template %s failed system store Description check: %v", uefiTpl, err)
 		}
-		if err := VerifyBCDDeviceDescriptors(raw, protocol.FirmwareUEFI); err != nil {
+		if err := VerifyBCDDeviceDescriptors(raw, contract.FirmwareUEFI); err != nil {
 			t.Fatalf("UEFI BCD template %s failed device descriptor check: %v", uefiTpl, err)
 		}
 		if bmPath, ok, err := ReadBCDBootMgrPath(raw); err != nil {
@@ -1220,7 +1220,7 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		if err := VerifyBCDSystemStoreDescription(patched); err != nil {
 			t.Fatalf("VerifyBCDSystemStoreDescription(patched UEFI) failed: %v", err)
 		}
-		if err := VerifyBCDDeviceDescriptors(patched, protocol.FirmwareUEFI); err != nil {
+		if err := VerifyBCDDeviceDescriptors(patched, contract.FirmwareUEFI); err != nil {
 			t.Fatalf("VerifyBCDDeviceDescriptors(patched UEFI) failed: %v", err)
 		}
 		oldDisk, _ := EncodeWindowsGUID(PlaceholderUEFIDiskGUID)
@@ -1253,7 +1253,7 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		if err := VerifyBCDSystemStoreDescription(raw); err != nil {
 			t.Fatalf("Legacy BCD template %s failed system store Description check: %v", legacyTpl, err)
 		}
-		if err := VerifyBCDDeviceDescriptors(raw, protocol.FirmwareLegacy); err != nil {
+		if err := VerifyBCDDeviceDescriptors(raw, contract.FirmwareLegacy); err != nil {
 			t.Fatalf("Legacy BCD template %s failed device descriptor check: %v", legacyTpl, err)
 		}
 		if bmPath, ok, err := ReadBCDBootMgrPath(raw); err != nil {
@@ -1268,7 +1268,7 @@ func TestRealBCDTemplatesPatchable(t *testing.T) {
 		if err := VerifyBCDSystemStoreDescription(patched); err != nil {
 			t.Fatalf("VerifyBCDSystemStoreDescription(patched Legacy) failed: %v", err)
 		}
-		if err := VerifyBCDDeviceDescriptors(patched, protocol.FirmwareLegacy); err != nil {
+		if err := VerifyBCDDeviceDescriptors(patched, contract.FirmwareLegacy); err != nil {
 			t.Fatalf("VerifyBCDDeviceDescriptors(patched Legacy) failed: %v", err)
 		}
 		var oldSig [4]byte
@@ -1480,10 +1480,10 @@ func TestValidateBCDPartitionDescriptor(t *testing.T) {
 	binary.LittleEndian.PutUint64(validMBR[0x20:0x28], PlaceholderMBROffset)
 	binary.LittleEndian.PutUint32(validMBR[0x34:0x38], 1)
 	binary.LittleEndian.PutUint32(validMBR[0x38:0x3C], PlaceholderMBRSignature)
-	if err := ValidateBCDPartitionDescriptor(validMBR, protocol.FirmwareLegacy); err != nil {
+	if err := ValidateBCDPartitionDescriptor(validMBR, contract.FirmwareLegacy); err != nil {
 		t.Fatalf("ValidateBCDPartitionDescriptor(validMBR) failed: %v", err)
 	}
-	if err := ValidateBCDPartitionDescriptor(validMBR, protocol.FirmwareUEFI); err == nil {
+	if err := ValidateBCDPartitionDescriptor(validMBR, contract.FirmwareUEFI); err == nil {
 		t.Fatal("expected MBR descriptor to fail UEFI validation")
 	}
 
@@ -1494,7 +1494,7 @@ func TestValidateBCDPartitionDescriptor(t *testing.T) {
 	binary.LittleEndian.PutUint64(buggyMBR[0x20:0x28], PlaceholderMBROffset)
 	binary.LittleEndian.PutUint32(buggyMBR[0x30:0x34], 1) // wrong offset!
 	binary.LittleEndian.PutUint32(buggyMBR[0x38:0x3C], PlaceholderMBRSignature)
-	if err := ValidateBCDPartitionDescriptor(buggyMBR, protocol.FirmwareLegacy); err == nil || !strings.Contains(err.Error(), "+0x30") {
+	if err := ValidateBCDPartitionDescriptor(buggyMBR, contract.FirmwareLegacy); err == nil || !strings.Contains(err.Error(), "+0x30") {
 		t.Fatalf("expected +0x30 error for buggy MBR descriptor, got: %v", err)
 	}
 
@@ -1506,10 +1506,10 @@ func TestValidateBCDPartitionDescriptor(t *testing.T) {
 	diskGUID, _ := EncodeWindowsGUID(PlaceholderUEFIDiskGUID)
 	copy(validGPT[0x20:0x30], partGUID[:])
 	copy(validGPT[0x38:0x48], diskGUID[:])
-	if err := ValidateBCDPartitionDescriptor(validGPT, protocol.FirmwareUEFI); err != nil {
+	if err := ValidateBCDPartitionDescriptor(validGPT, contract.FirmwareUEFI); err != nil {
 		t.Fatalf("ValidateBCDPartitionDescriptor(validGPT) failed: %v", err)
 	}
-	if err := ValidateBCDPartitionDescriptor(validGPT, protocol.FirmwareLegacy); err == nil {
+	if err := ValidateBCDPartitionDescriptor(validGPT, contract.FirmwareLegacy); err == nil {
 		t.Fatal("expected GPT descriptor to fail Legacy validation")
 	}
 }

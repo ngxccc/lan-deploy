@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/mcast"
-	"lan-deploy/internal/protocol"
 )
 
 func TestNetworkHTTPProbeQueueAndEndpoint(t *testing.T) {
 	q := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, protocol.DefaultDeployConfig(), nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeProxy, contract.DefaultDeployConfig(), nil),
 		ServerIP:    "127.0.0.1",
 	})
 	h := NewHTTPHandler(q, nil, HTTPOptions{ServerIP: "127.0.0.1", HTTPPort: 8080})
@@ -34,7 +34,7 @@ func TestNetworkHTTPProbeQueueAndEndpoint(t *testing.T) {
 		{"?bytes=0", 0},
 		{"?bytes=4096", 4096},
 	} {
-		req := newAdminTestRequest(http.MethodGet, protocol.RouteNetProbe+tc.query, nil)
+		req := newAdminTestRequest(http.MethodGet, contract.RouteNetProbe+tc.query, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -46,15 +46,15 @@ func TestNetworkHTTPProbeQueueAndEndpoint(t *testing.T) {
 	}
 
 	// Register 2 pending clients: only 1 should receive an active HTTP probe at a time.
-	c1 := q.RegisterClient(protocol.ClientRegistration{
+	c1 := q.RegisterClient(contract.ClientRegistration{
 		MAC: "aa:bb:cc:00:00:01",
 		IP:  "10.0.0.11",
-		NIC: &protocol.NICInfo{Name: "eth0", SpeedMbps: 1000, Duplex: "full", MTU: 1500, LinkUp: true},
+		NIC: &contract.NICInfo{Name: "eth0", SpeedMbps: 1000, Duplex: "full", MTU: 1500, LinkUp: true},
 	})
-	c2 := q.RegisterClient(protocol.ClientRegistration{
+	c2 := q.RegisterClient(contract.ClientRegistration{
 		MAC: "aa:bb:cc:00:00:02",
 		IP:  "10.0.0.12",
-		NIC: &protocol.NICInfo{Name: "eth0", SpeedMbps: 100, Duplex: "half", MTU: 1500, LinkUp: true},
+		NIC: &contract.NICInfo{Name: "eth0", SpeedMbps: 100, Duplex: "half", MTU: 1500, LinkUp: true},
 	})
 
 	p1, err := q.PollClient(c1.ID, "http://127.0.0.1:8080")
@@ -75,12 +75,12 @@ func TestNetworkHTTPProbeQueueAndEndpoint(t *testing.T) {
 	}
 
 	// c1 posts probe result showing 1 Gbps NIC getting only 92 Mbps -> triggers uplink warning.
-	body, _ := json.Marshal(protocol.ClientNetworkProbe{
+	body, _ := json.Marshal(contract.ClientNetworkProbe{
 		RTTMs:          1.2,
 		ThroughputMbps: 92,
 		ProbeBytes:     2 * 1024 * 1024,
 	})
-	postReq := newAdminTestRequest(http.MethodPost, protocol.RouteClientsPrefix+"/"+c1.ID+"/netprobe", bytes.NewReader(body))
+	postReq := newAdminTestRequest(http.MethodPost, contract.RouteClientsPrefix+"/"+c1.ID+"/netprobe", bytes.NewReader(body))
 	postRec := httptest.NewRecorder()
 	h.ServeHTTP(postRec, postReq)
 	if postRec.Code != http.StatusOK {
@@ -118,16 +118,16 @@ func TestNetworkHTTPProbeQueueAndEndpoint(t *testing.T) {
 }
 
 func TestNetworkUnicastSmartConcurrencyThrottle(t *testing.T) {
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.MaxConcurrency = 4
 	cfg.NetworkAutoTune = true
 	cfg.MulticastEnabled = false
 
 	q := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil),
 		ServerIP:    "127.0.0.1",
 	})
-	q.SetServerNICOverride(&protocol.ServerNetworkInfo{
+	q.SetServerNICOverride(&contract.ServerNetworkInfo{
 		InterfaceName: "eth0",
 		IP:            "127.0.0.1",
 		SpeedMbps:     1000, // 125 MB/s link
@@ -135,17 +135,17 @@ func TestNetworkUnicastSmartConcurrencyThrottle(t *testing.T) {
 		LinkUp:        true,
 	})
 
-	disk := []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * (1 << 30), MediaType: "ssd"}}
-	c1 := q.RegisterClient(protocol.ClientRegistration{MAC: "aa:bb:cc:01:00:01", Disks: disk, Firmware: protocol.FirmwareUEFI})
-	c2 := q.RegisterClient(protocol.ClientRegistration{MAC: "aa:bb:cc:01:00:02", Disks: disk, Firmware: protocol.FirmwareUEFI})
+	disk := []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * (1 << 30), MediaType: "ssd"}}
+	c1 := q.RegisterClient(contract.ClientRegistration{MAC: "aa:bb:cc:01:00:01", Disks: disk, Firmware: contract.FirmwareUEFI})
+	c2 := q.RegisterClient(contract.ClientRegistration{MAC: "aa:bb:cc:01:00:02", Disks: disk, Firmware: contract.FirmwareUEFI})
 
-	if err := q.ApproveClient(c1.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
+	if err := q.ApproveClient(c1.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
 		t.Fatal(err)
 	}
 	// c1 reports 110 MB/s (88% of 125 MB/s >= 85% threshold).
-	if err := q.UpdateProgress(protocol.ProgressUpdate{
+	if err := q.UpdateProgress(contract.ProgressUpdate{
 		ClientID:        c1.ID,
-		State:           protocol.StateDeploying,
+		State:           contract.StateDeploying,
 		ProgressPercent: 20,
 		SpeedMBps:       110,
 	}); err != nil {
@@ -153,11 +153,11 @@ func TestNetworkUnicastSmartConcurrencyThrottle(t *testing.T) {
 	}
 
 	// Approving c2 while server link is saturated must hold c2 in StateQueued.
-	if err := q.ApproveClient(c2.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
+	if err := q.ApproveClient(c2.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
 		t.Fatal(err)
 	}
 	c2Status, _ := q.GetClient(c2.ID)
-	if c2Status.State != protocol.StateQueued {
+	if c2Status.State != contract.StateQueued {
 		t.Fatalf("expected c2 to be held queued while server link is at 88%%, got %s", c2Status.State)
 	}
 	snap := q.Snapshot("127.0.0.1", "eth0", 8080, true)
@@ -166,16 +166,16 @@ func TestNetworkUnicastSmartConcurrencyThrottle(t *testing.T) {
 	}
 
 	// Once c1 drops to 60 MB/s (48% < 70% resume threshold), c2 must be released automatically.
-	if err := q.UpdateProgress(protocol.ProgressUpdate{
+	if err := q.UpdateProgress(contract.ProgressUpdate{
 		ClientID:        c1.ID,
-		State:           protocol.StateDeploying,
+		State:           contract.StateDeploying,
 		ProgressPercent: 50,
 		SpeedMBps:       60,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	c2Status, _ = q.GetClient(c2.ID)
-	if c2Status.State != protocol.StateDeploying {
+	if c2Status.State != contract.StateDeploying {
 		t.Fatalf("expected c2 to start deploying once link util dropped to 48%%, got %s", c2Status.State)
 	}
 }
@@ -191,9 +191,9 @@ func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 	}
 	scanner := NewScanner(tmpDir)
 
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.ImageName = "win11.img.zst"
-	cfg.Engine = protocol.EnginePartclone
+	cfg.Engine = contract.EnginePartclone
 	cfg.MulticastEnabled = true
 	cfg.MulticastMinClients = 2
 	cfg.MulticastWaitSec = 10
@@ -227,7 +227,7 @@ func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 	}, nil)
 
 	q := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil),
 		Scanner:     scanner,
 		Multicast:   mcSvc,
 		ServerIP:    "127.0.0.1",
@@ -235,14 +235,14 @@ func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 	h := NewHTTPHandler(q, scanner, HTTPOptions{ServerIP: "127.0.0.1", HTTPPort: 8080})
 	defer h.Close()
 
-	disk := []protocol.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * (1 << 30), MediaType: "ssd"}}
-	c1 := q.RegisterClient(protocol.ClientRegistration{MAC: "aa:bb:cc:02:00:01", Disks: disk, Firmware: protocol.FirmwareUEFI, NIC: &protocol.NICInfo{Name: "eth0", SpeedMbps: 1000}})
-	c2 := q.RegisterClient(protocol.ClientRegistration{MAC: "aa:bb:cc:02:00:02", Disks: disk, Firmware: protocol.FirmwareUEFI, NIC: &protocol.NICInfo{Name: "eth0", SpeedMbps: 100}})
+	disk := []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 * (1 << 30), MediaType: "ssd"}}
+	c1 := q.RegisterClient(contract.ClientRegistration{MAC: "aa:bb:cc:02:00:01", Disks: disk, Firmware: contract.FirmwareUEFI, NIC: &contract.NICInfo{Name: "eth0", SpeedMbps: 1000}})
+	c2 := q.RegisterClient(contract.ClientRegistration{MAC: "aa:bb:cc:02:00:02", Disks: disk, Firmware: contract.FirmwareUEFI, NIC: &contract.NICInfo{Name: "eth0", SpeedMbps: 100}})
 
-	if err := q.ApproveClient(c1.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
+	if err := q.ApproveClient(c1.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.ApproveClient(c2.ID, protocol.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
+	if err := q.ApproveClient(c2.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -262,7 +262,7 @@ func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 	}
 
 	// Kick c2 via HTTP API.
-	kickReq := newAdminTestRequest(http.MethodPost, protocol.RouteClientsPrefix+"/"+c2.ID+"/multicast-kick", nil)
+	kickReq := newAdminTestRequest(http.MethodPost, contract.RouteClientsPrefix+"/"+c2.ID+"/multicast-kick", nil)
 	kickRec := httptest.NewRecorder()
 	h.ServeHTTP(kickRec, kickReq)
 	if kickRec.Code != http.StatusOK {
@@ -270,13 +270,13 @@ func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 	}
 
 	c2After, _ := q.GetClient(c2.ID)
-	if c2After.State != protocol.StateFailed || !c2After.MulticastKicked {
+	if c2After.State != contract.StateFailed || !c2After.MulticastKicked {
 		t.Fatalf("expected c2 failed+MulticastKicked=true, got %+v", c2After)
 	}
 
 	// 1-click Retry via Unicast while global MulticastEnabled=true.
-	retryBody, _ := json.Marshal(protocol.ApproveClientRequest{TargetDisk: "/dev/sda", ForceUnicast: true})
-	retryReq := newAdminTestRequest(http.MethodPost, protocol.RouteClientsPrefix+"/"+c2.ID+"/approve", bytes.NewReader(retryBody))
+	retryBody, _ := json.Marshal(contract.ApproveClientRequest{TargetDisk: "/dev/sda", ForceUnicast: true})
+	retryReq := newAdminTestRequest(http.MethodPost, contract.RouteClientsPrefix+"/"+c2.ID+"/approve", bytes.NewReader(retryBody))
 	retryRec := httptest.NewRecorder()
 	h.ServeHTTP(retryRec, retryReq)
 	if retryRec.Code != http.StatusOK {
@@ -287,7 +287,7 @@ func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pollResp.State != protocol.StateDeploying || pollResp.Task == nil || pollResp.Task.Multicast != nil {
+	if pollResp.State != contract.StateDeploying || pollResp.Task == nil || pollResp.Task.Multicast != nil {
 		t.Fatalf("expected ForceUnicast retry to dispatch non-multicast task, got state=%s task=%+v", pollResp.State, pollResp.Task)
 	}
 	q.CancelMulticast()
@@ -362,16 +362,16 @@ func resolveLocalMulticastTestHost(portBase int) (serverIP, ifaceName string, ok
 }
 
 func TestNetworkMulticastReadinessProbeStaticAndMiniBurst(t *testing.T) {
-	cfg := protocol.DefaultDeployConfig()
+	cfg := contract.DefaultDeployConfig()
 	cfg.MulticastPortBase = 24000
 	serverIP, ifaceName, hasMulticast := resolveLocalMulticastTestHost(cfg.MulticastPortBase)
 
 	q := NewQueueManager(QueueOptions{
-		ConfigStore: NewConfigStore(protocol.DHCPModeProxy, cfg, nil),
+		ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil),
 		Multicast:   NewNativeMulticastService(nil, nil),
 		ServerIP:    serverIP,
 	})
-	q.SetServerNICOverride(&protocol.ServerNetworkInfo{
+	q.SetServerNICOverride(&contract.ServerNetworkInfo{
 		InterfaceName: ifaceName,
 		IP:            serverIP,
 		SpeedMbps:     1000,
@@ -382,13 +382,13 @@ func TestNetworkMulticastReadinessProbeStaticAndMiniBurst(t *testing.T) {
 	defer h.Close()
 
 	// 1. With 0 pending clients, static socket readiness succeeds with status "unknown".
-	req := newAdminTestRequest(http.MethodPost, protocol.RouteMulticastProbe, nil)
+	req := newAdminTestRequest(http.MethodPost, contract.RouteMulticastProbe, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST multicast probe HTTP %d: %s", rec.Code, rec.Body.String())
 	}
-	var rep protocol.MulticastProbeReport
+	var rep contract.MulticastProbeReport
 	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
 		t.Fatal(err)
 	}
@@ -401,15 +401,15 @@ func TestNetworkMulticastReadinessProbeStaticAndMiniBurst(t *testing.T) {
 	}
 
 	// 2. With 1 pending client running real LDMC receiver, mini-burst probe completes with "good".
-	c1 := q.RegisterClient(protocol.ClientRegistration{
+	c1 := q.RegisterClient(contract.ClientRegistration{
 		MAC: "aa:bb:cc:03:00:01",
 		IP:  serverIP,
-		NIC: &protocol.NICInfo{Name: ifaceName, SpeedMbps: 1000, Duplex: "full", LinkUp: true},
+		NIC: &contract.NICInfo{Name: ifaceName, SpeedMbps: 1000, Duplex: "full", LinkUp: true},
 	})
 	// Consume auto HTTP probe first so multicast probe is cleanly tested.
-	_ = q.ReportClientNetProbe(c1.ID, protocol.ClientNetworkProbe{RTTMs: 0.5, ThroughputMbps: 900})
+	_ = q.ReportClientNetProbe(c1.ID, contract.ClientNetworkProbe{RTTMs: 0.5, ThroughputMbps: 900})
 
-	req2 := newAdminTestRequest(http.MethodPost, protocol.RouteMulticastProbe, nil)
+	req2 := newAdminTestRequest(http.MethodPost, contract.RouteMulticastProbe, nil)
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {
@@ -450,7 +450,7 @@ func TestNetworkMulticastReadinessProbeStaticAndMiniBurst(t *testing.T) {
 	if recvStats.DataPacketsReceived > 0 {
 		lossPct = float64(recvStats.NackChunks) * 100.0 / float64(recvStats.DataPacketsReceived)
 	}
-	_ = q.ReportClientMulticastProbe(c1.ID, protocol.MulticastProbeClientResult{
+	_ = q.ReportClientMulticastProbe(c1.ID, contract.MulticastProbeClientResult{
 		ProbeID:         poll.ProbeRequest.ProbeID,
 		ClientID:        c1.ID,
 		PacketsSent:     recvStats.DataPacketsReceived,

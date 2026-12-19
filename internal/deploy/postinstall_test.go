@@ -17,7 +17,6 @@ import (
 	"unicode/utf16"
 
 	"lan-deploy/internal/contract"
-	"lan-deploy/internal/protocol"
 )
 
 type testZipEntry struct {
@@ -123,26 +122,26 @@ func TestValidateSafeAssetNameAndConfig(t *testing.T) {
 		}
 	}
 
-	if err := ValidatePostInstallConfig(protocol.PostInstallConfig{Enabled: false}); err != nil {
+	if err := ValidatePostInstallConfig(contract.PostInstallConfig{Enabled: false}); err != nil {
 		t.Fatalf("disabled config should be valid: %v", err)
 	}
 
-	if err := ValidatePostInstallConfig(protocol.PostInstallConfig{
+	if err := ValidatePostInstallConfig(contract.PostInstallConfig{
 		Enabled: true,
-		Hook:    protocol.PostInstallHookRunOnce,
+		Hook:    contract.PostInstallHookRunOnce,
 	}); err != nil {
 		t.Errorf("enabled config with no packs/tools/scripts should be allowed (auto-disabled on normalize): %v", err)
 	}
 
-	if err := ValidatePostInstallConfig(protocol.PostInstallConfig{
+	if err := ValidatePostInstallConfig(contract.PostInstallConfig{
 		Enabled:       true,
-		Hook:          protocol.PostInstallHookRunOnce,
+		Hook:          contract.PostInstallHookRunOnce,
 		NICDriverPack: "nic-folder",
 	}); err == nil {
 		t.Errorf("non-zip nic_driver_pack should fail")
 	}
 
-	if err := ValidatePostInstallConfig(protocol.PostInstallConfig{
+	if err := ValidatePostInstallConfig(contract.PostInstallConfig{
 		Enabled: true,
 		Hook:    "invalid_hook",
 		Scripts: []string{"ok.ps1"},
@@ -150,23 +149,23 @@ func TestValidateSafeAssetNameAndConfig(t *testing.T) {
 		t.Errorf("invalid hook should fail")
 	}
 
-	if err := ValidatePostInstallConfig(protocol.PostInstallConfig{
+	if err := ValidatePostInstallConfig(contract.PostInstallConfig{
 		Enabled: true,
 		Scripts: []string{"evil.exe"},
 	}); err == nil {
 		t.Errorf("non-script extension .exe should fail")
 	}
 
-	if err := ValidatePostInstallConfig(protocol.PostInstallConfig{
+	if err := ValidatePostInstallConfig(contract.PostInstallConfig{
 		Enabled: true,
 		Scripts: []string{"01.ps1", "01.PS1"},
 	}); err == nil {
 		t.Errorf("duplicate scripts (case-insensitive) should fail")
 	}
 
-	if err := ValidatePostInstallConfig(protocol.PostInstallConfig{
+	if err := ValidatePostInstallConfig(contract.PostInstallConfig{
 		Enabled:       true,
-		Hook:          protocol.PostInstallHookSetupComplete,
+		Hook:          contract.PostInstallHookSetupComplete,
 		NICDriverPack: "nic-lan.zip",
 		DriverPack:    "AllDrivers (Win10)",
 		DriverTool:    "SDIO",
@@ -287,9 +286,9 @@ func TestBuildPostInstallManifestSchemaV2(t *testing.T) {
 		ClientID:     "client-01",
 		ServerURL:    "http://192.168.1.10:8080/",
 		RunnerSHA256: "ABCDEF0123456789",
-		Config: protocol.PostInstallConfig{
+		Config: contract.PostInstallConfig{
 			Enabled:         true,
-			Hook:            protocol.PostInstallHookRunOnce,
+			Hook:            contract.PostInstallHookRunOnce,
 			NICDriverPack:   "nic.zip",
 			DriverPack:      "all-drivers.zip",
 			DriverTool:      "SDIO_R752",
@@ -449,9 +448,9 @@ func TestStagePostInstallOnWindowsNativeRunner(t *testing.T) {
 		NICDriverZipPath: nicZip,
 		RunnerBinaryPath: runnerExe,
 		RunnerSHA256:     runnerSHA,
-		Config: protocol.PostInstallConfig{
+		Config: contract.PostInstallConfig{
 			Enabled:       true,
-			Hook:          protocol.PostInstallHookRunOnce,
+			Hook:          contract.PostInstallHookRunOnce,
 			NICDriverPack: "nic.zip",
 			DriverPack:    "gpu-and-audio.zip",
 			Scripts:       []string{"01-setup.ps1"},
@@ -524,9 +523,9 @@ func assertCRLFOnly(t *testing.T, label, content string) {
 
 func TestDriverModelRulesValidationAndResolution(t *testing.T) {
 	t.Run("validates rules including enabled with rules-only", func(t *testing.T) {
-		cfg := protocol.PostInstallConfig{
+		cfg := contract.PostInstallConfig{
 			Enabled: true,
-			DriverModelRules: []protocol.ModelDriverRule{
+			DriverModelRules: []contract.ModelDriverRule{
 				{ModelPattern: "HP Compaq 6000 Pro", DriverPack: "hp-6000.zip"},
 				{ModelPattern: "OptiPlex 7010", DriverPack: "dell-7010"},
 			},
@@ -537,13 +536,13 @@ func TestDriverModelRulesValidationAndResolution(t *testing.T) {
 	})
 
 	t.Run("rejects invalid patterns, unsafe packs, duplicates, and overflow", func(t *testing.T) {
-		badCases := []protocol.PostInstallConfig{
-			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: "", DriverPack: "hp.zip"}}},
-			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: " Dell ", DriverPack: "dell.zip"}}},
-			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: "Dell\nBad", DriverPack: "dell.zip"}}},
-			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: strings.Repeat("A", maxModelPatternLen+1), DriverPack: "dell.zip"}}},
-			{DriverModelRules: []protocol.ModelDriverRule{{ModelPattern: "Dell", DriverPack: "../evil.zip"}}},
-			{DriverModelRules: []protocol.ModelDriverRule{
+		badCases := []contract.PostInstallConfig{
+			{DriverModelRules: []contract.ModelDriverRule{{ModelPattern: "", DriverPack: "hp.zip"}}},
+			{DriverModelRules: []contract.ModelDriverRule{{ModelPattern: " Dell ", DriverPack: "dell.zip"}}},
+			{DriverModelRules: []contract.ModelDriverRule{{ModelPattern: "Dell\nBad", DriverPack: "dell.zip"}}},
+			{DriverModelRules: []contract.ModelDriverRule{{ModelPattern: strings.Repeat("A", maxModelPatternLen+1), DriverPack: "dell.zip"}}},
+			{DriverModelRules: []contract.ModelDriverRule{{ModelPattern: "Dell", DriverPack: "../evil.zip"}}},
+			{DriverModelRules: []contract.ModelDriverRule{
 				{ModelPattern: "OptiPlex 7010", DriverPack: "a.zip"},
 				{ModelPattern: "optiplex 7010", DriverPack: "b.zip"},
 			}},
@@ -553,22 +552,22 @@ func TestDriverModelRulesValidationAndResolution(t *testing.T) {
 				t.Errorf("case %d: expected validation error", i)
 			}
 		}
-		tooMany := make([]protocol.ModelDriverRule, maxDriverModelRules+1)
+		tooMany := make([]contract.ModelDriverRule, maxDriverModelRules+1)
 		for i := range tooMany {
-			tooMany[i] = protocol.ModelDriverRule{
+			tooMany[i] = contract.ModelDriverRule{
 				ModelPattern: "Model-" + string(rune('A'+(i%26))) + string(rune('0'+(i/26))),
 				DriverPack:   "pack.zip",
 			}
 		}
-		if err := ValidatePostInstallConfig(protocol.PostInstallConfig{DriverModelRules: tooMany}); err == nil {
+		if err := ValidatePostInstallConfig(contract.PostInstallConfig{DriverModelRules: tooMany}); err == nil {
 			t.Errorf("expected error when exceeding maxDriverModelRules")
 		}
 	})
 
 	t.Run("resolves exact CI, longest substring CI, deterministic tie-break, and fallback", func(t *testing.T) {
-		cfg := protocol.PostInstallConfig{
+		cfg := contract.PostInstallConfig{
 			DriverPack: "universal.zip",
-			DriverModelRules: []protocol.ModelDriverRule{
+			DriverModelRules: []contract.ModelDriverRule{
 				{ModelPattern: "OptiPlex", DriverPack: "dell-generic.zip"},
 				{ModelPattern: "7050 SFF", DriverPack: "dell-sff.zip"},
 				{ModelPattern: "OptiPlex 7050 SFF", DriverPack: "dell-7050-sff.zip"},
@@ -583,9 +582,9 @@ func TestDriverModelRulesValidationAndResolution(t *testing.T) {
 			t.Errorf("longest substring match: got %q", got)
 		}
 		// Tie-break: "OptiPlex" (len 8) vs "7050 SFF" (len 8) on "OptiPlex 7050 SFF Tower" -> first rule wins
-		tieCfg := protocol.PostInstallConfig{
+		tieCfg := contract.PostInstallConfig{
 			DriverPack: "universal.zip",
-			DriverModelRules: []protocol.ModelDriverRule{
+			DriverModelRules: []contract.ModelDriverRule{
 				{ModelPattern: "OptiPlex", DriverPack: "first-wins.zip"},
 				{ModelPattern: "7050 SFF", DriverPack: "second-loses.zip"},
 			},
@@ -709,9 +708,9 @@ func TestStagePostInstallNoOpWhenEnabledButEmpty(t *testing.T) {
 	err := StagePostInstallOnWindows(context.Background(), nil, winMount, PostInstallStageRequest{
 		ClientID:  "client-empty",
 		ServerURL: "http://192.168.1.10:8080",
-		Config: protocol.PostInstallConfig{
+		Config: contract.PostInstallConfig{
 			Enabled: true,
-			Hook:    protocol.PostInstallHookRunOnce,
+			Hook:    contract.PostInstallHookRunOnce,
 		},
 	})
 	if err != nil {
@@ -724,16 +723,16 @@ func TestStagePostInstallNoOpWhenEnabledButEmpty(t *testing.T) {
 }
 
 func TestValidateAndBuildManifestWithMSIAndBuiltinTasks(t *testing.T) {
-	cfg := protocol.PostInstallConfig{
+	cfg := contract.PostInstallConfig{
 		Enabled:      true,
-		Hook:         protocol.PostInstallHookRunOnce,
+		Hook:         contract.PostInstallHookRunOnce,
 		Scripts:      []string{"01-chrome.msi", "02-tweak.cmd"},
 		BuiltinTasks: []string{contract.BuiltinTaskDisableFastStartup, contract.BuiltinTaskEnableRDP},
 	}
 	if !cfg.HasItems() {
 		t.Fatal("expected HasItems=true for MSI + builtin tasks")
 	}
-	onlyBuiltin := protocol.PostInstallConfig{
+	onlyBuiltin := contract.PostInstallConfig{
 		Enabled:      true,
 		BuiltinTasks: []string{contract.BuiltinTaskCleanupTemp},
 	}

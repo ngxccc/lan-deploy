@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	agentConfigFileName = "winagent.json"
+	agentConfigFileName    = "winagent.json"
 	defaultPollInterval    = 5 * time.Second
 	selfUpdateRetryBackoff = 5 * time.Minute
 	selfUpdateMaxJitterSec = 15

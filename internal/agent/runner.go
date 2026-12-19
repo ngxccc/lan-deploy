@@ -21,7 +21,6 @@ import (
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
-	"lan-deploy/internal/protocol"
 )
 
 // RunnerConfig configures an AgentRunner.
@@ -158,16 +157,16 @@ func (r *AgentRunner) resolveURL(ref string) string {
 }
 
 // ProbeHardware probes client hardware and applies any explicit MockFirmware override.
-func (r *AgentRunner) ProbeHardware() (protocol.ClientRegistration, error) {
+func (r *AgentRunner) ProbeHardware() (contract.ClientRegistration, error) {
 	reg := r.host.ProbeHardware(r.serverHost)
 	if r.mockFirmware != "" {
 		switch r.mockFirmware {
-		case string(protocol.FirmwareLegacy):
-			reg.Firmware = protocol.FirmwareLegacy
-		case string(protocol.FirmwareUEFI):
-			reg.Firmware = protocol.FirmwareUEFI
+		case string(contract.FirmwareLegacy):
+			reg.Firmware = contract.FirmwareLegacy
+		case string(contract.FirmwareUEFI):
+			reg.Firmware = contract.FirmwareUEFI
 		default:
-			return protocol.ClientRegistration{}, fmt.Errorf("invalid -mock-firmware %q: expected legacy or uefi", r.mockFirmware)
+			return contract.ClientRegistration{}, fmt.Errorf("invalid -mock-firmware %q: expected legacy or uefi", r.mockFirmware)
 		}
 	}
 	if reg.NIC != nil && strings.TrimSpace(reg.NIC.Name) != "" {
@@ -184,7 +183,7 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	shortCode := protocol.ShortPairingCode(reg.IP, reg.MAC)
+	shortCode := contract.ShortPairingCode(reg.IP, reg.MAC)
 	r.log("[AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
 		shortCode, r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
 
@@ -203,9 +202,9 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 
 	if err := r.ExecuteDeployment(ctx, clientID, reg, task, serverUnixTime, pollReceivedAt); err != nil {
 		r.log("[AGENT] Deployment failed: %v", err)
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StateFailed,
+			State:           contract.StateFailed,
 			ProgressPercent: -1,
 			SpeedMBps:       -1,
 			CurrentStep:     "Failed",
@@ -227,7 +226,7 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	shortCode := protocol.ShortPairingCode(reg.IP, reg.MAC)
+	shortCode := contract.ShortPairingCode(reg.IP, reg.MAC)
 	r.log("[AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
 		shortCode, r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
 
@@ -256,9 +255,9 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 
 		if err := r.ExecuteDeployment(ctx, clientID, reg, task, serverUnixTime, pollReceivedAt); err != nil {
 			r.log("[AGENT] Deployment failed: %v (waiting in poll loop for operator retry)", err)
-			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 				ClientID:        clientID,
-				State:           protocol.StateFailed,
+				State:           contract.StateFailed,
 				ProgressPercent: -1,
 				SpeedMBps:       -1,
 				CurrentStep:     "Failed",
@@ -276,8 +275,8 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 }
 
 // RegisterWithRetry posts hardware registration until accepted or ctx is cancelled.
-func (r *AgentRunner) RegisterWithRetry(ctx context.Context, reg protocol.ClientRegistration) (string, error) {
-	endpoint := r.serverURL + protocol.RouteClientsRegister
+func (r *AgentRunner) RegisterWithRetry(ctx context.Context, reg contract.ClientRegistration) (string, error) {
+	endpoint := r.serverURL + contract.RouteClientsRegister
 	payload, err := json.Marshal(reg)
 	if err != nil {
 		return "", fmt.Errorf("marshal registration: %w", err)
@@ -327,13 +326,13 @@ func (r *AgentRunner) RegisterWithRetry(ctx context.Context, reg protocol.Client
 // PollForTask polls the server until a deploy task is assigned or a terminal state is reached.
 // It returns the monotonic timestamp at which ServerUnixTime was received so RTC sync can
 // compensate for elapsed deployment duration.
-func (r *AgentRunner) PollForTask(ctx context.Context, clientID string) (*protocol.DeployTask, int64, time.Time, error) {
+func (r *AgentRunner) PollForTask(ctx context.Context, clientID string) (*contract.DeployTask, int64, time.Time, error) {
 	return r.pollForTask(ctx, clientID, false)
 }
 
-func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFailed bool) (*protocol.DeployTask, int64, time.Time, error) {
-	endpoint := fmt.Sprintf("%s%s/%s/poll", r.serverURL, protocol.RouteClientsPrefix, url.PathEscape(clientID))
-	var lastState protocol.ClientState
+func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFailed bool) (*contract.DeployTask, int64, time.Time, error) {
+	endpoint := fmt.Sprintf("%s%s/%s/poll", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
+	var lastState contract.ClientState
 	var lastQueuePos int
 
 	for {
@@ -363,7 +362,7 @@ func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFa
 			continue
 		}
 
-		var poll protocol.PollResponse
+		var poll contract.PollResponse
 		if err := json.Unmarshal(body, &poll); err != nil {
 			r.log("[AGENT] Invalid poll JSON (%v), retrying...", err)
 			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
@@ -378,16 +377,16 @@ func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFa
 			lastQueuePos = poll.QueuePosition
 		}
 
-		if poll.State == protocol.StateRejected {
+		if poll.State == contract.StateRejected {
 			return nil, 0, time.Time{}, errors.New("client was rejected by operator")
 		}
-		if poll.State == protocol.StatePostInstall {
+		if poll.State == contract.StatePostInstall {
 			return nil, 0, time.Time{}, errors.New("client is awaiting Windows post-install; boot from local disk to continue")
 		}
-		if poll.State == protocol.StateCompleted {
+		if poll.State == contract.StateCompleted {
 			return nil, 0, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
 		}
-		if poll.State == protocol.StateFailed && !waitOnFailed {
+		if poll.State == contract.StateFailed && !waitOnFailed {
 			return nil, 0, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
 		}
 		if poll.Task != nil {
@@ -405,11 +404,11 @@ func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFa
 }
 
 // ReportProgress sends a progress update to the server.
-func (r *AgentRunner) ReportProgress(ctx context.Context, upd protocol.ProgressUpdate) error {
+func (r *AgentRunner) ReportProgress(ctx context.Context, upd contract.ProgressUpdate) error {
 	if upd.NIC == nil && !r.dryRun && r.bootNICName != "" {
 		upd.NIC = deploy.ProbeNICStats(r.bootNICName)
 	}
-	endpoint := fmt.Sprintf("%s%s/%s/progress", r.serverURL, protocol.RouteClientsPrefix, url.PathEscape(upd.ClientID))
+	endpoint := fmt.Sprintf("%s%s/%s/progress", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(upd.ClientID))
 	payload, err := json.Marshal(upd)
 	if err != nil {
 		return err
@@ -428,14 +427,14 @@ func (r *AgentRunner) ReportProgress(ctx context.Context, upd protocol.ProgressU
 	return nil
 }
 
-func (r *AgentRunner) executeProbeRequest(ctx context.Context, clientID string, dir *protocol.NetworkProbeDirective) {
+func (r *AgentRunner) executeProbeRequest(ctx context.Context, clientID string, dir *contract.NetworkProbeDirective) {
 	if dir == nil {
 		return
 	}
 	switch strings.ToLower(strings.TrimSpace(dir.Type)) {
 	case "http":
 		probeRes := r.runHTTPProbe(ctx, dir)
-		endpoint := fmt.Sprintf("%s%s/%s/netprobe", r.serverURL, protocol.RouteClientsPrefix, url.PathEscape(clientID))
+		endpoint := fmt.Sprintf("%s%s/%s/netprobe", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
 		payload, err := json.Marshal(probeRes)
 		if err != nil {
 			return
@@ -450,7 +449,7 @@ func (r *AgentRunner) executeProbeRequest(ctx context.Context, clientID string, 
 			_ = resp.Body.Close()
 		}
 	case "multicast":
-		var res protocol.MulticastProbeClientResult
+		var res contract.MulticastProbeClientResult
 		res.ProbeID = dir.ProbeID
 		res.ClientID = clientID
 		if dir.Multicast == nil {
@@ -475,7 +474,7 @@ func (r *AgentRunner) executeProbeRequest(ctx context.Context, clientID string, 
 				res.Error = err.Error()
 			}
 		}
-		endpoint := fmt.Sprintf("%s%s/%s/multicast-probe", r.serverURL, protocol.RouteClientsPrefix, url.PathEscape(clientID))
+		endpoint := fmt.Sprintf("%s%s/%s/multicast-probe", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
 		payload, err := json.Marshal(res)
 		if err != nil {
 			return
@@ -492,16 +491,16 @@ func (r *AgentRunner) executeProbeRequest(ctx context.Context, clientID string, 
 	}
 }
 
-func (r *AgentRunner) runHTTPProbe(ctx context.Context, dir *protocol.NetworkProbeDirective) protocol.ClientNetworkProbe {
+func (r *AgentRunner) runHTTPProbe(ctx context.Context, dir *contract.NetworkProbeDirective) contract.ClientNetworkProbe {
 	probeURL := r.resolveURL(dir.URL)
 	if probeURL == "" {
-		probeURL = r.serverURL + protocol.RouteNetProbe
+		probeURL = r.serverURL + contract.RouteNetProbe
 	}
 	bytesToFetch := dir.Bytes
 	if bytesToFetch <= 0 {
 		bytesToFetch = 2 * 1024 * 1024
 	}
-	out := protocol.ClientNetworkProbe{
+	out := contract.ClientNetworkProbe{
 		MeasuredAt: r.now(),
 		ProbeBytes: bytesToFetch,
 	}
@@ -561,18 +560,18 @@ func (r *AgentRunner) runHTTPProbe(ctx context.Context, dir *protocol.NetworkPro
 	return out
 }
 
-func selectTargetDisk(reg protocol.ClientRegistration, requestedPath string) (protocol.DiskInfo, error) {
+func selectTargetDisk(reg contract.ClientRegistration, requestedPath string) (contract.DiskInfo, error) {
 	if requestedPath != "" {
 		for _, d := range reg.Disks {
 			if d.Path == requestedPath {
 				return d, nil // PlanDiskPartitions enforces removable/USB unlock policy
 			}
 		}
-		return protocol.DiskInfo{}, fmt.Errorf("requested target disk %s not found on client", requestedPath)
+		return contract.DiskInfo{}, fmt.Errorf("requested target disk %s not found on client", requestedPath)
 	}
 	internal := deploy.SelectInternalDisks(reg.Disks)
 	if len(internal) == 0 {
-		return protocol.DiskInfo{}, errors.New("no internal non-removable disks detected on client")
+		return contract.DiskInfo{}, errors.New("no internal non-removable disks detected on client")
 	}
 	return internal[0], nil
 }
@@ -604,8 +603,8 @@ func (c *countingReader) MBps() float64 {
 func (r *AgentRunner) ExecuteDeployment(
 	ctx context.Context,
 	clientID string,
-	reg protocol.ClientRegistration,
-	task *protocol.DeployTask,
+	reg contract.ClientRegistration,
+	task *contract.DeployTask,
 	serverUnixTime int64,
 	pollReceivedAt time.Time,
 ) error {
@@ -619,9 +618,9 @@ func (r *AgentRunner) ExecuteDeployment(
 		return err
 	}
 
-	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+	_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 		ClientID:        clientID,
-		State:           protocol.StateDeploying,
+		State:           contract.StateDeploying,
 		ProgressPercent: 2,
 		CurrentStep:     "Planning disk partitions",
 	})
@@ -642,9 +641,9 @@ func (r *AgentRunner) ExecuteDeployment(
 
 	var binaryPath string
 	if task.PluginURL != "" {
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StateDeploying,
+			State:           contract.StateDeploying,
 			ProgressPercent: 5,
 			CurrentStep:     "Downloading imaging engine plugin",
 		})
@@ -685,18 +684,18 @@ func (r *AgentRunner) ExecuteDeployment(
 	}
 
 	if postInstallPending {
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StatePostInstall,
+			State:           contract.StatePostInstall,
 			ProgressPercent: 99,
 			CurrentStep:     "Waiting for Windows Post-Install drivers & scripts",
 		})
 		return nil
 	}
 
-	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+	_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 		ClientID:        clientID,
-		State:           protocol.StateCompleted,
+		State:           contract.StateCompleted,
 		ProgressPercent: 100,
 		CurrentStep:     "Deployment completed",
 	})
@@ -706,7 +705,7 @@ func (r *AgentRunner) ExecuteDeployment(
 func (r *AgentRunner) runRestoreStage(
 	ctx context.Context,
 	clientID string,
-	task *protocol.DeployTask,
+	task *contract.DeployTask,
 	plan *deploy.PartitionPlan,
 	rp *deploy.RestorePlan,
 	ensurePartitioned func() error,
@@ -732,9 +731,9 @@ func (r *AgentRunner) runRestoreStage(
 			return fmt.Errorf("build multicast stream command: %w", err)
 		}
 		r.log("[DEPLOY] Streaming Multicast wave %s (Native Go) directly into %s: %s", rp.Multicast.SessionID, rp.Engine.Name(), cmdSpec.String())
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StateDeploying,
+			State:           contract.StateDeploying,
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Multicast streaming %s", rp.ImageFileName),
 		})
@@ -759,9 +758,9 @@ func (r *AgentRunner) runRestoreStage(
 			return err
 		}
 		r.log("[DEPLOY] Direct HTTP streaming into %s (zero staging): %s", rp.Engine.Name(), cmdSpec.String())
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StateDeploying,
+			State:           contract.StateDeploying,
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Streaming %s (zero staging)", rp.ImageFileName),
 		})
@@ -796,9 +795,9 @@ func (r *AgentRunner) runRestoreStage(
 	}
 
 	r.log("[DEPLOY] Running restore: %s", cmdSpec.String())
-	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+	_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 		ClientID:        clientID,
-		State:           protocol.StateDeploying,
+		State:           contract.StateDeploying,
 		ProgressPercent: 30,
 		CurrentStep:     fmt.Sprintf("Restoring image (%s)", rp.Engine.Name()),
 	})
@@ -856,7 +855,7 @@ func (r *AgentRunner) prepareStagingPath(
 func (r *AgentRunner) acquireImage(
 	ctx context.Context,
 	clientID string,
-	task *protocol.DeployTask,
+	task *contract.DeployTask,
 	plan *deploy.PartitionPlan,
 	rp *deploy.RestorePlan,
 ) (string, func(), error) {
@@ -873,9 +872,9 @@ func (r *AgentRunner) acquireImage(
 		if err != nil {
 			return "", func() {}, err
 		}
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StateDeploying,
+			State:           contract.StateDeploying,
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Waiting for Multicast wave (%s)", rp.ImageFileName),
 		})
@@ -887,9 +886,9 @@ func (r *AgentRunner) acquireImage(
 
 	case deploy.RestoreTransportSMB:
 		smbMount := filepath.Join(r.workDir, "mnt-smb")
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StateDeploying,
+			State:           contract.StateDeploying,
 			ProgressPercent: 10,
 			CurrentStep:     fmt.Sprintf("Mounting SMB share %s", task.SMBShareURL),
 		})
@@ -909,9 +908,9 @@ func (r *AgentRunner) acquireImage(
 			return "", func() {}, err
 		}
 
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StateDeploying,
+			State:           contract.StateDeploying,
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Downloading image %s", rp.ImageFileName),
 		})
@@ -926,9 +925,9 @@ func (r *AgentRunner) acquireImage(
 			if total > 0 {
 				pct = 8 + (float64(written)/float64(total))*22.0
 			}
-			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 				ClientID:        clientID,
-				State:           protocol.StateDeploying,
+				State:           contract.StateDeploying,
 				ProgressPercent: pct,
 				SpeedMBps:       mbps,
 				CurrentStep:     fmt.Sprintf("Downloading %s", rp.ImageFileName),
@@ -973,9 +972,9 @@ func (r *AgentRunner) receiveMulticastFile(
 			}
 			pct = 8 + ratio*22.0
 		}
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StateDeploying,
+			State:           contract.StateDeploying,
 			ProgressPercent: pct,
 			SpeedMBps:       mbps,
 			CurrentStep:     fmt.Sprintf("Receiving Multicast %s", rp.ImageFileName),
@@ -1150,7 +1149,7 @@ func (r *AgentRunner) applyPostInstall(ctx context.Context, winMount string, req
 	if req.Config.NICDriverPack != "" && req.NICDriverZipPath == "" {
 		tmpZipPath := filepath.Join(stageDir, ".nic-pack.zip")
 		defer func() { _ = os.Remove(tmpZipPath) }()
-		nicURL := baseURL + protocol.RoutePostInstallPrefix + "drivers/" + url.PathEscape(req.Config.NICDriverPack)
+		nicURL := baseURL + contract.RoutePostInstallPrefix + "drivers/" + url.PathEscape(req.Config.NICDriverPack)
 		r.log("[AGENT] Downloading offline NIC driver pack %s onto Windows partition", nicURL)
 		if err := r.transport.DownloadFile(ctx, nicURL, tmpZipPath, 0o644, nil); err != nil {
 			var httpErr *HTTPStatusError
@@ -1176,14 +1175,14 @@ func (r *AgentRunner) applyPostInstall(ctx context.Context, winMount string, req
 func (r *AgentRunner) runPostDeploy(
 	ctx context.Context,
 	clientID string,
-	task *protocol.DeployTask,
+	task *contract.DeployTask,
 	plan *deploy.PartitionPlan,
 	serverUnixTime int64,
 	pollReceivedAt time.Time,
 ) (bool, error) {
-	_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+	_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 		ClientID:        clientID,
-		State:           protocol.StatePostDeploy,
+		State:           contract.StatePostDeploy,
 		ProgressPercent: 92,
 		CurrentStep:     "Installing bootloader & patching BCD",
 	})
@@ -1201,7 +1200,7 @@ func (r *AgentRunner) runPostDeploy(
 			defer unmountWin()
 		}
 
-		if plan.Firmware == protocol.FirmwareUEFI {
+		if plan.Firmware == contract.FirmwareUEFI {
 			unmountESP, err := r.host.MountFAT(ctx, plan.ESPPartPath, espMount)
 			if err != nil {
 				return fmt.Errorf("mount ESP %s: %w", plan.ESPPartPath, err)
@@ -1218,7 +1217,7 @@ func (r *AgentRunner) runPostDeploy(
 			}
 			if !skipped {
 				var patchedBCD []byte
-				if plan.Firmware == protocol.FirmwareUEFI {
+				if plan.Firmware == contract.FirmwareUEFI {
 					patchedBCD, err = deploy.PatchUEFIBCDWithESP(templateBytes, plan.DiskGUID, plan.WindowsPartGUID, plan.ESPPartGUID)
 				} else {
 					patchedBCD, err = deploy.PatchLegacyBCD(templateBytes, plan.DiskSignature, plan.WindowsPartStartBytes)
@@ -1233,9 +1232,9 @@ func (r *AgentRunner) runPostDeploy(
 		}
 
 		if task.AssignedHostname != "" {
-			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 				ClientID:        clientID,
-				State:           protocol.StatePostDeploy,
+				State:           contract.StatePostDeploy,
 				ProgressPercent: 95,
 				CurrentStep:     fmt.Sprintf("Setting hostname %s", task.AssignedHostname),
 			})
@@ -1246,9 +1245,9 @@ func (r *AgentRunner) runPostDeploy(
 		}
 
 		if task.PostInstall.Enabled && task.PostInstall.HasItems() {
-			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 				ClientID:        clientID,
-				State:           protocol.StatePostDeploy,
+				State:           contract.StatePostDeploy,
 				ProgressPercent: 96,
 				CurrentStep:     "Staging Windows Post-Install drivers & hook",
 			})
@@ -1269,9 +1268,9 @@ func (r *AgentRunner) runPostDeploy(
 
 	// Unmounts above have completed before flushing filesystems and syncing RTC.
 	if task.SyncRTC && serverUnixTime > 0 {
-		_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
-			State:           protocol.StatePostDeploy,
+			State:           contract.StatePostDeploy,
 			ProgressPercent: 98,
 			CurrentStep:     "Syncing hardware RTC clock",
 		})
@@ -1327,9 +1326,9 @@ func (r *AgentRunner) runEngineWithProgress(
 		mu.Unlock()
 		if shouldSend {
 			overall := startPct + (pct/100.0)*span
-			_ = r.ReportProgress(ctx, protocol.ProgressUpdate{
+			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 				ClientID:        clientID,
-				State:           protocol.StateDeploying,
+				State:           contract.StateDeploying,
 				ProgressPercent: overall,
 				SpeedMBps:       speed,
 				CurrentStep:     fmt.Sprintf("%s (%.1f%%)", stepLabel, pct),

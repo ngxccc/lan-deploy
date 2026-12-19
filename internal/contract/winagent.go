@@ -9,11 +9,11 @@ import (
 )
 
 const (
-	WinAgentDiscoveryPort        = 18088
-	WinAgentDiscoveryMagic       = "LANDEPLOY-DISCOVER-v1"
-	WinAgentServiceName          = "LanDeployAgent"
-	WinAgentServiceDisplayName   = "LAN Deploy Windows Lab Agent"
-	HeaderAgentToken             = "X-LanDeploy-Agent-Token"
+	WinAgentDiscoveryPort      = 18088
+	WinAgentDiscoveryMagic     = "LANDEPLOY-DISCOVER-v1"
+	WinAgentServiceName        = "LanDeployAgent"
+	WinAgentServiceDisplayName = "LAN Deploy Windows Lab Agent"
+	HeaderAgentToken           = "X-LanDeploy-Agent-Token"
 
 	RouteWinAgents                = "/api/win-agents"
 	RouteWinAgentsRegister        = "/api/win-agents/register"
@@ -145,19 +145,19 @@ type WinAgentProgressUpdate struct {
 
 // WinAgentStatus is included in ServerSnapshot for the Web UI "Máy Windows (Online)" tab.
 type WinAgentStatus struct {
-	ID                  string               `json:"id"`
-	DisplayName         string               `json:"display_name,omitempty"`
-	Registration        WinAgentRegistration `json:"registration"`
-	State               WinAgentState        `json:"state"`
-	CurrentJobID        string               `json:"current_job_id,omitempty"`
-	CurrentAction       string               `json:"current_action,omitempty"`
-	ProgressPercent     float64              `json:"progress_percent,omitempty"`
-	CurrentStep         string               `json:"current_step,omitempty"`
-	LastError           string               `json:"last_error,omitempty"`
-	Warnings            []string             `json:"warnings,omitempty"`
-	HasLog              bool                 `json:"has_log,omitempty"`
-	FirstSeen           time.Time            `json:"first_seen"`
-	LastSeen            time.Time            `json:"last_seen"`
+	ID              string               `json:"id"`
+	DisplayName     string               `json:"display_name,omitempty"`
+	Registration    WinAgentRegistration `json:"registration"`
+	State           WinAgentState        `json:"state"`
+	CurrentJobID    string               `json:"current_job_id,omitempty"`
+	CurrentAction   string               `json:"current_action,omitempty"`
+	ProgressPercent float64              `json:"progress_percent,omitempty"`
+	CurrentStep     string               `json:"current_step,omitempty"`
+	LastError       string               `json:"last_error,omitempty"`
+	Warnings        []string             `json:"warnings,omitempty"`
+	HasLog          bool                 `json:"has_log,omitempty"`
+	FirstSeen       time.Time            `json:"first_seen"`
+	LastSeen        time.Time            `json:"last_seen"`
 }
 
 // WinAgentCustomSelection lets the Web UI pick exact ad-hoc items to push to online Windows PCs
@@ -215,12 +215,12 @@ type WinAgentDispatchResponse struct {
 
 // WinAgentServerInfo exposes helper script URLs, discovery status, and cluster token to the Web UI.
 type WinAgentServerInfo struct {
-	ClusterToken       string `json:"cluster_token"`
-	DiscoveryPort      int    `json:"discovery_port"`
-	DiscoveryActive    bool   `json:"discovery_active"`
+	ClusterToken         string `json:"cluster_token"`
+	DiscoveryPort        int    `json:"discovery_port"`
+	DiscoveryActive      bool   `json:"discovery_active"`
 	OneShotCmdURL        string `json:"oneshot_cmd_url,omitempty"`
 	InstallAgentCmdURL   string `json:"install_agent_cmd_url,omitempty"`
 	UninstallAgentCmdURL string `json:"uninstall_agent_cmd_url,omitempty"`
-	OnlineCount        int    `json:"online_count"`
-	BusyCount          int    `json:"busy_count"`
+	OnlineCount          int    `json:"online_count"`
+	BusyCount            int    `json:"busy_count"`
 }

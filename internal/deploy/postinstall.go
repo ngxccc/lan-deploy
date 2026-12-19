@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"lan-deploy/internal/contract"
-	"lan-deploy/internal/protocol"
 )
 
 const (
@@ -41,7 +40,7 @@ type PostInstallManifest = contract.PostInstallManifest
 type PostInstallStageRequest struct {
 	ClientID         string
 	ServerURL        string
-	Config           protocol.PostInstallConfig
+	Config           contract.PostInstallConfig
 	NICDriverZipPath string
 	RunnerBinaryPath string
 	RunnerSHA256     string
@@ -59,9 +58,9 @@ func ValidateSafeAssetName(name string) error {
 }
 
 // ValidatePostInstallConfig checks that all configured hook, driver packs, tools, and scripts are valid and safe.
-func ValidatePostInstallConfig(cfg protocol.PostInstallConfig) error {
-	if cfg.Hook != "" && cfg.Hook != protocol.PostInstallHookRunOnce && cfg.Hook != protocol.PostInstallHookSetupComplete {
-		return fmt.Errorf("invalid post_install hook %q (expected %q or %q)", cfg.Hook, protocol.PostInstallHookRunOnce, protocol.PostInstallHookSetupComplete)
+func ValidatePostInstallConfig(cfg contract.PostInstallConfig) error {
+	if cfg.Hook != "" && cfg.Hook != contract.PostInstallHookRunOnce && cfg.Hook != contract.PostInstallHookSetupComplete {
+		return fmt.Errorf("invalid post_install hook %q (expected %q or %q)", cfg.Hook, contract.PostInstallHookRunOnce, contract.PostInstallHookSetupComplete)
 	}
 	if cfg.NICDriverPack != "" {
 		if err := ValidateSafeAssetName(cfg.NICDriverPack); err != nil {
@@ -152,7 +151,7 @@ func validateModelPattern(pattern string) error {
 
 // ResolveDriverPackForModel picks the most specific matching driver pack for a client's DMI product_name.
 // Precedence: exact case-insensitive match -> longest case-insensitive substring match (first rule wins ties) -> default DriverPack.
-func ResolveDriverPackForModel(model string, cfg protocol.PostInstallConfig) string {
+func ResolveDriverPackForModel(model string, cfg contract.PostInstallConfig) string {
 	normModel := strings.ToLower(strings.TrimSpace(model))
 	if normModel == "" || len(cfg.DriverModelRules) == 0 {
 		return cfg.DriverPack
@@ -267,7 +266,7 @@ func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 	}
 	hook := req.Config.Hook
 	if hook == "" {
-		hook = protocol.PostInstallHookRunOnce
+		hook = contract.PostInstallHookRunOnce
 	}
 	manifest := PostInstallManifest{
 		SchemaVersion:    contract.ManifestSchemaVersion,
@@ -497,12 +496,12 @@ func StagePostInstallOnWindows(ctx context.Context, runner CommandRunner, winMou
 
 	hook := req.Config.Hook
 	if hook == "" {
-		hook = protocol.PostInstallHookRunOnce
+		hook = contract.PostInstallHookRunOnce
 	}
 	switch hook {
-	case protocol.PostInstallHookSetupComplete:
+	case contract.PostInstallHookSetupComplete:
 		return InstallSetupCompleteHook(winMount)
-	case protocol.PostInstallHookRunOnce:
+	case contract.PostInstallHookRunOnce:
 		softwarePath, found, err := ResolvePathCaseInsensitive(winMount, "Windows", "System32", "config", "SOFTWARE")
 		if err != nil {
 			return fmt.Errorf("stage post-install: resolve SOFTWARE hive: %w", err)

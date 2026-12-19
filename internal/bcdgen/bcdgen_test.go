@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
+	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
-	"lan-deploy/internal/protocol"
 )
 
 func TestParseGUIDFromOutput(t *testing.T) {
@@ -52,13 +52,13 @@ func TestBuiltDescriptorsPassStrictValidation(t *testing.T) {
 		t.Fatalf("BuildPhysicalGPTDescriptor: %v", err)
 	}
 	gptElem := append(make([]byte, 16), gpt72...)
-	if err := deploy.ValidateBCDPartitionDescriptor(gptElem, protocol.FirmwareUEFI); err != nil {
+	if err := deploy.ValidateBCDPartitionDescriptor(gptElem, contract.FirmwareUEFI); err != nil {
 		t.Fatalf("ValidateBCDPartitionDescriptor(GPT) failed: %v", err)
 	}
 
 	mbr72 := deploy.BuildPhysicalMBRDescriptor(deploy.PlaceholderMBRSignature, deploy.PlaceholderMBROffset)
 	mbrElem := append(make([]byte, 16), mbr72...)
-	if err := deploy.ValidateBCDPartitionDescriptor(mbrElem, protocol.FirmwareLegacy); err != nil {
+	if err := deploy.ValidateBCDPartitionDescriptor(mbrElem, contract.FirmwareLegacy); err != nil {
 		t.Fatalf("ValidateBCDPartitionDescriptor(MBR) failed: %v", err)
 	}
 

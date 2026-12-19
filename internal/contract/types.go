@@ -1,9 +1,7 @@
-package protocol
+package contract
 
 import (
 	"time"
-
-	"lan-deploy/internal/contract"
 )
 
 // Shared HTTP route prefixes and plugin paths coordinated across server and agent.
@@ -119,22 +117,22 @@ type ModelDriverRule struct {
 
 // PostInstallConfig controls Windows first-boot driver, tool, and script automation.
 type PostInstallConfig struct {
-	Enabled          bool                       `json:"enabled"`
-	Hook             PostInstallHook            `json:"hook"`                         // runonce (default) or setupcomplete
-	NICDriverPack    string                     `json:"nic_driver_pack,omitempty"`    // .zip under postinstall/drivers/ staged offline onto C:
-	DriverPack       string                     `json:"driver_pack,omitempty"`        // default folder or .zip under postinstall/drivers/ fetched via HTTP in Windows
-	DriverModelRules []ModelDriverRule          `json:"driver_model_rules,omitempty"` // optional DMI product_name -> driver_pack overrides
-	OnlineDrivers    bool                       `json:"online_drivers,omitempty"`     // auto-detect hardware & install drivers via Windows Update (temporary wuauserv resume, falls back to local pack/SDIO if stripped)
-	DriverTool       string                     `json:"driver_tool,omitempty"`        // folder or .zip under postinstall/tools/ (e.g. SDIO) fetched via HTTP in Windows
-	Scripts          []string                   `json:"scripts,omitempty"`            // ordered filenames under postinstall/scripts/ (.msi, .ps1, .cmd, .bat)
-	WingetPackages   []string                   `json:"winget_packages,omitempty"`    // ordered winget package IDs (e.g. Google.Chrome) installed silently online
-	OnlineInstallers []contract.OnlineInstaller `json:"online_installers,omitempty"`  // direct HTTP/HTTPS .msi/.exe silent installers (works on stripped Win Lite without Store/winget)
-	BuiltinTasks     []string                   `json:"builtin_tasks,omitempty"`      // ordered native Go task IDs executed inside lan-deploy.exe postinstall
-	Office365        *contract.Office365Config  `json:"office365,omitempty"`          // optional Office 365 / Office Suite LAN deployment via ODT
-	InstallWinAgent  bool                       `json:"install_win_agent,omitempty"`  // opt-in: install LanDeployAgent Windows service after post-install (default false)
-	WinAgentToken    string                     `json:"win_agent_token,omitempty"`    // runtime-only cluster token injected into DeployTask when InstallWinAgent is true
-	RebootAfter      bool                       `json:"reboot_after"`
-	KeepStagedFiles  bool                       `json:"keep_staged_files"`
+	Enabled          bool              `json:"enabled"`
+	Hook             PostInstallHook   `json:"hook"`                         // runonce (default) or setupcomplete
+	NICDriverPack    string            `json:"nic_driver_pack,omitempty"`    // .zip under postinstall/drivers/ staged offline onto C:
+	DriverPack       string            `json:"driver_pack,omitempty"`        // default folder or .zip under postinstall/drivers/ fetched via HTTP in Windows
+	DriverModelRules []ModelDriverRule `json:"driver_model_rules,omitempty"` // optional DMI product_name -> driver_pack overrides
+	OnlineDrivers    bool              `json:"online_drivers,omitempty"`     // auto-detect hardware & install drivers via Windows Update (temporary wuauserv resume, falls back to local pack/SDIO if stripped)
+	DriverTool       string            `json:"driver_tool,omitempty"`        // folder or .zip under postinstall/tools/ (e.g. SDIO) fetched via HTTP in Windows
+	Scripts          []string          `json:"scripts,omitempty"`            // ordered filenames under postinstall/scripts/ (.msi, .ps1, .cmd, .bat)
+	WingetPackages   []string          `json:"winget_packages,omitempty"`    // ordered winget package IDs (e.g. Google.Chrome) installed silently online
+	OnlineInstallers []OnlineInstaller `json:"online_installers,omitempty"`  // direct HTTP/HTTPS .msi/.exe silent installers (works on stripped Win Lite without Store/winget)
+	BuiltinTasks     []string          `json:"builtin_tasks,omitempty"`      // ordered native Go task IDs executed inside lan-deploy.exe postinstall
+	Office365        *Office365Config  `json:"office365,omitempty"`          // optional Office 365 / Office Suite LAN deployment via ODT
+	InstallWinAgent  bool              `json:"install_win_agent,omitempty"`  // opt-in: install LanDeployAgent Windows service after post-install (default false)
+	WinAgentToken    string            `json:"win_agent_token,omitempty"`    // runtime-only cluster token injected into DeployTask when InstallWinAgent is true
+	RebootAfter      bool              `json:"reboot_after"`
+	KeepStagedFiles  bool              `json:"keep_staged_files"`
 }
 
 // PostInstallItem describes a single driver pack, tool pack, or script discovered under postinstall/.
@@ -149,18 +147,11 @@ type PostInstallItem struct {
 
 // PostInstallCatalog summarizes locally staged Windows post-install assets on the server.
 type PostInstallCatalog struct {
-	Drivers       []PostInstallItem           `json:"drivers"`
-	Tools         []PostInstallItem           `json:"tools"`
-	Scripts       []PostInstallItem           `json:"scripts"`
-	BuiltinTasks  []contract.BuiltinTaskSpec  `json:"builtin_tasks"`
-	WingetPresets []contract.WingetPresetSpec `json:"winget_presets"`
-}
-
-// PostInstallFileList is returned by GET /api/postinstall/files for mirroring folder packs on Windows.
-type PostInstallFileList struct {
-	Kind  string   `json:"kind"`
-	Name  string   `json:"name"`
-	Files []string `json:"files"`
+	Drivers       []PostInstallItem  `json:"drivers"`
+	Tools         []PostInstallItem  `json:"tools"`
+	Scripts       []PostInstallItem  `json:"scripts"`
+	BuiltinTasks  []BuiltinTaskSpec  `json:"builtin_tasks"`
+	WingetPresets []WingetPresetSpec `json:"winget_presets"`
 }
 
 // DiskPartitionInfo describes an existing partition currently present on a detected disk.
@@ -337,31 +328,31 @@ type ImageFile struct {
 
 // DeployConfig holds the active deployment settings selected on the Web UI.
 type DeployConfig struct {
-	ImageName           string              `json:"image_name"`
-	Engine              EngineType          `json:"engine"`
-	LayoutMode          PartitionLayoutMode `json:"layout_mode"`
-	CSizeGB             int                 `json:"c_size_gb"`                   // default 100
-	CustomPartitions    []PartitionSpec     `json:"custom_partitions,omitempty"` // used when LayoutMode == custom
-	AllowScaleDown      bool                `json:"allow_scale_down"`            // auto scale/resize for 120GB SSDs
-	MaxConcurrency      int                 `json:"max_concurrency"`             // Smart Concurrency Queue slots (default 4)
-	AutoApprove         bool                `json:"auto_approve"`                // ONLY allowed when DHCPMode == standalone
-	SyncRTC             bool                `json:"sync_rtc"`                    // sync server clock to client RTC
-	AssignHostname      bool                `json:"assign_hostname"`             // patch Windows ComputerName offline
-	HostnamePrefix      string              `json:"hostname_prefix"`             // e.g. "PC-"
-	HostnameStartNum    int                 `json:"hostname_start_num"`          // e.g. 1 -> PC-01
-	PostAction          PostAction          `json:"post_action"`                 // reboot, shutdown, idle
-	TBIImagePartID      string              `json:"tbi_image_part_id"`           // e.g. "0x1" for single-partition C: .tbi
-	SMBShareURL         string              `json:"smb_share_url"`               // optional SMB share path if used instead of HTTP
-	SMBUsername         string              `json:"smb_username,omitempty"`      // optional SMB username (supports DOMAIN\user)
-	SMBPassword         string              `json:"smb_password,omitempty"`      // optional SMB password (masked in API snapshots)
-	HasSMBPassword      bool                `json:"has_smb_password,omitempty"`  // read-only indicator in API/SSE snapshots
-	ClearSMBPassword    bool                `json:"clear_smb_password,omitempty"`
-	MulticastEnabled    bool                `json:"multicast_enabled"`               // use built-in native Go multicast wave delivery
-	MulticastMinClients int                 `json:"multicast_min_clients"`           // minimum queued clients to auto-start a wave (default 2)
-	MulticastWaitSec    int                 `json:"multicast_wait_sec"`              // max seconds sender waits for late joiners (default 30)
-	MulticastPortBase   int                 `json:"multicast_port_base"`             // even UDP port base for native multicast (default 9000)
-	MulticastMaxBitrate string              `json:"multicast_max_bitrate,omitempty"` // optional rate cap e.g. "80m" or "800m"
-	NetworkAutoTune     bool                `json:"network_auto_tune"`               // enable AIMD multicast pacing & smart unicast concurrency throttle (default true)
+	ImageName           string                `json:"image_name"`
+	Engine              EngineType            `json:"engine"`
+	LayoutMode          PartitionLayoutMode   `json:"layout_mode"`
+	CSizeGB             int                   `json:"c_size_gb"`                   // default 100
+	CustomPartitions    []PartitionSpec       `json:"custom_partitions,omitempty"` // used when LayoutMode == custom
+	AllowScaleDown      bool                  `json:"allow_scale_down"`            // auto scale/resize for 120GB SSDs
+	MaxConcurrency      int                   `json:"max_concurrency"`             // Smart Concurrency Queue slots (default 4)
+	AutoApprove         bool                  `json:"auto_approve"`                // ONLY allowed when DHCPMode == standalone
+	SyncRTC             bool                  `json:"sync_rtc"`                    // sync server clock to client RTC
+	AssignHostname      bool                  `json:"assign_hostname"`             // patch Windows ComputerName offline
+	HostnamePrefix      string                `json:"hostname_prefix"`             // e.g. "PC-"
+	HostnameStartNum    int                   `json:"hostname_start_num"`          // e.g. 1 -> PC-01
+	PostAction          PostAction            `json:"post_action"`                 // reboot, shutdown, idle
+	TBIImagePartID      string                `json:"tbi_image_part_id"`           // e.g. "0x1" for single-partition C: .tbi
+	SMBShareURL         string                `json:"smb_share_url"`               // optional SMB share path if used instead of HTTP
+	SMBUsername         string                `json:"smb_username,omitempty"`      // optional SMB username (supports DOMAIN\user)
+	SMBPassword         string                `json:"smb_password,omitempty"`      // optional SMB password (masked in API snapshots)
+	HasSMBPassword      bool                  `json:"has_smb_password,omitempty"`  // read-only indicator in API/SSE snapshots
+	ClearSMBPassword    bool                  `json:"clear_smb_password,omitempty"`
+	MulticastEnabled    bool                  `json:"multicast_enabled"`               // use built-in native Go multicast wave delivery
+	MulticastMinClients int                   `json:"multicast_min_clients"`           // minimum queued clients to auto-start a wave (default 2)
+	MulticastWaitSec    int                   `json:"multicast_wait_sec"`              // max seconds sender waits for late joiners (default 30)
+	MulticastPortBase   int                   `json:"multicast_port_base"`             // even UDP port base for native multicast (default 9000)
+	MulticastMaxBitrate string                `json:"multicast_max_bitrate,omitempty"` // optional rate cap e.g. "80m" or "800m"
+	NetworkAutoTune     bool                  `json:"network_auto_tune"`               // enable AIMD multicast pacing & smart unicast concurrency throttle (default true)
 	PostInstall         PostInstallConfig     `json:"post_install"`                    // optional Windows first-boot driver/tool/script runner
 	Network             *RuntimeNetworkConfig `json:"network,omitempty"`               // persisted server NIC/DHCP/PXE runtime settings
 	AgentToken          string                `json:"agent_token,omitempty"`           // shared cluster token for Windows Lab Agents
@@ -507,9 +498,9 @@ type ProgressUpdate struct {
 
 // PollResponse is returned to the client agent when polling for approval and queue slot.
 type PollResponse struct {
-	State          ClientState `json:"state"`
-	QueuePosition  int         `json:"queue_position"`
-	ServerUnixTime int64       `json:"server_unix_time"`
+	State          ClientState            `json:"state"`
+	QueuePosition  int                    `json:"queue_position"`
+	ServerUnixTime int64                  `json:"server_unix_time"`
 	Task           *DeployTask            `json:"task,omitempty"`
 	ProbeRequest   *NetworkProbeDirective `json:"probe_request,omitempty"`
 }
@@ -525,32 +516,32 @@ type PluginStatus struct {
 
 // ServerSnapshot is pushed to the Web UI via REST and SSE.
 type ServerSnapshot struct {
-	DHCPMode        DHCPMode                    `json:"dhcp_mode"`
-	ServerIP        string                      `json:"server_ip"`
-	InterfaceName   string                      `json:"interface_name"`
-	HTTPPort        int                         `json:"http_port"`
-	PXEActive       bool                        `json:"pxe_active"`
-	Config          DeployConfig                `json:"config"`
-	Images          []ImageFile                 `json:"images"`
-	WinPEISOs       []string                    `json:"winpe_isos"`
-	Plugins         []PluginStatus              `json:"plugins"`
-	PostInstall     PostInstallCatalog          `json:"post_install"`
-	Office365       *contract.Office365Status   `json:"office365,omitempty"`
-	WindowsRunner   contract.RunnerArtifactMeta `json:"windows_runner"`
-	Clients         []ClientStatus              `json:"clients"`
-	ActiveSlots     int                         `json:"active_slots"`
-	MaxSlots        int                         `json:"max_slots"`
-	SMBDetection    SMBDetectionInfo            `json:"smb_detection"`
-	Multicast       MulticastStatus             `json:"multicast"`
-	Network         NetworkHealthSnapshot       `json:"network"`
-	LANScan         *LANScanReport              `json:"lan_scan,omitempty"`
-	RuntimeNetwork  *RuntimeNetworkStatus       `json:"runtime_network,omitempty"`
-	WinAgents       []contract.WinAgentStatus    `json:"win_agents,omitempty"`
-	WinAgent        *contract.WinAgentServerInfo `json:"win_agent,omitempty"`
-	ServerUpdate    *ServerUpdateStatus          `json:"server_update,omitempty"`
-	ConfigPersisted bool                         `json:"config_persisted,omitempty"`
-	ConfigRestored  bool                        `json:"config_restored,omitempty"`
-	ServerTime      time.Time                   `json:"server_time"`
+	DHCPMode        DHCPMode              `json:"dhcp_mode"`
+	ServerIP        string                `json:"server_ip"`
+	InterfaceName   string                `json:"interface_name"`
+	HTTPPort        int                   `json:"http_port"`
+	PXEActive       bool                  `json:"pxe_active"`
+	Config          DeployConfig          `json:"config"`
+	Images          []ImageFile           `json:"images"`
+	WinPEISOs       []string              `json:"winpe_isos"`
+	Plugins         []PluginStatus        `json:"plugins"`
+	PostInstall     PostInstallCatalog    `json:"post_install"`
+	Office365       *Office365Status      `json:"office365,omitempty"`
+	WindowsRunner   RunnerArtifactMeta    `json:"windows_runner"`
+	Clients         []ClientStatus        `json:"clients"`
+	ActiveSlots     int                   `json:"active_slots"`
+	MaxSlots        int                   `json:"max_slots"`
+	SMBDetection    SMBDetectionInfo      `json:"smb_detection"`
+	Multicast       MulticastStatus       `json:"multicast"`
+	Network         NetworkHealthSnapshot `json:"network"`
+	LANScan         *LANScanReport        `json:"lan_scan,omitempty"`
+	RuntimeNetwork  *RuntimeNetworkStatus `json:"runtime_network,omitempty"`
+	WinAgents       []WinAgentStatus      `json:"win_agents,omitempty"`
+	WinAgent        *WinAgentServerInfo   `json:"win_agent,omitempty"`
+	ServerUpdate    *ServerUpdateStatus   `json:"server_update,omitempty"`
+	ConfigPersisted bool                  `json:"config_persisted,omitempty"`
+	ConfigRestored  bool                  `json:"config_restored,omitempty"`
+	ServerTime      time.Time             `json:"server_time"`
 }
 
 // SMBDetectionInfo reports any locally shared SMB folder covering images/ plus a ready-to-use setup command.
@@ -564,15 +555,15 @@ type SMBDetectionInfo struct {
 
 // MulticastStatus reports built-in native Go multicast availability and active/waiting wave state.
 type MulticastStatus struct {
-	Available      bool   `json:"available"`
-	BinaryPath     string `json:"binary_path,omitempty"`
-	Notes          string `json:"notes,omitempty"`
-	Active         bool   `json:"active"`
-	SessionID      string `json:"session_id,omitempty"`
-	ImageName      string `json:"image_name,omitempty"`
-	WaitingClients int    `json:"waiting_clients"`
-	ActiveClients  int    `json:"active_clients"`
-	PortBase       int    `json:"port_base,omitempty"`
+	Available          bool    `json:"available"`
+	BinaryPath         string  `json:"binary_path,omitempty"`
+	Notes              string  `json:"notes,omitempty"`
+	Active             bool    `json:"active"`
+	SessionID          string  `json:"session_id,omitempty"`
+	ImageName          string  `json:"image_name,omitempty"`
+	WaitingClients     int     `json:"waiting_clients"`
+	ActiveClients      int     `json:"active_clients"`
+	PortBase           int     `json:"port_base,omitempty"`
 	LastError          string  `json:"last_error,omitempty"`
 	SpeedMBps          float64 `json:"speed_mbps,omitempty"`
 	TargetBitrateMbps  float64 `json:"target_bitrate_mbps,omitempty"`
@@ -702,3 +693,19 @@ type ServerUpdateStatus struct {
 	LastCheckedAt   *time.Time              `json:"last_checked_at,omitempty"`
 	RestartRequired bool                    `json:"restart_required,omitempty"`
 }
+
+// Core Admin, Auth, Snapshot, Config, and Server Update HTTP API routes.
+const (
+	APIPathAuthStatus        = "/api/auth/status"
+	APIPathAuthLogin         = "/api/auth/login"
+	APIPathAuthLogout        = "/api/auth/logout"
+	APIPathEvents            = "/api/events"
+	APIPathConsoleLogs       = "/api/console/logs"
+	APIPathConsoleClear      = "/api/console/clear"
+	APIPathConfig            = "/api/config"
+	APIPathSMBAutoShare      = "/api/smb/auto-share"
+	APIPathClientsApproveAll = "/api/clients/approve-all"
+	APIPathServerUpdate      = "/api/server/update"
+	APIPathServerUpdateCheck = "/api/server/update/check"
+	APIPathServerUpdateApply = "/api/server/update/apply"
+)

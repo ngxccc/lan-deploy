@@ -1868,3 +1868,28 @@ func cloneClientStatus(c *protocol.ClientStatus) protocol.ClientStatus {
 	}
 	return out
 }
+
+// KnownMachines returns a copy of saved machines.json identities keyed by lowercase MAC.
+func (q *QueueManager) KnownMachines() map[string]protocol.MachineIdentity {
+	if q == nil || q.machineStore == nil {
+		return map[string]protocol.MachineIdentity{}
+	}
+	return q.machineStore.List()
+}
+
+// ClientSnapshotByMAC returns current PXE client statuses keyed by lowercase MAC.
+func (q *QueueManager) ClientSnapshotByMAC() map[string]protocol.ClientStatus {
+	out := make(map[string]protocol.ClientStatus)
+	if q == nil {
+		return out
+	}
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	for _, c := range q.clients {
+		mac := normalizeClientID(c.Registration.MAC)
+		if mac != "" {
+			out[mac] = cloneClientStatus(c)
+		}
+	}
+	return out
+}

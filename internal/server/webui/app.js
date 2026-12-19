@@ -1174,6 +1174,36 @@
     };
   }
 
+  function filterLANScanHosts(hosts, query) {
+    const list = Array.isArray(hosts) ? hosts : [];
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((h) => {
+      const fields = [h.ip, h.mac, h.hostname, h.known_name, h.known_model, h.known_pxe_state];
+      return fields.some((v) => String(v || '').toLowerCase().includes(q));
+    });
+  }
+
+  function formatLANScanHostStatus(host) {
+    const h = host || {};
+    if (h.is_server) {
+      return { text: 'Máy chủ LAN Deploy', badgeClass: 'badge badge-standalone' };
+    }
+    if (h.firewall_suspected) {
+      return { text: 'Nghi chặn Firewall', badgeClass: 'badge badge-warn' };
+    }
+    if (h.known_pxe_state) {
+      return { text: `PXE: ${h.known_pxe_state}`, badgeClass: 'badge badge-proxy' };
+    }
+    if (h.ping_ok && h.smb_open) {
+      return { text: 'Sẵn sàng LAN/SMB', badgeClass: 'badge badge-standalone' };
+    }
+    if (h.ping_ok) {
+      return { text: 'Online (Ping OK)', badgeClass: 'badge badge-standalone' };
+    }
+    return { text: 'Online', badgeClass: 'badge badge-proxy' };
+  }
+
   function buildConfigPayload(formState, snapshot) {
     const snap = snapshot || {};
     const snapCfg = snap.config || {};
@@ -1405,6 +1435,8 @@
     buildConfigPayload,
     normalizeOffice365Config,
     defaultOfficeChannelForProduct,
+    filterLANScanHosts,
+    formatLANScanHostStatus,
     formatLogModalContent,
     createLogModalController,
     appendConsoleEntry,
@@ -1559,6 +1591,19 @@
     netDiagMCTable: document.getElementById('netdiag-mc-table'),
     netDiagAlertsList: document.getElementById('netdiag-alerts-list'),
     netDiagClientsTable: document.getElementById('netdiag-clients-table'),
+    btnLANScanOpen: document.getElementById('btn-lan-scan-open'),
+    lanScanModal: document.getElementById('lan-scan-modal'),
+    lanScanSubtitle: document.getElementById('lanscan-subtitle'),
+    btnLANScanRun: document.getElementById('btn-lanscan-run'),
+    linkLANScanFix: document.getElementById('link-lanscan-fix'),
+    btnLANScanClose: document.getElementById('btn-lanscan-close'),
+    lanScanSubnet: document.getElementById('lanscan-subnet'),
+    lanScanOnline: document.getElementById('lanscan-online'),
+    lanScanKnown: document.getElementById('lanscan-known'),
+    lanScanFW: document.getElementById('lanscan-fw'),
+    lanScanNote: document.getElementById('lanscan-status-note'),
+    lanScanFilter: document.getElementById('lanscan-filter'),
+    lanScanTable: document.getElementById('lanscan-table'),
     cfgPiEnabled: document.getElementById('cfg-pi-enabled'),
     piRunnerBadge: document.getElementById('pi-runner-badge'),
     piRunnerWarn: document.getElementById('pi-runner-warn'),
@@ -2922,6 +2967,119 @@
   }
 
 
+
+  function renderLANScanModal(snap) {
+    if (!els.lanScanModal) return;
+    const rep = (snap && snap.lan_scan) || {};
+    const hosts = Array.isArray(rep.hosts) ? rep.hosts : [];
+
+    if (els.lanScanSubnet) els.lanScanSubnet.textContent = rep.subnet || '--';
+    if (els.lanScanOnline) els.lanScanOnline.textContent = String(rep.online_count || 0);
+    if (els.lanScanKnown) els.lanScanKnown.textContent = String(rep.known_count || 0);
+    if (els.lanScanFW) els.lanScanFW.textContent = String(rep.firewall_suspected_count || 0);
+
+    if (els.btnLANScanRun) {
+      els.btnLANScanRun.disabled = Boolean(rep.scanning);
+      els.btnLANScanRun.textContent = rep.scanning ? 'Đang quét mạng LAN...' : 'Quét toàn mạng LAN';
+    }
+
+    if (els.lanScanNote) {
+      if (rep.scanning) {
+        els.lanScanNote.textContent = 'Đang quét ARP + Ping + SMB/RDP toàn dải mạng nội bộ (~2-4 giây)...';
+      } else if (rep.error) {
+        els.lanScanNote.textContent = `Lỗi quét mạng LAN: ${rep.error}`;
+      } else if (rep.completed_at) {
+        const d = new Date(rep.completed_at);
+        const ts = Number.isNaN(d.getTime()) ? '' : ` lúc ${d.toTimeString().slice(0, 8)}`;
+        els.lanScanNote.textContent = `Đã quét ${rep.scanned_hosts || 0} địa chỉ trong ${rep.subnet || 'LAN'}${ts}. Phát hiện ${rep.online_count || 0} máy online (${rep.firewall_suspected_count || 0} máy nghi chặn Firewall).`;
+      }
+    }
+
+    if (!els.lanScanTable) return;
+    const filtered = filterLANScanHosts(hosts, els.lanScanFilter ? els.lanScanFilter.value : '');
+    if (filtered.length === 0) {
+      els.lanScanTable.innerHTML = `<div class="empty-state">${hosts.length === 0 ? 'Chưa có dữ liệu quét — bấm "Quét toàn mạng LAN" để bắt đầu.' : 'Không có máy nào khớp bộ lọc.'}</div>`;
+      return;
+    }
+
+    const rowsHTML = filtered.map((h) => {
+      const st = formatLANScanHostStatus(h);
+      const pingText = h.ping_ok
+        ? (h.ping_rtt_ms > 0 ? `${Number(h.ping_rtt_ms).toFixed(1)} ms` : 'OK')
+        : 'Chặn / Timeout';
+      const ports = [];
+      if (h.smb_open) ports.push('SMB 445');
+      if (h.rdp_open) ports.push('RDP 3389');
+      const portsText = ports.length > 0 ? ports.join(', ') : '--';
+      const nameParts = [];
+      if (h.known_name) nameParts.push(`<strong>${escapeHTML(h.known_name)}</strong>`);
+      if (h.hostname && h.hostname.toLowerCase() !== String(h.known_name || '').toLowerCase()) {
+        nameParts.push(`<span class="muted mono">${escapeHTML(h.hostname)}</span>`);
+      }
+      if (h.known_model) {
+        nameParts.push(`<span class="muted">${escapeHTML(h.known_model)}</span>`);
+      }
+      const nameHTML = nameParts.length > 0 ? nameParts.join(' · ') : '<span class="muted">--</span>';
+      return `
+        <tr>
+          <td class="mono">${escapeHTML(h.ip)}</td>
+          <td class="mono">${escapeHTML(h.mac || '--')}</td>
+          <td>${nameHTML}</td>
+          <td class="tabular-nums">${escapeHTML(pingText)}</td>
+          <td class="mono">${escapeHTML(portsText)}</td>
+          <td><span class="${st.badgeClass}">${escapeHTML(st.text)}</span></td>
+        </tr>
+      `;
+    }).join('');
+
+    els.lanScanTable.innerHTML = `
+      <table class="data-table compact-table">
+        <thead>
+          <tr>
+            <th>IP</th>
+            <th>MAC</th>
+            <th>Tên máy / Danh bạ</th>
+            <th>Ping</th>
+            <th>Cổng LAN</th>
+            <th>Trạng thái</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHTML}</tbody>
+      </table>
+    `;
+  }
+
+  function openLANScanModal() {
+    if (!els.lanScanModal) return;
+    els.lanScanModal.classList.remove('hidden');
+    if (state.snapshot) {
+      renderLANScanModal(state.snapshot);
+    }
+  }
+
+  function closeLANScanModal() {
+    if (!els.lanScanModal) return;
+    els.lanScanModal.classList.add('hidden');
+  }
+
+  async function triggerLANScan() {
+    if (els.btnLANScanRun) {
+      els.btnLANScanRun.disabled = true;
+      els.btnLANScanRun.textContent = 'Đang quét mạng LAN...';
+    }
+    try {
+      await apiRequest('/api/lan/scan', { method: 'POST' });
+    } catch (err) {
+      if (els.lanScanNote) {
+        els.lanScanNote.textContent = err.message || 'Không thể bắt đầu quét mạng LAN.';
+      }
+      if (els.btnLANScanRun) {
+        els.btnLANScanRun.disabled = false;
+        els.btnLANScanRun.textContent = 'Quét toàn mạng LAN';
+      }
+    }
+  }
+
   function renderTopBar(snap) {
     const ip = snap.server_ip || window.location.hostname;
     const port = snap.http_port || window.location.port || '80';
@@ -3032,6 +3190,7 @@
 
     renderSMBAndMulticast(snap);
     renderPostInstallConfig(snap);
+    if (els.lanScanModal && !els.lanScanModal.classList.contains('hidden')) { renderLANScanModal(snap); }
     syncLayoutInputs();
     syncHostnameInputs();
     syncSMBInputs();
@@ -4216,6 +4375,27 @@
         } finally {
           els.btnO365SMBShare.disabled = false;
         }
+      });
+    }
+
+
+    if (els.btnLANScanOpen) {
+      els.btnLANScanOpen.addEventListener('click', openLANScanModal);
+    }
+    if (els.btnLANScanClose) {
+      els.btnLANScanClose.addEventListener('click', closeLANScanModal);
+    }
+    if (els.btnLANScanRun) {
+      els.btnLANScanRun.addEventListener('click', triggerLANScan);
+    }
+    if (els.lanScanFilter) {
+      els.lanScanFilter.addEventListener('input', () => {
+        if (state.snapshot) renderLANScanModal(state.snapshot);
+      });
+    }
+    if (els.lanScanModal) {
+      els.lanScanModal.addEventListener('click', (ev) => {
+        if (ev.target === els.lanScanModal) closeLANScanModal();
       });
     }
 

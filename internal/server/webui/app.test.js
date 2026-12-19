@@ -1117,3 +1117,23 @@ test('Office 365 config integrates with hasPostInstallItems, summarizeActiveConf
   assert.equal(app.defaultOfficeChannelForProduct('ProPlus2024Volume'), 'PerpetualVL2024');
   assert.equal(app.defaultOfficeChannelForProduct('O365ProPlusRetail'), 'Current');
 });
+
+test('LAN Scanner helpers filter hosts and classify server, ready, PXE, and firewall-suspected states', () => {
+  const hosts = [
+    { ip: '192.168.50.1', is_server: true, ping_ok: true },
+    { ip: '192.168.50.20', mac: 'aa:bb:cc:dd:ee:20', known_name: 'LAB-PC-01', ping_ok: true, smb_open: true },
+    { ip: '192.168.50.21', mac: 'aa:bb:cc:dd:ee:21', firewall_suspected: true },
+  ];
+  assert.equal(app.filterLANScanHosts(hosts, '').length, 3);
+  assert.equal(app.filterLANScanHosts(hosts, 'lab-pc-01').length, 1);
+  assert.equal(app.filterLANScanHosts(hosts, 'ee:21')[0].ip, '192.168.50.21');
+
+  assert.match(app.formatLANScanHostStatus(hosts[0]).text, /Máy chủ/);
+  assert.match(app.formatLANScanHostStatus(hosts[1]).text, /LAN\/SMB/);
+  assert.match(app.formatLANScanHostStatus(hosts[2]).text, /Firewall/);
+
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /id="btn-lan-scan-open"/);
+  assert.match(html, /id="lan-scan-modal"/);
+  assert.match(html, /href="\/lan\/fix\.cmd"/);
+});

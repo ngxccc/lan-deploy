@@ -24,6 +24,8 @@ const (
 	RouteMulticastProbe    = "/api/multicast/probe"
 	RouteNetProbe          = "/api/netprobe"
 	RouteNetworkProbeAll   = "/api/network/probe"
+	RouteLANScan           = "/api/lan/scan"
+	RouteLANFixCmd         = "/lan/fix.cmd"
 	TeraBytePluginRelPath  = "plugins/terabyte/imagel"
 	TeraBytePluginRoute    = "/plugins/terabyte/imagel"
 )
@@ -533,6 +535,7 @@ type ServerSnapshot struct {
 	SMBDetection    SMBDetectionInfo            `json:"smb_detection"`
 	Multicast       MulticastStatus             `json:"multicast"`
 	Network         NetworkHealthSnapshot       `json:"network"`
+	LANScan         *LANScanReport              `json:"lan_scan,omitempty"`
 	ConfigPersisted bool                        `json:"config_persisted,omitempty"`
 	ConfigRestored  bool                        `json:"config_restored,omitempty"`
 	ServerTime      time.Time                   `json:"server_time"`
@@ -571,4 +574,35 @@ type MulticastStatus struct {
 	TopNackClientID    string  `json:"top_nack_client_id,omitempty"`
 	TopNackClientName  string  `json:"top_nack_client_name,omitempty"`
 	TopNackCount       int64   `json:"top_nack_count,omitempty"`
+}
+
+// LANScanHost represents a single machine discovered on the local LAN subnet via ARP/ping/port scan.
+type LANScanHost struct {
+	IP                string      `json:"ip"`
+	MAC               string      `json:"mac,omitempty"`
+	Hostname          string      `json:"hostname,omitempty"`
+	KnownName         string      `json:"known_name,omitempty"`
+	KnownModel        string      `json:"known_model,omitempty"`
+	KnownPXEState     ClientState `json:"known_pxe_state,omitempty"`
+	PingOK            bool        `json:"ping_ok"`
+	PingRTTMs         float64     `json:"ping_rtt_ms,omitempty"`
+	SMBOpen           bool        `json:"smb_open"`
+	RDPOpen           bool        `json:"rdp_open"`
+	FirewallSuspected bool        `json:"firewall_suspected,omitempty"`
+	IsServer          bool        `json:"is_server,omitempty"`
+}
+
+// LANScanReport summarizes the latest local subnet scan across powered-on lab machines.
+type LANScanReport struct {
+	Scanning               bool          `json:"scanning"`
+	Subnet                 string        `json:"subnet,omitempty"`
+	ScannedHosts           int           `json:"scanned_hosts"`
+	OnlineCount            int           `json:"online_count"`
+	KnownCount             int           `json:"known_count"`
+	FirewallSuspectedCount int           `json:"firewall_suspected_count"`
+	StartedAt              *time.Time    `json:"started_at,omitempty"`
+	CompletedAt            *time.Time    `json:"completed_at,omitempty"`
+	Error                  string        `json:"error,omitempty"`
+	FixCmdURL              string        `json:"fix_cmd_url,omitempty"`
+	Hosts                  []LANScanHost `json:"hosts"`
 }

@@ -47,6 +47,7 @@ type HTTPHandler struct {
 	mux              *http.ServeMux
 	smbProvisioner   *AutoSMBProvisioner
 	office365        *Office365Manager
+	lanScanner       *LANScanManager
 	winRunner        *WindowsRunnerResolver
 	wingetResolver   *wingetpkg.Resolver
 	consoleLogs      *ConsoleLogHub
@@ -76,6 +77,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		mux:            http.NewServeMux(),
 		smbProvisioner: NewAutoSMBProvisioner(),
 		office365:      NewOffice365Manager(postInstallDir),
+		lanScanner:     NewLANScanManager(queue),
 		winRunner:      NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
 		wingetResolver: opts.WingetResolver,
 		consoleLogs:    opts.ConsoleLogs,
@@ -125,6 +127,8 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(protocol.RouteMulticastProbe, h.handleMulticastProbe)
 	h.mux.HandleFunc(protocol.RouteNetProbe, h.handleNetProbe)
 	h.mux.HandleFunc(protocol.RouteNetworkProbeAll, h.handleNetworkProbeAll)
+	h.mux.HandleFunc(protocol.RouteLANScan, h.handleLANScan)
+	h.mux.HandleFunc(protocol.RouteLANFixCmd, h.handleLANFixCmd)
 	h.mux.HandleFunc(protocol.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
@@ -208,6 +212,10 @@ func (h *HTTPHandler) buildSnapshot() protocol.ServerSnapshot {
 		}
 		st := h.office365.Status(h.serverIP, h.httpPort, postSMB)
 		snap.Office365 = &st
+	}
+	if h.lanScanner != nil {
+		rep := h.lanScanner.Status(h.serverIP, h.httpPort)
+		snap.LANScan = &rep
 	}
 	return snap
 }
@@ -1113,6 +1121,47 @@ func (h *HTTPHandler) handleOffice365InstallCmd(w http.ResponseWriter, r *http.R
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, script)
+}
+
+func (h *HTTPHandler) handleLANScan(w http.ResponseWriter, r *http.Request) {
+	if h.lanScanner == nil {
+		writeJSONError(w, http.StatusInternalServerError, "chưa khởi tạo LAN Scanner")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, h.lanScanner.Status(h.serverIP, h.httpPort))
+	case http.MethodPost:
+		rep, err := h.lanScanner.StartScan(h.serverIP, h.httpPort, h.BroadcastSnapshot)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, errLANScanInProgress) {
+				status = http.StatusConflict
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, rep)
+	default:
+		writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodPost)
+	}
+}
+
+func (h *HTTPHandler) handleLANFixCmd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	serverURL := fmt.Sprintf("http://%s:%d", h.serverIP, h.httpPort)
+	if host := strings.TrimSpace(r.Host); host != "" && h.serverIP == "" {
+		serverURL = "http://" + host
+	}
+	script := RenderLANFixCmd(serverURL)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="lan-deploy-fix-lan.cmd"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, script)

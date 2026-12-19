@@ -1,4 +1,5 @@
 import { Checkbox, Input, Label } from "@/index";
+import { cn } from "@/lib/utils";
 import type { WingetPresetSpec } from "@/types/api";
 
 interface WingetAppPickerProps {
@@ -21,22 +22,28 @@ export function WingetAppPicker({
   customPlaceholder = "Thêm Winget Package ID khác (VD: VideoLAN.VLC, 7zip.7zip)",
 }: WingetAppPickerProps) {
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       <Label>{label}</Label>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {presets.map((p) => (
-          <label
-            key={p.id}
-            title={p.description || p.title}
-            className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-xs hover:bg-muted/40"
-          >
-            <Checkbox
-              checked={selected.includes(p.id)}
-              onCheckedChange={() => onToggle(p.id)}
-            />
-            <span className="truncate font-medium">{p.title}</span>
-          </label>
-        ))}
+      <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
+        {presets.map((p) => {
+          const isChecked = selected.includes(p.id);
+          return (
+            <label
+              key={p.id}
+              title={p.description || p.title}
+              className={cn(
+                "flex cursor-pointer items-center gap-2.5 px-2 py-1.5 text-xs transition-colors hover:bg-muted/50",
+                isChecked && "bg-muted/40 text-foreground"
+              )}
+            >
+              <Checkbox
+                checked={isChecked}
+                onCheckedChange={() => onToggle(p.id)}
+              />
+              <span className="truncate font-medium">{p.title}</span>
+            </label>
+          );
+        })}
       </div>
       <Input
         placeholder={customPlaceholder}

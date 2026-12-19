@@ -21,6 +21,7 @@ import {
   Checkbox,
   Label,
   Progress,
+  Separator,
   Tabs,
   TabsContent,
   TabsList,
@@ -460,6 +461,8 @@ export function WindowsLabView({
                     customPlaceholder="Thêm Winget Package ID khác (cách nhau dấu phẩy, VD: Git.Git, Python.Python.3.12)"
                   />
 
+                  <Separator />
+
                   <SwitchField
                     title="Cài đặt Microsoft Office 365 / Office Suite (LAN ODT)"
                     description="Dùng bộ cài đã tải sẵn ở phần cấu hình Office 365 trên Server."
@@ -468,23 +471,26 @@ export function WindowsLabView({
                   />
 
                   {(catalog?.scripts?.length || 0) > 0 && (
-                    <div className="space-y-2">
-                      <Label>Scripts tùy chỉnh trong postinstall/scripts/</Label>
-                      <div className="flex flex-wrap gap-2">
-                        {(catalog?.scripts ?? []).map((s) => (
-                          <label
-                            key={s.name}
-                            className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-1.5 font-mono text-xs hover:bg-muted/40"
-                          >
+                    <>
+                      <Separator />
+                      <div className="space-y-2">
+                        <Label>Scripts tùy chỉnh trong postinstall/scripts/</Label>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1">
+                          {(catalog?.scripts ?? []).map((s) => (
+                            <label
+                              key={s.name}
+                              className={`flex cursor-pointer items-center gap-2 px-2 py-1 font-mono text-xs transition-colors hover:bg-muted/50 ${selScripts.includes(s.name) ? "bg-muted/40 text-foreground" : ""}`}
+                            >
                             <Checkbox
                               checked={selScripts.includes(s.name)}
                               onCheckedChange={() => toggleItem(selScripts, setSelScripts, s.name)}
                             />
-                            {s.name}
-                          </label>
-                        ))}
+                              {s.name}
+                            </label>
+                          ))}
+                        </div>
                       </div>
-                    </div>
+                    </>
                   )}
                 </TabsContent>
 
@@ -505,7 +511,9 @@ export function WindowsLabView({
                   />
 
                   {(catalog?.drivers?.length || 0) > 0 && (
-                    <div className="space-y-1.5">
+                    <>
+                      <Separator />
+                      <div className="space-y-1.5">
                       <Label htmlFor="wa-driver-pack">Hoặc chọn gói Driver Offline (postinstall/drivers/)</Label>
                       <NativeSelect
                         id="wa-driver-pack"
@@ -520,8 +528,11 @@ export function WindowsLabView({
                           </option>
                         ))}
                       </NativeSelect>
-                    </div>
+                      </div>
+                    </>
                   )}
+
+                  <Separator />
 
                   <SwitchField
                     title="Tự sửa mạng LAN, Firewall (Public → Private, mở Ping, SMB 445)"

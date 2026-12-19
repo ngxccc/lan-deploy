@@ -7,6 +7,7 @@ import {
   CardHeader,
   CardTitle,
   Label,
+  Separator,
   Switch,
 } from "@/index";
 import { BuiltinTaskPicker } from "@/components/builtin-task-picker";
@@ -65,7 +66,7 @@ export function PXEPostInstallTab({
         </div>
       </CardHeader>
       <CardContent className="space-y-5">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-x-6 gap-y-1 md:grid-cols-3">
           <SwitchField
             title="Tự cài LAN Deploy WinAgent"
             checked={Boolean(draft.post_install.install_win_agent)}
@@ -82,6 +83,8 @@ export function PXEPostInstallTab({
             onCheckedChange={(v) => onPatchPostInstall({ reboot_after: v })}
           />
         </div>
+
+        <Separator />
 
         <SwitchField
           title="Cài Microsoft Office 365 / Suite qua LAN (ODT)"
@@ -124,6 +127,8 @@ export function PXEPostInstallTab({
           }
         />
 
+        <Separator />
+
         <WingetAppPicker
           label="Ứng dụng cài tự động (Winget-Lite)"
           presets={catalog?.winget_presets ?? []}
@@ -133,12 +138,16 @@ export function PXEPostInstallTab({
           onCustomChange={onWingetCustomChange}
         />
 
+        <Separator />
+
         <BuiltinTaskPicker
           label={`${catalog?.builtin_tasks?.length ?? 0} Tiện ích tối ưu Windows`}
           tasks={catalog?.builtin_tasks ?? []}
           selected={draft.post_install.builtin_tasks ?? []}
           onToggle={(id) => onToggleItem("builtin_tasks", id)}
         />
+
+        <Separator />
 
         <div className="flex justify-end">
           <Button onClick={onSave} disabled={saving}>

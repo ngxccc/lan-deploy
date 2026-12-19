@@ -19,12 +19,12 @@ export function BuiltinTaskPicker({
   const grouped = useMemo(() => groupBuiltinTasks(tasks), [tasks]);
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       {label && <Label>{label}</Label>}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-8 gap-y-6 md:grid-cols-2">
         {grouped.map((grp) => (
-          <div key={grp.key} className="space-y-2 rounded-lg border border-border p-3">
-            <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          <div key={grp.key} className="space-y-2.5">
+            <div className="border-b border-border/60 pb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               {grp.label}
             </div>
             <div className="space-y-1.5">
@@ -32,7 +32,7 @@ export function BuiltinTaskPicker({
                 <label
                   key={t.id}
                   title={t.description || t.title}
-                  className="flex cursor-pointer items-start gap-2 text-xs"
+                  className="flex cursor-pointer items-start gap-2 py-0.5 text-xs text-foreground/90 transition-colors hover:text-foreground"
                 >
                   <Checkbox
                     checked={selected.includes(t.id)}

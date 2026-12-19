@@ -1199,10 +1199,12 @@ test('Windows Online Agents tab helpers, dispatch validation, PXE opt-in, and DO
     groups: ['drivers', 'apps'],
   });
 
-  // Valid uninstall without groups
+  // Valid uninstall and UWF freeze/unfreeze without groups
   const uninstRes = app.buildWinAgentDispatchPayload(['a1'], 'uninstall', []);
   assert.equal(uninstRes.error, '');
   assert.deepEqual(uninstRes.payload, { agent_ids: ['a1'], action: 'uninstall' });
+  assert.deepEqual(app.buildWinAgentDispatchPayload(['a1'], 'uwf_freeze', []).payload, { agent_ids: ['a1'], action: 'uwf_freeze' });
+  assert.deepEqual(app.buildWinAgentDispatchPayload(['a1'], 'uwf_unfreeze', []).payload, { agent_ids: ['a1'], action: 'uwf_unfreeze' });
 
   // Custom per-item selection validation and summary
   assert.notEqual(app.buildWinAgentDispatchPayload(['a1'], 'run_manifest', null, {}).error, '');
@@ -1262,6 +1264,8 @@ test('Windows Online Agents tab helpers, dispatch validation, PXE opt-in, and DO
   assert.match(html, /href="\/win\/run\.cmd"/);
   assert.match(html, /href="\/win\/uninstall-agent\.cmd"/);
   assert.match(html, /id="btn-dl-winagent-uninstall"/);
+  assert.match(html, /id="btn-wa-dispatch-uwf-freeze"/);
+  assert.match(html, /id="btn-wa-dispatch-uwf-unfreeze"/);
   assert.match(html, /id="btn-wa-dispatch-uninstall"/);
   assert.match(html, /id="wa-pane-apps"/);
   assert.match(html, /id="wa-pane-utilities"/);

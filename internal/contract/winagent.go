@@ -41,6 +41,19 @@ const (
 	WinAgentActionReboot      = "reboot"
 	WinAgentActionShutdown    = "shutdown"
 	WinAgentActionUninstall   = "uninstall"
+	WinAgentActionUWFFreeze   = "uwf_freeze"
+	WinAgentActionUWFUnfreeze = "uwf_unfreeze"
+)
+
+// Unified Write Filter (UWF) protection states reported by Windows Lab Agent.
+const (
+	UWFStateUnknown        = ""
+	UWFStateUnsupported    = "unsupported"
+	UWFStateNotInstalled   = "not_installed"
+	UWFStateDisabled       = "disabled"
+	UWFStateEnabled        = "enabled"
+	UWFStatePendingEnable  = "pending_enable"
+	UWFStatePendingDisable = "pending_disable"
 )
 
 // WinAgentTaskGroup identifies selectable post-install groups for existing Windows PCs.
@@ -99,6 +112,7 @@ type WinAgentRegistration struct {
 	AgentSHA256         string `json:"agent_sha256,omitempty"`
 	RunningAsService    bool   `json:"running_as_service"`
 	MissingDriversCount int    `json:"missing_drivers_count,omitempty"`
+	UWFState            string `json:"uwf_state,omitempty"`
 }
 
 // WinAgentJob represents one remote task queued for a Windows agent.
@@ -125,6 +139,7 @@ type WinAgentProgressUpdate struct {
 	ErrorMessage        string   `json:"error_message,omitempty"`
 	Warnings            []string `json:"warnings,omitempty"`
 	MissingDriversCount *int     `json:"missing_drivers_count,omitempty"`
+	UWFState            string   `json:"uwf_state,omitempty"`
 }
 
 // WinAgentStatus is included in ServerSnapshot for the Web UI "Máy Windows (Online)" tab.

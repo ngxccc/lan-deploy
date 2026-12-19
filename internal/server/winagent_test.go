@@ -355,3 +355,46 @@ func TestRenderInstallAgentCmdIncludesLANFix(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchUWFActionsAndProgressUpdate(t *testing.T) {
+	mgr := NewWinAgentManager(nil)
+	_, err := mgr.Register(contract.WinAgentRegistration{
+		ID:        "18:60:24:ef:3b:20",
+		Hostname:  "PC-05",
+		IP:        "192.168.1.106",
+		OSVersion: "Microsoft Windows 10 Enterprise LTSC",
+		UWFState:  contract.UWFStateDisabled,
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	resp, err := mgr.Dispatch(contract.WinAgentDispatchRequest{
+		AgentIDs: []string{"18:60:24:ef:3b:20"},
+		Action:   contract.WinAgentActionUWFFreeze,
+	}, protocol.DefaultDeployConfig(), "http://192.168.1.182:8080", "")
+	if err != nil || resp.Dispatched != 1 {
+		t.Fatalf("Dispatch uwf_freeze: resp=%+v err=%v", resp, err)
+	}
+	poll, ok := mgr.Poll("18:60:24:ef:3b:20")
+	if !ok || poll.Job == nil || poll.Job.Action != contract.WinAgentActionUWFFreeze {
+		t.Fatalf("expected uwf_freeze job, got %+v", poll)
+	}
+	st, ok := mgr.ReportProgress("18:60:24:ef:3b:20", contract.WinAgentProgressUpdate{
+		JobID:           poll.Job.JobID,
+		State:           "completed",
+		ProgressPercent: 100,
+		UWFState:        contract.UWFStatePendingEnable,
+	})
+	if !ok || st.Registration.UWFState != contract.UWFStatePendingEnable {
+		t.Fatalf("expected updated UWFState=%q, got %+v", contract.UWFStatePendingEnable, st.Registration)
+	}
+
+	resp2, err := mgr.Dispatch(contract.WinAgentDispatchRequest{
+		AgentIDs: []string{"18:60:24:ef:3b:20"},
+		Action:   contract.WinAgentActionUWFUnfreeze,
+	}, protocol.DefaultDeployConfig(), "http://192.168.1.182:8080", "")
+	if err != nil || resp2.Dispatched != 1 {
+		t.Fatalf("Dispatch uwf_unfreeze: resp=%+v err=%v", resp2, err)
+	}
+}

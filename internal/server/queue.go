@@ -1122,6 +1122,11 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	var smbInfo contract.SMBDetectionInfo
 	if smbDet != nil {
 		smbInfo = smbDet.Detect(serverIP, imagesDir)
+		if scanner != nil {
+			capturesDir := scanner.CapturesDir()
+			smbInfo.CapturesDir = capturesDir
+			smbInfo.CapturesDetectedURL, _ = smbDet.DetectDir(serverIP, capturesDir)
+		}
 	}
 
 	if mcAdapter != nil {

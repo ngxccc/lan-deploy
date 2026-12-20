@@ -426,7 +426,6 @@ func BuildTeraByteCaptureCommand(binaryPath, sourcePartPath, outputFile string, 
 			"-b",
 			"--con",
 			"--uy",
-			"-o",
 			"--rb:0",
 			fmt.Sprintf("--d:%s@0x%x", tbDisk, partIdx),
 			fmt.Sprintf("--f:%s", outputFile),
@@ -502,6 +501,18 @@ func (r *AgentRunner) ExecuteCapture(
 				return fmt.Errorf("write dry-run TBI: %w", err)
 			}
 		} else {
+			// TeraByte imagel (even with --con) initializes ncurses on startup and exits if TERM is unset.
+			prevTERM, hadTERM := os.LookupEnv("TERM")
+			if strings.TrimSpace(prevTERM) == "" {
+				_ = os.Setenv("TERM", "linux")
+				defer func() {
+					if hadTERM {
+						_ = os.Setenv("TERM", prevTERM)
+					} else {
+						_ = os.Unsetenv("TERM")
+					}
+				}()
+			}
 			if err := r.host.RunStream(ctx, spec, func(line string) {
 				if trimmed := strings.TrimSpace(line); trimmed != "" {
 					r.log("[IMAGEL] %s", trimmed)

@@ -596,13 +596,15 @@ type ServerSnapshot struct {
 	ServerTime      time.Time             `json:"server_time"`
 }
 
-// SMBDetectionInfo reports any locally shared SMB folder covering images/ plus a ready-to-use setup command.
+// SMBDetectionInfo reports any locally shared SMB folder covering images/ and captures/ plus a ready-to-use setup command.
 type SMBDetectionInfo struct {
-	DetectedURL  string `json:"detected_url,omitempty"`
-	SuggestedURL string `json:"suggested_url,omitempty"`
-	ShareName    string `json:"share_name,omitempty"`
-	ImagesDir    string `json:"images_dir,omitempty"`
-	SetupCommand string `json:"setup_command,omitempty"`
+	DetectedURL         string `json:"detected_url,omitempty"`
+	SuggestedURL        string `json:"suggested_url,omitempty"`
+	ShareName           string `json:"share_name,omitempty"`
+	ImagesDir           string `json:"images_dir,omitempty"`
+	SetupCommand        string `json:"setup_command,omitempty"`
+	CapturesDetectedURL string `json:"captures_detected_url,omitempty"`
+	CapturesDir         string `json:"captures_dir,omitempty"`
 }
 
 // MulticastStatus reports built-in native Go multicast availability and active/waiting wave state.

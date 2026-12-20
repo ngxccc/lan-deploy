@@ -40,10 +40,13 @@ func TestSplitPartitionDeviceAndBuildTeraByteCaptureCommand(t *testing.T) {
 		t.Fatalf("BuildTeraByteCaptureCommand failed: %v", err)
 	}
 	joined := strings.Join(spec.Args, " ")
-	for _, want := range []string{"-b", "--con", "--uy", "-o", "--rb:0", "--d:/dev/nvme0n1@0x3", "--f:/mnt/cap/win10.tbi", "--comp:1", "--max:64GiB"} {
+	for _, want := range []string{"-b", "--con", "--uy", "--rb:0", "--d:/dev/nvme0n1@0x3", "--f:/mnt/cap/win10.tbi", "--comp:1", "--max:64GiB"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("imagel capture args %q missing %q", joined, want)
 		}
+	}
+	if strings.Contains(" "+joined+" ", " -o ") {
+		t.Errorf("imagel backup args %q must not include restore-only flag -o", joined)
 	}
 }
 

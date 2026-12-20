@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Plus, Save, Share2, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Plus, Save, Share2, Trash2 } from "lucide-react";
 import {
   Button,
   Card,
@@ -267,11 +267,26 @@ export function PXEConfigTab({
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold">Truyền ảnh nhanh qua SMB</span>
-              <Button size="sm" variant="outline" onClick={onAutoShareSMB}>
-                <Share2 className="mr-1.5 size-3.5" />
-                Tự chia sẻ SMB
-              </Button>
+              {smbDetection?.detected_url ? (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="size-3.5" />
+                  Đã share: {smbDetection.detected_url}
+                </span>
+              ) : (
+                <Button size="sm" variant="outline" onClick={onAutoShareSMB}>
+                  <Share2 className="mr-1.5 size-3.5" />
+                  Tự chia sẻ SMB
+                </Button>
+              )}
             </div>
+            {!smbDetection?.detected_url && !draft.smb_share_url?.trim() && (
+              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  Chưa tạo SMB share cho <code>images/</code>. Nếu bỏ qua, máy trạm sẽ fallback về HTTP (chậm hơn đáng kể khi bung ảnh lớn).
+                </span>
+              </div>
+            )}
             <Input
               placeholder={smbDetection?.suggested_url || smbDetection?.detected_url || (serverIP ? `//${serverIP}/images` : "//<server-ip>/images")}
               value={draft.smb_share_url || ""}

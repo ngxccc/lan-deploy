@@ -307,6 +307,8 @@ export interface SMBDetectionInfo {
   share_name?: string;
   images_dir?: string;
   setup_command?: string;
+  captures_detected_url?: string;
+  captures_dir?: string;
 }
 
 export interface MulticastStatus {

@@ -512,5 +512,6 @@ func (h *HTTPHandler) handleSMBAutoShareCaptures(w http.ResponseWriter, r *http.
 		cfg.SMBPassword = res.Password
 		_ = h.queue.UpdateConfig(cfg)
 	}
+	h.queue.InvalidateSMBDetection()
 	writeJSON(w, http.StatusOK, res)
 }

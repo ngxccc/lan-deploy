@@ -1,6 +1,7 @@
 # lan-deploy Makefile (Go 1.19, zero external Go dependencies; Vite+React Web UI via Bun)
 
 DIST_DIR := dist
+RUNTIME_DIR ?= .runtime
 MCAST ?= 230.0.0.1:1234
 VM_ARGS ?=
 
@@ -68,7 +69,8 @@ verify-transports:
 	./scripts/vm-testbed/verify-transports.sh all
 
 run-dev:
-	go run ./cmd/lan-deploy server -no-pxe -http-port 8080 -dir .
+	go run ./cmd/lan-deploy init -dir $(RUNTIME_DIR)
+	go run ./cmd/lan-deploy server -no-pxe -http-port 8080 -dir $(RUNTIME_DIR)
 
 dry-run-agent-legacy:
 	go run ./cmd/lan-deploy agent -server http://127.0.0.1:8080 -dry-run -mock-firmware legacy

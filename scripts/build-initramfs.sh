@@ -269,13 +269,6 @@ inject_common_files() {
     cp -f "${UDHCPC_SCRIPT}" "${rootfs}/usr/share/udhcpc/default.script"
     chmod 755 "${rootfs}/usr/share/udhcpc/default.script"
 
-    # Optional pre-built ms-sys binary if user placed one in plugins/ms-sys/ms-sys
-    if [[ -f "${ROOT_DIR}/plugins/ms-sys/ms-sys" ]]; then
-        echo "==> Bundling custom plugins/ms-sys/ms-sys into /usr/local/bin/ms-sys"
-        cp -f "${ROOT_DIR}/plugins/ms-sys/ms-sys" "${rootfs}/usr/local/bin/ms-sys"
-        chmod 755 "${rootfs}/usr/local/bin/ms-sys"
-    fi
-
     # Optional TeraByte imagel embedding (disabled by default; normally fetched from server over HTTP)
     if [[ "${EMBED_IMAGEL}" -eq 1 && -f "${ROOT_DIR}/custom/plugins/imagel" ]]; then
         echo "==> Embedding custom/plugins/imagel into /usr/local/bin/imagel (EMBED_IMAGEL=1)"

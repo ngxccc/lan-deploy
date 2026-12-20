@@ -172,7 +172,7 @@ func (h *HTTPHandler) handleBootWinPEUEFI(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.scanner == nil {
-		writeJSONError(w, http.StatusNotFound, "chưa cấu hình thư mục winpe/bootassets")
+		writeJSONError(w, http.StatusNotFound, "chưa cấu hình thư mục custom/winpe hoặc bootassets")
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.Path, contract.RouteBootWinPEUEFIPrefix)

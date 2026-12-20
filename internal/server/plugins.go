@@ -235,7 +235,7 @@ func (s *Scanner) ScanWinPEISOs() []string {
 	return isos
 }
 
-// ScanPostInstall performs a shallow os.ReadDir scan of postinstall/{drivers,tools,scripts}.
+// ScanPostInstall performs a shallow os.ReadDir scan of custom/postinstall/{drivers,tools,scripts}.
 // It never walks subdirectories so Snapshot() stays O(top-level entries).
 func (s *Scanner) ScanPostInstall() contract.PostInstallCatalog {
 	return contract.PostInstallCatalog{
@@ -353,7 +353,7 @@ func scanPostInstallScriptDir(dir string) []contract.PostInstallItem {
 }
 
 // ListPostInstallPackFiles recursively enumerates regular files inside a folder pack under
-// postinstall/drivers/<name> or postinstall/tools/<name> with symlink containment and walk bounds.
+// custom/postinstall/drivers/<name> or custom/postinstall/tools/<name> with symlink containment and walk bounds.
 func (s *Scanner) ListPostInstallPackFiles(kind, name string) ([]string, error) {
 	return s.listPostInstallPackFilesWithLimits(kind, name, postInstallWalkMaxFiles, postInstallWalkMaxDepth)
 }

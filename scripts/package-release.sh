@@ -108,6 +108,9 @@ OUT_ABS="$(cd "${OUT_DIR}" && pwd)"
 
 mkdir -p \
     "${BUNDLE_ABS}/images" \
+    "${BUNDLE_ABS}/captures" \
+    "${BUNDLE_ABS}/uploads" \
+    "${BUNDLE_ABS}/custom/plugins" \
     "${BUNDLE_ABS}/custom/winpe" \
     "${BUNDLE_ABS}/custom/postinstall/drivers" \
     "${BUNDLE_ABS}/custom/postinstall/tools" \

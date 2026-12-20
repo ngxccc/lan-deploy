@@ -564,7 +564,7 @@ func (r *AgentRunner) ExecuteCapture(
 		binaryPath := "imagel"
 		if !r.dryRun {
 			if strings.TrimSpace(task.PluginURL) == "" {
-				return fmt.Errorf("terabyte capture requires plugin_url (/plugins/terabyte/imagel)")
+				return fmt.Errorf("terabyte capture requires plugin_url (/plugins/imagel)")
 			}
 			report(20, "Đang tải plugin TeraByte (imagel)...")
 			binName := filepath.Base(task.PluginURL)

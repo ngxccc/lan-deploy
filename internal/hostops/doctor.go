@@ -127,6 +127,15 @@ func RunDoctor(opts DoctorOptions) DoctorReport {
 	// 4. Hosted Windows Post-Install native runner check.
 	rep.Checks = append(rep.Checks, checkWindowsRunnerBinary(root, goos))
 
+	// 4b. Legacy pre-custom/ path check (only warn if stale directories exist on disk).
+	if legacyHints := DetectLegacyPaths(root); len(legacyHints) > 0 {
+		rep.Checks = append(rep.Checks, DoctorCheck{
+			Name:   "legacy_paths",
+			Status: "warn",
+			Detail: fmt.Sprintf("legacy paths detected — migrate to canonical custom/ layout: %s", strings.Join(legacyHints, "; ")),
+		})
+	}
+
 	// 5. Unified firewall contract check.
 	rules := StandardFirewallRules(opts.HTTPPort, opts.IncludeSMB)
 	httpPort := opts.HTTPPort

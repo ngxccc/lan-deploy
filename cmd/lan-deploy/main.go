@@ -73,6 +73,14 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 	})
 
 	mustRegister(cli.CommandSpec{
+		Name:    "init",
+		Summary: "Create the canonical runtime directory layout (images/, captures/, uploads/, bootassets/bcd/, custom/*)",
+		Run: func(_ context.Context, args []string, stdout, stderr io.Writer) error {
+			return runInit(args, stdout, stderr)
+		},
+	})
+
+	mustRegister(cli.CommandSpec{
 		Name:    "doctor",
 		Summary: "Run read-only preflight host diagnostics",
 		Run: func(_ context.Context, args []string, stdout, stderr io.Writer) error {
@@ -90,6 +98,26 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 	})
 
 	return d
+}
+
+func runInit(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	if stderr != nil {
+		fs.SetOutput(stderr)
+	}
+	dirFlag := fs.String("dir", ".", "Runtime root directory to initialize")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	subdirs, err := hostops.InitRuntimeDirs(*dirFlag)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "Initialized LAN Deploy runtime layout in %s (%d directories)\n", *dirFlag, len(subdirs))
+	for _, rel := range subdirs {
+		_, _ = fmt.Fprintf(stdout, "  - %s\n", rel)
+	}
+	return nil
 }
 
 func runDoctor(args []string, stdout, stderr io.Writer, goos string) error {

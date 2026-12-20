@@ -73,7 +73,7 @@ jobs:
           make vet
 
       - name: Build binaries
-        run: make build
+        run: ./scripts/build-all.sh all
 
       - name: Cache metadata
         id: cache-meta

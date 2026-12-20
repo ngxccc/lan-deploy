@@ -460,6 +460,40 @@ func BuildTeraByteCaptureCommand(binaryPath, sourcePartPath, outputFile string, 
 	}, nil
 }
 
+// BuildPartcloneCaptureCommand builds the block-level NTFS capture command via partclone.ntfs.
+// Outputs ending in .img.zst are streamed through zstd without creating an intermediate file.
+func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string) (deploy.CommandSpec, error) {
+	src := strings.TrimSpace(sourcePartPath)
+	out := strings.TrimSpace(outputFile)
+	if src == "" {
+		return deploy.CommandSpec{}, fmt.Errorf("partclone capture: source partition is required")
+	}
+	if out == "" {
+		return deploy.CommandSpec{}, fmt.Errorf("partclone capture: output file is required")
+	}
+	if strings.HasSuffix(strings.ToLower(out), ".img.zst") {
+		zstdLevel := "-3"
+		switch strings.ToLower(strings.TrimSpace(compression)) {
+		case "fast", "xpress", "none":
+			zstdLevel = "-1"
+		case "max", "lzms":
+			zstdLevel = "-9"
+		}
+		return deploy.CommandSpec{
+			Name: "zstd",
+			Args: []string{"-T0", zstdLevel, "-f", "-o", out},
+			PipeFrom: &deploy.CommandSpec{
+				Name: "partclone.ntfs",
+				Args: []string{"-c", "-s", src, "-o", "-"},
+			},
+		}, nil
+	}
+	return deploy.CommandSpec{
+		Name: "partclone.ntfs",
+		Args: []string{"-c", "-s", src, "-o", out},
+	}, nil
+}
+
 // ExecuteCapture mounts the writable captures/ SMB share and captures the discovered Windows NTFS
 // partition into a standard DISM-compatible .wim/.esd file via wimlib-imagex, or a .tbi file via
 // TeraByte imagel when task.Engine == terabyte.
@@ -600,6 +634,45 @@ func (r *AgentRunner) ExecuteCapture(
 			info, statErr := os.Stat(outFile)
 			if statErr != nil || info.Size() == 0 {
 				return fmt.Errorf("imagel capture finished but output file %s is missing or empty", task.OutputName)
+			}
+		}
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+			ClientID:        clientID,
+			State:           contract.StateCompleted,
+			ProgressPercent: 100,
+			SpeedMBps:       0,
+			CurrentStep:     fmt.Sprintf("Hoàn tất capture %s", task.OutputName),
+		})
+		return nil
+	}
+
+	if task.Engine == contract.EnginePartclone {
+		spec, err := BuildPartcloneCaptureCommand(part.Path, outFile, task.Compression)
+		if err != nil {
+			return err
+		}
+		report(25, fmt.Sprintf("Đang capture %s -> %s (partclone)...", part.Path, task.OutputName))
+		if spec.PipeFrom != nil {
+			r.log("[CAPTURE] Running %s %s | %s %s", spec.PipeFrom.Name, strings.Join(spec.PipeFrom.Args, " "), spec.Name, strings.Join(spec.Args, " "))
+		} else {
+			r.log("[CAPTURE] Running %s %s", spec.Name, strings.Join(spec.Args, " "))
+		}
+		if r.dryRun {
+			time.Sleep(150 * time.Millisecond)
+			if err := os.WriteFile(outFile, []byte("DRYRUN-PARTCLONE"), 0o644); err != nil {
+				return fmt.Errorf("write dry-run partclone image: %w", err)
+			}
+		} else {
+			if err := r.host.RunStream(ctx, spec, func(line string) {
+				if trimmed := strings.TrimSpace(line); trimmed != "" {
+					r.log("[PARTCLONE] %s", trimmed)
+				}
+			}); err != nil {
+				return fmt.Errorf("partclone capture failed: %w", err)
+			}
+			info, statErr := os.Stat(outFile)
+			if statErr != nil || info.Size() == 0 {
+				return fmt.Errorf("partclone capture finished but output file %s is missing or empty", task.OutputName)
 			}
 		}
 		_ = r.ReportProgress(ctx, contract.ProgressUpdate{

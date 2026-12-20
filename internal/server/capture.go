@@ -13,7 +13,15 @@ import (
 	"lan-deploy/internal/imager"
 )
 
-// ValidateCaptureOutputName normalizes and validates a requested WIM/ESD/TBI output filename.
+func captureOutputExt(name string) string {
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".img.zst") {
+		return ".img.zst"
+	}
+	return strings.ToLower(filepath.Ext(name))
+}
+
+// ValidateCaptureOutputName normalizes and validates a requested WIM/ESD/TBI/IMG.ZST/PARTCLONE output filename.
 // Rejects path traversal, path separators, or empty names; defaults missing extension to .wim.
 func ValidateCaptureOutputName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)
@@ -23,13 +31,13 @@ func ValidateCaptureOutputName(raw string) (string, error) {
 	if strings.ContainsAny(name, `/\:*?"<>|`) || strings.Contains(name, "..") {
 		return "", fmt.Errorf("tên file capture không hợp lệ (không được chứa ký tự đường dẫn hoặc đặc biệt): %q", raw)
 	}
-	ext := strings.ToLower(filepath.Ext(name))
+	ext := captureOutputExt(name)
 	if ext == "" {
 		name += ".wim"
 		ext = ".wim"
 	}
-	if ext != ".wim" && ext != ".esd" && ext != ".tbi" {
-		return "", fmt.Errorf("định dạng file capture không hỗ trợ %q (chỉ hỗ trợ .wim, .esd hoặc .tbi)", ext)
+	if ext != ".wim" && ext != ".esd" && ext != ".tbi" && ext != ".img.zst" && ext != ".partclone" {
+		return "", fmt.Errorf("định dạng file capture không hỗ trợ %q (chỉ hỗ trợ .wim, .esd, .tbi, .img.zst hoặc .partclone)", ext)
 	}
 	return name, nil
 }
@@ -44,12 +52,15 @@ func ValidateCaptureEngineOutput(engine contract.EngineType, rawName string, ter
 	if strings.ContainsAny(name, `/\:*?"<>|`) || strings.Contains(name, "..") {
 		return "", "", fmt.Errorf("tên file capture không hợp lệ (không được chứa ký tự đường dẫn hoặc đặc biệt): %q", rawName)
 	}
-	ext := strings.ToLower(filepath.Ext(name))
+	ext := captureOutputExt(name)
 	eng := contract.EngineType(strings.ToLower(strings.TrimSpace(string(engine))))
 	if eng == "" {
-		if ext == ".tbi" {
+		switch ext {
+		case ".tbi":
 			eng = contract.EngineTeraByte
-		} else {
+		case ".img.zst", ".partclone":
+			eng = contract.EnginePartclone
+		default:
 			eng = contract.EngineWimlib
 		}
 	}
@@ -66,6 +77,15 @@ func ValidateCaptureEngineOutput(engine contract.EngineType, rawName string, ter
 			return "", "", fmt.Errorf("engine TeraByte chỉ hỗ trợ file .tbi (nhận được %q)", ext)
 		}
 		return contract.EngineTeraByte, name, nil
+	case contract.EnginePartclone:
+		if ext == "" {
+			name += ".img.zst"
+			ext = ".img.zst"
+		}
+		if ext != ".img.zst" && ext != ".partclone" {
+			return "", "", fmt.Errorf("engine partclone chỉ hỗ trợ file .img.zst hoặc .partclone (nhận được %q)", ext)
+		}
+		return contract.EnginePartclone, name, nil
 	case contract.EngineWimlib:
 		if ext == "" {
 			name += ".wim"
@@ -158,13 +178,25 @@ func (q *QueueManager) StartCapture(
 	}
 	normComp := "std"
 	pluginURL := ""
-	if engine == contract.EngineWimlib {
+	switch engine {
+	case contract.EngineWimlib:
 		var cErr error
 		normComp, _, cErr = imager.NormalizeCompression(req.Compression)
 		if cErr != nil {
 			return contract.ClientStatus{}, cErr
 		}
-	} else {
+	case contract.EnginePartclone:
+		switch strings.ToLower(strings.TrimSpace(req.Compression)) {
+		case "xpress", "fast":
+			normComp = "fast"
+		case "lzms", "max":
+			normComp = "max"
+		case "none":
+			normComp = "none"
+		default:
+			normComp = "std"
+		}
+	case contract.EngineTeraByte:
 		pluginURL = contract.TeraBytePluginRoute
 	}
 	if strings.TrimSpace(captureSMBURL) == "" {

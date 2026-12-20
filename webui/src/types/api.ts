@@ -667,7 +667,7 @@ export interface ConsoleLogEntry {
 export interface StartCaptureRequest {
   output_name: string;
   image_name?: string;
-  engine?: "wimlib" | "terabyte";
+  engine?: "wimlib" | "terabyte" | "partclone";
   source_partition?: string;
   compression?: "lzx" | "xpress" | "lzms";
   post_action?: "reboot" | "shutdown" | "idle";

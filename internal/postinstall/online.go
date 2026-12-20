@@ -26,11 +26,13 @@ const (
 	wuServiceStartManual       = 3
 	wuServiceStartDisabled     = 4
 	wuExitCodeUnavailable      = 86
-	wingetExitNoUpdateNeeded     = -1978335189 // 0x8A15002B APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
-	wingetExitFailedToOpenSource = 2316632139  // 0x8A15004B APPINSTALLER_CLI_ERROR_FAILED_TO_OPEN_ALL_SOURCES (unsigned)
-	wingetExitFailedOpenSigned   = -1978335157 // 0x8A15004B APPINSTALLER_CLI_ERROR_FAILED_TO_OPEN_ALL_SOURCES (signed)
+	wingetExitNoUpdateNeeded   = -1978335189 // 0x8A15002B APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
 	wingetExitAlreadyInstalled = -1978335135 // 0x8A150061 APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED
 )
+
+func isWingetCLIFailure(code int) bool {
+	return uint32(code)&0xFFFF0000 == 0x8A150000
+}
 
 // wuDriverInstallPS uses Windows' built-in Microsoft.Update.Session COM API (zero external modules)
 // to scan hardware-matched Driver updates only, download, and install them silently.
@@ -314,16 +316,16 @@ func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.P
 			r.runWingetLiteFallbackForPackages(ctx, manifest, reachable, manifest.WingetPackages[i:])
 			return
 		}
-		switch res.ExitCode {
-		case 0:
+		switch u := uint32(res.ExitCode); {
+		case res.ExitCode == 0:
 			r.writeLog(fmt.Sprintf("winget (%s) installed successfully (exit 0)", pkgID))
-		case wingetExitNoUpdateNeeded, wingetExitAlreadyInstalled:
-			r.writeLog(fmt.Sprintf("winget (%s) already installed / up to date (exit %d)", pkgID, res.ExitCode))
-		case 3010, 1641:
+		case u == 0x8A15002B || u == 0x8A150061:
+			r.writeLog(fmt.Sprintf("winget (%s) already installed / up to date (exit %d / 0x%08X)", pkgID, res.ExitCode, u))
+		case res.ExitCode == 3010 || res.ExitCode == 1641:
 			r.writeLog(fmt.Sprintf("winget (%s) installed and requested reboot (exit %d)", pkgID, res.ExitCode))
 			r.rebootNeeded = true
-		case wingetExitFailedToOpenSource, wingetExitFailedOpenSigned:
-			r.writeLog(fmt.Sprintf("winget (%s) failed to open sources (exit %d / 0x8A15004B) — falling back to Winget-Lite Direct HTTPS (microsoft/winget-pkgs).", pkgID, res.ExitCode))
+		case isWingetCLIFailure(res.ExitCode):
+			r.writeLog(fmt.Sprintf("winget (%s) failed with AppInstaller error (exit %d / 0x%08X) — falling back to Winget-Lite Direct HTTPS (microsoft/winget-pkgs).", pkgID, res.ExitCode, u))
 			r.runWingetLiteFallbackForPackages(ctx, manifest, reachable, manifest.WingetPackages[i:])
 			return
 		default:

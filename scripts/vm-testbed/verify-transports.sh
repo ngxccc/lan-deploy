@@ -100,8 +100,9 @@ EOF
     sudo smbd -s "${smb_conf}" -D
     sleep 1
 
-    local go_bin
+    local go_bin smb_log
     go_bin="$(command -v go)"
+    smb_log="${SMB_WORK_DIR}/smb-e2e.log"
     sudo -E env \
         "PATH=${PATH}" \
         "LAN_DEPLOY_SMB_TEST_URL=//127.0.0.1/images" \
@@ -110,9 +111,9 @@ EOF
         "LAN_DEPLOY_SMB_TEST_FILE=${smb_file}" \
         "LAN_DEPLOY_SMB_TEST_CONTENT=${smb_content}" \
         "LAN_DEPLOY_SMB_TEST_DENIED_FILE=${smb_denied}" \
-        "${go_bin}" test -v -count=1 ./internal/agent -run '^(TestLiveMountSMBRealSamba|TestLiveMountSMBEdgeCases)$' | tee /tmp/smb-e2e.log
-    grep -q -- '--- PASS: TestLiveMountSMBRealSamba' /tmp/smb-e2e.log
-    grep -q -- '--- PASS: TestLiveMountSMBEdgeCases' /tmp/smb-e2e.log
+        "${go_bin}" test -v -count=1 ./internal/agent -run '^(TestLiveMountSMBRealSamba|TestLiveMountSMBEdgeCases)$' | tee "${smb_log}"
+    grep -q -- '--- PASS: TestLiveMountSMBRealSamba' "${smb_log}"
+    grep -q -- '--- PASS: TestLiveMountSMBEdgeCases' "${smb_log}"
 
     if [[ -f "${SMBD_PID_FILE}" ]]; then
         sudo kill "$(cat "${SMBD_PID_FILE}")" 2>/dev/null || true
@@ -126,10 +127,13 @@ EOF
 verify_multicast() {
     require_cmd go
 
+    local mcast_log
+    mcast_log="$(mktemp /tmp/mcast-e2e.XXXXXX.log)"
+    trap 'rm -f "${mcast_log}"' RETURN
     echo "==> [Multicast E2E] Verifying built-in native Go Multicast (internal/mcast)..."
-    go test -v -race -count=1 ./internal/mcast -run '^(TestMulticastLoopbackE2E|TestMulticastPacketLossRecoveryAndOpenStream|TestMulticastEvictsDeadReceiverAndContinues)$' | tee /tmp/mcast-e2e.log
-    grep -q -- '--- PASS: TestMulticastLoopbackE2E' /tmp/mcast-e2e.log
-    grep -q -- '--- PASS: TestMulticastPacketLossRecoveryAndOpenStream' /tmp/mcast-e2e.log
+    go test -v -race -count=1 ./internal/mcast -run '^(TestMulticastLoopbackE2E|TestMulticastPacketLossRecoveryAndOpenStream|TestMulticastEvictsDeadReceiverAndContinues)$' | tee "${mcast_log}"
+    grep -q -- '--- PASS: TestMulticastLoopbackE2E' "${mcast_log}"
+    grep -q -- '--- PASS: TestMulticastPacketLossRecoveryAndOpenStream' "${mcast_log}"
     echo "==> [Multicast E2E] Verified native Go Multicast transfer + packet-loss recovery + SHA-256"
 }
 

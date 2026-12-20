@@ -69,6 +69,7 @@ export function PXEWorkflowView({
   const [selectedDisks, setSelectedDisks] = useState<Record<string, string>>({});
   const [hwClient, setHwClient] = useState<ClientStatus | null>(null);
   const [probingMulticast, setProbingMulticast] = useState(false);
+  const [togglingMulticast, setTogglingMulticast] = useState(false);
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [logModalTitle, setLogModalTitle] = useState("");
   const [logModalText, setLogModalText] = useState("");
@@ -146,6 +147,30 @@ export function PXEWorkflowView({
         `Đã gửi lệnh đo tốc độ mạng tới ${res?.queued ?? 0} máy trạm`,
       errorMessage: "Lỗi đo mạng toàn phòng",
       onSuccess: onRefreshSnapshot,
+    });
+  }
+
+  async function handleToggleMulticast(enabled: boolean) {
+    setTogglingMulticast(true);
+    const payload: DeployConfig = {
+      ...snapshot.config,
+      auto_approve: isProxy ? false : snapshot.config.auto_approve,
+      multicast_enabled: enabled,
+      smb_password: "",
+      clear_smb_password: false,
+    };
+    await runServerAction(() => serverClient.saveConfig(payload), {
+      successMessage: enabled
+        ? "Đã bật chế độ phát sóng Multicast"
+        : "Đã chuyển sang chế độ Unicast",
+      errorMessage: "Không thể chuyển chế độ phát sóng",
+      onSuccess: () => {
+        if (dirty) {
+          patchDraft({ multicast_enabled: enabled });
+        }
+        onRefreshSnapshot();
+      },
+      onFinally: () => setTogglingMulticast(false),
     });
   }
 
@@ -348,6 +373,8 @@ export function PXEWorkflowView({
             onClientAction={handleClientAction}
             onInspectHardware={setHwClient}
             onOpenLogs={openClientLogs}
+            togglingMulticast={togglingMulticast}
+            onToggleMulticast={handleToggleMulticast}
             onMulticastAction={handleMulticastAction}
             onProbeAllNetwork={handleProbeAllNetwork}
           />

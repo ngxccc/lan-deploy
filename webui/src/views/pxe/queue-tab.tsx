@@ -49,6 +49,8 @@ interface PXEQueueTabProps {
   snapshot: ServerSnapshot;
   selectedDisks: Record<string, string>;
   probingMulticast?: boolean;
+  togglingMulticast?: boolean;
+  onToggleMulticast?: (enabled: boolean) => void;
   onSelectDisk: (clientId: string, diskPath: string) => void;
   onApproveClient: (
     client: ClientStatus,
@@ -109,6 +111,8 @@ export function PXEQueueTab({
   snapshot,
   selectedDisks,
   probingMulticast = false,
+  togglingMulticast = false,
+  onToggleMulticast,
   onSelectDisk,
   onApproveClient,
   onSetClientLayout,
@@ -356,6 +360,28 @@ export function PXEQueueTab({
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-2">
+            {onToggleMulticast && (
+              <Button
+                size="sm"
+                variant={snapshot.config.multicast_enabled ? "secondary" : "outline"}
+                disabled={togglingMulticast || (!snapshot.config.multicast_enabled && !mc.available)}
+                title={
+                  !snapshot.config.multicast_enabled && !mc.available
+                    ? mc.notes || "Multicast chưa sẵn sàng trên máy chủ này"
+                    : snapshot.config.multicast_enabled
+                      ? "Chuyển về chế độ Unicast"
+                      : "Chuyển sang chế độ phát sóng Multicast (1 luồng cho cả phòng)"
+                }
+                onClick={() => onToggleMulticast(!snapshot.config.multicast_enabled)}
+              >
+                {togglingMulticast ? (
+                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                ) : (
+                  <Radio className="mr-1.5 size-3.5" />
+                )}
+                {snapshot.config.multicast_enabled ? "Chuyển Unicast" : "Chuyển Multicast"}
+              </Button>
+            )}
             {onProbeAllNetwork && (
               <Button
                 size="sm"

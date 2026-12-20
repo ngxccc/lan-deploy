@@ -111,7 +111,7 @@ export const serverClient = {
     return apiRequest<MulticastProbeReport>("/api/multicast/probe", { method: "POST" });
   },
   probeAllNetwork() {
-    return apiRequest<{ queued: number }>("/api/network/probe-all", { method: "POST" });
+    return apiRequest<{ queued: number }>("/api/network/probe", { method: "POST" });
   },
   dispatchWinAgents(
     agentIDs: string[],

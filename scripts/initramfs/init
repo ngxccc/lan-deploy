@@ -1,4 +1,5 @@
 #!/bin/sh
+# Intentionally omit `set -e`: PID 1 must stay alive on non-fatal errors and reach the rescue shell.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 mkdir -p /proc /sys /dev /tmp /run /mnt /var/log
@@ -60,7 +61,6 @@ if [ -d /lib/modules ]; then
 fi
 
 SERVER_URL=""
-AGENT_MODE="deploy"
 EXTRA_ARGS=""
 DEBUG_SHELL=0
 
@@ -68,9 +68,6 @@ for param in $(cat /proc/cmdline); do
     case "${param}" in
         server=*)
             SERVER_URL="${param#server=}"
-            ;;
-        lan_mode=*)
-            AGENT_MODE="${param#lan_mode=}"
             ;;
         dryrun=1|dry-run|dry-run=true)
             EXTRA_ARGS="${EXTRA_ARGS} -dry-run"

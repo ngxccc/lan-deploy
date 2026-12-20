@@ -33,6 +33,7 @@ OUT_FILE="${OUT_DIR}/initramfs.cpio.gz"
 METHOD="auto"
 ALPINE_VERSION="${ALPINE_VERSION:-3.24}"
 ALPINE_MINIROOT_VER="${ALPINE_MINIROOT_VER:-3.24.4}"
+ALPINE_MINIROOT_SHA256="${ALPINE_MINIROOT_SHA256:-}"
 KERNEL_MODULES_DIR="${KERNEL_MODULES_DIR:-}"
 EMBED_IMAGEL="${EMBED_IMAGEL:-0}"
 
@@ -182,8 +183,7 @@ for bin in '"${REQUIRED_ROOTFS_BINS[*]}"'; do
         continue
     fi
     # For ELF binaries, verify all shared libraries resolve cleanly via musl ldd.
-    if [ "$(dd if="${bin_path}" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d " 
-")" = "7f454c46" ]; then
+    if [ "$(dd if="${bin_path}" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d " \r\n")" = "7f454c46" ]; then
         if ldd "${bin_path}" 2>&1 | grep -Eq "Error loading shared library|not found"; then
             echo "ERROR: unresolved shared library for ${bin_path}:" >&2
             ldd "${bin_path}" >&2 || true
@@ -212,6 +212,7 @@ if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/
     apk add --no-cache --virtual .ms-sys-build build-base linux-headers curl tar
     mkdir -p /tmp/ms-sys-src
     if curl -fsSL https://github.com/pbatard/ms-sys/archive/318df77ec01fbdc4084263fa9a828f662ce3c685.tar.gz -o /tmp/ms-sys.tar.gz; then
+        echo 'c336541eaf768e06b4d1b8b28d5b219997d2c087ea34d7a9fbd301ffc54e5819  /tmp/ms-sys.tar.gz' | sha256sum -c - >/dev/null
         tar -xzf /tmp/ms-sys.tar.gz -C /tmp/ms-sys-src --strip-components=1
         make -C /tmp/ms-sys-src bin/ms-sys
         install -m 755 /tmp/ms-sys-src/bin/ms-sys /usr/bin/ms-sys
@@ -230,6 +231,7 @@ if ! apk add --no-cache ntfs-3g-system-compression 2>/dev/null; then
     apk add --no-cache --virtual .wof-build build-base ntfs-3g-dev pkgconf curl tar
     mkdir -p /tmp/wof-src
     if curl -fsSL https://github.com/ebiggers/ntfs-3g-system-compression/releases/download/v1.1/ntfs-3g-system-compression-1.1.tar.gz -o /tmp/wof.tar.gz; then
+        echo '8e5cfd24981ade0e1c8e39bb90b7423a01c3c80368f0fc770fbfcb9745d5fe6d  /tmp/wof.tar.gz' | sha256sum -c - >/dev/null
         tar -xzf /tmp/wof.tar.gz -C /tmp/wof-src --strip-components=1
         (cd /tmp/wof-src && ./configure --prefix=/usr && make -j\$(nproc) && make install)
     else
@@ -386,9 +388,20 @@ prepare_rootfs_chroot() {
 
     local tarball="alpine-minirootfs-${ALPINE_MINIROOT_VER}-x86_64.tar.gz"
     local url="https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}/releases/x86_64/${tarball}"
+    local expected_sha256="${ALPINE_MINIROOT_SHA256}"
+
+    if [[ -z "${expected_sha256}" && "${ALPINE_VERSION}" == "3.24" && "${ALPINE_MINIROOT_VER}" == "3.24.4" ]]; then
+        expected_sha256="cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012"
+    fi
 
     echo "==> Downloading ${url}..."
     curl -fsSL -o "${WORK_DIR}/${tarball}" "${url}"
+    if [[ -n "${expected_sha256}" ]]; then
+        echo "${expected_sha256}  ${WORK_DIR}/${tarball}" | sha256sum -c - >/dev/null
+    else
+        curl -fsSL -o "${WORK_DIR}/${tarball}.sha256" "${url}.sha256"
+        (cd "${WORK_DIR}" && sha256sum -c "${tarball}.sha256" >/dev/null)
+    fi
     tar -C "${rootfs}" -xzf "${WORK_DIR}/${tarball}"
 
     cp -f /etc/resolv.conf "${rootfs}/etc/resolv.conf"

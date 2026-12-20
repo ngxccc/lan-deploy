@@ -77,10 +77,10 @@ dry-run-agent-uefi:
 	go run ./cmd/lan-deploy agent -server http://127.0.0.1:8080 -dry-run -mock-firmware uefi
 
 vm-lab-legacy:
-	./scripts/vm-testbed/test-qemu-pxe.sh legacy --mcast $(MCAST) $(VM_ARGS)
+	./scripts/vm-testbed/test-qemu-pxe.sh legacy --mcast $(MCAST) --disk-bus sata $(VM_ARGS)
 
 vm-lab-uefi:
-	./scripts/vm-testbed/test-qemu-pxe.sh uefi --mcast $(MCAST) --nic e1000 $(VM_ARGS)
+	./scripts/vm-testbed/test-qemu-pxe.sh uefi --mcast $(MCAST) --nic e1000 --disk-bus sata $(VM_ARGS)
 
 vm-vbox:
 	./scripts/vm-testbed/setup-virtualbox-lab.sh

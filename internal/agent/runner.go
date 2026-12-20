@@ -1362,7 +1362,8 @@ func (r *AgentRunner) runPostDeploy(
 			if !skipped {
 				var patchedBCD []byte
 				if plan.Firmware == contract.FirmwareUEFI {
-					patchedBCD, err = deploy.PatchUEFIBCDWithESP(templateBytes, plan.DiskGUID, plan.WindowsPartGUID, plan.ESPPartGUID)
+					diskGUID, winPartGUID, espPartGUID := r.resolveOnDiskUEFIGUIDs(ctx, plan)
+					patchedBCD, err = deploy.PatchUEFIBCDWithESP(templateBytes, diskGUID, winPartGUID, espPartGUID)
 				} else {
 					patchedBCD, err = deploy.PatchLegacyBCD(templateBytes, plan.DiskSignature, plan.WindowsPartStartBytes)
 				}
@@ -1434,6 +1435,44 @@ func (r *AgentRunner) runPostDeploy(
 		r.log("[WARN] SyncFilesystems failed: %v", err)
 	}
 	return postInstallPending, nil
+}
+
+func (r *AgentRunner) resolveOnDiskUEFIGUIDs(ctx context.Context, plan *deploy.PartitionPlan) (diskGUID, winPartGUID, espPartGUID string) {
+	diskGUID, winPartGUID, espPartGUID = plan.DiskGUID, plan.WindowsPartGUID, plan.ESPPartGUID
+	if r.dryRun || strings.TrimSpace(plan.DiskPath) == "" {
+		return diskGUID, winPartGUID, espPartGUID
+	}
+
+	readPart := func(partIdx int) (string, string) {
+		out, err := r.host.Run(ctx, deploy.CommandSpec{
+			Name: "sgdisk",
+			Args: []string{"-p", "-i", fmt.Sprintf("%d", partIdx), plan.DiskPath},
+		})
+		if err != nil {
+			r.log("[POST] WARN: failed to re-read GPT GUIDs via sgdisk for %s part %d: %v", plan.DiskPath, partIdx, err)
+			return "", ""
+		}
+		return deploy.ParseSgdiskGUIDs(string(out))
+	}
+
+	if plan.WindowsPartIndex > 0 {
+		actualDisk, actualWin := readPart(plan.WindowsPartIndex)
+		if actualDisk != "" && !strings.EqualFold(actualDisk, diskGUID) {
+			r.log("[POST] Disk GUID changed after restore: %s -> %s (using on-disk value)", diskGUID, actualDisk)
+			diskGUID = actualDisk
+		}
+		if actualWin != "" && !strings.EqualFold(actualWin, winPartGUID) {
+			r.log("[POST] Windows partition %d GUID changed after restore: %s -> %s (using on-disk value)", plan.WindowsPartIndex, winPartGUID, actualWin)
+			winPartGUID = actualWin
+		}
+	}
+	if plan.ESPPartPath != "" {
+		if _, actualESP := readPart(1); actualESP != "" && !strings.EqualFold(actualESP, espPartGUID) {
+			r.log("[POST] ESP partition 1 GUID changed after restore: %s -> %s (using on-disk value)", espPartGUID, actualESP)
+			espPartGUID = actualESP
+		}
+	}
+	return diskGUID, winPartGUID, espPartGUID
 }
 
 func (r *AgentRunner) runEngineWithProgress(

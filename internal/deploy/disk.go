@@ -872,3 +872,26 @@ func ExecutePlan(ctx context.Context, runner CommandRunner, plan *PartitionPlan,
 	}
 	return nil
 }
+
+// ParseSgdiskGUIDs extracts the GPT Disk identifier and Partition unique GUID
+// from `sgdisk -p -i <part> <disk>` output (lowercased RFC 4122 strings).
+func ParseSgdiskGUIDs(output string) (diskGUID, partGUID string) {
+	isUUID := func(s string) bool {
+		return len(s) == 36 && strings.Count(s, "-") == 4
+	}
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "Disk identifier (GUID):") {
+			v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "Disk identifier (GUID):")))
+			if isUUID(v) {
+				diskGUID = v
+			}
+		} else if strings.HasPrefix(trimmed, "Partition unique GUID:") {
+			v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "Partition unique GUID:")))
+			if isUUID(v) {
+				partGUID = v
+			}
+		}
+	}
+	return diskGUID, partGUID
+}

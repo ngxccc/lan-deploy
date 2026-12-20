@@ -6,6 +6,7 @@ import (
 	"io"
 	"lan-deploy/internal/contract"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -130,7 +131,45 @@ func (h *HTTPHandler) handleWingetResolve(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("không tìm thấy gói %s trên winget-pkgs: %v", pkgID, err))
 		return
 	}
+	if h.wingetCache != nil && h.wingetCache.CacheDir() != "" {
+		resolved.LANDownloadURL = fmt.Sprintf("%s?id=%s", contract.RouteWingetDownload, url.QueryEscape(pkgID))
+	}
 	writeJSON(w, http.StatusOK, resolved)
+}
+
+// handleWingetDownload proxies and caches a resolved Winget-Lite installer on the LAN server
+// so isolated lab PCs without Internet or DNS can download verified .msi/.exe files over LAN.
+func (h *HTTPHandler) handleWingetDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ GET/HEAD")
+		return
+	}
+	if h.wingetCache == nil || h.wingetCache.CacheDir() == "" {
+		writeJSONError(w, http.StatusInternalServerError, "chưa cấu hình thư mục cache Winget trên máy chủ")
+		return
+	}
+	pkgID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if err := contract.ValidateWingetPackageID(pkgID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resolved, err := h.wingetResolver.Resolve(r.Context(), pkgID)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("không tìm thấy gói %s trên winget-pkgs: %v", pkgID, err))
+		return
+	}
+	localPath, err := h.wingetCache.EnsureCached(r.Context(), resolved)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("không thể tải/cache gói %s trên LAN Server: %v", pkgID, err))
+		return
+	}
+	if resolved.SHA256 != "" {
+		w.Header().Set("X-Winget-SHA256", resolved.SHA256)
+	}
+	if resolved.Version != "" {
+		w.Header().Set("X-Winget-Version", resolved.Version)
+	}
+	http.ServeFile(w, r, localPath)
 }
 
 func (h *HTTPHandler) handleSMBAutoSharePostInstall(w http.ResponseWriter, r *http.Request) {

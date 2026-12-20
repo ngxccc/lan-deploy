@@ -20,6 +20,8 @@ const (
 
 	RouteSnapshot          = "/api/snapshot"
 	RouteWingetResolve     = "/api/winget/resolve"
+	RouteWingetDownload    = "/api/winget/download"
+	WingetCacheSubdir      = "winget-cache"
 	RouteWinRunnerMeta     = "/api/runner/windows/meta"
 	RouteWinRunnerBinary   = "/runner/windows/lan-deploy.exe"
 	HeaderRunnerSHA256     = "X-LanDeploy-SHA256"

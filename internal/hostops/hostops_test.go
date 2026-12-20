@@ -96,7 +96,7 @@ func TestRunDoctorChecksWorkspaceAssets(t *testing.T) {
 	pe[0], pe[1] = 'M', 'Z'
 	binary.LittleEndian.PutUint32(pe[0x3C:0x40], 0x40)
 	copy(pe[0x40:0x44], []byte{'P', 'E', 0, 0})
-	if err := os.WriteFile(filepath.Join(distDir, "lan-deploy.exe"), pe, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(distDir, "lan-deploy-agent.exe"), pe, 0o644); err != nil {
 		t.Fatal(err)
 	}
 

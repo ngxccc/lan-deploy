@@ -680,7 +680,7 @@ func TestAgentRunnerPostInstallDryRunAndPendingHandoff(t *testing.T) {
 		}
 	}
 
-	t.Run("dry-run stages real manifest/lan-deploy.exe/hook in temp winMount and completes at 100%", func(t *testing.T) {
+	t.Run("dry-run stages real manifest/lan-deploy-agent.exe/hook in temp winMount and completes at 100%", func(t *testing.T) {
 		ctrl := newTestControlServer(t, baseTask(), 1734300000, http.StatusNotFound, nil)
 		var stagedManifest deploy.PostInstallManifest
 		var stagedFilesOK bool
@@ -908,10 +908,10 @@ func TestLiveApplyPostInstallDownloadsNICZipOntoWindowsPartition(t *testing.T) {
 
 	stageDir := filepath.Join(winMount, "ProgramData", deploy.PostInstallDirName)
 	if _, err := os.Stat(filepath.Join(stageDir, deploy.PostInstallWindowsExeName)); err != nil {
-		t.Fatalf("expected staged lan-deploy.exe: %v", err)
+		t.Fatalf("expected staged lan-deploy-agent.exe: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(stageDir, ".lan-deploy.exe.tmp")); !os.IsNotExist(err) {
-		t.Fatalf("expected temporary .lan-deploy.exe.tmp to be removed")
+	if _, err := os.Stat(filepath.Join(stageDir, ".lan-deploy-agent.exe.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("expected temporary .lan-deploy-agent.exe.tmp to be removed")
 	}
 	for _, legacy := range []string{"postinstall.ps1", "postinstall.cmd"} {
 		if _, err := os.Stat(filepath.Join(stageDir, legacy)); !os.IsNotExist(err) {

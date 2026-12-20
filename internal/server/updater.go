@@ -340,6 +340,38 @@ func (u *ServerUpdater) Check(ctx context.Context) (contract.ServerUpdateStatus,
 		},
 	}
 
+	// Also check and update dedicated Windows agent binary (lan-deploy-agent.exe) when present in release.
+	if exePath != "" {
+		agentAssetKey := strings.ToLower(contract.PostInstallWindowsExeName)
+		if aa := assetsByLower[agentAssetKey]; aa != nil && strings.TrimSpace(aa.BrowserDownloadURL) != "" {
+			if aaRemoteSHA := sums[agentAssetKey]; aaRemoteSHA != "" {
+				agentLocalPath := filepath.Join(filepath.Dir(exePath), contract.PostInstallWindowsExeName)
+				aaLocalSHA, shaErr := fileSHA256Hex(agentLocalPath)
+				missing := shaErr != nil
+				needs := missing || !strings.EqualFold(aaLocalSHA, aaRemoteSHA)
+				components = append(components, contract.ServerUpdateComponent{
+					Name:            contract.PostInstallWindowsExeName,
+					TargetRelPath:   contract.PostInstallWindowsExeName,
+					SizeBytes:       aa.Size,
+					LocalSHA256:     aaLocalSHA,
+					RemoteSHA256:    aaRemoteSHA,
+					UpdateAvailable: needs,
+					MissingLocally:  missing,
+				})
+				pending = append(pending, pendingUpdateAsset{
+					name:            contract.PostInstallWindowsExeName,
+					targetRelPath:   contract.PostInstallWindowsExeName,
+					targetPath:      agentLocalPath,
+					isBinary:        false,
+					downloadURL:     strings.TrimSpace(aa.BrowserDownloadURL),
+					expectedSHA256:  aaRemoteSHA,
+					sizeBytes:       aa.Size,
+					updateAvailable: needs,
+				})
+			}
+		}
+	}
+
 	// Check all managed PXE/BCD boot assets when BootAssetsDir is configured.
 	if u.bootAssetsDir != "" {
 		for _, spec := range managedBootAssets {

@@ -32,11 +32,11 @@ func TestWindowsRunnerResolverOrderAndPEValidation(t *testing.T) {
 	}
 
 	// Place invalid non-PE file in dist/ and valid PE in workspace root -> must skip invalid and select workspace.
-	if err := os.WriteFile(filepath.Join(distDir, "lan-deploy.exe"), []byte("not-a-pe-binary-at-all-padding-to-exceed-64-bytes-01234567890123456789"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(distDir, "lan-deploy-agent.exe"), []byte("not-a-pe-binary-at-all-padding-to-exceed-64-bytes-01234567890123456789"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	rootPE := buildValidTestPE([]byte("workspace-runner"))
-	rootPath := filepath.Join(root, "lan-deploy.exe")
+	rootPath := filepath.Join(root, "lan-deploy-agent.exe")
 	if err := os.WriteFile(rootPath, rootPE, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -66,18 +66,19 @@ func TestWindowsRunnerResolverOrderAndPEValidation(t *testing.T) {
 		t.Fatalf("expected explicit path, got path=%q meta=%+v", gotPath, meta)
 	}
 
-	// On Windows, running lan-deploy.exe resolves itself first (after explicit).
+	// Sibling resolution: lan-deploy-agent.exe placed next to running server executable.
 	selfDir := t.TempDir()
 	selfPath := filepath.Join(selfDir, "lan-deploy.exe")
-	if err := os.WriteFile(selfPath, buildValidTestPE([]byte("self-win")), 0o644); err != nil {
+	siblingAgent := filepath.Join(selfDir, "lan-deploy-agent.exe")
+	if err := os.WriteFile(siblingAgent, buildValidTestPE([]byte("sibling-win")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	resWin := NewWindowsRunnerResolver("", root, "v2.2.0")
+	resWin := NewWindowsRunnerResolver("", "", "v2.2.0")
 	resWin.goos = "windows"
 	resWin.selfExe = func() (string, error) { return selfPath, nil }
 	gotPath, meta = resWin.Resolve()
-	if !meta.Available || gotPath != selfPath || meta.Source != "self" {
-		t.Fatalf("expected self exe on windows, got path=%q meta=%+v", gotPath, meta)
+	if !meta.Available || gotPath != siblingAgent || meta.Source != "sibling" {
+		t.Fatalf("expected sibling lan-deploy-agent.exe on windows, got path=%q meta=%+v", gotPath, meta)
 	}
 }
 
@@ -89,7 +90,7 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 		Scanner:     scanner,
 	})
 
-	// 1. Missing binary -> /api/runner/windows/meta returns 200 available=false, /runner/windows/lan-deploy.exe returns 404.
+	// 1. Missing binary -> /api/runner/windows/meta returns 200 available=false, /runner/windows/lan-deploy-agent.exe returns 404.
 	hMissing := NewHTTPHandler(q, scanner, HTTPOptions{
 		ServerIP: "127.0.0.1",
 		HTTPPort: 8080,
@@ -120,7 +121,7 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 
 	// 2. Available binary -> /api/runner/windows/meta available=true, GET & HEAD return PE + SHA-256 header.
 	peBytes := buildValidTestPE([]byte("real-runner-payload-bytes"))
-	pePath := filepath.Join(root, "dist", "lan-deploy.exe")
+	pePath := filepath.Join(root, "dist", "lan-deploy-agent.exe")
 	if err := os.MkdirAll(filepath.Dir(pePath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func TestSnapshotIncludesWindowsRunnerMSIAndBuiltinTasks(t *testing.T) {
 	}
 
 	peBytes := buildValidTestPE([]byte("snapshot-runner-pe"))
-	pePath := filepath.Join(root, "dist", "lan-deploy.exe")
+	pePath := filepath.Join(root, "dist", "lan-deploy-agent.exe")
 	if err := os.MkdirAll(filepath.Dir(pePath), 0o755); err != nil {
 		t.Fatal(err)
 	}

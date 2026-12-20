@@ -103,7 +103,7 @@ func (h *HTTPHandler) handleWindowsRunnerBinary(w http.ResponseWriter, r *http.R
 	}
 	path, meta := h.winRunner.Resolve()
 	if !meta.Available || path == "" {
-		writeJSONError(w, http.StatusNotFound, "chưa tìm thấy binary Windows lan-deploy.exe cho Post-Install (hãy build hoặc đặt lan-deploy.exe vào dist/ hoặc thư mục gốc)")
+		writeJSONError(w, http.StatusNotFound, "chưa tìm thấy binary Windows lan-deploy-agent.exe cho Post-Install/Agent (hãy build hoặc đặt lan-deploy-agent.exe vào dist/ hoặc cùng thư mục lan-deploy.exe)")
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.microsoft.portable-executable")

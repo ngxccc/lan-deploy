@@ -62,19 +62,19 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 		t.Skip("skipping sandboxed native postinstall E2E when not running as Administrator locally")
 	}
 
-	// Build the real unified Windows binary `lan-deploy.exe`.
+	// Build the real unified Windows binary `lan-deploy-agent.exe`.
 	buildDir := t.TempDir()
 	builtExe := filepath.Join(buildDir, contract.PostInstallWindowsExeName)
-	buildCmd := exec.Command("go", "build", "-ldflags", "-X main.Version=e2e-test", "-o", builtExe, "../../cmd/lan-deploy")
+	buildCmd := exec.Command("go", "build", "-ldflags", "-X main.Version=e2e-test", "-o", builtExe, "../../cmd/lan-deploy-agent")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build lan-deploy.exe failed: %v\n%s", err, string(out))
+		t.Fatalf("go build lan-deploy-agent.exe failed: %v\n%s", err, string(out))
 	}
 	builtBytes, err := os.ReadFile(builtExe)
 	if err != nil {
-		t.Fatalf("read built lan-deploy.exe: %v", err)
+		t.Fatalf("read built lan-deploy-agent.exe: %v", err)
 	}
 	if !contract.IsValidPEHeader(builtBytes) {
-		t.Fatalf("built lan-deploy.exe failed PE header check")
+		t.Fatalf("built lan-deploy-agent.exe failed PE header check")
 	}
 	builtSum := sha256.Sum256(builtBytes)
 	builtSHA := hex.EncodeToString(builtSum[:])
@@ -205,7 +205,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 		cmd := exec.Command(stagedExe, "postinstall", "-base-dir", baseDir)
 		out, runErr := cmd.CombinedOutput()
 		if len(out) > 0 {
-			t.Logf("lan-deploy.exe postinstall output: %s", string(out))
+			t.Logf("lan-deploy-agent.exe postinstall output: %s", string(out))
 		}
 
 		after, ok := q.GetClient(st.ID)
@@ -226,7 +226,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 			KeepStagedFiles: false,
 		})
 		if runErr != nil {
-			t.Fatalf("expected lan-deploy.exe postinstall exit 0, got %v (log=%q)", runErr, logResp.Log)
+			t.Fatalf("expected lan-deploy-agent.exe postinstall exit 0, got %v (log=%q)", runErr, logResp.Log)
 		}
 		if after.State != contract.StateCompleted || after.ProgressPercent != 100 {
 			t.Fatalf("expected completed/100%%, got %s/%.1f%% err=%q", after.State, after.ProgressPercent, after.ErrorMessage)
@@ -239,7 +239,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 				t.Errorf("uploaded log missing %q:\n%s", tok, logResp.Log)
 			}
 		}
-		// Verify staged payloads were cleaned up while postinstall.log and lan-deploy.exe remain.
+		// Verify staged payloads were cleaned up while postinstall.log and lan-deploy-agent.exe remain.
 		if _, err := os.Stat(filepath.Join(baseDir, "manifest.json")); !os.IsNotExist(err) {
 			t.Errorf("expected manifest.json to be cleaned up")
 		}
@@ -247,7 +247,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 			t.Errorf("expected postinstall.log to be preserved: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(baseDir, contract.PostInstallWindowsExeName)); err != nil {
-			t.Errorf("expected lan-deploy.exe to be preserved: %v", err)
+			t.Errorf("expected lan-deploy-agent.exe to be preserved: %v", err)
 		}
 		// Verify GET /api/clients/{id}/logs HTTP endpoint returns valid JSON.
 		resp, err := http.Get(ts.URL + "/api/clients/" + after.ID + "/logs")
@@ -310,7 +310,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(scriptsDir, "SetupComplete.cmd"), []byte(origCmd), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				// Execute the built native binary (`lan-deploy.exe version`) redirected to postMarker.
+				// Execute the built native binary (`lan-deploy-agent.exe version`) redirected to postMarker.
 				directCmd := `"` + builtExe + `" version > "` + postMarker + `"`
 				if err := deploy.InstallSetupCompleteHookWithCommand(winRoot, directCmd); err != nil {
 					t.Fatalf("InstallSetupCompleteHookWithCommand: %v", err)
@@ -324,7 +324,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 				}
 				postOut, err := os.ReadFile(postMarker)
 				if err != nil {
-					t.Errorf("expected chained native lan-deploy.exe to run after %s: %v", tc.exitStmt, err)
+					t.Errorf("expected chained native lan-deploy-agent.exe to run after %s: %v", tc.exitStmt, err)
 				} else if !strings.Contains(string(postOut), "lan-deploy e2e-test") {
 					t.Errorf("unexpected native command output: %q", string(postOut))
 				}

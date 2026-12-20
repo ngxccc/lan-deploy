@@ -39,7 +39,7 @@ type SavedConfig struct {
 	ClusterToken string `json:"cluster_token"`
 }
 
-// Run is the entrypoint for `lan-deploy.exe winagent`.
+// Run is the entrypoint for `lan-deploy-agent.exe winagent`.
 func Run(ctx context.Context, version string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("winagent", flag.ContinueOnError)
 	if stderr != nil {
@@ -101,7 +101,7 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 		}
 		exePath, err := os.Executable()
 		if err != nil {
-			return fmt.Errorf("không thể xác định đường dẫn lan-deploy.exe: %w", err)
+			return fmt.Errorf("không thể xác định đường dẫn lan-deploy-agent.exe: %w", err)
 		}
 		return installWindowsService(exePath, configDir, stdout)
 	}
@@ -218,7 +218,7 @@ func runOneShot(ctx context.Context, version, serverURL, token, groups string, s
 	return postinstall.RunWithDeps(ctx, workDir, deps)
 }
 
-var errSelfUpdated = errors.New("lan-deploy.exe self-updated; restarting service")
+var errSelfUpdated = errors.New("lan-deploy-agent.exe self-updated; restarting service")
 
 func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, token string, isService bool, stdout, stderr io.Writer) error {
 	logger := log.New(stdout, "[WinAgent] ", log.LstdFlags)
@@ -278,7 +278,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 					logger.Printf("Cảnh báo tự cập nhật agent: %v", uErr)
 					lastUpdateFail = time.Now()
 				} else if updated {
-					logger.Printf("Đã tự cập nhật lan-deploy.exe lên bản mới nhất — thoát để Service tự khởi động lại.")
+					logger.Printf("Đã tự cập nhật lan-deploy-agent.exe lên bản mới nhất — thoát để Service tự khởi động lại.")
 					return errSelfUpdated
 				}
 			}
@@ -288,7 +288,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 			}
 		} else if shouldAutoUpdateOnIdle(exePath, exeSHA, pollResp.ServerBinarySHA256, lastUpdateFail, time.Now()) {
 			jitter := randomUpdateJitter(selfUpdateMaxJitterSec)
-			logger.Printf("Phát hiện bản lan-deploy.exe mới trên server — chờ %v rồi tự động cập nhật...", jitter)
+			logger.Printf("Phát hiện bản lan-deploy-agent.exe mới trên server — chờ %v rồi tự động cập nhật...", jitter)
 			sleepCtx(ctx, jitter)
 			if ctx.Err() != nil {
 				return nil
@@ -298,7 +298,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 				logger.Printf("Cảnh báo tự cập nhật agent (sẽ thử lại sau %v): %v", selfUpdateRetryBackoff, uErr)
 				lastUpdateFail = time.Now()
 			} else if updated {
-				logger.Printf("Đã tự động cập nhật lan-deploy.exe theo server mới — thoát để Service tự khởi động lại.")
+				logger.Printf("Đã tự động cập nhật lan-deploy-agent.exe theo server mới — thoát để Service tự khởi động lại.")
 				return errSelfUpdated
 			}
 		}

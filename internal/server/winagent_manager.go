@@ -22,7 +22,7 @@ type winAgentRecord struct {
 	logText    string
 }
 
-// WinAgentManager tracks already-installed Windows machines running `lan-deploy.exe winagent`,
+// WinAgentManager tracks already-installed Windows machines running `lan-deploy-agent.exe winagent`,
 // queues remote batch jobs, stores capped execution logs, and builds filtered post-install manifests.
 type WinAgentManager struct {
 	mu      sync.Mutex
@@ -643,7 +643,7 @@ func cloneWinAgentStatus(in contract.WinAgentStatus) contract.WinAgentStatus {
 }
 
 // RenderOneShotCmd generates a standalone Windows Administrator .cmd script that downloads
-// lan-deploy.exe to %TEMP%, runs selected post-install groups once, and removes all temp files (0 service).
+// lan-deploy-agent.exe to %TEMP%, runs selected post-install groups once, and removes all temp files (0 service).
 func RenderOneShotCmd(serverURL, token string) string {
 	serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
 	token = strings.TrimSpace(token)
@@ -673,17 +673,17 @@ func RenderOneShotCmd(serverURL, token string) string {
 	b.Line(`set "WORK_DIR=%TEMP%\LanDeployOneShot"`)
 	b.Line(`if exist "%WORK_DIR%" rmdir /s /q "%WORK_DIR%"`)
 	b.Line(`mkdir "%WORK_DIR%"`)
-	b.Echo("[1/3] Dang tai lan-deploy.exe tu %SERVER_URL%...")
-	b.Line(`curl.exe -fsSL "%SERVER_URL%` + contract.RouteWinRunnerBinary + `" -o "%WORK_DIR%\lan-deploy.exe"`)
+	b.Echo("[1/3] Dang tai lan-deploy-agent.exe tu %SERVER_URL%...")
+	b.Line(`curl.exe -fsSL "%SERVER_URL%` + contract.RouteWinRunnerBinary + `" -o "%WORK_DIR%\lan-deploy-agent.exe"`)
 	b.Line("if %errorlevel% neq 0 (")
-	b.EchoIndent("  ", "[LOI] Khong the tai lan-deploy.exe tu server.")
+	b.EchoIndent("  ", "[LOI] Khong the tai lan-deploy-agent.exe tu server.")
 	b.Line(`  rmdir /s /q "%WORK_DIR%" >nul 2>&1`)
 	b.Line("  pause")
 	b.Line("  exit /b 1")
 	b.Line(")")
 	b.Blank()
 	b.Echo("[2/3] Dang thuc thi nhom tac vu: %GROUPS%...")
-	b.Line(`"%WORK_DIR%\lan-deploy.exe" winagent -oneshot -server "%SERVER_URL%" -token "%AGENT_TOKEN%" -groups "%GROUPS%"`)
+	b.Line(`"%WORK_DIR%\lan-deploy-agent.exe" winagent -oneshot -server "%SERVER_URL%" -token "%AGENT_TOKEN%" -groups "%GROUPS%"`)
 	b.Line(`set "RC=%errorlevel%"`)
 	b.Blank()
 	b.Echo("[3/3] Dang don sach file tam (khong de lai Service)...")
@@ -720,16 +720,16 @@ func RenderInstallAgentCmd(serverURL, token string) string {
 	b.Line(`netsh advfirewall firewall set rule group="File and Printer Sharing" new enable=Yes >nul 2>&1`)
 	b.Echo("[OK] Da mo mang LAN / Firewall / SMB 445.")
 	b.Blank()
-	b.Echo("[2/3] Dang tai lan-deploy.exe tu %SERVER_URL%...")
-	b.Line(`curl.exe -fsSL "%SERVER_URL%` + contract.RouteWinRunnerBinary + `" -o "%INSTALL_DIR%\lan-deploy.exe"`)
+	b.Echo("[2/3] Dang tai lan-deploy-agent.exe tu %SERVER_URL%...")
+	b.Line(`curl.exe -fsSL "%SERVER_URL%` + contract.RouteWinRunnerBinary + `" -o "%INSTALL_DIR%\lan-deploy-agent.exe"`)
 	b.Line("if %errorlevel% neq 0 (")
-	b.EchoIndent("  ", "[LOI] Khong the tai lan-deploy.exe tu server.")
+	b.EchoIndent("  ", "[LOI] Khong the tai lan-deploy-agent.exe tu server.")
 	b.Line("  pause")
 	b.Line("  exit /b 1")
 	b.Line(")")
 	b.Blank()
 	b.Echo("[3/3] Dang cai dat & khoi chay Windows Service " + contract.WinAgentServiceName + "...")
-	b.Line(`"%INSTALL_DIR%\lan-deploy.exe" winagent -install -server "%SERVER_URL%" -token "%AGENT_TOKEN%"`)
+	b.Line(`"%INSTALL_DIR%\lan-deploy-agent.exe" winagent -install -server "%SERVER_URL%" -token "%AGENT_TOKEN%"`)
 	b.Line("if %errorlevel% neq 0 (")
 	b.EchoIndent("  ", "[LOI] Khong the cai dat Windows Service.")
 	b.Line("  pause")
@@ -749,13 +749,13 @@ func RenderUninstallAgentCmd() string {
 	b.RequireAdmin(`[LOI] Vui long nhap chuot phai chon "Run as administrator".`)
 	b.Line(`set "INSTALL_DIR=` + contract.PostInstallWindowsBaseDir + `"`)
 	b.Echo("[1/3] Dang dung & go Windows Service " + contract.WinAgentServiceName + "...")
-	b.Line(`if exist "%INSTALL_DIR%\lan-deploy.exe" (`)
-	b.Line(`  "%INSTALL_DIR%\lan-deploy.exe" winagent -uninstall`)
+	b.Line(`if exist "%INSTALL_DIR%\lan-deploy-agent.exe" (`)
+	b.Line(`  "%INSTALL_DIR%\lan-deploy-agent.exe" winagent -uninstall`)
 	b.Line(")")
 	b.Line("sc stop " + contract.WinAgentServiceName + " >nul 2>&1")
 	b.Line("timeout /t 2 /nobreak >nul")
 	b.Line("sc delete " + contract.WinAgentServiceName + " >nul 2>&1")
-	b.Line("taskkill /F /IM lan-deploy.exe >nul 2>&1")
+	b.Line("taskkill /F /IM lan-deploy-agent.exe >nul 2>&1")
 	b.Line("timeout /t 1 /nobreak >nul")
 	b.Blank()
 	b.Echo("[2/3] Dang xoa thu muc cai dat %INSTALL_DIR%...")

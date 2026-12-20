@@ -290,7 +290,7 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 
 	if len(r.errs) == 0 {
 		if !manifest.KeepStagedFiles {
-			r.writeLog("Cleaning up staged post-install payloads (preserving postinstall.log and lan-deploy.exe)")
+			r.writeLog("Cleaning up staged post-install payloads (preserving postinstall.log and lan-deploy-agent.exe)")
 			for _, item := range []string{"nic-drivers", "drivers", "tools", "scripts", "online-installers", "office365", "manifest.json"} {
 				_ = os.RemoveAll(filepath.Join(r.baseDir, item))
 			}

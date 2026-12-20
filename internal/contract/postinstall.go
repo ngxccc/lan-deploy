@@ -23,7 +23,7 @@ const (
 	RouteWingetDownload    = "/api/winget/download"
 	WingetCacheSubdir      = "winget-cache"
 	RouteWinRunnerMeta     = "/api/runner/windows/meta"
-	RouteWinRunnerBinary   = "/runner/windows/lan-deploy.exe"
+	RouteWinRunnerBinary   = "/runner/windows/lan-deploy-agent.exe"
 	HeaderRunnerSHA256     = "X-LanDeploy-SHA256"
 	HeaderRunnerVersion    = "X-LanDeploy-Version"
 
@@ -32,7 +32,7 @@ const (
 	PostInstallSetupCompleteMarker   = "REM LAN-DEPLOY-POSTINSTALL"
 	PostInstallSetupCompleteOrigName = "SetupComplete.landeploy.orig.cmd"
 	PostInstallWindowsBaseDir        = `C:\ProgramData\LanDeploy`
-	PostInstallWindowsExeName        = "lan-deploy.exe"
+	PostInstallWindowsExeName        = "lan-deploy-agent.exe"
 	PostInstallWindowsExePath        = PostInstallWindowsBaseDir + `\` + PostInstallWindowsExeName
 	PostInstallWindowsNICDriversDir  = PostInstallWindowsBaseDir + `\nic-drivers`
 

@@ -164,7 +164,7 @@ func checkWindowsRunnerBinary(root, goos string) DoctorCheck {
 	return DoctorCheck{
 		Name:   "windows_runner",
 		Status: "warn",
-		Detail: "lan-deploy.exe not found under dist/ or workspace root (needed for Windows Post-Install staging)",
+		Detail: "lan-deploy-agent.exe not found under dist/ or workspace root (needed for Windows Post-Install staging)",
 	}
 }
 

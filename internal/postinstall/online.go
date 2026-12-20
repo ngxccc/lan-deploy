@@ -26,7 +26,9 @@ const (
 	wuServiceStartManual       = 3
 	wuServiceStartDisabled     = 4
 	wuExitCodeUnavailable      = 86
-	wingetExitNoUpdateNeeded   = -1978335189 // 0x8A15002B APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
+	wingetExitNoUpdateNeeded     = -1978335189 // 0x8A15002B APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
+	wingetExitFailedToOpenSource = 2316632139  // 0x8A15004B APPINSTALLER_CLI_ERROR_FAILED_TO_OPEN_ALL_SOURCES (unsigned)
+	wingetExitFailedOpenSigned   = -1978335157 // 0x8A15004B APPINSTALLER_CLI_ERROR_FAILED_TO_OPEN_ALL_SOURCES (signed)
 	wingetExitAlreadyInstalled = -1978335135 // 0x8A150061 APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED
 )
 
@@ -286,7 +288,7 @@ func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.P
 	}
 	r.writeLog("Using winget executable: " + wingetExe)
 
-	for _, pkgID := range manifest.WingetPackages {
+	for i, pkgID := range manifest.WingetPackages {
 		if err := contract.ValidateWingetPackageID(pkgID); err != nil {
 			r.writeLog(fmt.Sprintf("Invalid winget package ID %q: %v", pkgID, err))
 			r.errs = append(r.errs, fmt.Sprintf("winget %s: %v", pkgID, err))
@@ -299,6 +301,7 @@ func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.P
 		res := r.deps.RunCommand(ctx, "", wingetExe,
 			"install",
 			"--id", pkgID,
+			"--source", "winget",
 			"--exact",
 			"--silent",
 			"--accept-package-agreements",
@@ -307,9 +310,9 @@ func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.P
 		)
 		r.logLines("winget("+pkgID+"): ", res.Output)
 		if res.Err != nil {
-			r.writeLog(fmt.Sprintf("winget (%s) launch error: %v", pkgID, res.Err))
-			r.errs = append(r.errs, fmt.Sprintf("winget %s: %v", pkgID, res.Err))
-			continue
+			r.writeLog(fmt.Sprintf("winget (%s) launch error: %v — falling back to Winget-Lite Direct HTTPS (microsoft/winget-pkgs).", pkgID, res.Err))
+			r.runWingetLiteFallbackForPackages(ctx, manifest, reachable, manifest.WingetPackages[i:])
+			return
 		}
 		switch res.ExitCode {
 		case 0:
@@ -319,6 +322,10 @@ func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.P
 		case 3010, 1641:
 			r.writeLog(fmt.Sprintf("winget (%s) installed and requested reboot (exit %d)", pkgID, res.ExitCode))
 			r.rebootNeeded = true
+		case wingetExitFailedToOpenSource, wingetExitFailedOpenSigned:
+			r.writeLog(fmt.Sprintf("winget (%s) failed to open sources (exit %d / 0x8A15004B) — falling back to Winget-Lite Direct HTTPS (microsoft/winget-pkgs).", pkgID, res.ExitCode))
+			r.runWingetLiteFallbackForPackages(ctx, manifest, reachable, manifest.WingetPackages[i:])
+			return
 		default:
 			r.writeLog(fmt.Sprintf("winget (%s) exited with code %d", pkgID, res.ExitCode))
 			r.errs = append(r.errs, fmt.Sprintf("winget %s exited with code %d", pkgID, res.ExitCode))
@@ -327,6 +334,10 @@ func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.P
 }
 
 func (r *runnerState) runWingetLiteFallback(ctx context.Context, manifest contract.PostInstallManifest, reachable bool) {
+	r.runWingetLiteFallbackForPackages(ctx, manifest, reachable, manifest.WingetPackages)
+}
+
+func (r *runnerState) runWingetLiteFallbackForPackages(ctx context.Context, manifest contract.PostInstallManifest, reachable bool, packages []string) {
 	installersDir := filepath.Join(r.baseDir, "online-installers")
 	if err := os.MkdirAll(installersDir, 0o755); err != nil {
 		r.writeLog(fmt.Sprintf("Create online-installers dir error: %v", err))
@@ -334,7 +345,7 @@ func (r *runnerState) runWingetLiteFallback(ctx context.Context, manifest contra
 		return
 	}
 
-	for _, pkgID := range manifest.WingetPackages {
+	for _, pkgID := range packages {
 		if err := contract.ValidateWingetPackageID(pkgID); err != nil {
 			r.writeLog(fmt.Sprintf("Invalid winget package ID %q: %v", pkgID, err))
 			r.errs = append(r.errs, fmt.Sprintf("winget-lite %s: %v", pkgID, err))

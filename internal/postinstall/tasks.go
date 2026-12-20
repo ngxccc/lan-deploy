@@ -174,7 +174,11 @@ func (r *runnerState) taskTimezoneVNNTP(ctx context.Context) error {
 		return fmt.Errorf("tzutil exited with code %d", res.ExitCode)
 	}
 
-	// Time resync is best-effort because school labs are frequently offline/air-gapped.
+	// Ensure Windows Time service is running before resyncing; resync stays best-effort for offline labs.
+	scExe := filepath.Join(r.deps.SystemRoot, "System32", "sc.exe")
+	_ = r.deps.RunCommand(ctx, "", scExe, "config", "w32time", "start=", "auto")
+	_ = r.deps.RunCommand(ctx, "", scExe, "start", "w32time")
+
 	w32tm := filepath.Join(r.deps.SystemRoot, "System32", "w32tm.exe")
 	syncRes := r.deps.RunCommand(ctx, "", w32tm, "/resync", "/force")
 	r.logLines("w32tm: ", syncRes.Output)

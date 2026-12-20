@@ -72,6 +72,9 @@ type HTTPHandler struct {
 	terabyteMu        sync.Mutex
 	terabyteDownloadURL string
 	terabyteHTTPClient  *http.Client
+	winpeMu           sync.Mutex
+	pendingWinPE      map[string]pendingWinPEEntry
+	winpeISOCache     map[string]cachedWinPEISO
 	sseMu             sync.Mutex
 	sseClients       map[chan []byte]struct{}
 	unsubscribeQueue func()
@@ -203,6 +206,8 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/boot/boot.ipxe", h.handleBootIPXE)
 	h.mux.HandleFunc("/boot/grub.cfg", h.handleBootGRUB)
 	h.mux.HandleFunc(contract.RouteBootBCDPrefix, h.handleBootBCD)
+	h.mux.HandleFunc(contract.RouteBootWinPEUEFIPrefix, h.handleBootWinPEUEFI)
+	h.mux.HandleFunc(contract.RouteBootWinPEISOPrefix, h.handleBootWinPEISO)
 	h.mux.HandleFunc(contract.RouteBootAssetsPrefix, h.serveAssetDir(contract.RouteBootAssetsPrefix, "chưa cấu hình thư mục bootassets", (*Scanner).BootAssetsDir))
 
 	// Imaging, Plugins, WinPE (HTTP Range supported via http.ServeFile)

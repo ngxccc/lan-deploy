@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"lan-deploy/internal/contract"
+	"lan-deploy/internal/pxe"
 	"lan-deploy/internal/netdiag"
 	"net"
 	"net/http"
@@ -510,6 +511,17 @@ func (h *HTTPHandler) handleBootIPXE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	content := "#!ipxe\necho LAN Deploy iPXE generator not configured\n"
+	if r.URL.Query().Get("menu") != "1" {
+		if isoName, ok := h.takePendingWinPE(clientIPFromRequest(r), r.Method == http.MethodGet); ok {
+			serverIP, httpPort := h.resolveBootServerAddr(r)
+			content = pxe.GenerateWinPEAutoBootIPXE(serverIP, httpPort, isoName)
+			w.WriteHeader(http.StatusOK)
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, content)
+			}
+			return
+		}
+	}
 	if h.ipxeGenerator != nil {
 		content = h.ipxeGenerator()
 	}

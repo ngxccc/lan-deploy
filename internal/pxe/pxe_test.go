@@ -615,6 +615,7 @@ func TestGenerateGRUBConfig(t *testing.T) {
 		"linux (http,192.168.1.50:8080)/boot/assets/vmlinuz server=http://192.168.1.50:8080 quiet",
 		"initrd (http,192.168.1.50:8080)/boot/assets/initramfs.cpio.gz",
 		"Win10PE.iso",
+		"chainloader (http,192.168.1.50:8080)/boot/winpe-uefi/Win10PE.iso/snponly.efi",
 		"Boot Local Disk",
 	}
 
@@ -622,6 +623,9 @@ func TestGenerateGRUBConfig(t *testing.T) {
 		if !strings.Contains(cfg, s) {
 			t.Errorf("GenerateGRUBConfig missing expected snippet %q\nfull config:\n%s", s, cfg)
 		}
+	}
+	if strings.Contains(cfg, "loopback ") {
+		t.Errorf("GenerateGRUBConfig must not use loopback for WinPE ISOs\nfull config:\n%s", cfg)
 	}
 }
 

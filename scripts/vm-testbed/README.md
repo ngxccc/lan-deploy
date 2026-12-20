@@ -74,7 +74,7 @@ Script tự tạo 2 máy ảo gắn vào mạng nội bộ `lan-deploy-lab`, b�
 4. Chép đủ thư mục dự án `lan-deploy` vào Server VM gồm:
    - `dist/lan-deploy.exe` (hoặc `dist/lan-deploy` trên Linux)
    - `bootassets/` (đã có `undionly.kpxe`, `shimx64.efi`, `grubx64.efi`, `vmlinuz`, `initramfs.cpio.gz`, và `bootassets/bcd/bcd_*.template`)
-   - `plugins/terabyte/imagel` (file bản quyền của công ty)
+   - `custom/plugins/imagel` (file bản quyền của công ty)
    - `images/NVT.TBI` (file ảnh ổ `C:` 100 GB của công ty)
 
 ### 3. Chạy Server ở chế độ Standalone DHCP trên mạng lab

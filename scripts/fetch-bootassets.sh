@@ -40,7 +40,7 @@ for arg in "$@"; do
     esac
 done
 
-mkdir -p "${OUT_DIR}" "${OUT_DIR}/bcd" "${OUT_DIR}/winpe"
+mkdir -p "${OUT_DIR}" "${OUT_DIR}/bcd"
 
 WORK_DIR="$(mktemp -d)"
 cleanup() {

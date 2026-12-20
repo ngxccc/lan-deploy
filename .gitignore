@@ -4,18 +4,18 @@ webui/node_modules/
 internal/server/webui/dist/*
 !internal/server/webui/dist/.gitkeep
 
-# OS images & commercial plugins (never commit)
-images/*
-!images/README.md
-plugins/terabyte/*
-!plugins/terabyte/README.md
+# Local runtime & bundle directories (bootstrapped via `lan-deploy init` or `scripts/package-release.sh`)
+/images/
+/bootassets/
+/custom/
+/captures/
+/uploads/
+/.runtime/
 
-# Generated/fetched PXE bootassets & WinPE ISOs
-bootassets/*
-!bootassets/README.md
-!bootassets/bcd/
-bootassets/bcd/*
-bootassets/winpe/*
+# Persisted runtime server state
+config.json
+.config-*.json.tmp
+machines.json
 
 # VM testbed disks & OVMF vars
 scripts/vm-testbed/disks/
@@ -28,20 +28,3 @@ scripts/vm-testbed/logs/
 *.log
 .DS_Store
 temp/
-
-# Windows post-install driver packs, BYOB tools (SDIO), and custom scripts (never commit)
-postinstall/*
-!postinstall/README.md
-!postinstall/drivers/
-postinstall/drivers/*
-!postinstall/drivers/README.md
-!postinstall/tools/
-postinstall/tools/*
-!postinstall/tools/README.md
-!postinstall/scripts/
-postinstall/scripts/*
-!postinstall/scripts/README.md
-
-# Persisted runtime server config
-config.json
-.config-*.json.tmp

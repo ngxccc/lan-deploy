@@ -26,12 +26,12 @@ const (
 )
 
 var (
-	errOffice365UnsupportedOS      = errors.New("tải bộ cài Office tự động bằng ODT chỉ hỗ trợ trên Windows Server (trên Linux hãy chạy ODT trên 1 máy Windows rồi chép thư mục postinstall/office365/ vào máy chủ)")
+	errOffice365UnsupportedOS      = errors.New("tải bộ cài Office tự động bằng ODT chỉ hỗ trợ trên Windows Server (trên Linux hãy chạy ODT trên 1 máy Windows rồi chép thư mục custom/postinstall/office365/ vào máy chủ)")
 	errOffice365AlreadyDownloading = errors.New("máy chủ đang tải bộ cài Office, vui lòng chờ hoàn tất")
 	odtDirectLinkRe                = regexp.MustCompile(`https://download\.microsoft\.com/download/[A-Za-z0-9/_\-\.]+/officedeploymenttool_[A-Za-z0-9\-\.]+\.exe`)
 )
 
-// Office365Manager manages the server-side postinstall/office365/ ODT cache,
+// Office365Manager manages the server-side custom/postinstall/office365/ ODT cache,
 // asynchronous Windows ODT download job, and standalone .cmd script rendering.
 type Office365Manager struct {
 	mu            sync.Mutex
@@ -71,7 +71,7 @@ func runCommandInDir(ctx context.Context, workDir, name string, args ...string) 
 	return strings.TrimSpace(string(out)), err
 }
 
-// Status scans the server's postinstall/office365/ folder and merges live download state.
+// Status scans the server's custom/postinstall/office365/ folder and merges live download state.
 func (m *Office365Manager) Status(serverIP string, httpPort int, postInstallSMBURL string) contract.Office365Status {
 	if m == nil {
 		return contract.Office365Status{}
@@ -154,7 +154,7 @@ func scanOffice365CacheDir(dir string) (hasSetup, hasData bool, fileCount int, t
 	return hasSetup, hasData, fileCount, totalBytes, latestMod
 }
 
-// StartDownload launches an asynchronous Windows ODT download into postinstall/office365/.
+// StartDownload launches an asynchronous Windows ODT download into custom/postinstall/office365/.
 func (m *Office365Manager) StartDownload(cfg *contract.Office365Config, onChange func()) error {
 	if m == nil || strings.TrimSpace(m.cacheDir) == "" {
 		return errors.New("chưa cấu hình thư mục postinstall/office365")
@@ -289,7 +289,7 @@ func (m *Office365Manager) runDownloadJob(cfg *contract.Office365Config, onChang
 
 	hasSetup, hasData, _, _, _ := scanOffice365CacheDir(m.cacheDir)
 	if !hasSetup || !hasData {
-		m.finishDownload(errors.New("setup.exe /download đã chạy nhưng chưa thấy dữ liệu Office/Data trong postinstall/office365/"), onChange)
+		m.finishDownload(errors.New("setup.exe /download đã chạy nhưng chưa thấy dữ liệu Office/Data trong custom/postinstall/office365/"), onChange)
 		return
 	}
 	m.finishDownload(nil, onChange)
@@ -474,7 +474,7 @@ func RenderOffice365InstallCmd(mode, serverURL, smbShareURL, smbUser, smbPass st
 		"$ErrorActionPreference='Stop'; "+
 			"$base='%s'; $dest=$env:WORK_DIR; "+
 			"$list=Invoke-RestMethod -UseBasicParsing -Uri ($base+'%s?kind=%s'); "+
-			"if(-not $list.files -or $list.files.Count -eq 0){ throw 'May chu chua co bo cai Office trong postinstall/office365/' }; "+
+			"if(-not $list.files -or $list.files.Count -eq 0){ throw 'May chu chua co bo cai Office trong custom/postinstall/office365/' }; "+
 			"$i=0; $n=$list.files.Count; "+
 			"foreach($f in $list.files){ $i++; "+
 			"$out=Join-Path $dest ($f -replace '/','\\'); "+

@@ -63,7 +63,7 @@ func ValidateCaptureEngineOutput(engine EngineType, rawName string, terabyteAvai
 	switch eng {
 	case EngineTeraByte:
 		if !terabyteAvailable {
-			return "", "", errors.New("chưa có plugin TeraByte imagel (plugins/terabyte/imagel), không thể capture định dạng .tbi")
+			return "", "", errors.New("chưa có plugin TeraByte imagel (custom/plugins/imagel), không thể capture định dạng .tbi")
 		}
 		if ext == "" {
 			name += ".tbi"

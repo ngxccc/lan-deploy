@@ -229,7 +229,7 @@ func (r *runnerState) mirrorOffice365HTTP(ctx context.Context, serverURL, destDi
 		return fmt.Errorf("decode office365 file list: %w", err)
 	}
 	if len(listing.Files) == 0 {
-		return fmt.Errorf("máy chủ chưa có bộ cài Office trong postinstall/office365/")
+		return fmt.Errorf("máy chủ chưa có bộ cài Office trong custom/postinstall/office365/")
 	}
 
 	absDest, err := filepath.Abs(destDir)

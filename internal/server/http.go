@@ -185,6 +185,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.APIPathServerUpdateCheck, h.adminOnly(h.handleServerUpdateCheck))
 	h.mux.HandleFunc(contract.APIPathServerUpdateApply, h.adminOnly(h.handleServerUpdateApply))
 	h.mux.HandleFunc(contract.RoutePluginsDownloadTeraByte, h.adminOnly(h.handleDownloadTeraBytePlugin))
+	h.mux.HandleFunc(contract.RoutePluginsImportTeraByte, h.adminOnly(h.handleImportTeraBytePlugin))
 	h.mux.HandleFunc(contract.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
@@ -702,6 +703,50 @@ func (h *HTTPHandler) handleDownloadTeraBytePlugin(w http.ResponseWriter, r *htt
 	res, err := DownloadTeraByteImagel(ctx, h.terabyteHTTPClient, downloadURL, destPath)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("không thể tải TeraByte imagel: %v", err))
+		return
+	}
+	res.Plugins = h.scanner.ScanPlugins()
+	h.BroadcastSnapshot()
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleImportTeraBytePlugin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ POST")
+		return
+	}
+	if h.scanner == nil {
+		writeJSONError(w, http.StatusInternalServerError, "chưa cấu hình thư mục dữ liệu")
+		return
+	}
+	if !h.terabyteMu.TryLock() {
+		writeJSONError(w, http.StatusConflict, "đang xử lý plugin TeraByte imagel, vui lòng chờ hoàn tất")
+		return
+	}
+	defer h.terabyteMu.Unlock()
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxTeraByteZipBytes+(4<<20))
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("không thể đọc file tải lên: %v", err))
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	f, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "thiếu trường 'file' (.zip hoặc imagel)")
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	destPath := filepath.Join(h.scanner.RootDir(), filepath.FromSlash(contract.TeraBytePluginRelPath))
+	res, err := ImportTeraByteImagel(f, hdr.Filename, destPath)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("import TeraByte imagel thất bại: %v", err))
 		return
 	}
 	res.Plugins = h.scanner.ScanPlugins()

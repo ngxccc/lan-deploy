@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -173,5 +174,59 @@ func TestHandleDownloadTeraBytePluginEndpoint(t *testing.T) {
 	}
 	if !foundReady {
 		t.Fatalf("expected TeraByte plugin Available=true after download")
+	}
+}
+
+func TestHandleImportTeraBytePluginEndpoint(t *testing.T) {
+	elfPayload := append([]byte{0x7f, 'E', 'L', 'F'}, bytes.Repeat([]byte{0x90}, 256)...)
+	archive := buildMockTeraByteArchive(t, elfPayload)
+
+	makeUpload := func(filename string, content []byte) *http.Request {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		fw, err := mw.CreateFormFile("file", filename)
+		if err != nil {
+			t.Fatalf("CreateFormFile: %v", err)
+		}
+		if _, err := fw.Write(content); err != nil {
+			t.Fatalf("write upload: %v", err)
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatalf("close multipart: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, contract.RoutePluginsImportTeraByte, &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		return req
+	}
+
+	rootDir := t.TempDir()
+	scanner := NewScanner(rootDir)
+	q := NewQueueManager(QueueOptions{Scanner: scanner})
+	h := NewHTTPHandler(q, scanner, HTTPOptions{ServerIP: "127.0.0.1", HTTPPort: 8080})
+	h.auth = nil
+
+	// 1. Nested zip upload
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, makeUpload("ifl_en_trial_x64.zip", archive))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("zip import failed: %d %s", rec1.Code, rec1.Body.String())
+	}
+	dest := filepath.Join(rootDir, filepath.FromSlash(contract.TeraBytePluginRelPath))
+	if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, elfPayload) {
+		t.Fatalf("zip import binary mismatch (err=%v, len=%d)", err, len(got))
+	}
+
+	// 2. Raw ELF upload
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, makeUpload("imagel", elfPayload))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("raw ELF import failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	// 3. Invalid file rejected
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, makeUpload("bad.txt", []byte("not-a-zip-or-elf")))
+	if rec3.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid file, got %d", rec3.Code)
 	}
 }

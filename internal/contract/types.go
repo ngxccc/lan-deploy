@@ -28,6 +28,8 @@ const (
 	TeraBytePluginRelPath        = "custom/plugins/imagel"
 	TeraBytePluginRoute          = "/plugins/imagel"
 	RoutePluginsDownloadTeraByte = "/api/plugins/terabyte/download"
+	RoutePluginsImportTeraByte   = "/api/plugins/terabyte/import"
+	TeraByteDownloadsPageURL     = "https://www.terabyteunlimited.com/downloads/"
 	TeraByteDownloadURL          = "https://www.terabyteunlimited.com/downloads/ifl_en_trial_x64.zip"
 )
 

@@ -111,6 +111,87 @@ func DownloadTeraByteImagel(ctx context.Context, client *http.Client, downloadUR
 	}, nil
 }
 
+// ImportTeraByteImagel imports a user-supplied TeraByte archive (.zip) or raw Linux ELF binary
+// (imagel / imagel64), validates the ELF header, and atomically writes it to destPath.
+func ImportTeraByteImagel(r io.Reader, filename, destPath string) (TeraByteDownloadResult, error) {
+	if r == nil {
+		return TeraByteDownloadResult{}, errors.New("file rỗng")
+	}
+	if strings.TrimSpace(destPath) == "" {
+		return TeraByteDownloadResult{}, errors.New("destination path is required")
+	}
+
+	tmpFile, err := os.CreateTemp("", "lan-deploy-terabyte-import-*")
+	if err != nil {
+		return TeraByteDownloadResult{}, fmt.Errorf("create temp file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	defer func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	written, err := io.Copy(tmpFile, io.LimitReader(r, maxTeraByteZipBytes+1))
+	if err != nil {
+		return TeraByteDownloadResult{}, fmt.Errorf("đọc file tải lên: %w", err)
+	}
+	if written == 0 {
+		return TeraByteDownloadResult{}, errors.New("file tải lên rỗng")
+	}
+	if written > maxTeraByteZipBytes {
+		return TeraByteDownloadResult{}, fmt.Errorf("file vượt quá giới hạn %d MB", maxTeraByteZipBytes/(1024*1024))
+	}
+
+	var magic [4]byte
+	if _, err := tmpFile.ReadAt(magic[:], 0); err != nil && !errors.Is(err, io.EOF) {
+		return TeraByteDownloadResult{}, fmt.Errorf("đọc header file: %w", err)
+	}
+
+	var (
+		binData     []byte
+		sourceEntry string
+	)
+	if bytes.Equal(magic[:], []byte{'P', 'K', 0x03, 0x04}) || strings.HasSuffix(strings.ToLower(strings.TrimSpace(filename)), ".zip") {
+		data, entry, err := extractImagelFromZipReader(tmpFile, written)
+		if err != nil {
+			return TeraByteDownloadResult{}, fmt.Errorf("không tìm thấy binary imagel trong file zip: %w", err)
+		}
+		binData = data
+		sourceEntry = entry
+	} else if bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
+		if written > maxTeraByteBinaryBytes {
+			return TeraByteDownloadResult{}, fmt.Errorf("file imagel vượt quá giới hạn %d MB", maxTeraByteBinaryBytes/(1024*1024))
+		}
+		if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+			return TeraByteDownloadResult{}, err
+		}
+		binData, err = io.ReadAll(io.LimitReader(tmpFile, maxTeraByteBinaryBytes+1))
+		if err != nil {
+			return TeraByteDownloadResult{}, err
+		}
+		sourceEntry = filepath.Base(strings.TrimSpace(filename))
+		if sourceEntry == "" || sourceEntry == "." || sourceEntry == "/" {
+			sourceEntry = "imagel"
+		}
+	} else {
+		return TeraByteDownloadResult{}, errors.New("chỉ hỗ trợ file .zip của TeraByte hoặc binary Linux ELF (imagel)")
+	}
+
+	if err := validateELFImagel(binData); err != nil {
+		return TeraByteDownloadResult{}, err
+	}
+	if err := writeExecutableAtomically(destPath, binData); err != nil {
+		return TeraByteDownloadResult{}, err
+	}
+
+	return TeraByteDownloadResult{
+		OK:          true,
+		BinaryPath:  contract.TeraBytePluginRelPath,
+		SizeBytes:   int64(len(binData)),
+		SourceEntry: sourceEntry,
+	}, nil
+}
+
 func tryRangeExtractImagel(ctx context.Context, client *http.Client, downloadURL string) ([]byte, string, bool) {
 	headReq, err := http.NewRequestWithContext(ctx, http.MethodHead, downloadURL, nil)
 	if err != nil {

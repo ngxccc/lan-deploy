@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Download, HardDrive, Loader2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { ExternalLink, HardDrive, Loader2, Upload } from "lucide-react";
 import {
   Badge,
   Button,
@@ -33,28 +33,33 @@ export function PXEImagesTab({
   selectedImageName,
   onRefresh,
 }: PXEImagesTabProps) {
-  const [downloadingTB, setDownloadingTB] = useState(false);
+  const [importingTB, setImportingTB] = useState(false);
   const [tbMessage, setTbMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  async function handleDownloadTeraByte() {
-    setDownloadingTB(true);
+  async function handleImportTeraByte(file: File) {
+    setImportingTB(true);
     setTbMessage(null);
     try {
-      const res = await apiRequest<TeraByteDownloadResponse>("/api/plugins/terabyte/download", {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await apiRequest<TeraByteDownloadResponse>("/api/plugins/terabyte/import", {
         method: "POST",
+        body: form,
       });
       setTbMessage({
         kind: "ok",
-        text: `Đã tải ${res.binary_path} (${formatBytes(res.size_bytes)}) từ ${res.source_entry}.`,
+        text: `Đã import ${res.binary_path} (${formatBytes(res.size_bytes)}) từ ${res.source_entry}.`,
       });
       await onRefresh?.();
     } catch (err) {
       setTbMessage({
         kind: "err",
-        text: err instanceof Error ? err.message : "Tải plugin TeraByte thất bại.",
+        text: err instanceof Error ? err.message : "Import plugin TeraByte thất bại.",
       });
     } finally {
-      setDownloadingTB(false);
+      setImportingTB(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   }
 
@@ -109,23 +114,49 @@ export function PXEImagesTab({
                 <span className="text-sm font-medium">{pl.display_name}</span>
                 <div className="flex items-center gap-2">
                   {pl.engine === "terabyte" && (
-                    <Button
-                      size="sm"
-                      variant={pl.available ? "outline" : "default"}
-                      disabled={downloadingTB}
-                      onClick={handleDownloadTeraByte}
-                    >
-                      {downloadingTB ? (
-                        <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                      ) : (
-                        <Download className="mr-1.5 size-3.5" />
-                      )}
-                      {downloadingTB
-                        ? "Đang tải..."
-                        : pl.available
-                          ? "Tải lại"
-                          : "Tải tự động"}
-                    </Button>
+                    <>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".zip,imagel,*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void handleImportTeraByte(file);
+                        }}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          window.open(
+                            "https://www.terabyteunlimited.com/downloads/",
+                            "_blank",
+                            "noopener,noreferrer"
+                          )
+                        }
+                      >
+                        <ExternalLink className="mr-1.5 size-3.5" />
+                        Mở trang tải
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={pl.available ? "outline" : "default"}
+                        disabled={importingTB}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        {importingTB ? (
+                          <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="mr-1.5 size-3.5" />
+                        )}
+                        {importingTB
+                          ? "Đang import..."
+                          : pl.available
+                            ? "Import lại"
+                            : "Import .zip / imagel"}
+                      </Button>
+                    </>
                   )}
                   <Badge variant={pl.available ? "default" : "secondary"}>
                     {pl.available ? "Sẵn sàng" : "Thiếu binary"}

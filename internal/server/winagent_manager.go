@@ -252,13 +252,42 @@ func (m *WinAgentManager) Dispatch(
 		contract.WinAgentActionShutdown,
 		contract.WinAgentActionUninstall,
 		contract.WinAgentActionUWFFreeze,
-		contract.WinAgentActionUWFUnfreeze:
+		contract.WinAgentActionUWFUnfreeze,
+		contract.WinAgentActionRunScript:
 	default:
 		return contract.WinAgentDispatchResponse{}, fmt.Errorf("hành động không hợp lệ: %q", req.Action)
 	}
 
 	if len(req.AgentIDs) == 0 {
 		return contract.WinAgentDispatchResponse{}, fmt.Errorf("vui lòng chọn ít nhất 1 máy Windows")
+	}
+
+	var normalizedScript *contract.WinAgentScriptPayload
+	if action == contract.WinAgentActionRunScript {
+		if req.Script == nil || strings.TrimSpace(req.Script.Content) == "" {
+			return contract.WinAgentDispatchResponse{}, fmt.Errorf("vui lòng nhập nội dung script cần thực thi")
+		}
+		if len(req.Script.Content) > contract.MaxWinAgentInlineScriptBytes {
+			return contract.WinAgentDispatchResponse{}, fmt.Errorf("nội dung script vượt quá giới hạn %d KiB", contract.MaxWinAgentInlineScriptBytes/1024)
+		}
+		shell := strings.ToLower(strings.TrimSpace(req.Script.Shell))
+		if shell == "" {
+			shell = "powershell"
+		}
+		if shell != "powershell" && shell != "cmd" {
+			return contract.WinAgentDispatchResponse{}, fmt.Errorf("shell không hợp lệ: %q (chỉ hỗ trợ powershell hoặc cmd)", req.Script.Shell)
+		}
+		timeoutSec := req.Script.TimeoutSeconds
+		if timeoutSec <= 0 {
+			timeoutSec = 300
+		} else if timeoutSec > 1800 {
+			timeoutSec = 1800
+		}
+		normalizedScript = &contract.WinAgentScriptPayload{
+			Shell:          shell,
+			Content:        req.Script.Content,
+			TimeoutSeconds: timeoutSec,
+		}
 	}
 
 	groups := normalizeWinAgentGroups(req.Groups)
@@ -315,6 +344,9 @@ func (m *WinAgentManager) Dispatch(
 				manifest = BuildFilteredWinAgentManifest(groups, rec.status.Registration.Model, cfg, serverURL, postSMBURL, id)
 			}
 			job.Manifest = &manifest
+		} else if action == contract.WinAgentActionRunScript && normalizedScript != nil {
+			scriptCopy := *normalizedScript
+			job.Script = &scriptCopy
 		}
 		rec.pendingJob = job
 		resp.Dispatched++

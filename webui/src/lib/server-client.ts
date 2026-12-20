@@ -13,6 +13,7 @@ import type {
   StartCaptureRequest,
   WinAgentAction,
   WinAgentCustomSelection,
+  WinAgentScriptPayload,
   WinAgentDispatchRequest,
   WinAgentDispatchResponse,
 } from "@/types/api";
@@ -95,10 +96,12 @@ export const serverClient = {
   dispatchWinAgents(
     agentIDs: string[],
     action: WinAgentAction,
-    custom?: WinAgentCustomSelection
+    custom?: WinAgentCustomSelection,
+    script?: WinAgentScriptPayload
   ) {
     const body: WinAgentDispatchRequest = { agent_ids: agentIDs, action };
     if (custom) body.custom = custom;
+    if (script) body.script = script;
     return apiRequest<WinAgentDispatchResponse>("/api/win-agents/dispatch", {
       method: "POST",
       body: JSON.stringify(body),

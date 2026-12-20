@@ -383,6 +383,27 @@ func executeRemoteJob(
 		}
 		return false
 
+	case contract.WinAgentActionRunScript:
+		if job.Script == nil || strings.TrimSpace(job.Script.Content) == "" {
+			report("failed", 0, "Thiếu nội dung script từ server", "script rỗng")
+			return false
+		}
+		shellLabel := strings.ToUpper(strings.TrimSpace(job.Script.Shell))
+		if shellLabel == "" {
+			shellLabel = "POWERSHELL"
+		}
+		report("running", 20, fmt.Sprintf("Đang chạy script %s từ xa...", shellLabel), "")
+		var logBuf bytes.Buffer
+		mw := io.MultiWriter(stdout, &logBuf)
+		exitCode, runErr := executeInlineScript(ctx, job.Script, mw)
+		uploadLog(logBuf.Bytes())
+		if runErr != nil {
+			report("failed", 100, fmt.Sprintf("Script %s lỗi (exit %d)", shellLabel, exitCode), runErr.Error())
+			return false
+		}
+		report("completed", 100, fmt.Sprintf("Đã chạy xong script %s (exit 0)", shellLabel), "")
+		return false
+
 	case contract.WinAgentActionRunManifest:
 		if job.Manifest == nil {
 			report("failed", 0, "Thiếu manifest từ server", "manifest rỗng")

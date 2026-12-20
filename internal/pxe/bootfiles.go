@@ -97,15 +97,17 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 	b.WriteString("goto ${selected}\n\n")
 
 	b.WriteString(":linux-deploy\n")
+	b.WriteString("imgfree\n")
 	b.WriteString("echo Booting Linux Deploy Agent...\n")
 	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
-	b.WriteString(fmt.Sprintf("initrd %s%sinitramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.gz %s%sinitramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix))
 	b.WriteString("boot || goto failed\n\n")
 
 	b.WriteString(":linux-capture\n")
+	b.WriteString("imgfree\n")
 	b.WriteString("echo Booting Linux Capture Agent (Protected WIM Capture Mode)...\n")
 	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s lan_mode=capture quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
-	b.WriteString(fmt.Sprintf("initrd %s%sinitramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.gz %s%sinitramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix))
 	b.WriteString("boot || goto failed\n\n")
 
 	for i, iso := range winpeISOs {
@@ -140,6 +142,7 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 	b.WriteString("goto start\n\n")
 
 	b.WriteString(":failed\n")
+	b.WriteString("imgfree\n")
 	b.WriteString("echo Boot failed! Returning to menu in 5 seconds...\n")
 	b.WriteString("sleep 5\n")
 	b.WriteString("goto start\n")
@@ -189,8 +192,8 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 		safeLabel := strings.ReplaceAll(cleanName, "'", "")
 		escaped := escapeURLPath(cleanName)
 		b.WriteString(fmt.Sprintf("\nmenuentry 'WinPE ISO: %s' {\n", safeLabel))
-		b.WriteString(fmt.Sprintf("    echo 'Loading iPXE UEFI (snponly.efi) for WinPE ISO (%s)...'\n", safeLabel))
-		b.WriteString(fmt.Sprintf("    chainloader %s%s%s/snponly.efi\n", httpHost, contract.RouteBootWinPEUEFIPrefix, escaped))
+		b.WriteString(fmt.Sprintf("    echo 'Loading iPXE UEFI (ipxe.efi) for WinPE ISO (%s)...'\n", safeLabel))
+		b.WriteString(fmt.Sprintf("    chainloader %s%s%s/ipxe.efi\n", httpHost, contract.RouteBootWinPEUEFIPrefix, escaped))
 		b.WriteString("}\n")
 	}
 
@@ -261,13 +264,18 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 		b.WriteString(fmt.Sprintf("echo   BCD      : %s\n", bcd.ISOPath))
 		b.WriteString(fmt.Sprintf("echo   boot.sdi : %s\n", sdi.ISOPath))
 		b.WriteString(fmt.Sprintf("echo   WIM      : %s\n", wim.ISOPath))
+		b.WriteString("imgfree\n")
 		b.WriteString(fmt.Sprintf("kernel %s%swimboot || goto failed\n", baseURL, contract.RouteBootAssetsPrefix))
 		if plan != nil && plan.IsWindowsSetup {
 			b.WriteString(fmt.Sprintf("echo   Mode     : Windows Setup ISO (%s)\n", plan.InstallImage.ISOPath))
 			b.WriteString(fmt.Sprintf("initrd --name winpeshl.ini %s%s%s/winpeshl.ini winpeshl.ini || goto failed\n", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO))
 			b.WriteString(fmt.Sprintf("initrd --name install.cmd %s%s%s/install.cmd install.cmd || goto failed\n", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO))
 		}
-		b.WriteString(fmt.Sprintf("initrd --name BCD %s BCD || goto failed\n", fileURL(bcd.ISOPath)))
+		bcdURL := fileURL(bcd.ISOPath)
+		if !strings.EqualFold(platLabel, "pcbios") && !strings.EqualFold(platLabel, "bios") {
+			bcdURL += "&uefi_bcd=1"
+		}
+		b.WriteString(fmt.Sprintf("initrd --name BCD %s BCD || goto failed\n", bcdURL))
 		b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", sdiName, fileURL(sdi.ISOPath), sdiName))
 		b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", wimName, fileURL(wim.ISOPath), wimName))
 		b.WriteString("boot || goto failed\n")
@@ -278,8 +286,9 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 	}
 
 	b.WriteString("\n:failed\n")
-	b.WriteString("echo WinPE boot failed! Returning to menu in 5 seconds...\n")
-	b.WriteString("sleep 5\n")
+	b.WriteString("imgfree\n")
+	b.WriteString("echo WinPE boot failed! Returning to menu in 8 seconds...\n")
+	b.WriteString("sleep 8\n")
 	b.WriteString(fmt.Sprintf("chain %s\n", menuURL))
 	return b.String()
 }

@@ -85,7 +85,7 @@ jobs:
         with:
           path: |
             bootassets/undionly.kpxe
-            bootassets/snponly.efi
+            bootassets/ipxe.efi
             bootassets/wimboot
             bootassets/shimx64.efi
             bootassets/grubx64.efi
@@ -139,7 +139,7 @@ jobs:
           test -s dist/lan-deploy-agent.exe
           test -s dist/lan-deploy
           test -s bootassets/undionly.kpxe
-          test -s bootassets/snponly.efi
+          test -s bootassets/ipxe.efi
           test -s bootassets/wimboot
           test -s bootassets/shimx64.efi
           test -s bootassets/grubx64.efi

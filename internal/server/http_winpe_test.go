@@ -98,7 +98,7 @@ func TestHTTPWinPEUEFIHandoffAndWimbootStreaming(t *testing.T) {
 	}
 
 	snponlyBytes := []byte("FAKE-SNPONLY-EFI-BINARY")
-	if err := os.WriteFile(filepath.Join(bootDir, "snponly.efi"), snponlyBytes, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(bootDir, "ipxe.efi"), snponlyBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -121,16 +121,16 @@ func TestHTTPWinPEUEFIHandoffAndWimbootStreaming(t *testing.T) {
 	})
 	defer h.Close()
 
-	// 1. GRUB2 UEFI chainloads /boot/winpe-uefi/<iso>/snponly.efi
-	req1 := httptest.NewRequest(http.MethodGet, "http://192.168.50.1:8080/boot/winpe-uefi/anhdv-boot-free-27.1.0.iso/snponly.efi", nil)
+	// 1. GRUB2 UEFI chainloads /boot/winpe-uefi/<iso>/ipxe.efi
+	req1 := httptest.NewRequest(http.MethodGet, "http://192.168.50.1:8080/boot/winpe-uefi/anhdv-boot-free-27.1.0.iso/ipxe.efi", nil)
 	req1.RemoteAddr = "192.168.50.42:50001"
 	rec1 := httptest.NewRecorder()
 	h.ServeHTTP(rec1, req1)
 	if rec1.Code != http.StatusOK || rec1.Body.String() != string(snponlyBytes) {
-		t.Fatalf("snponly.efi fetch failed: code=%d body=%q", rec1.Code, rec1.Body.String())
+		t.Fatalf("ipxe.efi fetch failed: code=%d body=%q", rec1.Code, rec1.Body.String())
 	}
 
-	// 2. snponly.efi from same client IP fetches /boot/boot.ipxe -> auto-boots selected WinPE ISO
+	// 2. ipxe.efi from same client IP fetches /boot/boot.ipxe -> auto-boots selected WinPE ISO
 	req2 := httptest.NewRequest(http.MethodGet, "http://192.168.50.1:8080/boot/boot.ipxe", nil)
 	req2.RemoteAddr = "192.168.50.42:50002"
 	rec2 := httptest.NewRecorder()
@@ -191,7 +191,7 @@ func TestHTTPWinPEUEFIHandoffAndWimbootStreaming(t *testing.T) {
 	}
 
 	// 6. Path traversal rejected
-	reqBad := httptest.NewRequest(http.MethodGet, "http://192.168.50.1:8080/boot/winpe-uefi/..%2Fsecret.iso/snponly.efi", nil)
+	reqBad := httptest.NewRequest(http.MethodGet, "http://192.168.50.1:8080/boot/winpe-uefi/..%2Fsecret.iso/ipxe.efi", nil)
 	recBad := httptest.NewRecorder()
 	h.ServeHTTP(recBad, reqBad)
 	if recBad.Code == http.StatusOK {

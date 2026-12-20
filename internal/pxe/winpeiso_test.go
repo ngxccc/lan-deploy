@@ -215,7 +215,7 @@ func TestInspectWinPEISO_StandardAndAnhdvLayouts(t *testing.T) {
 		script := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot-free-27.1.0.iso", "efi", plan)
 		for _, want := range []string{
 			"kernel http://192.168.50.1:8080/boot/assets/wimboot",
-			"initrd --name BCD http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=efi%2Fmicrosoft%2Fboot%2Fbcd BCD",
+			"initrd --name BCD http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=efi%2Fmicrosoft%2Fboot%2Fbcd&uefi_bcd=1 BCD",
 			"initrd --name boot.sdi http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=boot%2Fboot.sdi boot.sdi",
 			"initrd --name W11x64.wim http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=wim%2Fw11x64.wim W11x64.wim",
 			"boot || goto failed",
@@ -326,4 +326,46 @@ func TestInspectWinPEISO_ESDAndWindowsSetupISO(t *testing.T) {
 			t.Errorf("unexpected install.cmd content:\n%s", cmd)
 		}
 	})
+}
+
+func TestPatchBCDForUEFI_AndEFIBCDHiveScan(t *testing.T) {
+	// 1. PatchBCDForUEFI rewrites winload.exe -> winload.efi in-place (preserving exact length)
+	biosHive := make([]byte, 4096)
+	copy(biosHive[0:4], "regf")
+	winloadPath := encodeUTF16LE(`\Windows\System32\Boot\winload.exe`)
+	copy(biosHive[512:], winloadPath)
+
+	patched, changed := PatchBCDForUEFI(biosHive)
+	if !changed {
+		t.Fatal("expected PatchBCDForUEFI to report changed=true")
+	}
+	if len(patched) != len(biosHive) {
+		t.Fatalf("patched length %d != original %d", len(patched), len(biosHive))
+	}
+	if !containsUTF16LEFold(patched, "winload.efi") || containsUTF16LEFold(patched, "winload.exe") {
+		t.Fatal("expected winload.exe to be replaced with winload.efi")
+	}
+
+	// 2. findEFIBCDHive discovers non-standard UEFI BCD hive (e.g. efi/microsoft/boot/b64)
+	uefiHive := make([]byte, 4096)
+	copy(uefiHive[0:4], "regf")
+	copy(uefiHive[512:], encodeUTF16LE(`\Windows\System32\winload.efi`))
+	copy(uefiHive[600:], encodeUTF16LE(`\WIM\W11PE64.wim`))
+
+	isoData := buildSyntheticJolietISO(t, map[string][]byte{
+		"EFI/Microsoft/Boot/b64": uefiHive,
+		"Boot/BCD":               biosHive,
+		"Boot/boot.sdi":          []byte("SDI"),
+		"WIM/W11PE64.wim":        []byte("WIM-DATA"),
+	})
+	plan, err := InspectWinPEISOReader(bytes.NewReader(isoData), int64(len(isoData)), "anhdv.iso")
+	if err != nil {
+		t.Fatalf("InspectWinPEISOReader failed: %v", err)
+	}
+	if plan.UEFIBCD == nil || plan.UEFIBCD.ISOPath != "efi/microsoft/boot/b64" {
+		t.Fatalf("expected efi/microsoft/boot/b64 for UEFI BCD, got %+v", plan.UEFIBCD)
+	}
+	if plan.LegacyBCD == nil || plan.LegacyBCD.ISOPath != "boot/bcd" {
+		t.Fatalf("expected boot/bcd for Legacy BCD, got %+v", plan.LegacyBCD)
+	}
 }

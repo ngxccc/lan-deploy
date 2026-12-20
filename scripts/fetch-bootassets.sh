@@ -80,21 +80,28 @@ if [[ "${INSTALL_MODE}" -eq 1 ]]; then
     sudo apt-get install -y ipxe shim-signed grub-efi-amd64-signed
 fi
 
-# 1. iPXE bootloaders: undionly.kpxe (Legacy BIOS) + snponly.efi (UEFI x64)
-echo "==> [1/5] Fetching undionly.kpxe and snponly.efi (iPXE BIOS + UEFI)..."
-if [[ -f /usr/lib/ipxe/undionly.kpxe && -f /usr/lib/ipxe/snponly.efi ]]; then
+# 1. iPXE bootloaders: undionly.kpxe (Legacy BIOS) + ipxe.efi (UEFI x64 with native NIC drivers)
+echo "==> [1/5] Fetching undionly.kpxe and ipxe.efi (iPXE BIOS + UEFI)..."
+IPXE_EFI_SRC=""
+for candidate in /boot/ipxe.efi /usr/lib/ipxe/ipxe.efi; do
+    if [[ -f "${candidate}" ]]; then
+        IPXE_EFI_SRC="${candidate}"
+        break
+    fi
+done
+if [[ -f /usr/lib/ipxe/undionly.kpxe && -n "${IPXE_EFI_SRC}" ]]; then
     cp -f /usr/lib/ipxe/undionly.kpxe "${OUT_DIR}/undionly.kpxe"
-    cp -f /usr/lib/ipxe/snponly.efi "${OUT_DIR}/snponly.efi"
+    cp -fL "${IPXE_EFI_SRC}" "${OUT_DIR}/ipxe.efi"
 else
     require_debian_tools
     download_and_extract_deb "ipxe" "${WORK_DIR}/ipxe"
     cp -f "${WORK_DIR}/ipxe/usr/lib/ipxe/undionly.kpxe" "${OUT_DIR}/undionly.kpxe"
-    if [[ -f "${WORK_DIR}/ipxe/usr/lib/ipxe/snponly.efi" ]]; then
-        cp -f "${WORK_DIR}/ipxe/usr/lib/ipxe/snponly.efi" "${OUT_DIR}/snponly.efi"
-    elif [[ -f "${WORK_DIR}/ipxe/boot/ipxe.efi" ]]; then
-        cp -f "${WORK_DIR}/ipxe/boot/ipxe.efi" "${OUT_DIR}/snponly.efi"
+    if [[ -f "${WORK_DIR}/ipxe/boot/ipxe.efi" ]]; then
+        cp -fL "${WORK_DIR}/ipxe/boot/ipxe.efi" "${OUT_DIR}/ipxe.efi"
+    elif [[ -f "${WORK_DIR}/ipxe/usr/lib/ipxe/ipxe.efi" ]]; then
+        cp -fL "${WORK_DIR}/ipxe/usr/lib/ipxe/ipxe.efi" "${OUT_DIR}/ipxe.efi"
     else
-        echo "ERROR: Could not locate snponly.efi or ipxe.efi in ipxe package." >&2
+        echo "ERROR: Could not locate ipxe.efi in ipxe package." >&2
         exit 1
     fi
 fi

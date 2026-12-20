@@ -325,7 +325,7 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 				postOut, err := os.ReadFile(postMarker)
 				if err != nil {
 					t.Errorf("expected chained native lan-deploy-agent.exe to run after %s: %v", tc.exitStmt, err)
-				} else if !strings.Contains(string(postOut), "lan-deploy e2e-test") {
+				} else if !strings.Contains(string(postOut), "lan-deploy-agent e2e-test") {
 					t.Errorf("unexpected native command output: %q", string(postOut))
 				}
 			})

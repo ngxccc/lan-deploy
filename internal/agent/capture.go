@@ -513,6 +513,20 @@ func (r *AgentRunner) ExecuteCapture(
 					}
 				}()
 			}
+			// Route imagel to the isolated glibc runtime in Alpine initramfs without affecting musl tools.
+			prevLD, hadLD := os.LookupEnv("LD_LIBRARY_PATH")
+			if strings.TrimSpace(prevLD) == "" {
+				if _, err := os.Stat("/lib/x86_64-linux-gnu/libc.so.6"); err == nil {
+					_ = os.Setenv("LD_LIBRARY_PATH", "/lib/x86_64-linux-gnu")
+					defer func() {
+						if hadLD {
+							_ = os.Setenv("LD_LIBRARY_PATH", prevLD)
+						} else {
+							_ = os.Unsetenv("LD_LIBRARY_PATH")
+						}
+					}()
+				}
+			}
 			if err := r.host.RunStream(ctx, spec, func(line string) {
 				if trimmed := strings.TrimSpace(line); trimmed != "" {
 					r.log("[IMAGEL] %s", trimmed)

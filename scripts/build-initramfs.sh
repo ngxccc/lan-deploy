@@ -135,11 +135,7 @@ ALPINE_PKGS=(
     xz
     gzip
     kmod
-    gcompat
     ncurses-terminfo-base
-    ncurses-libs
-    libstdc++
-    libgcc
 )
 
 # Mandatory binaries audited against cmd/lan-deploy, internal/agent, internal/deploy, and scripts/initramfs/init.
@@ -207,11 +203,6 @@ ALPINE_PROVISION_SH="
 set -eu
 apk update
 apk add --no-cache ${ALPINE_PKGS[*]}
-# Ensure glibc loader path exists for UPX-packed/glibc plugin binaries (e.g. TeraByte imagel).
-if [ ! -e /lib64/ld-linux-x86-64.so.2 ] && [ -e /lib/ld-linux-x86-64.so.2 ]; then
-    mkdir -p /lib64
-    ln -sf /lib/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
-fi
 perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
 perl -c /usr/bin/hivexregedit
 ${VERIFY_ROOTFS_BINARIES_SH}
@@ -287,12 +278,66 @@ inject_common_files() {
         echo "NOTE: KERNEL_MODULES_DIR not set. For real NIC/NVMe hardware, pass --modules-dir /lib/modules/<ver> matching bootassets/vmlinuz."
     fi
 
+    inject_glibc_compat "${rootfs}"
+
     # Strip caches & docs to keep initramfs compact (~80-120 MB)
     rm -rf "${rootfs}/var/cache/apk/"* \
            "${rootfs}/usr/share/man" \
            "${rootfs}/usr/share/doc" \
            "${rootfs}/usr/share/info" \
            "${rootfs}/tmp/"*
+}
+
+# Embed an isolated real glibc runtime for closed-source glibc plugins (e.g. TeraByte imagel).
+# Keeping libs under /lib/x86_64-linux-gnu and the loader at /lib64/ld-linux-x86-64.so.2
+# avoids colliding with Alpine musl (/lib/ld-musl-x86_64.so.1, /usr/lib/*.so).
+inject_glibc_compat() {
+    local rootfs="$1"
+    local libdir="${rootfs}/lib/x86_64-linux-gnu"
+    local search_dirs=(
+        /lib/x86_64-linux-gnu
+        /usr/lib/x86_64-linux-gnu
+        /lib64
+        /usr/lib64
+        /usr/lib
+    )
+    local required_libs=(
+        ld-linux-x86-64.so.2
+        libc.so.6
+        libm.so.6
+        libpthread.so.0
+        libgcc_s.so.1
+        libstdc++.so.6
+        libncursesw.so.6
+        libtinfo.so.6
+        libzstd.so.1
+    )
+
+    mkdir -p "${rootfs}/lib64" "${libdir}"
+    local lib found d src
+    for lib in "${required_libs[@]}"; do
+        found=""
+        for d in "${search_dirs[@]}"; do
+            if [[ -e "${d}/${lib}" ]]; then
+                found="${d}/${lib}"
+                break
+            fi
+        done
+        if [[ -z "${found}" ]]; then
+            echo "ERROR: glibc runtime library '${lib}' not found on build host (needed for TeraByte imagel)" >&2
+            exit 1
+        fi
+        src="$(readlink -f "${found}")"
+        if [[ "${lib}" == "ld-linux-x86-64.so.2" ]]; then
+            rm -f "${rootfs}/lib64/${lib}"
+            cp -f "${src}" "${rootfs}/lib64/${lib}"
+            chmod 755 "${rootfs}/lib64/${lib}"
+        else
+            cp -f "${src}" "${libdir}/${lib}"
+            chmod 755 "${libdir}/${lib}"
+        fi
+    done
+    echo "==> Embedded isolated glibc runtime (${#required_libs[@]} libs) -> /lib/x86_64-linux-gnu"
 }
 
 pack_initramfs() {

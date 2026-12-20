@@ -60,6 +60,7 @@ type QueueManager struct {
 	waitQueue    []string
 	clientTasks  map[string]string                // clientID -> current TaskID
 	captureTasks map[string]*contract.CaptureTask // clientID -> active CaptureTask
+	pendingPower map[string]contract.PostAction   // clientID -> queued remote reboot/shutdown
 	waves        waveState
 	nextHostSeq  int
 	taskSeq      uint64
@@ -113,6 +114,7 @@ func NewQueueManager(opts QueueOptions) *QueueManager {
 		waitQueue:    make([]string, 0),
 		clientTasks:  make(map[string]string),
 		captureTasks: make(map[string]*contract.CaptureTask),
+		pendingPower: make(map[string]contract.PostAction),
 		waves:        newWaveState(),
 		nextHostSeq:  cfgStore.Get().HostnameStartNum,
 		observers:    make(map[uint64]func()),
@@ -241,6 +243,7 @@ func (q *QueueManager) RegisterClient(reg contract.ClientRegistration) contract.
 	imgSize := q.resolveImageSize(cfg.ImageName)
 
 	existing, exists := q.clients[id]
+	delete(q.pendingPower, id)
 	if exists && (existing.State == contract.StateQueued || existing.State == contract.StateDeploying || existing.State == contract.StatePostDeploy || existing.State == contract.StatePostInstall || existing.State == contract.StateFailed) {
 		// Preserve active/queued/failed lifecycle so errors stay visible until operator retries; refresh hardware/heartbeat metadata.
 		existing.Registration = enriched
@@ -607,6 +610,46 @@ func (q *QueueManager) CancelClient(clientID string) error {
 	return nil
 }
 
+// RequestClientPower queues a remote reboot or shutdown directive for an idle polling client.
+func (q *QueueManager) RequestClientPower(clientID string, action contract.PostAction) error {
+	if action != contract.PostActionReboot && action != contract.PostActionShutdown {
+		return fmt.Errorf("hành động nguồn không hợp lệ: %s", action)
+	}
+
+	q.mu.Lock()
+	c, ok := q.findClientLocked(clientID)
+	if !ok {
+		q.mu.Unlock()
+		return fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
+	}
+
+	switch c.State {
+	case contract.StatePendingApproval, contract.StateQueued, contract.StateFailed:
+	default:
+		q.mu.Unlock()
+		return fmt.Errorf("chỉ có thể khởi động lại hoặc tắt máy khi đang chờ duyệt, trong hàng đợi, hoặc lỗi (hiện tại: %s)", c.State)
+	}
+
+	q.pendingPower[c.ID] = action
+	if action == contract.PostActionReboot {
+		c.CurrentStep = "Đang chờ khởi động lại..."
+	} else {
+		c.CurrentStep = "Đang chờ tắt máy..."
+	}
+	var pending *pendingWaveLaunch
+	if c.State == contract.StateQueued {
+		c.QueuePosition = 0
+		q.removeFromWaitQueueLocked(c.ID)
+		pending = q.scheduleLocked()
+	}
+	obs := q.snapshotObserversLocked()
+	q.mu.Unlock()
+
+	_ = q.startPendingWave(pending)
+	notifyObservers(obs)
+	return nil
+}
+
 // PollClient returns the client's current state, queue position, and full DeployTask when deploying.
 // Image metadata is resolved internally from Scanner under the same config snapshot.
 func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contract.PollResponse, error) {
@@ -625,6 +668,12 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 		State:          c.State,
 		QueuePosition:  c.QueuePosition,
 		ServerUnixTime: now.Unix(),
+	}
+
+	if act := q.pendingPower[c.ID]; act != "" {
+		resp.PowerAction = act
+		delete(q.pendingPower, c.ID)
+		return resp, nil
 	}
 
 	if c.State == contract.StatePendingApproval {

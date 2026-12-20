@@ -90,6 +90,8 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 
 	b.WriteString("item --gap --             ------------------------- System -----------------------------\n")
 	b.WriteString("item --key d local        Boot Local Disk\n")
+	b.WriteString("item --key r reboot       Reboot\n")
+	b.WriteString("item --key p poweroff     Shutdown\n")
 	b.WriteString("item --key s shell        iPXE Shell\n")
 	b.WriteString("choose --timeout ${menu-timeout} --default ${menu-default} selected || goto linux-deploy\n")
 	b.WriteString("goto ${selected}\n\n")
@@ -128,6 +130,15 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 	b.WriteString(":local\n")
 	b.WriteString("echo Booting from local disk...\n")
 	b.WriteString("sanboot --no-describe --drive 0x80 || exit 1\n\n")
+
+	b.WriteString(":reboot\n")
+	b.WriteString("echo Rebooting...\n")
+	b.WriteString("reboot\n\n")
+
+	b.WriteString(":poweroff\n")
+	b.WriteString("echo Shutting down...\n")
+	b.WriteString("poweroff || echo Poweroff is not supported by this firmware\n")
+	b.WriteString("goto start\n\n")
 
 	b.WriteString(":shell\n")
 	b.WriteString("echo Type 'exit' to return to the boot menu.\n")
@@ -196,6 +207,10 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 
 	b.WriteString("\nmenuentry 'Reboot' {\n")
 	b.WriteString("    reboot\n")
+	b.WriteString("}\n")
+
+	b.WriteString("\nmenuentry 'Shutdown' {\n")
+	b.WriteString("    halt\n")
 	b.WriteString("}\n")
 
 	return b.String()

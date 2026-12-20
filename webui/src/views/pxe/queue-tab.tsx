@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CheckCircle2, Cpu, FileText, HardDriveDownload, Loader2, Radio, XCircle } from "lucide-react";
+import { CheckCircle2, Cpu, FileText, HardDriveDownload, Loader2, Power, Radio, RotateCw, XCircle } from "lucide-react";
 import {
   Alert,
   AlertDescription,
@@ -485,6 +485,26 @@ export function PXEQueueTab({
                                 <XCircle className="mr-1 size-3.5" />
                                 Hủy
                               </Button>
+                            )}
+                            {["pending_approval", "queued", "failed"].includes(c.state) && (
+                              <>
+                                <Button
+                                  size="icon-sm"
+                                  variant="outline"
+                                  title="Khởi động lại máy trạm"
+                                  onClick={() => onClientAction(c, "reboot")}
+                                >
+                                  <RotateCw className="size-3.5" />
+                                </Button>
+                                <Button
+                                  size="icon-sm"
+                                  variant="outline"
+                                  title="Tắt nguồn máy trạm"
+                                  onClick={() => onClientAction(c, "shutdown")}
+                                >
+                                  <Power className="size-3.5" />
+                                </Button>
+                              </>
                             )}
                             {c.has_postinstall_log && (
                               <Button

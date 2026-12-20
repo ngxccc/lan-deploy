@@ -305,6 +305,34 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
 
+	case "reboot":
+		if !h.requireAdmin(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		if err := h.queue.RequestClientPower(clientID, contract.PostActionReboot); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "reboot_queued"})
+
+	case "shutdown":
+		if !h.requireAdmin(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		if err := h.queue.RequestClientPower(clientID, contract.PostActionShutdown); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "shutdown_queued"})
+
 	case "logs":
 		h.handleClientLogs(w, r, clientID)
 

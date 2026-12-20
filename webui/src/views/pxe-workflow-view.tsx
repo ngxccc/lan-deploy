@@ -158,9 +158,15 @@ export function PXEWorkflowView({
   }
 
   function handleClientAction(c: ClientStatus, action: PXEClientAction) {
+    const label =
+      action === "reboot"
+        ? "khởi động lại"
+        : action === "shutdown"
+          ? "tắt máy"
+          : action;
     void runServerAction(() => serverClient.clientAction(c.id, action), {
-      successMessage: `Đã thực hiện "${action}" trên ${c.display_name || c.id}`,
-      errorMessage: `Lỗi ${action}`,
+      successMessage: `Đã gửi lệnh "${label}" tới ${c.display_name || c.id}`,
+      errorMessage: `Lỗi ${label}`,
       onSuccess: onRefreshSnapshot,
     });
   }

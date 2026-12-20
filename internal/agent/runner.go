@@ -222,6 +222,9 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if poll.PowerAction != "" {
+		return r.host.PowerAction(ctx, poll.PowerAction)
+	}
 	if poll.CaptureTask != nil {
 		r.log("[CAPTURE] Received capture task %s: output=%s compression=%s",
 			poll.CaptureTask.TaskID, poll.CaptureTask.OutputName, poll.CaptureTask.Compression)
@@ -304,6 +307,9 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 				continue
 			}
 			return err
+		}
+		if poll.PowerAction != "" {
+			return r.host.PowerAction(ctx, poll.PowerAction)
 		}
 		if poll.CaptureTask != nil {
 			r.log("[CAPTURE] Received capture task %s: output=%s compression=%s",
@@ -467,6 +473,12 @@ func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFa
 			r.log("[AGENT] State=%s QueuePosition=%d", poll.State, poll.QueuePosition)
 			lastState = poll.State
 			lastQueuePos = poll.QueuePosition
+		}
+
+		if poll.PowerAction != "" {
+			r.log("[AGENT] Received remote power action: %s", poll.PowerAction)
+			_ = r.UploadLogs(ctx, clientID)
+			return poll, r.now(), nil
 		}
 
 		if poll.State == contract.StateRejected {

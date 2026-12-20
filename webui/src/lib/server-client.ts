@@ -28,7 +28,7 @@ export interface RuntimeNetworkPayload {
   persist: boolean;
 }
 
-export type PXEClientAction = "cancel" | "reject" | "multicast-kick";
+export type PXEClientAction = "cancel" | "reject" | "multicast-kick" | "reboot" | "shutdown";
 export type { WinAgentAction };
 
 export const serverClient = {

@@ -555,6 +555,7 @@ type PollResponse struct {
 	Task           *DeployTask            `json:"task,omitempty"`
 	CaptureTask    *CaptureTask           `json:"capture_task,omitempty"`
 	ProbeRequest   *NetworkProbeDirective `json:"probe_request,omitempty"`
+	PowerAction    PostAction             `json:"power_action,omitempty"`
 }
 
 // PluginStatus reports whether an external plugin binary is installed on the server.

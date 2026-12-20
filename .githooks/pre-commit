@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+make lint
+make vet
+
+if git diff --cached --name-only | grep -qE '^(webui/|internal/contract/)'; then
+  make test-webui
+fi

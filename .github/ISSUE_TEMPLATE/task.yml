@@ -1,0 +1,55 @@
+name: "Task / Chore / Maintenance"
+description: "Work item for chore, refactor, docs, test, or CI updates"
+title: "chore(<scope>): <summary>"
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Track a planned engineering task, chore, refactor, documentation update, or CI change.
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: "One-sentence observable state when complete."
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: "Background, current gap, or rationale."
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance Criteria
+      description: "Measurable conditions required for completion."
+      value: |
+        - 
+        - 
+    validations:
+      required: true
+  - type: textarea
+    id: non-goals
+    attributes:
+      label: Non-goals
+      description: "Explicit non-goals to prevent scope creep."
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: "Select the primary domain."
+      options:
+        - "area:server (internal/server, HTTP/SSE/TFTP/PXE)"
+        - "area:agent (agent, deploy, bcdgen, winagent)"
+        - "area:contract (internal/contract, wire parity)"
+        - "area:webui (webui/ Vite + React + TypeScript)"
+        - "area:cli (cmd/, internal/cli, internal/app)"
+        - "area:ci (.github, scripts, Makefile, .githooks)"
+        - "area:docs (docs/, GLOSSARY.md, AGENTS.md)"
+    validations:
+      required: true

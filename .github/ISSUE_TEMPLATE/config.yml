@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "Engineering Standards"
+    url: "https://github.com/ngxccc/lan-deploy/tree/main/docs/standards"
+    about: "Read the repo's engineering standards before opening a ticket."
+  - name: "Domain Glossary & ADRs"
+    url: "https://github.com/ngxccc/lan-deploy/blob/main/GLOSSARY.md"
+    about: "Check the shared vocabulary and architecture decisions before proposing domain changes."

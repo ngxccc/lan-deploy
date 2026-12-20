@@ -1,0 +1,79 @@
+name: "Bug Report"
+description: "Report a reproducible bug, crash, or unexpected behavior"
+title: "fix(<scope>): <summary>"
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report a reproducible bug in `lan-deploy`.
+
+        **SECURITY WARNING: NEVER paste tokens, SMB passwords, host keys, or unredacted LAN inventories.**
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: "Expected correct behavior once resolved."
+      placeholder: "e.g. Restore returns 409 when the target host already has an active deployment job."
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: "Observed behavior, reproduction steps, environment, and relevant logs."
+      value: |
+        ### Observed Behavior
+
+        ### Steps to Reproduce
+        1. 
+        2. 
+        3. 
+
+        ### Environment
+        - Surface: server / agent / webui / cli / initramfs
+        - OS / firmware: Linux / Windows / Legacy BIOS / UEFI
+        - Commit or release:
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance Criteria
+      description: "Conditions to verify the fix without regression."
+      value: |
+        - Root cause identified and resolved.
+        - Regression test added covering the failure path.
+        - `make lint`, `make test-checks`, `make vet`, and affected tests pass.
+    validations:
+      required: true
+  - type: textarea
+    id: non-goals
+    attributes:
+      label: Non-goals
+      description: "Explicit non-goals for this fix."
+      placeholder: "e.g. Do not refactor unrelated server handlers."
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: "Select the affected domain."
+      options:
+        - "area:server (internal/server, HTTP/SSE/TFTP/PXE)"
+        - "area:agent (agent, deploy, bcdgen, winagent)"
+        - "area:contract (internal/contract, wire parity)"
+        - "area:webui (webui/ Vite + React + TypeScript)"
+        - "area:cli (cmd/, internal/cli, internal/app)"
+        - "area:ci (.github, scripts, Makefile, .githooks)"
+        - "area:docs (docs/, GLOSSARY.md, AGENTS.md)"
+    validations:
+      required: true
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Secret Redaction Check
+      options:
+        - label: "I confirm that no secrets, credentials, or unredacted host inventories are included."
+          required: true

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  evaluateCommentAndSuppressionHygiene,
   evaluateGoModStdlibOnly,
   evaluateShellHygiene,
   evaluateWorkflowSecurityHygiene,
@@ -48,5 +49,22 @@ jobs:
 
     const good = 'mcast_log="$(mktemp /tmp/mcast-e2e.XXXXXX.log)"\ngo test ./... | tee "${mcast_log}"\n';
     expect(evaluateShellHygiene("scripts/vm-testbed/verify-transports.sh", good)).toEqual([]);
+  });
+
+  it("rejects bare TODO/FIXME and inline suppressions, accepts ticketed TODO", () => {
+    const bad = [
+      "// TODO fix later",
+      "// FIXME(): missing ticket",
+      "//nolint:errcheck",
+      "// @ts-ignore",
+      "// @ts-expect-error legacy",
+      "// eslint-disable-next-line",
+    ].join("\n");
+    const hits = evaluateCommentAndSuppressionHygiene("internal/server/sample.go", bad);
+    expect(hits.filter((h) => h.rule === "bare-todo-fixme")).toHaveLength(2);
+    expect(hits.filter((h) => h.rule === "no-inline-suppression")).toHaveLength(4);
+
+    const good = "// TODO(#42): remove legacy fallback after client upgrade\n// FIXME(pxe): handle short TFTP ack\n";
+    expect(evaluateCommentAndSuppressionHygiene("internal/server/sample.go", good)).toEqual([]);
   });
 });

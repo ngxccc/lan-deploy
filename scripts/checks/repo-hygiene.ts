@@ -4,6 +4,8 @@ import { type ArchitectureViolation, relPath, walkFiles } from "./shared.ts";
 
 const AUDIT_SWALLOW_RE = /(?:bun audit|govulncheck).*\|\|\s*true/;
 const PREDICTABLE_TMP_LOG_RE = /\btee\s+\/tmp\/[a-zA-Z0-9_.-]+\.log\b/;
+const COMMENT_MARKER_RE = /(?:\/\/|\/\*|\*)\s*(TODO|FIXME)\b(?:\s*\(([^)]*)\))?/;
+const SUPPRESSION_RE = /(?:\/\/\s*nolint\b|@ts-ignore\b|@ts-expect-error\b|eslint-disable\b)/;
 
 export function evaluateGoModStdlibOnly(location: string, source: string): ArchitectureViolation[] {
   const violations: ArchitectureViolation[] = [];
@@ -141,6 +143,73 @@ export function checkShellAndCiHygiene(repoRoot: string): ArchitectureViolation[
         location: "scripts/initramfs/init",
         message: `sh -n failed: ${stderr || `exit ${proc.exitCode}`}`,
       });
+    }
+  }
+
+  return violations;
+}
+
+export function evaluateCommentAndSuppressionHygiene(
+  location: string,
+  source: string,
+): ArchitectureViolation[] {
+  const violations: ArchitectureViolation[] = [];
+  const lines = source.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const markerMatch = COMMENT_MARKER_RE.exec(line);
+    if (markerMatch) {
+      const ctx = (markerMatch[2] ?? "").trim();
+      if (ctx.length === 0) {
+        violations.push({
+          rule: "bare-todo-fixme",
+          location: `${location}:${i + 1}`,
+          message: `bare ${markerMatch[1]} without context; use ${markerMatch[1]}(#issue-or-context): <action>`,
+        });
+      }
+    }
+    if (SUPPRESSION_RE.test(line)) {
+      violations.push({
+        rule: "no-inline-suppression",
+        location: `${location}:${i + 1}`,
+        message:
+          "inline linter/type suppression (`//nolint`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`) is banned; fix the root cause instead",
+      });
+    }
+  }
+  return violations;
+}
+
+export function checkCommentAndSuppressionHygiene(repoRoot: string): ArchitectureViolation[] {
+  const violations: ArchitectureViolation[] = [];
+  const goDirs = [path.join(repoRoot, "cmd"), path.join(repoRoot, "internal")];
+  for (const dir of goDirs) {
+    for (const file of walkFiles(dir, (p) => p.endsWith(".go"))) {
+      violations.push(
+        ...evaluateCommentAndSuppressionHygiene(
+          relPath(repoRoot, file),
+          readFileSync(file, "utf8"),
+        ),
+      );
+    }
+  }
+
+  const tsDirs = [path.join(repoRoot, "webui", "src"), path.join(repoRoot, "scripts")];
+  for (const dir of tsDirs) {
+    for (const file of walkFiles(
+      dir,
+      (p) =>
+        (p.endsWith(".ts") || p.endsWith(".tsx")) &&
+        !p.endsWith(".test.ts") &&
+        !p.endsWith(".test.tsx"),
+      new Set(["checks", "node_modules", "dist"]),
+    )) {
+      violations.push(
+        ...evaluateCommentAndSuppressionHygiene(
+          relPath(repoRoot, file),
+          readFileSync(file, "utf8"),
+        ),
+      );
     }
   }
 

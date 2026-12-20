@@ -8,6 +8,7 @@ import {
 } from "./checks/frontend-hygiene.ts";
 import { checkGoHygiene } from "./checks/go-hygiene.ts";
 import {
+  checkCommentAndSuppressionHygiene,
   checkFlatInternalServer,
   checkGoModStdlibOnly,
   checkShellAndCiHygiene,
@@ -20,6 +21,7 @@ const ARCHITECTURE_CHECKS: readonly ((repoRoot: string) => ArchitectureViolation
   checkGoModStdlibOnly,
   checkFlatInternalServer,
   checkShellAndCiHygiene,
+  checkCommentAndSuppressionHygiene,
   checkGoHygiene,
   checkNoUntypedApiRecords,
   checkNoDeadSseSnapshotListener,

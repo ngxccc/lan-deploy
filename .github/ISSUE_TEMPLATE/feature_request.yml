@@ -1,0 +1,56 @@
+name: "Feature Request"
+description: "Suggest an enhancement or new capability"
+title: "feat(<scope>): <summary>"
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Suggest an enhancement or new capability for `lan-deploy`.
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: "One-sentence observable behavior when complete (not a file inventory)."
+      placeholder: "e.g. Operators can cancel an in-flight multicast deploy from the Web UI."
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: "Background, motivation, or limitation being addressed."
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance Criteria
+      description: "Measurable conditions required for completion."
+      value: |
+        - 
+        - 
+    validations:
+      required: true
+  - type: textarea
+    id: non-goals
+    attributes:
+      label: Non-goals
+      description: "Explicit non-goals to prevent scope creep."
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: "Select the primary domain."
+      options:
+        - "area:server (internal/server, HTTP/SSE/TFTP/PXE)"
+        - "area:agent (agent, deploy, bcdgen, winagent)"
+        - "area:contract (internal/contract, wire parity)"
+        - "area:webui (webui/ Vite + React + TypeScript)"
+        - "area:cli (cmd/, internal/cli, internal/app)"
+        - "area:ci (.github, scripts, Makefile, .githooks)"
+        - "area:docs (docs/, GLOSSARY.md, AGENTS.md)"
+    validations:
+      required: true

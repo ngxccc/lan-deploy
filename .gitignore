@@ -11,6 +11,7 @@ internal/server/webui/dist/*
 /captures/
 /uploads/
 /.runtime/
+.agents/
 
 # Persisted runtime server state
 config.json

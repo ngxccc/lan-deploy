@@ -1,0 +1,47 @@
+# Code Review & Guardrails Standard
+
+Review every diff along two axes: **Standards** (repo invariants + risk checklist) and **Spec** (matches issue/PR acceptance criteria). Skip rules already enforced mechanically below.
+
+## Diff Excludes (Noise Triage)
+
+Exclude generated/vendor noise from manual line-by-line review unless the generator itself changed:
+
+- `internal/server/webui/dist/**` (built from `webui/src/`)
+- `webui/bun.lock` (review version delta only when `webui/package.json` changes)
+- `dist/**` (release binaries)
+
+## Layer Symbol Map
+
+| Layer | Path | Responsibility |
+|---|---|---|
+| CLI / Entrypoints | `cmd/lan-deploy/`, `cmd/lan-deploy-agent/`, `internal/cli/`, `internal/app/` | Flag parsing, subcommand dispatch, runtime wiring |
+| Wire Contracts | `internal/contract/` ↔ `webui/src/types/api.ts` | Shared JSON DTOs, enums, parity tests |
+| Server (flat) | `internal/server/` | HTTP/SSE API, embedded WebUI, TFTP/PXE coordination (ADR-0001) |
+| Agent & Deploy | `internal/agent/`, `internal/deploy/`, `internal/bcdgen/`, `internal/winagent/` | Capture/restore, disk/BCD, postinstall, Windows agent |
+| Transport | `internal/mcast/` | Native Go multicast |
+| Web UI | `webui/src/` | React + TypeScript dashboard |
+| Guardrails & CI | `scripts/checks/`, `.github/workflows/`, `.githooks/` | Automated architecture, security, parity checks |
+
+## Contract Parity Spot-Check
+
+When any diff touches `internal/contract/` or `webui/src/types/api.ts`, verify `go test -count=1 ./internal/contract/...` (`ts_parity_test.go`) passed and enum/field names match `GLOSSARY.md`.
+
+## Active Guardrails (`Rule → Enforcer`)
+
+Recurring invariants are enforced mechanically via `scripts/checks/` (`scripts/check-architecture.ts`) plus Go/WebUI CI suites and `.githooks/pre-commit`. When a new class of defect slips past review, add a check + red/green unit test in `scripts/checks/` and record it here.
+
+| Rule / Invariant | Enforcer | Local Command |
+|---|---|---|
+| Go 1.19+ stdlib-only (zero external `require` deps) | `scripts/checks/repo-hygiene.ts` (`go-mod-stdlib-only`) | `make lint` |
+| Flat `internal/server` package (ADR-0001) | `scripts/checks/repo-hygiene.ts` (`adr-0001-flat-server`) | `make lint` |
+| Valid workflow YAML, no `\|\| true` on security audits, `bash -n`/`sh -n`, no predictable `/tmp/*.log` | `scripts/checks/repo-hygiene.ts` (`github-yaml-hygiene`, `ci-security-audit-strict`, `shell-syntax`, `shell-temp-path-hygiene`) | `make lint` |
+| No bare `TODO`/`FIXME` without `(<context>)`; no inline suppressions (`//nolint`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`) | `scripts/checks/repo-hygiene.ts` (`bare-todo-fixme`, `no-inline-suppression`) | `make lint` |
+| Constant-time token comparison (`subtle.ConstantTimeCompare`), bounded Windows firewall cleanup, no `*Locked()` after `Unlock()`, `SanitizeRelPath` non-empty guard, no duplicate `HookRunOnce`/`HookSetupComplete` | `scripts/checks/go-hygiene.ts` | `make lint` |
+| No `Record<string, unknown>` in `webui/src/types/api.ts`, no dead SSE `snapshot` listener, `aria-label`/`title`/`sr-only` on icon-only `<Button>`, no dead props in `webui/src/views/pxe/*.tsx` | `scripts/checks/frontend-hygiene.ts` (TypeScript AST via `ts-ast.ts`) | `make lint` |
+| Self-test of all guardrail rules (red/green unit tests + live repo pass) | `scripts/checks/*.test.ts`, `scripts/check-architecture.test.ts` | `make test-checks` |
+| Local pre-commit gate (`make lint`, `make vet`, `make test-webui` on webui/contract edits) | `.githooks/pre-commit` (`git config core.hooksPath .githooks`) | `git commit` |
+| Linux + Windows Go static analysis | `go vet ./...` & `GOOS=windows CGO_ENABLED=0 go vet ./...` | `make vet` |
+| Data-race safety on server, multicast, winagent, app, contract | `go test -race -p 1 -count=1 ...` in CI (`ci.yml`) | `make test-race` |
+| Bidirectional Go ↔ TypeScript wire-key & enum parity | `internal/contract/ts_parity_test.go` | `go test -count=1 ./internal/contract/...` |
+| WebUI TypeScript strictness & golden snapshot render smoke tests | `tsc --noEmit` & `bun test` | `make test-webui` |
+| High-severity WebUI dependency vulnerabilities fail CI | `.github/workflows/security.yml` (`bun audit --audit-level=high`) | `cd webui && bun audit --audit-level=high` |

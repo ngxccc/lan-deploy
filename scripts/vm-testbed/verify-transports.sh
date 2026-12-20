@@ -18,20 +18,19 @@ cd "${ROOT_DIR}"
 
 MODE="${1:-all}"
 
-SMB_CONF_ACTIVE=""
-MCAST_SENDER_PID=""
-MCAST_SRC=""
-MCAST_DST=""
+SMB_WORK_DIR=""
+SMBD_PID_FILE=""
 
 cleanup() {
-    if [[ -n "${MCAST_SENDER_PID}" ]]; then
-        kill "${MCAST_SENDER_PID}" 2>/dev/null || true
+    if [[ -n "${SMBD_PID_FILE}" && -f "${SMBD_PID_FILE}" ]]; then
+        local smbd_pid
+        smbd_pid="$(cat "${SMBD_PID_FILE}" 2>/dev/null || true)"
+        if [[ -n "${smbd_pid}" ]]; then
+            sudo kill "${smbd_pid}" 2>/dev/null || true
+        fi
     fi
-    if [[ -n "${SMB_CONF_ACTIVE}" ]]; then
-        sudo pkill -f "smbd -s ${SMB_CONF_ACTIVE}" 2>/dev/null || true
-    fi
-    if [[ -n "${MCAST_SRC}" || -n "${MCAST_DST}" ]]; then
-        rm -f "${MCAST_SRC}" "${MCAST_DST}"
+    if [[ -n "${SMB_WORK_DIR}" && -d "${SMB_WORK_DIR}" ]]; then
+        sudo rm -rf "${SMB_WORK_DIR}"
     fi
 }
 trap cleanup EXIT
@@ -49,16 +48,19 @@ verify_smb() {
     require_cmd smbpasswd
     require_cmd go
 
-    local smb_dir="/tmp/ci-smb-images"
-    local smb_conf="/tmp/ci-smb.conf"
+    SMB_WORK_DIR="$(mktemp -d /tmp/ci-smb.XXXXXX)"
+    chmod 755 "${SMB_WORK_DIR}"
+    local smb_dir="${SMB_WORK_DIR}/images"
+    local smb_run="${SMB_WORK_DIR}/run"
+    local smb_log="${SMB_WORK_DIR}/log"
+    local smb_conf="${SMB_WORK_DIR}/smb.conf"
     local smb_user="landeploy"
     local smb_pass="CiSmbTest@123"
     local smb_file="ci-probe.txt"
     local smb_content="lan-deploy-smb-ok"
 
     echo "==> [SMB E2E] Starting ephemeral Samba server on 127.0.0.1..."
-    sudo rm -rf "${smb_dir}" "${smb_conf}" /tmp/ci-smb-run /tmp/ci-smb-log
-    mkdir -p "${smb_dir}" /tmp/ci-smb-run /tmp/ci-smb-log
+    mkdir -p "${smb_dir}" "${smb_run}" "${smb_log}"
     local smb_denied="ci-denied.txt"
     printf '%s' "${smb_content}" > "${smb_dir}/${smb_file}"
     printf 'denied' > "${smb_dir}/${smb_denied}"
@@ -79,11 +81,11 @@ verify_smb() {
   map to guest = never
   interfaces = 127.0.0.1
   bind interfaces only = yes
-  pid directory = /tmp/ci-smb-run
-  lock directory = /tmp/ci-smb-run
-  state directory = /tmp/ci-smb-run
-  cache directory = /tmp/ci-smb-run
-  log file = /tmp/ci-smb-log/%m.log
+  pid directory = ${smb_run}
+  lock directory = ${smb_run}
+  state directory = ${smb_run}
+  cache directory = ${smb_run}
+  log file = ${smb_log}/%m.log
   max log size = 50
   load printers = no
   printing = bsd
@@ -94,7 +96,7 @@ verify_smb() {
   valid users = ${smb_user}
 EOF
 
-    SMB_CONF_ACTIVE="${smb_conf}"
+    SMBD_PID_FILE="${smb_run}/smbd.pid"
     sudo smbd -s "${smb_conf}" -D
     sleep 1
 
@@ -107,12 +109,17 @@ EOF
         "LAN_DEPLOY_SMB_TEST_PASS=${smb_pass}" \
         "LAN_DEPLOY_SMB_TEST_FILE=${smb_file}" \
         "LAN_DEPLOY_SMB_TEST_CONTENT=${smb_content}" \
-        "LAN_DEPLOY_SMB_TEST_DENIED_FILE=${smb_denied}"         "${go_bin}" test -v -count=1 ./internal/agent -run '^(TestLiveMountSMBRealSamba|TestLiveMountSMBEdgeCases)$' | tee /tmp/smb-e2e.log
+        "LAN_DEPLOY_SMB_TEST_DENIED_FILE=${smb_denied}" \
+        "${go_bin}" test -v -count=1 ./internal/agent -run '^(TestLiveMountSMBRealSamba|TestLiveMountSMBEdgeCases)$' | tee /tmp/smb-e2e.log
     grep -q -- '--- PASS: TestLiveMountSMBRealSamba' /tmp/smb-e2e.log
     grep -q -- '--- PASS: TestLiveMountSMBEdgeCases' /tmp/smb-e2e.log
 
-    sudo pkill -f "smbd -s ${smb_conf}" 2>/dev/null || true
-    SMB_CONF_ACTIVE=""
+    if [[ -f "${SMBD_PID_FILE}" ]]; then
+        sudo kill "$(cat "${SMBD_PID_FILE}")" 2>/dev/null || true
+    fi
+    SMBD_PID_FILE=""
+    sudo rm -rf "${SMB_WORK_DIR}"
+    SMB_WORK_DIR=""
     echo "==> [SMB E2E] Verified real Samba mount (LiveHost.MountSMB)"
 }
 

@@ -50,6 +50,9 @@ jobs:
           with-webui: "true"
           force-webui-install: ${{ steps.changes.outputs.webui }}
 
+      - name: Run repo guardrails
+        run: make lint
+
       - name: Test Web UI
         if: steps.changes.outputs.webui == 'true'
         run: make test-webui
@@ -58,9 +61,10 @@ jobs:
         if: steps.changes.outputs.webui == 'true' && steps.changes.outputs.go != 'true'
         run: go test -count=1 ./internal/contract/...
 
-      - name: Run full Go tests & vet
+      - name: Run full Go tests, race detector & vet
         if: steps.changes.outputs.go == 'true'
         run: |
           make test
+          make test-race
           make vet
           GOOS=windows CGO_ENABLED=0 go vet ./...

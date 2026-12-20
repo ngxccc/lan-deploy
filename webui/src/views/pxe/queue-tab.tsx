@@ -459,7 +459,7 @@ export function PXEQueueTab({
                                 }}
                               >
                                 <HardDriveDownload className="mr-1 size-3.5" />
-                                Capture WIM
+                                Capture Image
                               </Button>
                             )}
                             {["pending_approval", "failed", "rejected"].includes(c.state) && !isCapture && (
@@ -511,7 +511,7 @@ export function PXEQueueTab({
       <Dialog open={captureClient !== null} onOpenChange={(open) => { if (!open) setCaptureClient(null); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Capture Windows thành file .wim</DialogTitle>
+            <DialogTitle>Capture Windows thành file ảnh</DialogTitle>
             <DialogDescription>
               Máy trạm {captureClient?.display_name || captureClient?.id} đang ở chế độ bảo vệ Capture (lan_mode=capture). File ảnh sẽ được ghi vào share captures/ rồi tự động chuyển sang images/.
             </DialogDescription>

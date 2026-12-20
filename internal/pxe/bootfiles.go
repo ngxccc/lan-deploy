@@ -75,7 +75,7 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 	b.WriteString(fmt.Sprintf("menu LAN Deploy PXE Boot Menu (%s)\n", serverIP))
 	b.WriteString("item --gap --             ------------------------- Deployment -------------------------\n")
 	b.WriteString("item --key l linux-deploy Linux Deploy Agent (Default)\n")
-	b.WriteString("item --key c linux-capture Capture Windows Image (.wim)\n")
+	b.WriteString("item --key c linux-capture Capture Windows Image\n")
 
 	if len(winpeISOs) > 0 {
 		b.WriteString("item --gap --             ------------------------- WinPE Tools ------------------------\n")
@@ -169,7 +169,7 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 	b.WriteString(fmt.Sprintf("    initrd %s%sinitramfs.cpio.gz\n", httpHost, contract.RouteBootAssetsPrefix))
 	b.WriteString("}\n")
 
-	b.WriteString("\nmenuentry 'Capture Windows Image (.wim)' {\n")
+	b.WriteString("\nmenuentry 'Capture Windows Image' {\n")
 	b.WriteString("    echo 'Loading Linux Capture Agent (Protected Capture Mode)...'\n")
 	b.WriteString(fmt.Sprintf("    linux %s%svmlinuz server=%s lan_mode=capture quiet console=ttyS0 console=tty0\n", httpHost, contract.RouteBootAssetsPrefix, serverURL))
 	b.WriteString("    echo 'Loading initial ramdisk...'\n")

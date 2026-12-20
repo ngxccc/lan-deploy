@@ -183,7 +183,7 @@ func (q *QueueManager) StartCapture(
 	}
 	if c.Registration.Mode != contract.AgentModeCapture {
 		q.mu.Unlock()
-		return contract.ClientStatus{}, fmt.Errorf("máy trạm %s không boot ở chế độ Capture (lan_mode=capture); hãy chọn dòng 'Capture Windows Image (.wim)' trong menu PXE", c.ID)
+		return contract.ClientStatus{}, fmt.Errorf("máy trạm %s không boot ở chế độ Capture (lan_mode=capture); hãy chọn dòng 'Capture Windows Image' trong menu PXE", c.ID)
 	}
 	if c.State != contract.StatePendingApproval && c.State != contract.StateFailed && c.State != contract.StateRejected {
 		q.mu.Unlock()

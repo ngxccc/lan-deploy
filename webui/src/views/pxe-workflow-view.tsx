@@ -120,7 +120,7 @@ export function PXEWorkflowView({
   function handleStartCapture(c: ClientStatus, req: StartCaptureRequest) {
     void runServerAction(() => serverClient.startClientCapture(c.id, req), {
       successMessage: `Đã gửi lệnh Capture ${req.output_name} cho ${c.display_name || c.id}`,
-      errorMessage: "Không thể bắt đầu Capture WIM",
+      errorMessage: "Không thể bắt đầu Capture",
       onSuccess: onRefreshSnapshot,
     });
   }

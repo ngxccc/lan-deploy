@@ -4,6 +4,7 @@ import type {
   AutoShareSMBResponse,
   DeployConfig,
   DHCPMode,
+  ClientLayoutOverride,
   ClientLogResponse,
   LANScanReport,
   MulticastProbeReport,
@@ -45,6 +46,12 @@ export const serverClient = {
     return apiRequest(`/api/clients/${encodeURIComponent(id)}/approve`, {
       method: "POST",
       body: JSON.stringify({ target_disk: targetDisk }),
+    });
+  },
+  setClientLayout(id: string, layoutOverride: ClientLayoutOverride | null) {
+    return apiRequest(`/api/clients/${encodeURIComponent(id)}/layout`, {
+      method: "POST",
+      body: JSON.stringify({ layout_override: layoutOverride }),
     });
   },
   startClientCapture(id: string, req: StartCaptureRequest) {

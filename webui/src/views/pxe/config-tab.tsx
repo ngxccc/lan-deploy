@@ -139,18 +139,29 @@ export function PXEConfigTab({
         </div>
 
         {draft.layout_mode === "split_cd" && (
-          <div className="max-w-xs space-y-1.5">
-            <Label htmlFor="pxe-c-size">Dung lượng ổ C: (GB)</Label>
-            <Input
-              id="pxe-c-size"
-              type="number"
-              min={20}
-              max={4000}
-              value={draft.c_size_gb}
-              onChange={(e) =>
-                onPatchDraft({ c_size_gb: parseInt(e.target.value, 10) || 100 })
-              }
-            />
+          <div className="space-y-2.5">
+            <div className="max-w-xs space-y-1.5">
+              <Label htmlFor="pxe-c-size">Dung lượng ổ C: (GB)</Label>
+              <Input
+                id="pxe-c-size"
+                type="number"
+                min={20}
+                max={4000}
+                value={draft.c_size_gb}
+                onChange={(e) =>
+                  onPatchDraft({ c_size_gb: parseInt(e.target.value, 10) || 100 })
+                }
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Checkbox
+                checked={draft.allow_scale_down}
+                onCheckedChange={(v) => onPatchDraft({ allow_scale_down: Boolean(v) })}
+              />
+              <span>
+                Cho phép tự co giãn dung lượng ổ C: (tự chuyển sang Full C: khi ổ đĩa máy trạm nhỏ hơn cấu hình)
+              </span>
+            </label>
           </div>
         )}
 
@@ -369,7 +380,7 @@ export function PXEConfigTab({
             className="flex w-full items-center justify-between py-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
             <span>
-              Tùy chọn kỹ thuật nâng cao (Multicast bitrate, UDP port, Scale-down, Auto-Tune)
+              Tùy chọn kỹ thuật nâng cao (Multicast bitrate, UDP port, Auto-Tune)
             </span>
             {showAdvanced ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
           </button>
@@ -423,13 +434,6 @@ export function PXEConfigTab({
                   onChange={(e) => onPatchDraft({ multicast_max_bitrate: e.target.value })}
                 />
               </div>
-              <label className="flex items-center gap-2 text-xs sm:col-span-2">
-                <Checkbox
-                  checked={draft.allow_scale_down}
-                  onCheckedChange={(v) => onPatchDraft({ allow_scale_down: Boolean(v) })}
-                />
-                Cho phép tự co giãn dung lượng ổ C: khi ổ đĩa máy trạm nhỏ hơn cấu hình
-              </label>
               <label className="flex items-center gap-2 text-xs sm:col-span-2">
                 <Checkbox
                   checked={draft.network_auto_tune}

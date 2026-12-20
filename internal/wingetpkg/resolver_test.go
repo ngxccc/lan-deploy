@@ -166,3 +166,49 @@ Installers:
 		t.Fatalf("expected cache hit with 0 extra HTTP requests, got %d total", atomic.LoadInt32(&hits))
 	}
 }
+
+func TestResolveSkipsSubPackageDirsLikeChromeEXE(t *testing.T) {
+	const chromeYAML = `PackageIdentifier: Google.Chrome
+PackageVersion: 132.0.6834.83
+Installers:
+  - Architecture: x64
+    InstallerType: msi
+    InstallerUrl: https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi
+    InstallerSha256: 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF
+`
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifests/g/Google/Chrome":
+			_, _ = w.Write([]byte(`[
+				{"name":"131.0.6778.205","type":"dir"},
+				{"name":"132.0.6834.83","type":"dir"},
+				{"name":"Beta","type":"dir"},
+				{"name":"Canary","type":"dir"},
+				{"name":"Dev","type":"dir"},
+				{"name":"EXE","type":"dir"}
+			]`))
+		case "/manifests/g/Google/Chrome/132.0.6834.83":
+			_, _ = w.Write([]byte(`[{"name":"Google.Chrome.installer.yaml","type":"file","download_url":"` + srvURL + `/raw/chrome.yaml"}]`))
+		case "/raw/chrome.yaml":
+			_, _ = w.Write([]byte(chromeYAML))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	res := NewResolver(srv.Client())
+	res.APIBaseURL = srv.URL
+	got, err := res.Resolve(context.Background(), "Google.Chrome")
+	if err != nil {
+		t.Fatalf("Resolve(Google.Chrome) failed: %v", err)
+	}
+	if got.Version != "132.0.6834.83" {
+		t.Fatalf("expected version 132.0.6834.83, got %q", got.Version)
+	}
+	if got.InstallerType != "msi" {
+		t.Fatalf("expected msi installer, got %q", got.InstallerType)
+	}
+}

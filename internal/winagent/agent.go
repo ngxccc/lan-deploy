@@ -193,6 +193,9 @@ func runOneShot(ctx context.Context, version, serverURL, token, groups string, s
 	if manifest.ServerURL == "" {
 		manifest.ServerURL = resolvedURL
 	}
+	// One-shot Windows runs are not registered PXE clients; keep ServerURL for LAN downloads
+	// but clear ClientID so postinstall does not POST to PXE-only /api/clients/{id}/* endpoints.
+	manifest.ClientID = ""
 	manifest.KeepStagedFiles = false
 	manifest.RebootAfter = false
 
@@ -444,6 +447,9 @@ func executeRemoteJob(
 		if m.ServerURL == "" {
 			m.ServerURL = serverURL
 		}
+		// WinAgent already reports progress and uploads logs via /api/win-agents/{id}/*;
+		// clear ClientID so postinstall does not hit PXE-only /api/clients/{id}/* (HTTP 404).
+		m.ClientID = ""
 		rawM, _ := json.MarshalIndent(m, "", "  ")
 		_ = os.WriteFile(filepath.Join(workDir, "manifest.json"), rawM, 0o600)
 

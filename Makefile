@@ -5,7 +5,7 @@ RUNTIME_DIR ?= .runtime
 MCAST ?= 230.0.0.1:1234
 VM_ARGS ?=
 
-.PHONY: all build build-webui win linux test test-race test-webui vet lint \
+.PHONY: all build build-webui win linux test test-race test-webui test-checks vet lint \
         bootassets initramfs verify-transports run-dev dry-run-agent-legacy dry-run-agent-uefi \
         vm-lab-legacy vm-lab-uefi vm-vbox clean help
 
@@ -21,7 +21,8 @@ help:
 	@echo "  make test-webui            Run Web UI TypeScript typecheck & Bun unit tests"
 	@echo "  make test-race             Run Go race detector on concurrency-critical packages"
 	@echo "  make vet                   Run go vet across all packages"
-	@echo "  make lint                  Run deterministic repo guardrails (scripts/lint.sh)"
+	@echo "  make lint                  Run architecture guardrails (scripts/check-architecture.ts)"
+	@echo "  make test-checks           Run guardrail unit & integration tests (bun test scripts/)"
 	@echo "  make bootassets            Download/extract PXE boot assets (Debian/Ubuntu)"
 	@echo "  make initramfs             Build minimal Alpine initramfs (auto-trims host /lib/modules on Linux)"
 	@echo "  make verify-transports    Verify real Samba SMB mount & Native Go Multicast on Linux"
@@ -58,7 +59,10 @@ vet:
 	go vet ./...
 
 lint:
-	./scripts/lint.sh
+	bun scripts/check-architecture.ts
+
+test-checks:
+	bun test scripts/
 
 bootassets:
 	./scripts/fetch-bootassets.sh

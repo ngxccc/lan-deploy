@@ -75,6 +75,16 @@ func TestTypeScriptWireKeyParity(t *testing.T) {
 		{tsInterface: "Office365Status", goType: reflect.TypeOf(Office365Status{})},
 		{tsInterface: "RunnerArtifactMeta", goType: reflect.TypeOf(RunnerArtifactMeta{})},
 		{tsInterface: "ServerSnapshot", goType: reflect.TypeOf(ServerSnapshot{})},
+		{tsInterface: "ServerNetworkInfo", goType: reflect.TypeOf(ServerNetworkInfo{})},
+		{tsInterface: "NetworkAlert", goType: reflect.TypeOf(NetworkAlert{})},
+		{tsInterface: "CapturePartition", goType: reflect.TypeOf(CapturePartition{})},
+		{tsInterface: "TBIImagePartition", goType: reflect.TypeOf(TBIImagePartition{})},
+		{tsInterface: "AutoShareSMBResponse", goType: reflect.TypeOf(AutoShareSMBResponse{})},
+		{tsInterface: "AuthStatus", goType: reflect.TypeOf(AuthStatus{})},
+		{tsInterface: "ConsoleLogEntry", goType: reflect.TypeOf(ConsoleLogEntry{})},
+		{tsInterface: "StartCaptureRequest", goType: reflect.TypeOf(StartCaptureRequest{})},
+		{tsInterface: "RuntimeNetworkUpdateRequest", goType: reflect.TypeOf(RuntimeNetworkUpdateRequest{})},
+		{tsInterface: "TeraByteDownloadResponse", goType: reflect.TypeOf(TeraByteDownloadResponse{})},
 	}
 
 	for _, pair := range pairs {

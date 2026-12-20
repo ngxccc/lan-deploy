@@ -33,7 +33,6 @@ function formatProbeTime(iso?: string): string {
 
 interface MulticastPanelsProps {
   snapshot: ServerSnapshot;
-  probingMulticast?: boolean;
   onMulticastAction: (
     endpoint: "/api/multicast/start" | "/api/multicast/cancel" | "/api/multicast/probe",
     label: string
@@ -42,7 +41,6 @@ interface MulticastPanelsProps {
 
 export function MulticastPanels({
   snapshot,
-  probingMulticast = false,
   onMulticastAction,
 }: MulticastPanelsProps) {
   const mc = snapshot.multicast;
@@ -51,7 +49,6 @@ export function MulticastPanels({
   const probeMeta = mcProbe
     ? (PROBE_STATUS_META[mcProbe.status] ?? { label: mcProbe.status, variant: "outline" as const })
     : null;
-  void probingMulticast;
 
   return (
     <>

@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Card, CardContent, CardDescription, CardHeader } from "@/index";
-import { cn } from "@/lib/utils";
 
 interface StatCardProps {
   label: string;

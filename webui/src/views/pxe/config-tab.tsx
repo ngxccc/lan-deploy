@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Plus, Save, Share2, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Save, Share2 } from "lucide-react";
 import {
   Button,
   Card,
@@ -19,6 +19,7 @@ import {
   Switch,
 } from "@/index";
 import { formatBytes } from "@/lib/api";
+import { CustomPartitionEditor } from "./custom-partition-editor";
 import type {
   CustomPartitionSpec,
   DeployConfig,
@@ -59,9 +60,6 @@ export function PXEConfigTab({
   onSmbPasswordChange,
   onClearSmbPasswordChange,
   onPatchDraft,
-  onAddPartition,
-  onUpdatePartition,
-  onRemovePartition,
   onAutoShareSMB,
   onSave,
 }: PXEConfigTabProps) {
@@ -166,50 +164,10 @@ export function PXEConfigTab({
         )}
 
         {draft.layout_mode === "custom" && (
-          <div className="space-y-2.5 border-t border-border pt-4">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-medium">Danh sách phân vùng tùy chỉnh (tối đa 4)</span>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={(draft.custom_partitions?.length || 0) >= 4}
-                onClick={onAddPartition}
-              >
-                <Plus className="mr-1 size-3.5" />
-                Thêm ổ
-              </Button>
-            </div>
-            {(draft.custom_partitions ?? []).map((part, idx) => (
-              <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                <Input
-                  placeholder="Nhãn (VD: Windows)"
-                  value={part.label}
-                  onChange={(e) => onUpdatePartition(idx, { label: e.target.value })}
-                />
-                <Input
-                  type="number"
-                  min={1}
-                  disabled={Boolean(part.fill_remaining)}
-                  value={part.size_gb}
-                  onChange={(e) =>
-                    onUpdatePartition(idx, { size_gb: parseInt(e.target.value, 10) || 50 })
-                  }
-                />
-                <label className="flex items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={Boolean(part.fill_remaining)}
-                    onCheckedChange={(v) =>
-                      onUpdatePartition(idx, { fill_remaining: Boolean(v) })
-                    }
-                  />
-                  Lấy hết dung lượng còn lại
-                </label>
-                <Button size="sm" variant="ghost" onClick={() => onRemovePartition(idx)}>
-                  <Trash2 className="size-4" />
-                </Button>
-              </div>
-            ))}
-          </div>
+          <CustomPartitionEditor
+            partitions={draft.custom_partitions ?? []}
+            onChange={(next) => onPatchDraft({ custom_partitions: next })}
+          />
         )}
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">

@@ -48,11 +48,12 @@ func (h *HTTPHandler) handleSMBAutoShare(w http.ResponseWriter, r *http.Request)
 	h.queue.InvalidateSMBDetection()
 	h.BroadcastSnapshot()
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"share_url":  res.ShareURL,
-		"username":   res.Username,
-		"share_name": res.ShareName,
-		"config":     h.queue.MaskedConfig(),
+	cfgCopy := h.queue.MaskedConfig()
+	writeJSON(w, http.StatusOK, contract.AutoShareSMBResponse{
+		ShareURL:  res.ShareURL,
+		Username:  res.Username,
+		ShareName: res.ShareName,
+		Config:    &cfgCopy,
 	})
 }
 
@@ -118,7 +119,7 @@ func (h *HTTPHandler) handleWindowsRunnerBinary(w http.ResponseWriter, r *http.R
 // stripped Windows Lite (no winget.exe / Microsoft Store) share one upstream lookup.
 func (h *HTTPHandler) handleWingetResolve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ GET")
+		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
 	pkgID := strings.TrimSpace(r.URL.Query().Get("id"))
@@ -141,7 +142,7 @@ func (h *HTTPHandler) handleWingetResolve(w http.ResponseWriter, r *http.Request
 // so isolated lab PCs without Internet or DNS can download verified .msi/.exe files over LAN.
 func (h *HTTPHandler) handleWingetDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ GET/HEAD")
+		writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodHead)
 		return
 	}
 	if h.wingetCache == nil || h.wingetCache.CacheDir() == "" {
@@ -204,10 +205,10 @@ func (h *HTTPHandler) handleSMBAutoSharePostInstall(w http.ResponseWriter, r *ht
 	}
 	h.queue.InvalidateSMBDetection()
 	h.BroadcastSnapshot()
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"share_url":  res.ShareURL,
-		"username":   res.Username,
-		"share_name": res.ShareName,
+	writeJSON(w, http.StatusOK, contract.AutoShareSMBResponse{
+		ShareURL:  res.ShareURL,
+		Username:  res.Username,
+		ShareName: res.ShareName,
 	})
 }
 

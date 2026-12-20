@@ -7,6 +7,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  toast,
 } from "@/index";
 import { apiRequest } from "@/lib/api";
 import type { ClientStatus } from "@/types/api";
@@ -21,6 +22,27 @@ export function TBIPickerDialog({ client: tbiPickerClient, onClose }: TBIPickerD
   const setTbiPickerClient = (next: ClientStatus | null) => {
     if (!next) onClose();
   };
+
+  async function submitPartition(partId: string) {
+    if (!tbiPickerClient) return;
+    setTbiSubmitting(true);
+    try {
+      await apiRequest(`/api/clients/${encodeURIComponent(tbiPickerClient.id)}/select-tbi-partition`, {
+        method: "POST",
+        body: JSON.stringify({ part_id: partId }),
+      });
+      toast.success(
+        partId === "all"
+          ? "Đã chọn restore toàn bộ phân vùng .tbi"
+          : `Đã chọn phân vùng ${partId}`
+      );
+      setTbiPickerClient(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Chọn phân vùng .tbi thất bại");
+    } finally {
+      setTbiSubmitting(false);
+    }
+  }
 
   return (
       <Dialog open={Boolean(tbiPickerClient)} onOpenChange={(open) => { if (!open) setTbiPickerClient(null); }}>
@@ -39,19 +61,7 @@ export function TBIPickerDialog({ client: tbiPickerClient, onClose }: TBIPickerD
                 variant="outline"
                 className="h-auto w-full justify-start py-2 text-left font-mono text-xs"
                 disabled={tbiSubmitting || !tbiPickerClient}
-                onClick={async () => {
-                  if (!tbiPickerClient) return;
-                  setTbiSubmitting(true);
-                  try {
-                    await apiRequest(`/api/clients/${encodeURIComponent(tbiPickerClient.id)}/select-tbi-partition`, {
-                      method: "POST",
-                      body: JSON.stringify({ part_id: p.id }),
-                    });
-                    setTbiPickerClient(null);
-                  } finally {
-                    setTbiSubmitting(false);
-                  }
-                }}
+                onClick={() => void submitPartition(p.id)}
               >
                 <span className="mr-2 font-semibold text-primary">{p.id}</span>
                 <span className="truncate text-muted-foreground">{p.label || p.raw_line || ""}</span>
@@ -64,19 +74,7 @@ export function TBIPickerDialog({ client: tbiPickerClient, onClose }: TBIPickerD
             </Button>
             <Button
               disabled={tbiSubmitting || !tbiPickerClient}
-              onClick={async () => {
-                if (!tbiPickerClient) return;
-                setTbiSubmitting(true);
-                try {
-                  await apiRequest(`/api/clients/${encodeURIComponent(tbiPickerClient.id)}/select-tbi-partition`, {
-                    method: "POST",
-                    body: JSON.stringify({ part_id: "all" }),
-                  });
-                  setTbiPickerClient(null);
-                } finally {
-                  setTbiSubmitting(false);
-                }
-              }}
+              onClick={() => void submitPartition("all")}
             >
               Chọn tất cả (toàn bộ ảnh)
             </Button>

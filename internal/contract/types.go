@@ -13,6 +13,8 @@ const (
 	RoutePostInstallPrefix = "/postinstall/"
 	RoutePostInstallFiles  = "/api/postinstall/files"
 	RouteBootBCDPrefix     = "/boot/bcd/"
+	RouteBootIPXE          = "/boot/boot.ipxe"
+	RouteBootGRUB          = "/boot/grub.cfg"
 	RouteBootBCDLegacy     = "/boot/bcd/legacy"
 	RouteBootBCDUEFI         = "/boot/bcd/uefi"
 	RouteBootWinPEUEFIPrefix = "/boot/winpe-uefi/"
@@ -781,3 +783,36 @@ const (
 	APIPathServerUpdateCheck = "/api/server/update/check"
 	APIPathServerUpdateApply = "/api/server/update/apply"
 )
+
+// AuthStatus reports the caller's admin session and PIN configuration state.
+type AuthStatus struct {
+	Authenticated bool `json:"authenticated"`
+	IsLoopback    bool `json:"is_loopback"`
+	HasAdminPIN   bool `json:"has_admin_pin"`
+}
+
+// AutoShareSMBResponse reports the provisioned SMB share details and optional updated config.
+type AutoShareSMBResponse struct {
+	ShareURL  string        `json:"share_url"`
+	Username  string        `json:"username,omitempty"`
+	ShareName string        `json:"share_name,omitempty"`
+	Config    *DeployConfig `json:"config,omitempty"`
+}
+
+// ConsoleLogEntry represents a single captured server console log line.
+type ConsoleLogEntry struct {
+	Seq       uint64 `json:"seq"`
+	Timestamp string `json:"timestamp"`
+	Level     string `json:"level"`
+	Message   string `json:"message"`
+}
+
+// TeraByteDownloadResponse summarizes a TeraByte imagel download or import result.
+type TeraByteDownloadResponse struct {
+	OK          bool           `json:"ok"`
+	BinaryPath  string         `json:"binary_path"`
+	SizeBytes   int64          `json:"size_bytes"`
+	SourceEntry string         `json:"source_entry"`
+	UsedRange   bool           `json:"used_range"`
+	Plugins     []PluginStatus `json:"plugins,omitempty"`
+}

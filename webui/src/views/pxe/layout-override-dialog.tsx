@@ -1,8 +1,6 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
 import {
   Button,
-  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -16,8 +14,10 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  toast,
 } from "@/index";
 import { apiRequest, formatBytes } from "@/lib/api";
+import { CustomPartitionEditor } from "./custom-partition-editor";
 import type {
   ClientLayoutOverride,
   ClientStatus,
@@ -148,90 +148,10 @@ export function LayoutOverrideDialog({
             )}
 
             {layoutMode === "custom" && (
-              <div className="space-y-2.5 border-t border-border pt-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    Phân vùng tùy chỉnh (tối đa 4 ổ: C:, D:, E:, F:)
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={layoutCustomParts.length >= 4}
-                    onClick={() =>
-                      setLayoutCustomParts((prev) => [
-                        ...prev,
-                        { label: `Data${prev.length}`, size_gb: 30, fill_remaining: false },
-                      ])
-                    }
-                  >
-                    <Plus className="mr-1 size-3.5" />
-                    Thêm ổ
-                  </Button>
-                </div>
-                {layoutCustomParts.map((part, idx) => {
-                  const letter = ["C", "D", "E", "F"][idx] || "?";
-                  return (
-                    <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                      <span className="col-span-1 font-mono text-xs font-semibold">{letter}:</span>
-                      <Input
-                        className="col-span-4 h-8 text-xs"
-                        value={part.label}
-                        placeholder="Nhãn ổ"
-                        onChange={(e) =>
-                          setLayoutCustomParts((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, label: e.target.value } : item))
-                          )
-                        }
-                      />
-                      <Input
-                        className="col-span-3 h-8 text-xs"
-                        type="number"
-                        min={1}
-                        disabled={part.fill_remaining}
-                        value={part.fill_remaining ? "" : part.size_gb}
-                        placeholder={part.fill_remaining ? "Phần còn lại" : "GB"}
-                        onChange={(e) =>
-                          setLayoutCustomParts((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, size_gb: parseInt(e.target.value, 10) || 0 } : item
-                            )
-                          )
-                        }
-                      />
-                      <label className="col-span-3 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                        <Checkbox
-                          checked={part.fill_remaining}
-                          onCheckedChange={(v) =>
-                            setLayoutCustomParts((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? { ...item, fill_remaining: Boolean(v), size_gb: Boolean(v) ? 0 : item.size_gb || 30 }
-                                  : Boolean(v)
-                                    ? { ...item, fill_remaining: false }
-                                    : item
-                              )
-                            )
-                          }
-                        />
-                        Còn lại
-                      </label>
-                      <div className="col-span-1 flex justify-end">
-                        {idx > 0 && (
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            onClick={() =>
-                              setLayoutCustomParts((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                          >
-                            <Trash2 className="size-3.5 text-destructive" />
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+              <CustomPartitionEditor
+                partitions={layoutCustomParts}
+                onChange={setLayoutCustomParts}
+              />
             )}
           </div>
           <DialogFooter>
@@ -261,6 +181,10 @@ export function LayoutOverrideDialog({
                     });
                   }
                   setLayoutClient(null);
+                } catch (err) {
+                  if (!onSetClientLayout) {
+                    toast.error(err instanceof Error ? err.message : "Lưu chia ổ riêng thất bại");
+                  }
                 } finally {
                   setLayoutSaving(false);
                 }

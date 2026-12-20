@@ -10,15 +10,7 @@ import {
   CardTitle,
 } from "@/index";
 import { apiRequest, formatBytes } from "@/lib/api";
-import type { ImageFile, PluginStatus } from "@/types/api";
-
-interface TeraByteDownloadResponse {
-  ok: boolean;
-  binary_path: string;
-  size_bytes: number;
-  source_entry: string;
-  used_range: boolean;
-}
+import type { ImageFile, PluginStatus, TeraByteDownloadResponse } from "@/types/api";
 
 interface PXEImagesTabProps {
   images: ImageFile[];

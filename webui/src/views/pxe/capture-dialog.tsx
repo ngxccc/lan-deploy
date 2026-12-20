@@ -137,9 +137,15 @@ export function CaptureDialog({
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="lzx">LZX (Chuẩn · Khuyên dùng)</SelectItem>
-                      <SelectItem value="xpress">XPRESS (Nhanh)</SelectItem>
-                      <SelectItem value="lzms">LZMS (Nhỏ nhất · Chậm)</SelectItem>
+                      <SelectItem value="lzx">
+                        {captureEngine === "partclone" ? "Zstd -3 (Chuẩn · Khuyên dùng)" : "LZX (Chuẩn · Khuyên dùng)"}
+                      </SelectItem>
+                      <SelectItem value="xpress">
+                        {captureEngine === "partclone" ? "Zstd -1 (Nhanh)" : "XPRESS (Nhanh)"}
+                      </SelectItem>
+                      <SelectItem value="lzms">
+                        {captureEngine === "partclone" ? "Zstd -9 (Nhỏ nhất · Chậm)" : "LZMS (Nhỏ nhất · Chậm)"}
+                      </SelectItem>
                     </SelectContent>
                   </Select>
                 )}

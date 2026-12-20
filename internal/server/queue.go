@@ -338,6 +338,7 @@ func (q *QueueManager) SetClientIdentity(clientID string, identity contract.Mach
 	}
 	q.mu.RUnlock()
 
+	prev, hadPrev := q.machineStore.Get(key)
 	saved, err := q.machineStore.Set(key, identity)
 	if err != nil {
 		return contract.ClientStatus{}, err
@@ -347,6 +348,11 @@ func (q *QueueManager) SetClientIdentity(clientID string, identity contract.Mach
 	c, ok = q.findClientLocked(clientID)
 	if !ok {
 		q.mu.Unlock()
+		if hadPrev {
+			_, _ = q.machineStore.Set(key, prev)
+		} else {
+			_, _ = q.machineStore.Set(key, contract.MachineIdentity{})
+		}
 		return contract.ClientStatus{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
 	q.applyIdentityLocked(c)
@@ -844,7 +850,7 @@ func resolveClientPostInstall(model string, pi contract.PostInstallConfig) contr
 	return pi
 }
 
-func (q *QueueManager) resolveClientPostInstallLocked(model, serverBaseURL string, cfg contract.DeployConfig) contract.PostInstallConfig {
+func (q *QueueManager) resolveClientPostInstall(model, serverBaseURL string, cfg contract.DeployConfig) contract.PostInstallConfig {
 	pi := resolveClientPostInstall(model, cfg.PostInstall)
 	if pi.Office365 != nil && pi.Office365.Enabled {
 		copyO365 := *pi.Office365

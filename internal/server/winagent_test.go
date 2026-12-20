@@ -206,14 +206,14 @@ func TestPXEOptInWinAgentTokenPropagation(t *testing.T) {
 		ServerIP:      "10.0.0.1",
 		InterfaceName: "eth0",
 	})
-	resolvedOn := qm.resolveClientPostInstallLocked("OptiPlex 7010", "http://10.0.0.1:8080", saved)
+	resolvedOn := qm.resolveClientPostInstall("OptiPlex 7010", "http://10.0.0.1:8080", saved)
 	if !resolvedOn.InstallWinAgent || resolvedOn.WinAgentToken != token {
 		t.Fatalf("expected active cluster token injected when InstallWinAgent=true, got %+v", resolvedOn)
 	}
 
 	savedOff := saved
 	savedOff.PostInstall.InstallWinAgent = false
-	resolvedOff := qm.resolveClientPostInstallLocked("OptiPlex 7010", "http://10.0.0.1:8080", savedOff)
+	resolvedOff := qm.resolveClientPostInstall("OptiPlex 7010", "http://10.0.0.1:8080", savedOff)
 	if resolvedOff.WinAgentToken != "" {
 		t.Fatalf("expected empty WinAgentToken when InstallWinAgent=false, got %q", resolvedOff.WinAgentToken)
 	}

@@ -140,7 +140,7 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 	q.mu.Unlock()
 
 	if needPostInstall && resp.Task != nil {
-		resp.Task.PostInstall = q.resolveClientPostInstallLocked(postInstallModel, postInstallBase, cfg)
+		resp.Task.PostInstall = q.resolveClientPostInstall(postInstallModel, postInstallBase, cfg)
 	}
 
 	return resp, nil

@@ -339,7 +339,9 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		if smbFirewallApplied || runtime.GOOS != "windows" {
 			fwErr = hostops.RemoveAllFirewallRules(context.Background(), *httpPortFlag)
 		} else {
-			fwErr = hostops.RemoveWindowsFirewallRules(context.Background(), nil, hostops.StandardFirewallRules(*httpPortFlag, false))
+			fwCtx, fwCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			fwErr = hostops.RemoveWindowsFirewallRules(fwCtx, nil, hostops.StandardFirewallRules(*httpPortFlag, false))
+			fwCancel()
 		}
 		if fwErr != nil {
 			log.Printf("Cảnh báo dọn dẹp firewall: %v", fwErr)

@@ -519,7 +519,7 @@ func CheckAndSelfUpdate(ctx context.Context, client *http.Client, serverURL, tok
 	dlClient := &http.Client{Timeout: 5 * time.Minute}
 	if client != nil {
 		c := *client
-		if c.Timeout > 0 && c.Timeout < 5*time.Minute {
+		if c.Timeout <= 0 || c.Timeout < 5*time.Minute {
 			c.Timeout = 5 * time.Minute
 		}
 		dlClient = &c

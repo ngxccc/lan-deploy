@@ -504,6 +504,7 @@ type PostInstallManifest struct {
 	WinAgentToken    string            `json:"win_agent_token,omitempty"`
 	RebootAfter      bool              `json:"reboot_after"`
 	KeepStagedFiles  bool              `json:"keep_staged_files"`
+	SkipPXEReporting bool              `json:"skip_pxe_reporting,omitempty"`
 }
 
 // PostInstallFileList is returned by GET /api/postinstall/files for folder packs.

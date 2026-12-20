@@ -216,6 +216,16 @@ export interface NICInfo {
   tx_dropped?: number;
 }
 
+export interface CapturePartition {
+  path: string;
+  fs_type?: string;
+  size?: string;
+  label?: string;
+  has_kernel?: boolean;
+  bitlocker?: boolean;
+  hibernated?: boolean;
+}
+
 export interface ClientRegistration {
   mac: string;
   ip: string;
@@ -238,6 +248,7 @@ export interface ClientRegistration {
   cifs_supported?: boolean;
   arch: string;
   mode?: "deploy" | "capture";
+  capture_partitions?: CapturePartition[];
   disks: DiskInfo[];
 }
 

@@ -185,6 +185,14 @@ func (r *AgentRunner) ProbeHardware() (contract.ClientRegistration, error) {
 	if reg.NIC != nil && strings.TrimSpace(reg.NIC.Name) != "" {
 		r.bootNICName = strings.TrimSpace(reg.NIC.Name)
 	}
+	if r.mode == contract.AgentModeCapture {
+		if parts, pErr := r.probeCapturePartitions(context.Background(), ""); pErr != nil {
+			r.log("[CAPTURE] Initial partition scan failed: %v", pErr)
+		} else {
+			reg.CapturePartitions = toContractCapturePartitions(parts)
+			r.log("[CAPTURE] Initial scan found %d Windows/NTFS/BitLocker partition(s)", len(reg.CapturePartitions))
+		}
+	}
 	return reg, nil
 }
 

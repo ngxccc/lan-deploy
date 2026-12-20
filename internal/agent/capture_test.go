@@ -5,12 +5,49 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"lan-deploy/internal/contract"
 )
+
+func TestParseBlkidExportAndCaseInsensitiveKernel(t *testing.T) {
+	raw := `DEVNAME=/dev/sda1
+UUID=1234-ABCD
+TYPE=vfat
+LABEL=ESP
+
+DEVNAME=/dev/sda3
+UUID=0123456789ABCDEF
+LABEL=Win10
+TYPE=ntfs
+`
+	meta := ParseBlkidExport(raw)
+	if meta["/dev/sda3"].FSType != "ntfs" || meta["/dev/sda3"].Label != "Win10" {
+		t.Fatalf("unexpected blkid parse result: %+v", meta["/dev/sda3"])
+	}
+	if meta["/dev/sda1"].FSType != "vfat" {
+		t.Fatalf("expected vfat for /dev/sda1, got %+v", meta["/dev/sda1"])
+	}
+
+	root := t.TempDir()
+	winDir := filepath.Join(root, "WINDOWS", "system32")
+	if err := os.MkdirAll(winDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(winDir, "NTOSKRNL.EXE"), []byte("mz"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !hasPathCaseInsensitive(root, "Windows", "System32", "ntoskrnl.exe") {
+		t.Fatal("expected case-insensitive kernel detection to match WINDOWS/system32/NTOSKRNL.EXE")
+	}
+	if hasPathCaseInsensitive(root, "hiberfil.sys") {
+		t.Fatal("did not expect hiberfil.sys to exist")
+	}
+}
 
 func TestParseModeFromCmdline(t *testing.T) {
 	if got := ParseModeFromCmdline("server=http://192.168.50.1:8080 lan_mode=capture quiet"); got != contract.AgentModeCapture {

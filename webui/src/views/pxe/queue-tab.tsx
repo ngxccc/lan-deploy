@@ -102,6 +102,7 @@ export function PXEQueueTab({
   const [captureOutput, setCaptureOutput] = useState("windows-golden.wim");
   const [captureCompression, setCaptureCompression] = useState<"lzx" | "xpress" | "lzms">("lzx");
   const [captureSourcePart, setCaptureSourcePart] = useState("");
+  const [captureManualPart, setCaptureManualPart] = useState(false);
   const [capturePostAction, setCapturePostAction] = useState<"shutdown" | "reboot" | "idle">("shutdown");
   const mc = snapshot.multicast;
   const mcProbe = snapshot.network?.multicast_probe;
@@ -443,8 +444,12 @@ export function PXEQueueTab({
                               <Button
                                 size="sm"
                                 onClick={() => {
+                                  const scanned = c.registration.capture_partitions ?? [];
+                                  const cleanWin = scanned.find((p) => p.has_kernel && !p.hibernated && !p.bitlocker);
+                                  const fallback = scanned.find((p) => p.has_kernel) ?? scanned[0];
                                   setCaptureOutput(c.capture_output_name || "windows-golden.wim");
-                                  setCaptureSourcePart("");
+                                  setCaptureSourcePart(cleanWin?.path ?? fallback?.path ?? "");
+                                  setCaptureManualPart(scanned.length === 0);
                                   setCaptureClient(c);
                                 }}
                               >
@@ -548,14 +553,79 @@ export function PXEQueueTab({
                 </Select>
               </div>
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="capture-part">Phân vùng nguồn (tùy chọn)</Label>
-              <Input
-                id="capture-part"
-                value={captureSourcePart}
-                onChange={(e) => setCaptureSourcePart(e.target.value)}
-                placeholder="Để trống để tự tìm phân vùng Windows (vd: /dev/sda3)"
-              />
+            <div className="space-y-1.5">
+              <Label htmlFor="capture-part">Phân vùng Windows nguồn</Label>
+              {(() => {
+                const scanned = captureClient?.registration.capture_partitions ?? [];
+                const formatPart = (p: (typeof scanned)[number]) => {
+                  const status = p.bitlocker
+                    ? "BitLocker"
+                    : p.hibernated
+                      ? "Hibernated"
+                      : p.has_kernel
+                        ? "Windows"
+                        : (p.fs_type || "NTFS").toUpperCase();
+                  return [p.path, p.label, p.size, `[${status}]`].filter(Boolean).join(" · ");
+                };
+                if (scanned.length === 0) {
+                  return (
+                    <>
+                      <Input
+                        id="capture-part"
+                        value={captureSourcePart}
+                        onChange={(e) => setCaptureSourcePart(e.target.value)}
+                        placeholder="Để trống để tự tìm phân vùng Windows (vd: /dev/sda3)"
+                      />
+                      <p className="text-[11px] text-muted-foreground">
+                        Chưa tự phát hiện được phân vùng Windows khi đăng ký. Có thể để trống để quét lại hoặc nhập tay.
+                      </p>
+                    </>
+                  );
+                }
+                const selectedValue = captureManualPart ? "__manual__" : captureSourcePart;
+                const selectedObj = scanned.find((p) => p.path === captureSourcePart);
+                return (
+                  <div className="space-y-2">
+                    <Select
+                      value={selectedValue}
+                      onValueChange={(v) => {
+                        if (v === "__manual__") {
+                          setCaptureManualPart(true);
+                          setCaptureSourcePart("");
+                        } else if (v) {
+                          setCaptureManualPart(false);
+                          setCaptureSourcePart(v);
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm" id="capture-part">
+                        <SelectValue>
+                          {captureManualPart
+                            ? "Nhập tay đường dẫn phân vùng..."
+                            : selectedObj
+                              ? formatPart(selectedObj)
+                              : "Chọn phân vùng nguồn"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {scanned.map((p) => (
+                          <SelectItem key={p.path} value={p.path}>
+                            {formatPart(p)}
+                          </SelectItem>
+                        ))}
+                        <SelectItem value="__manual__">Nhập tay đường dẫn phân vùng...</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    {captureManualPart && (
+                      <Input
+                        value={captureSourcePart}
+                        onChange={(e) => setCaptureSourcePart(e.target.value)}
+                        placeholder="vd: /dev/sda3 hoặc /dev/nvme0n1p3"
+                      />
+                    )}
+                  </div>
+                );
+              })()}
             </div>
             {onAutoShareCapturesSMB && (
               <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">

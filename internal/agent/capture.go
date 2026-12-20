@@ -164,56 +164,211 @@ func validateLinuxPartition(c LinuxPartitionCandidate) error {
 	return nil
 }
 
-func (r *AgentRunner) discoverWindowsPartition(ctx context.Context, explicitPart string) (LinuxPartitionCandidate, error) {
+// ParseBlkidExport parses `blkid -o export` output into a map keyed by device path (DEVNAME).
+func ParseBlkidExport(output string) map[string]struct{ FSType, Label string } {
+	res := make(map[string]struct{ FSType, Label string })
+	var dev, fsType, label string
+	flush := func() {
+		if dev != "" {
+			res[dev] = struct{ FSType, Label string }{FSType: fsType, Label: label}
+		}
+		dev, fsType, label = "", "", ""
+	}
+	for _, raw := range strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			flush()
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		val := strings.TrimSpace(line[eq+1:])
+		switch key {
+		case "DEVNAME":
+			dev = val
+		case "TYPE":
+			fsType = val
+		case "LABEL":
+			label = val
+		}
+	}
+	flush()
+	return res
+}
+
+func hasPathCaseInsensitive(root string, segments ...string) bool {
+	cur := root
+	for _, seg := range segments {
+		entries, err := os.ReadDir(cur)
+		if err != nil {
+			return false
+		}
+		found := ""
+		for _, e := range entries {
+			if strings.EqualFold(e.Name(), seg) {
+				found = filepath.Join(cur, e.Name())
+				break
+			}
+		}
+		if found == "" {
+			return false
+		}
+		cur = found
+	}
+	return true
+}
+
+func toContractCapturePartitions(cands []LinuxPartitionCandidate) []contract.CapturePartition {
+	if len(cands) == 0 {
+		return nil
+	}
+	out := make([]contract.CapturePartition, 0, len(cands))
+	for _, c := range cands {
+		if !c.HasKernel && !c.BitLocker && !strings.EqualFold(c.FSType, "ntfs") {
+			continue
+		}
+		out = append(out, contract.CapturePartition{
+			Path:       c.Path,
+			FSType:     c.FSType,
+			Size:       c.Size,
+			Label:      c.Label,
+			HasKernel:  c.HasKernel,
+			BitLocker:  c.BitLocker,
+			Hibernated: c.Hibernated,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (r *AgentRunner) probeCapturePartitions(ctx context.Context, explicitPart string) ([]LinuxPartitionCandidate, error) {
+	explicit := strings.TrimSpace(explicitPart)
 	if r.dryRun {
-		part := strings.TrimSpace(explicitPart)
+		part := explicit
 		if part == "" {
 			part = "/dev/sda3"
 		}
-		return LinuxPartitionCandidate{
+		return []LinuxPartitionCandidate{{
 			Path:      part,
 			FSType:    "ntfs",
 			Size:      "100G",
 			Label:     "Windows",
 			HasKernel: true,
-		}, nil
+		}}, nil
 	}
 
-	out, err := r.host.Run(ctx, deploy.CommandSpec{Name: "lsblk", Args: []string{"-P", "-o", "NAME,PATH,FSTYPE,SIZE,LABEL"}})
-	if err != nil {
-		return LinuxPartitionCandidate{}, fmt.Errorf("discover partitions via lsblk: %w", err)
+	var rawCands []LinuxPartitionCandidate
+	out, lsblkErr := r.host.Run(ctx, deploy.CommandSpec{Name: "lsblk", Args: []string{"-P", "-o", "NAME,PATH,FSTYPE,SIZE,LABEL"}})
+	if lsblkErr != nil {
+		r.log("[CAPTURE] lsblk failed: %v", lsblkErr)
+	} else {
+		rawCands = ParseLSBLKPairs(string(out))
 	}
-	rawCands := ParseLSBLKPairs(string(out))
+
+	needBlkid := len(rawCands) == 0
+	for _, c := range rawCands {
+		if strings.TrimSpace(c.FSType) == "" {
+			needBlkid = true
+			break
+		}
+	}
+	if needBlkid {
+		blkidOut, blkidErr := r.host.Run(ctx, deploy.CommandSpec{Name: "blkid", Args: []string{"-o", "export"}})
+		if blkidErr != nil {
+			r.log("[CAPTURE] blkid fallback failed: %v", blkidErr)
+		} else {
+			meta := ParseBlkidExport(string(blkidOut))
+			seen := make(map[string]bool, len(rawCands))
+			for i := range rawCands {
+				seen[rawCands[i].Path] = true
+				if info, ok := meta[rawCands[i].Path]; ok {
+					if strings.TrimSpace(rawCands[i].FSType) == "" && info.FSType != "" {
+						rawCands[i].FSType = info.FSType
+					}
+					if strings.TrimSpace(rawCands[i].Label) == "" && info.Label != "" {
+						rawCands[i].Label = info.Label
+					}
+					if strings.EqualFold(rawCands[i].FSType, "BitLocker") {
+						rawCands[i].BitLocker = true
+					}
+				}
+			}
+			for dev, info := range meta {
+				if seen[dev] {
+					continue
+				}
+				rawCands = append(rawCands, LinuxPartitionCandidate{
+					Path:      dev,
+					FSType:    info.FSType,
+					Label:     info.Label,
+					BitLocker: strings.EqualFold(info.FSType, "BitLocker"),
+				})
+			}
+		}
+	}
+
+	if len(rawCands) == 0 && lsblkErr != nil {
+		return nil, fmt.Errorf("discover partitions via lsblk: %w", lsblkErr)
+	}
+
+	r.log("[CAPTURE] Discovered %d block device(s)/partition(s)", len(rawCands))
+	for _, c := range rawCands {
+		r.log("[CAPTURE]   %s fstype=%q size=%s label=%q", c.Path, c.FSType, c.Size, c.Label)
+	}
 
 	probeMount := filepath.Join(r.workDir, "capture_probe_mnt")
+	if err := os.MkdirAll(probeMount, 0o755); err != nil {
+		return nil, fmt.Errorf("create probe mount dir %s: %w", probeMount, err)
+	}
+
 	var inspected []LinuxPartitionCandidate
 	for _, c := range rawCands {
+		if explicit != "" && c.Path != explicit {
+			continue
+		}
 		if c.BitLocker {
 			inspected = append(inspected, c)
 			continue
 		}
-		if !strings.EqualFold(c.FSType, "ntfs") {
+		isExplicit := explicit != "" && c.Path == explicit
+		if !isExplicit && !strings.EqualFold(c.FSType, "ntfs") {
 			continue
 		}
-		unmount, mErr := r.host.MountNTFS(ctx, c.Path, probeMount)
+
+		mOut, mErr := r.host.Run(ctx, deploy.CommandSpec{Name: "ntfs-3g", Args: []string{"-o", "ro", c.Path, probeMount}})
 		if mErr != nil {
-			// If ntfs-3g refuses to mount because of hibernation/dirty state, surface as Hibernated.
-			lowerErr := strings.ToLower(mErr.Error())
-			if strings.Contains(lowerErr, "hibernat") || strings.Contains(lowerErr, "unsafe state") {
+			detail := strings.TrimSpace(string(mOut))
+			r.log("[CAPTURE] Probe-mount %s (ro) failed: %v (%s)", c.Path, mErr, detail)
+			combined := strings.ToLower(mErr.Error() + " " + detail)
+			if strings.Contains(combined, "hibernat") || strings.Contains(combined, "unsafe state") {
 				c.HasKernel = true
 				c.Hibernated = true
 				inspected = append(inspected, c)
+				continue
+			}
+			if isExplicit {
+				return nil, fmt.Errorf("mount NTFS %s read-only failed: %w (%s)", c.Path, mErr, detail)
 			}
 			continue
 		}
-		if _, statErr := os.Stat(filepath.Join(probeMount, "Windows", "System32", "ntoskrnl.exe")); statErr == nil {
-			c.HasKernel = true
-		}
-		if _, statErr := os.Stat(filepath.Join(probeMount, "hiberfil.sys")); statErr == nil {
-			c.Hibernated = true
-		}
-		unmount()
+		c.HasKernel = hasPathCaseInsensitive(probeMount, "Windows", "System32", "ntoskrnl.exe")
+		c.Hibernated = hasPathCaseInsensitive(probeMount, "hiberfil.sys")
+		_, _ = deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{probeMount}})
+		r.log("[CAPTURE] Probed %s: hasKernel=%v hibernated=%v", c.Path, c.HasKernel, c.Hibernated)
 		inspected = append(inspected, c)
+	}
+	return inspected, nil
+}
+
+func (r *AgentRunner) discoverWindowsPartition(ctx context.Context, explicitPart string) (LinuxPartitionCandidate, error) {
+	inspected, err := r.probeCapturePartitions(ctx, explicitPart)
+	if err != nil {
+		return LinuxPartitionCandidate{}, err
 	}
 	return SelectLinuxWindowsPartition(inspected, explicitPart)
 }

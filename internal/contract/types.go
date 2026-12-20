@@ -302,30 +302,42 @@ type MachineIdentity struct {
 	UpdatedAt       time.Time `json:"updated_at,omitempty"`
 }
 
+// CapturePartition describes a Windows/NTFS/BitLocker partition discovered read-only in capture mode.
+type CapturePartition struct {
+	Path       string `json:"path"`
+	FSType     string `json:"fs_type,omitempty"`
+	Size       string `json:"size,omitempty"`
+	Label      string `json:"label,omitempty"`
+	HasKernel  bool   `json:"has_kernel,omitempty"`
+	BitLocker  bool   `json:"bitlocker,omitempty"`
+	Hibernated bool   `json:"hibernated,omitempty"`
+}
+
 // ClientRegistration is sent by the Linux client agent upon boot.
 type ClientRegistration struct {
-	MAC              string       `json:"mac"`
-	IP               string       `json:"ip"`
-	Model            string       `json:"model"`                       // from DMI product_name (e.g. HP Compaq 6000 Pro AiO)
-	Vendor           string       `json:"vendor"`                      // from DMI sys_vendor
-	Serial           string       `json:"serial"`                      // from DMI product_serial
-	AssetTag         string       `json:"asset_tag,omitempty"`         // from DMI chassis_asset_tag
-	BoardVendor      string       `json:"board_vendor,omitempty"`      // from DMI board_vendor
-	BoardName        string       `json:"board_name,omitempty"`        // from DMI board_name
-	BIOSVersion      string       `json:"bios_version,omitempty"`      // from DMI bios_version
-	CPUModel         string       `json:"cpu_model,omitempty"`         // from /proc/cpuinfo
-	CPUCores         int          `json:"cpu_cores,omitempty"`         // physical cores
-	CPUThreads       int          `json:"cpu_threads,omitempty"`       // logical CPU threads
-	GPUs             []GPUInfo    `json:"gpus,omitempty"`              // PCI VGA/3D controllers
-	NIC              *NICInfo     `json:"nic,omitempty"`               // active boot NIC details
-	ExistingHostname string       `json:"existing_hostname,omitempty"` // read-only probe from existing Windows SYSTEM hive
-	RAMBytes         uint64       `json:"ram_bytes"`
-	Firmware         FirmwareMode `json:"firmware"`
-	SecureBoot       bool         `json:"secure_boot"`
-	CIFSSupported    bool         `json:"cifs_supported,omitempty"` // true when Linux kernel /proc/filesystems supports cifs
-	Arch             string       `json:"arch"`                     // amd64, 386
-	Mode             AgentMode    `json:"mode,omitempty"`
-	Disks            []DiskInfo   `json:"disks"`
+	MAC               string             `json:"mac"`
+	IP                string             `json:"ip"`
+	Model             string             `json:"model"`                       // from DMI product_name (e.g. HP Compaq 6000 Pro AiO)
+	Vendor            string             `json:"vendor"`                      // from DMI sys_vendor
+	Serial            string             `json:"serial"`                      // from DMI product_serial
+	AssetTag          string             `json:"asset_tag,omitempty"`         // from DMI chassis_asset_tag
+	BoardVendor       string             `json:"board_vendor,omitempty"`      // from DMI board_vendor
+	BoardName         string             `json:"board_name,omitempty"`        // from DMI board_name
+	BIOSVersion       string             `json:"bios_version,omitempty"`      // from DMI bios_version
+	CPUModel          string             `json:"cpu_model,omitempty"`         // from /proc/cpuinfo
+	CPUCores          int                `json:"cpu_cores,omitempty"`         // physical cores
+	CPUThreads        int                `json:"cpu_threads,omitempty"`       // logical CPU threads
+	GPUs              []GPUInfo          `json:"gpus,omitempty"`              // PCI VGA/3D controllers
+	NIC               *NICInfo           `json:"nic,omitempty"`               // active boot NIC details
+	ExistingHostname  string             `json:"existing_hostname,omitempty"` // read-only probe from existing Windows SYSTEM hive
+	RAMBytes          uint64             `json:"ram_bytes"`
+	Firmware          FirmwareMode       `json:"firmware"`
+	SecureBoot        bool               `json:"secure_boot"`
+	CIFSSupported     bool               `json:"cifs_supported,omitempty"` // true when Linux kernel /proc/filesystems supports cifs
+	Arch              string             `json:"arch"`                     // amd64, 386
+	Mode              AgentMode          `json:"mode,omitempty"`
+	CapturePartitions []CapturePartition `json:"capture_partitions,omitempty"`
+	Disks             []DiskInfo         `json:"disks"`
 }
 
 // ImageFile describes a deployable disk/partition image discovered in images/.

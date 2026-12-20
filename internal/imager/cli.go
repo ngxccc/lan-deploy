@@ -3,7 +3,6 @@ package imager
 import (
 	"context"
 	"flag"
-	"fmt"
 	"io"
 	"os"
 	"strings"

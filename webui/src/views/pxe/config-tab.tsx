@@ -240,10 +240,20 @@ export function PXEConfigTab({
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="pxe-prefix">Tiền tố đặt tên máy (VD: PC-)</Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="pxe-prefix">Tiền tố đặt tên máy (VD: PC-)</Label>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">Tự đổi tên</span>
+                <Switch
+                  checked={draft.assign_hostname}
+                  onCheckedChange={(checked) => onPatchDraft({ assign_hostname: checked })}
+                />
+              </div>
+            </div>
             <div className="flex gap-2">
               <Input
                 id="pxe-prefix"
+                disabled={!draft.assign_hostname}
                 value={draft.hostname_prefix}
                 onChange={(e) => onPatchDraft({ hostname_prefix: e.target.value })}
               />
@@ -252,6 +262,7 @@ export function PXEConfigTab({
                 min={1}
                 max={999}
                 className="w-20"
+                disabled={!draft.assign_hostname}
                 value={draft.hostname_start_num}
                 onChange={(e) =>
                   onPatchDraft({ hostname_start_num: parseInt(e.target.value, 10) || 1 })

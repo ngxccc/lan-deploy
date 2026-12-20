@@ -262,6 +262,11 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 		b.WriteString(fmt.Sprintf("echo   boot.sdi : %s\n", sdi.ISOPath))
 		b.WriteString(fmt.Sprintf("echo   WIM      : %s\n", wim.ISOPath))
 		b.WriteString(fmt.Sprintf("kernel %s%swimboot || goto failed\n", baseURL, contract.RouteBootAssetsPrefix))
+		if plan != nil && plan.IsWindowsSetup {
+			b.WriteString(fmt.Sprintf("echo   Mode     : Windows Setup ISO (%s)\n", plan.InstallImage.ISOPath))
+			b.WriteString(fmt.Sprintf("initrd --name winpeshl.ini %s%s%s/winpeshl.ini winpeshl.ini || goto failed\n", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO))
+			b.WriteString(fmt.Sprintf("initrd --name install.cmd %s%s%s/install.cmd install.cmd || goto failed\n", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO))
+		}
 		b.WriteString(fmt.Sprintf("initrd --name BCD %s BCD || goto failed\n", fileURL(bcd.ISOPath)))
 		b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", sdiName, fileURL(sdi.ISOPath), sdiName))
 		b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", wimName, fileURL(wim.ISOPath), wimName))
@@ -286,4 +291,105 @@ func sanitizeInitrdName(name, fallback string) string {
 	}
 	n = strings.ReplaceAll(n, " ", "_")
 	return n
+}
+
+// GenerateWinPESetupWinpeshlINI returns a winpeshl.ini injected by wimboot into
+// X:\Windows\System32 so Windows Setup ISOs run install.cmd before setup.exe.
+func GenerateWinPESetupWinpeshlINI() string {
+	return "[LaunchApps]\r\ninstall.cmd\r\n"
+}
+
+// GenerateWinPESetupInstallCMD generates a CRLF batch helper injected into Windows Setup
+// WinPE ramdisks so users can auto-mount an SMB share (avoiding "missing media driver")
+// or stream sources/install.wim|esd directly from the LAN Deploy HTTP server.
+func GenerateWinPESetupInstallCMD(serverIP string, httpPort int, isoName, installImagePath, smbShareURL string) string {
+	baseURL := fmt.Sprintf("http://%s:%d", serverIP, httpPort)
+	escapedISO := escapeURLPath(strings.TrimSpace(isoName))
+	if strings.TrimSpace(installImagePath) == "" {
+		installImagePath = "sources/install.wim"
+	}
+	installURL := fmt.Sprintf("%s%s%s/file?path=%s", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO, url.QueryEscape(installImagePath))
+	winRelInstall := strings.ReplaceAll(installImagePath, "/", `\`)
+	smbUNC := ""
+	if s := strings.TrimSpace(smbShareURL); s != "" {
+		smbUNC = strings.TrimRight(strings.ReplaceAll(s, "/", `\`), `\`)
+	}
+
+	var b strings.Builder
+	wl := func(line string) {
+		b.WriteString(line)
+		b.WriteString("\r\n")
+	}
+	wl("@echo off")
+	wl("title LAN Deploy - Windows Setup PXE Helper")
+	wl("echo ================================================================")
+	wl(fmt.Sprintf("echo  LAN Deploy Windows Setup ISO: %s", strings.TrimSpace(isoName)))
+	wl(fmt.Sprintf("echo  Server HTTP : %s", baseURL))
+	wl("echo ================================================================")
+	wl("echo Initializing WinPE network (wpeinit)...")
+	wl("wpeinit")
+	wl(fmt.Sprintf("for /L %%%%i in (1,1,15) do (ping -n 1 -w 1000 %s >nul 2>&1 && goto :net_ok)", serverIP))
+	wl(":net_ok")
+	wl("")
+	if smbUNC != "" {
+		wl(fmt.Sprintf("echo Trying configured SMB share: %s ...", smbUNC))
+		wl(fmt.Sprintf(`net use Z: "%s" >nul 2>&1`, smbUNC))
+		wl(fmt.Sprintf(`if exist "Z:\%s" (`, winRelInstall))
+		wl(fmt.Sprintf(`    echo Found Z:\%s - launching Windows Setup...`, winRelInstall))
+		wl(fmt.Sprintf(`    X:\setup.exe /installfrom:"Z:\%s"`, winRelInstall))
+		wl("    goto :eof")
+		wl(")")
+	}
+	wl(fmt.Sprintf(`net use Z: "\\%s\winpe" >nul 2>&1`, serverIP))
+	wl(fmt.Sprintf(`if exist "Z:\%s" (`, winRelInstall))
+	wl(fmt.Sprintf(`    echo Found Z:\%s - launching Windows Setup...`, winRelInstall))
+	wl(fmt.Sprintf(`    X:\setup.exe /installfrom:"Z:\%s"`, winRelInstall))
+	wl("    goto :eof")
+	wl(")")
+	wl("")
+	wl(":menu")
+	wl("echo.")
+	wl("echo Windows Setup needs access to install.wim/install.esd (not inside boot.wim).")
+	wl(fmt.Sprintf("echo Direct HTTP URL : %s", installURL))
+	wl("echo.")
+	wl(`echo   [1] Connect SMB share (e.g. \\SERVER\winpe) and run setup.exe`)
+	wl(`echo   [2] Launch X:\setup.exe directly (e.g. USB / local disk)`)
+	wl("echo   [3] Open Command Prompt (cmd.exe)")
+	wl("set /p CHOICE=Select [1-3]: ")
+	wl(`if "%CHOICE%"=="1" goto :mount_smb`)
+	wl(`if "%CHOICE%"=="2" goto :run_setup`)
+	wl(`if "%CHOICE%"=="3" goto :shell`)
+	wl("goto :menu")
+	wl("")
+	wl(":mount_smb")
+	wl(fmt.Sprintf(`set /p SMB_PATH=SMB share path (default \\%s\winpe): `, serverIP))
+	wl(fmt.Sprintf(`if "%%SMB_PATH%%"=="" set SMB_PATH=\\%s\winpe`, serverIP))
+	wl("set /p SMB_USER=Username (leave blank for guest): ")
+	wl("net use Z: /delete /y >nul 2>&1")
+	wl(`if "%SMB_USER%"=="" (`)
+	wl(`    net use Z: "%SMB_PATH%"`)
+	wl(") else (")
+	wl(`    net use Z: "%SMB_PATH%" /user:"%SMB_USER%" *`)
+	wl(")")
+	wl("if errorlevel 1 goto :menu")
+	wl(fmt.Sprintf(`if exist "Z:\%s" (`, winRelInstall))
+	wl(fmt.Sprintf(`    X:\setup.exe /installfrom:"Z:\%s"`, winRelInstall))
+	wl("    goto :eof")
+	wl(")")
+	wl(`if exist "Z:\setup.exe" (`)
+	wl(`    Z:\setup.exe`)
+	wl("    goto :eof")
+	wl(")")
+	wl("echo Mounted Z:, but setup.exe / install image not found at root. Opening cmd...")
+	wl("cmd.exe")
+	wl("goto :menu")
+	wl("")
+	wl(":run_setup")
+	wl(`X:\setup.exe`)
+	wl("goto :menu")
+	wl("")
+	wl(":shell")
+	wl("cmd.exe")
+	wl("goto :menu")
+	return b.String()
 }

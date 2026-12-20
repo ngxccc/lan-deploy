@@ -369,3 +369,43 @@ func TestPatchBCDForUEFI_AndEFIBCDHiveScan(t *testing.T) {
 		t.Fatalf("expected boot/bcd for Legacy BCD, got %+v", plan.LegacyBCD)
 	}
 }
+
+func TestInspectWinPEISODetectsBootMgrAndEmitsInitrd(t *testing.T) {
+	grubFake := make([]byte, 80*1024)
+	copy(grubFake[0:2], "MZ")
+	copy(grubFake[128:], "GNU GRUB version 2.14")
+
+	winBootMgr := make([]byte, 80*1024)
+	copy(winBootMgr[0:2], "MZ")
+	copy(winBootMgr[256:], "bootmgfw.pdb")
+
+	isoData := buildSyntheticJolietISO(t, map[string][]byte{
+		"EFI/Boot/bootx64.efi": grubFake,
+		"EFI/Boot/winmgr.efi":  winBootMgr,
+		"EFI/Microsoft/Boot/BCD": []byte("BCD"),
+		"Boot/boot.sdi":          []byte("SDI"),
+		"Boot/bootmgr":           []byte("BOOTMGR"),
+		"WIM/W11PE64.wim":        []byte("WIM-DATA"),
+	})
+
+	plan, err := InspectWinPEISOReader(bytes.NewReader(isoData), int64(len(isoData)), "anhdv-boot.iso")
+	if err != nil {
+		t.Fatalf("InspectWinPEISOReader failed: %v", err)
+	}
+	if plan.UEFIBootMgr == nil || plan.UEFIBootMgr.ISOPath != "efi/boot/winmgr.efi" {
+		t.Fatalf("expected efi/boot/winmgr.efi (skipping GRUB bootx64.efi), got %+v", plan.UEFIBootMgr)
+	}
+	if plan.LegacyBootMgr == nil || plan.LegacyBootMgr.ISOPath != "boot/bootmgr" {
+		t.Fatalf("expected boot/bootmgr, got %+v", plan.LegacyBootMgr)
+	}
+
+	uefiScript := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot.iso", "efi", plan)
+	if !strings.Contains(uefiScript, "initrd --name bootmgfw.efi http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot.iso/file?path=efi%2Fboot%2Fwinmgr.efi bootmgfw.efi || goto failed") {
+		t.Fatalf("expected bootmgfw.efi initrd in UEFI script, got:\n%s", uefiScript)
+	}
+
+	biosScript := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot.iso", "pcbios", plan)
+	if !strings.Contains(biosScript, "initrd --name bootmgr http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot.iso/file?path=boot%2Fbootmgr bootmgr || goto failed") {
+		t.Fatalf("expected bootmgr initrd in BIOS script, got:\n%s", biosScript)
+	}
+}

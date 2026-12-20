@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -243,6 +244,57 @@ var managedBootAssets = []managedBootAsset{
 	{assetName: "wimboot", relParts: []string{"wimboot"}},
 }
 
+// discoverManagedBootAssets returns the known managedBootAssets list augmented with any
+// newly published boot assets listed in SHA256SUMS.txt (excluding server/agent binaries,
+// bundle archives, and checksum files).
+func discoverManagedBootAssets(sums map[string]string, assetsByLower map[string]*githubReleaseAsset) []managedBootAsset {
+	out := make([]managedBootAsset, 0, len(managedBootAssets)+4)
+	seen := make(map[string]bool, len(managedBootAssets)+8)
+	for _, spec := range managedBootAssets {
+		out = append(out, spec)
+		seen[strings.ToLower(spec.assetName)] = true
+	}
+
+	skipNames := map[string]bool{
+		"lan-deploy":           true,
+		"lan-deploy.exe":       true,
+		"lan-deploy-agent.exe": true,
+		"sha256sums.txt":       true,
+		"checksums.txt":        true,
+	}
+
+	var extraKeys []string
+	for k := range sums {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || seen[lk] || skipNames[lk] {
+			continue
+		}
+		if strings.ContainsAny(lk, "/\\") || strings.HasSuffix(lk, ".zip") || strings.HasSuffix(lk, ".tar.gz") || strings.HasSuffix(lk, ".exe") {
+			continue
+		}
+		if ba := assetsByLower[lk]; ba != nil && strings.TrimSpace(ba.BrowserDownloadURL) != "" {
+			extraKeys = append(extraKeys, lk)
+		}
+	}
+	sort.Strings(extraKeys)
+	for _, lk := range extraKeys {
+		origName := strings.TrimSpace(assetsByLower[lk].Name)
+		if origName == "" {
+			origName = lk
+		}
+		relParts := []string{origName}
+		if strings.HasSuffix(lk, ".template") {
+			relParts = []string{"bcd", origName}
+		}
+		out = append(out, managedBootAsset{
+			assetName: origName,
+			relParts:  relParts,
+		})
+	}
+	return out
+}
+
+
 func expectedServerAssetName(goos string) string {
 	if strings.EqualFold(goos, "windows") {
 		return "lan-deploy.exe"
@@ -374,9 +426,11 @@ func (u *ServerUpdater) Check(ctx context.Context) (contract.ServerUpdateStatus,
 		}
 	}
 
-	// Check all managed PXE/BCD boot assets when BootAssetsDir is configured.
+	// Check all managed PXE/BCD boot assets (plus any new boot assets published in SHA256SUMS.txt)
+	// when BootAssetsDir is configured so upgrading from an older binary fetches newly added boot assets
+	// on the first update pass without a chicken-and-egg second update.
 	if u.bootAssetsDir != "" {
-		for _, spec := range managedBootAssets {
+		for _, spec := range discoverManagedBootAssets(sums, assetsByLower) {
 			key := strings.ToLower(spec.assetName)
 			ba := assetsByLower[key]
 			baRemoteSHA := sums[key]

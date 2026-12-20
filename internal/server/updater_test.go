@@ -528,3 +528,42 @@ func TestServerUpdateApplyTriggersRestartCallback(t *testing.T) {
 		t.Fatalf("expected OnRestartRequested callback to be invoked after binary update")
 	}
 }
+
+func TestDiscoverManagedBootAssetsIncludesNewReleaseAssets(t *testing.T) {
+	sums := map[string]string{
+		"lan-deploy":            "aaa",
+		"lan-deploy.exe":        "bbb",
+		"lan-deploy-agent.exe":  "ccc",
+		"lan-deploy-bundle.zip": "ddd",
+		"ipxe.efi":              "eee",
+		"futureloader.efi":      "fff",
+		"bcd_arm64.template":    "ggg",
+	}
+	assets := map[string]*githubReleaseAsset{
+		"lan-deploy":            {Name: "lan-deploy", BrowserDownloadURL: "https://example.test/lan-deploy"},
+		"lan-deploy.exe":        {Name: "lan-deploy.exe", BrowserDownloadURL: "https://example.test/lan-deploy.exe"},
+		"lan-deploy-agent.exe":  {Name: "lan-deploy-agent.exe", BrowserDownloadURL: "https://example.test/lan-deploy-agent.exe"},
+		"lan-deploy-bundle.zip": {Name: "lan-deploy-bundle.zip", BrowserDownloadURL: "https://example.test/bundle.zip"},
+		"ipxe.efi":              {Name: "ipxe.efi", BrowserDownloadURL: "https://example.test/ipxe.efi"},
+		"futureloader.efi":      {Name: "futureloader.efi", BrowserDownloadURL: "https://example.test/futureloader.efi"},
+		"bcd_arm64.template":    {Name: "bcd_arm64.template", BrowserDownloadURL: "https://example.test/bcd_arm64.template"},
+	}
+
+	got := discoverManagedBootAssets(sums, assets)
+	byName := make(map[string][]string, len(got))
+	for _, spec := range got {
+		byName[strings.ToLower(spec.assetName)] = spec.relParts
+	}
+
+	if parts, ok := byName["futureloader.efi"]; !ok || strings.Join(parts, "/") != "futureloader.efi" {
+		t.Fatalf("expected futureloader.efi discovered at root, got %v (ok=%v)", parts, ok)
+	}
+	if parts, ok := byName["bcd_arm64.template"]; !ok || strings.Join(parts, "/") != "bcd/bcd_arm64.template" {
+		t.Fatalf("expected bcd_arm64.template discovered under bcd/, got %v (ok=%v)", parts, ok)
+	}
+	for _, excluded := range []string{"lan-deploy", "lan-deploy.exe", "lan-deploy-agent.exe", "lan-deploy-bundle.zip"} {
+		if _, exists := byName[excluded]; exists {
+			t.Fatalf("expected %s to be excluded from boot assets", excluded)
+		}
+	}
+}

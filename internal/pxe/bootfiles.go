@@ -260,19 +260,36 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 			platLabel = "efi"
 		}
 
+		isBIOS := strings.EqualFold(platLabel, "pcbios") || strings.EqualFold(platLabel, "bios")
+		bootMgr := plan.SelectBootMgrForPlatform(platform)
+
 		b.WriteString(fmt.Sprintf("echo Loading WinPE from %s (%s)...\n", cleanName, platLabel))
+		if bootMgr != nil {
+			b.WriteString(fmt.Sprintf("echo   BootMgr  : %s\n", bootMgr.ISOPath))
+		}
 		b.WriteString(fmt.Sprintf("echo   BCD      : %s\n", bcd.ISOPath))
 		b.WriteString(fmt.Sprintf("echo   boot.sdi : %s\n", sdi.ISOPath))
 		b.WriteString(fmt.Sprintf("echo   WIM      : %s\n", wim.ISOPath))
 		b.WriteString("imgfree\n")
 		b.WriteString(fmt.Sprintf("kernel %s%swimboot || goto failed\n", baseURL, contract.RouteBootAssetsPrefix))
+		if bootMgr != nil {
+			bmName := "bootmgfw.efi"
+			if isBIOS {
+				if strings.HasSuffix(strings.ToLower(bootMgr.Name), ".exe") {
+					bmName = "bootmgr.exe"
+				} else {
+					bmName = "bootmgr"
+				}
+			}
+			b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", bmName, fileURL(bootMgr.ISOPath), bmName))
+		}
 		if plan != nil && plan.IsWindowsSetup {
 			b.WriteString(fmt.Sprintf("echo   Mode     : Windows Setup ISO (%s)\n", plan.InstallImage.ISOPath))
 			b.WriteString(fmt.Sprintf("initrd --name winpeshl.ini %s%s%s/winpeshl.ini winpeshl.ini || goto failed\n", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO))
 			b.WriteString(fmt.Sprintf("initrd --name install.cmd %s%s%s/install.cmd install.cmd || goto failed\n", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO))
 		}
 		bcdURL := fileURL(bcd.ISOPath)
-		if !strings.EqualFold(platLabel, "pcbios") && !strings.EqualFold(platLabel, "bios") {
+		if !isBIOS {
 			bcdURL += "&uefi_bcd=1"
 		}
 		b.WriteString(fmt.Sprintf("initrd --name BCD %s BCD || goto failed\n", bcdURL))

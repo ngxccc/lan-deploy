@@ -44,6 +44,8 @@ type WinPEISOPlan struct {
 	BootSDI        *WinPEISOFile
 	UEFIWIM        *WinPEISOFile
 	LegacyWIM      *WinPEISOFile
+	UEFIBootMgr    *WinPEISOFile
+	LegacyBootMgr  *WinPEISOFile
 	IsWindowsSetup bool
 	InstallImage   *WinPEISOFile            // sources/install.wim, install.esd, or install.swm
 	AllFiles       map[string]*WinPEISOFile // keyed by lowercase ISOPath
@@ -75,6 +77,20 @@ func (p *WinPEISOPlan) SelectForPlatform(platform string) (bcd, sdi, wim *WinPEI
 		}
 	}
 	return bcd, p.BootSDI, wim
+}
+
+// SelectBootMgrForPlatform returns the Windows Boot Manager binary (bootmgfw.efi on UEFI,
+// bootmgr/bootmgr.exe on BIOS) if present inside the ISO. Passing it explicitly to wimboot
+// allows stripped WinPE WIMs (which omit \Windows\Boot\EFI\bootmgfw.efi) to boot cleanly.
+func (p *WinPEISOPlan) SelectBootMgrForPlatform(platform string) *WinPEISOFile {
+	if p == nil {
+		return nil
+	}
+	isBIOS := strings.EqualFold(strings.TrimSpace(platform), "pcbios") || strings.EqualFold(strings.TrimSpace(platform), "bios")
+	if isBIOS {
+		return p.LegacyBootMgr
+	}
+	return p.UEFIBootMgr
 }
 
 // InspectWinPEISO parses an ISO9660 (with Joliet/Rock Ridge) or UDF 1.02+ image
@@ -156,6 +172,14 @@ func InspectWinPEISOReader(r io.ReaderAt, totalSize int64, isoName string) (*Win
 	if plan.UEFIWIM == nil {
 		plan.UEFIWIM = plan.LegacyWIM
 	}
+
+	plan.UEFIBootMgr = findUEFIBootMgr(r, files)
+	plan.LegacyBootMgr = findFirstFile(files,
+		"bootmgr.exe",
+		"boot/bootmgr.exe",
+		"bootmgr",
+		"boot/bootmgr",
+	)
 
 	plan.InstallImage = findFirstFile(files,
 		"sources/install.wim",
@@ -1041,4 +1065,64 @@ func matchUTF16LEASCIIFold(slice []byte, lowerASCII string) bool {
 		}
 	}
 	return true
+}
+
+const isoMaxBootMgrBytes = 8 * 1024 * 1024
+
+// findUEFIBootMgr locates a Microsoft Windows UEFI Boot Manager (bootmgfw.efi) inside the ISO.
+// Multiboot rescue ISOs (e.g. Anhdv Boot) often place GRUB2 or rEFInd at efi/boot/bootx64.efi,
+// so generic .efi candidates are verified by PE header and Windows Boot Manager signatures.
+func findUEFIBootMgr(r io.ReaderAt, files map[string]*WinPEISOFile) *WinPEISOFile {
+	if f := findFirstFile(files,
+		"efi/microsoft/boot/bootmgfw.efi",
+		"efi/microsoft/boot/bootmgfw_ex.efi",
+		"efi/boot/bootmgfw.efi",
+		"efi/boot/bootmgfw_ex.efi",
+	); f != nil {
+		return f
+	}
+	if f := findFirstFile(files, "efi/boot/bootx64.efi"); f != nil && isWindowsBootMgrEFI(r, f) {
+		return f
+	}
+
+	var cands []*WinPEISOFile
+	for p, f := range files {
+		if !strings.HasPrefix(p, "efi/") || !strings.HasSuffix(p, ".efi") || f == nil {
+			continue
+		}
+		if f.Size < 64*1024 || f.Size > isoMaxBootMgrBytes {
+			continue
+		}
+		cands = append(cands, f)
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		return cands[i].ISOPath < cands[j].ISOPath
+	})
+	for _, f := range cands {
+		if isWindowsBootMgrEFI(r, f) {
+			return f
+		}
+	}
+	return nil
+}
+
+// isWindowsBootMgrEFI checks whether an EFI binary inside the ISO is Microsoft's Windows Boot Manager
+// (bootmgfw.efi) rather than GRUB2, rEFInd, shim, or another third-party bootloader.
+func isWindowsBootMgrEFI(r io.ReaderAt, f *WinPEISOFile) bool {
+	if r == nil || f == nil || f.Size < 2 || f.Size > isoMaxBootMgrBytes {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(OpenISOFileReader(r, f), isoMaxBootMgrBytes))
+	if err != nil || len(raw) < 2 || raw[0] != 'M' || raw[1] != 'Z' {
+		return false
+	}
+	lower := bytes.ToLower(raw)
+	if bytes.Contains(lower, []byte("bootmgfw.pdb")) ||
+		bytes.Contains(lower, []byte("bootmgfw.efi")) ||
+		bytes.Contains(lower, []byte("windows boot manager")) ||
+		containsUTF16LEFold(raw, "Windows Boot Manager") ||
+		containsUTF16LEFold(raw, "bootmgfw.efi") {
+		return true
+	}
+	return false
 }

@@ -14,90 +14,17 @@ import (
 )
 
 func captureOutputExt(name string) string {
-	lower := strings.ToLower(name)
-	if strings.HasSuffix(lower, ".img.zst") {
-		return ".img.zst"
-	}
-	return strings.ToLower(filepath.Ext(name))
+	return contract.CaptureOutputExt(name)
 }
 
-// ValidateCaptureOutputName normalizes and validates a requested WIM/ESD/TBI/IMG.ZST/PARTCLONE output filename.
-// Rejects path traversal, path separators, or empty names; defaults missing extension to .wim.
+// ValidateCaptureOutputName delegates to contract.ValidateCaptureOutputName.
 func ValidateCaptureOutputName(raw string) (string, error) {
-	name := strings.TrimSpace(raw)
-	if name == "" {
-		return "", errors.New("tên file đầu ra không được để trống")
-	}
-	if strings.ContainsAny(name, `/\:*?"<>|`) || strings.Contains(name, "..") {
-		return "", fmt.Errorf("tên file capture không hợp lệ (không được chứa ký tự đường dẫn hoặc đặc biệt): %q", raw)
-	}
-	ext := captureOutputExt(name)
-	if ext == "" {
-		name += ".wim"
-		ext = ".wim"
-	}
-	if ext != ".wim" && ext != ".esd" && ext != ".tbi" && ext != ".img.zst" && ext != ".partclone" {
-		return "", fmt.Errorf("định dạng file capture không hỗ trợ %q (chỉ hỗ trợ .wim, .esd, .tbi, .img.zst hoặc .partclone)", ext)
-	}
-	return name, nil
+	return contract.ValidateCaptureOutputName(raw)
 }
 
-// ValidateCaptureEngineOutput resolves the capture engine and validates filename extension
-// against engine capabilities and TeraByte imagel plugin availability.
+// ValidateCaptureEngineOutput delegates to contract.ValidateCaptureEngineOutput.
 func ValidateCaptureEngineOutput(engine contract.EngineType, rawName string, terabyteAvailable bool) (contract.EngineType, string, error) {
-	name := strings.TrimSpace(rawName)
-	if name == "" {
-		return "", "", errors.New("tên file đầu ra không được để trống")
-	}
-	if strings.ContainsAny(name, `/\:*?"<>|`) || strings.Contains(name, "..") {
-		return "", "", fmt.Errorf("tên file capture không hợp lệ (không được chứa ký tự đường dẫn hoặc đặc biệt): %q", rawName)
-	}
-	ext := captureOutputExt(name)
-	eng := contract.EngineType(strings.ToLower(strings.TrimSpace(string(engine))))
-	if eng == "" {
-		switch ext {
-		case ".tbi":
-			eng = contract.EngineTeraByte
-		case ".img.zst", ".partclone":
-			eng = contract.EnginePartclone
-		default:
-			eng = contract.EngineWimlib
-		}
-	}
-	switch eng {
-	case contract.EngineTeraByte:
-		if !terabyteAvailable {
-			return "", "", errors.New("chưa có plugin TeraByte imagel (plugins/terabyte/imagel), không thể capture định dạng .tbi")
-		}
-		if ext == "" {
-			name += ".tbi"
-			ext = ".tbi"
-		}
-		if ext != ".tbi" {
-			return "", "", fmt.Errorf("engine TeraByte chỉ hỗ trợ file .tbi (nhận được %q)", ext)
-		}
-		return contract.EngineTeraByte, name, nil
-	case contract.EnginePartclone:
-		if ext == "" {
-			name += ".img.zst"
-			ext = ".img.zst"
-		}
-		if ext != ".img.zst" && ext != ".partclone" {
-			return "", "", fmt.Errorf("engine partclone chỉ hỗ trợ file .img.zst hoặc .partclone (nhận được %q)", ext)
-		}
-		return contract.EnginePartclone, name, nil
-	case contract.EngineWimlib:
-		if ext == "" {
-			name += ".wim"
-			ext = ".wim"
-		}
-		if ext != ".wim" && ext != ".esd" {
-			return "", "", fmt.Errorf("engine wimlib chỉ hỗ trợ file .wim hoặc .esd (nhận được %q)", ext)
-		}
-		return contract.EngineWimlib, name, nil
-	default:
-		return "", "", fmt.Errorf("engine capture không được hỗ trợ: %q", engine)
-	}
+	return contract.ValidateCaptureEngineOutput(engine, rawName, terabyteAvailable)
 }
 
 // PromoteCapturedWIM validates a captured WIM/ESD inside capturesDir and moves it into imagesDir
@@ -186,16 +113,7 @@ func (q *QueueManager) StartCapture(
 			return contract.ClientStatus{}, cErr
 		}
 	case contract.EnginePartclone:
-		switch strings.ToLower(strings.TrimSpace(req.Compression)) {
-		case "xpress", "fast":
-			normComp = "fast"
-		case "lzms", "max":
-			normComp = "max"
-		case "none":
-			normComp = "none"
-		default:
-			normComp = "std"
-		}
+		normComp = contract.NormalizeCaptureCompression(req.Compression)
 	case contract.EngineTeraByte:
 		pluginURL = contract.TeraBytePluginRoute
 	}

@@ -224,6 +224,22 @@ if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/
     apk del .ms-sys-build
 fi
 test -x /usr/bin/ms-sys && /usr/bin/ms-sys --version
+# Install ntfs-3g-system-compression (ntfs-plugin-80000017.so) so ntfs-3g reads Windows CompactOS / WOF files.
+if ! apk add --no-cache ntfs-3g-system-compression 2>/dev/null; then
+    echo 'NOTE: ntfs-3g-system-compression not found in Alpine repo; building v1.1 from source...'
+    apk add --no-cache --virtual .wof-build build-base ntfs-3g-dev pkgconf curl tar
+    mkdir -p /tmp/wof-src
+    if curl -fsSL https://github.com/ebiggers/ntfs-3g-system-compression/releases/download/v1.1/ntfs-3g-system-compression-1.1.tar.gz -o /tmp/wof.tar.gz; then
+        tar -xzf /tmp/wof.tar.gz -C /tmp/wof-src --strip-components=1
+        (cd /tmp/wof-src && ./configure --prefix=/usr && make -j\$(nproc) && make install)
+    else
+        echo 'ERROR: failed to download/build ntfs-3g-system-compression' >&2
+        exit 1
+    fi
+    rm -rf /tmp/wof-src /tmp/wof.tar.gz
+    apk del .wof-build
+fi
+ls -la /usr/lib/ntfs-3g/ntfs-plugin-80000017.so /lib/ntfs-3g/ntfs-plugin-80000017.so 2>/dev/null | grep -q ntfs-plugin-80000017.so
 "
 
 inject_common_files() {

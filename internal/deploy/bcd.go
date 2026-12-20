@@ -442,7 +442,18 @@ func copyDirContents(srcDir, dstDir string) error {
 				return err
 			}
 		} else {
+			// Skip dangling NTFS reparse points / symlinks (e.g. SecureBootRecovery.efi
+			// after wimlib capture/apply on ntfs-3g); critical files like bootmgfw.efi
+			// are explicitly validated by the caller.
+			if entry.Type()&os.ModeSymlink != 0 {
+				if _, err := os.Stat(srcPath); errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+			}
 			if err := copyFile(srcPath, dstPath); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
 				return err
 			}
 		}

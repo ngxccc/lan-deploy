@@ -19,6 +19,7 @@ bootassets/winpe/*
 
 # VM testbed disks & OVMF vars
 scripts/vm-testbed/disks/
+scripts/vm-testbed/logs/
 *.qcow2
 *.vdi
 *.fd

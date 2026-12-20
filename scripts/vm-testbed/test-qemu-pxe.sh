@@ -22,6 +22,9 @@ set -euo pipefail
 #   --disk-size SIZE       Virtual qcow2 disk size (default: 120G)
 #   --ram MB               RAM size in MB (default: 2048)
 #   --cpus N               vCPU count (default: 2)
+#   --id N                 Client instance ID (1..250) for running multiple VMs concurrently
+#                          (isolates disk image, OVMF_VARS, VM name, and auto-generates unique MAC)
+#   --mac ADDR             Explicit MAC address override (e.g. 52:54:00:12:34:01)
 #   --reset-disk           Delete and recreate the VM's virtual disk before booting
 #   --nographic            Use serial console instead of graphical window
 
@@ -32,7 +35,7 @@ BOOT_DIR="${ROOT_DIR}/bootassets"
 
 MODE="${1:-}"
 if [[ -z "${MODE}" || "${MODE}" == "-h" || "${MODE}" == "--help" ]]; then
-    sed -n '3,27p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 shift
@@ -52,6 +55,8 @@ NOGRAPHIC=0
 PXE_FIRST=0
 DISK_BUS="virtio"
 NIC_OPT=""
+CLIENT_ID=""
+MAC_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -71,6 +76,8 @@ while [[ $# -gt 0 ]]; do
         --boot-disk)   PXE_FIRST=0; shift ;;
         --disk-bus)    DISK_BUS="$2"; shift 2 ;;
         --nic)         NIC_OPT="$2"; shift 2 ;;
+        --id)          CLIENT_ID="$2"; shift 2 ;;
+        --mac)         MAC_OVERRIDE="$2"; shift 2 ;;
         *)
             echo "Unknown option: $1" >&2
             exit 1
@@ -92,7 +99,16 @@ done
 
 mkdir -p "${DISK_DIR}"
 
-DISK_FILE="${DISK_DIR}/client-${MODE}.qcow2"
+ID_SUFFIX=""
+if [[ -n "${CLIENT_ID}" ]]; then
+    if [[ ! "${CLIENT_ID}" =~ ^[0-9]+$ ]] || (( CLIENT_ID < 1 || CLIENT_ID > 250 )); then
+        echo "ERROR: '--id' must be an integer between 1 and 250 (got '${CLIENT_ID}')." >&2
+        exit 1
+    fi
+    ID_SUFFIX="-${CLIENT_ID}"
+fi
+
+DISK_FILE="${DISK_DIR}/client-${MODE}${ID_SUFFIX}.qcow2"
 if [[ "${RESET_DISK}" -eq 1 && -f "${DISK_FILE}" ]]; then
     echo "==> Resetting virtual disk: ${DISK_FILE}"
     rm -f "${DISK_FILE}"
@@ -104,7 +120,7 @@ if [[ ! -f "${DISK_FILE}" ]]; then
 fi
 
 QEMU_ARGS=(
-    -name "lan-deploy-client-${MODE}"
+    -name "lan-deploy-client-${MODE}${ID_SUFFIX}"
     -m "${RAM_MB}"
     -smp "${CPUS}"
 )
@@ -138,9 +154,21 @@ else
 fi
 
 # Configure firmware (Legacy BIOS vs UEFI OVMF)
-MAC_ADDR="52:54:00:12:34:56"
-if [[ "${MODE}" == "uefi" ]]; then
+if [[ -n "${MAC_OVERRIDE}" ]]; then
+    MAC_ADDR="${MAC_OVERRIDE}"
+elif [[ -n "${CLIENT_ID}" ]]; then
+    HEX_ID="$(printf '%02x' "${CLIENT_ID}")"
+    if [[ "${MODE}" == "uefi" ]]; then
+        MAC_ADDR="52:54:00:12:34:${HEX_ID}"
+    else
+        MAC_ADDR="52:54:00:12:33:${HEX_ID}"
+    fi
+elif [[ "${MODE}" == "uefi" ]]; then
     MAC_ADDR="52:54:00:12:34:57"
+else
+    MAC_ADDR="52:54:00:12:34:56"
+fi
+if [[ "${MODE}" == "uefi" ]]; then
     if [[ "${SECBOOT}" -eq 1 ]]; then
         QEMU_ARGS+=(-machine "q35,smm=on")
     else
@@ -192,7 +220,7 @@ if [[ "${MODE}" == "uefi" ]]; then
 
     echo "==> Using UEFI firmware: ${OVMF_CODE}"
     if [[ -n "${OVMF_VARS_SRC}" && -f "${OVMF_VARS_SRC}" ]]; then
-        OVMF_VARS_COPY="${DISK_DIR}/OVMF_VARS_${MODE}.fd"
+        OVMF_VARS_COPY="${DISK_DIR}/OVMF_VARS_${MODE}${ID_SUFFIX}.fd"
         if [[ ! -f "${OVMF_VARS_COPY}" || "${RESET_DISK}" -eq 1 ]]; then
             cp -f "${OVMF_VARS_SRC}" "${OVMF_VARS_COPY}"
         fi

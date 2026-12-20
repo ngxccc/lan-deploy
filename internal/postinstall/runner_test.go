@@ -1351,3 +1351,30 @@ func TestExplorerFolderOptionsBuiltinTasks(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskbarCleanClutterHandlesUCPDAccessDenied(t *testing.T) {
+	dwords := make(map[string]uint32)
+	var logs strings.Builder
+	r := &runnerState{
+		deps: RunnerDeps{
+			Stdout: &logs,
+			Now:    time.Now,
+			SetRegistryDWORD: func(root, subKey, name string, value uint32) error {
+				if root == "HKCU" && name == "TaskbarDa" {
+					return fmt.Errorf("RegSetValueExW(HKCU\\%s\\%s): Access is denied.", subKey, name)
+				}
+				dwords[root+"\\"+subKey+"\\"+name] = value
+				return nil
+			},
+		},
+	}
+	if err := r.taskTaskbarCleanClutter(); err != nil {
+		t.Fatalf("expected taskbar_clean_clutter to succeed when TaskbarDa is blocked by UCPD, got: %v", err)
+	}
+	if v, ok := dwords[`HKLM\SOFTWARE\Policies\Microsoft\Dsh\AllowNewsAndInterests`]; !ok || v != 0 {
+		t.Fatalf("expected HKLM Dsh AllowNewsAndInterests=0 policy, got ok=%v v=%d", ok, v)
+	}
+	if !strings.Contains(logs.String(), "UCPD") {
+		t.Fatalf("expected UCPD skip note in log, got: %s", logs.String())
+	}
+}

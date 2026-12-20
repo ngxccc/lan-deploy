@@ -149,6 +149,19 @@ MODULE_GLOBS=(
     "kernel/drivers/net/virtio_net*"
     "kernel/drivers/net/net_failover*"
     "kernel/net/core/failover*"
+    # Lightweight framebuffer & VM video drivers so client VGA/UEFI console
+    # never freezes after GRUB ("Loading initial ramdisk..."). Heavy GPU
+    # drivers (i915/amdgpu/nouveau) are intentionally excluded.
+    "kernel/drivers/gpu/drm/tiny/simpledrm*"
+    "kernel/drivers/gpu/drm/tiny/bochs*"
+    "kernel/drivers/gpu/drm/bochs/*"
+    "kernel/drivers/gpu/drm/virtio/*"
+    "kernel/drivers/gpu/drm/qxl/*"
+    "kernel/drivers/gpu/drm/vboxvideo/*"
+    "kernel/drivers/video/fbdev/efifb*"
+    "kernel/drivers/video/fbdev/simplefb*"
+    "kernel/drivers/video/fbdev/vesafb*"
+    "kernel/drivers/video/console/*"
 )
 
 for rel in "${MODULE_GLOBS[@]}"; do

@@ -607,6 +607,10 @@ func TestGenerateGRUBConfig(t *testing.T) {
 	expectedSnippets := []string{
 		"if serial --unit=0 --speed=115200; then",
 		"terminal_output --append serial",
+		"insmod all_video",
+		"insmod efi_gop",
+		"set gfxmode=auto",
+		"set gfxpayload=keep",
 		"set timeout=5",
 		"linux (http,192.168.1.50:8080)/boot/assets/vmlinuz server=http://192.168.1.50:8080 quiet",
 		"initrd (http,192.168.1.50:8080)/boot/assets/initramfs.cpio.gz",

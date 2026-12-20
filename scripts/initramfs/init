@@ -10,6 +10,22 @@ mount -t devpts devpts /dev/pts 2>/dev/null || true
 mount -t tmpfs tmpfs /tmp
 mount -t tmpfs tmpfs /run
 
+INIT_LOG="/var/log/lan-deploy-init.log"
+emit() {
+    msg="$*"
+    printf '%s\n' "${msg}" >> "${INIT_LOG}" 2>/dev/null || true
+    wrote_tty=0
+    if [ -c /dev/tty0 ] && [ -w /dev/tty0 ]; then
+        printf '%s\n' "${msg}" > /dev/tty0 2>/dev/null && wrote_tty=1 || true
+    fi
+    if [ -c /dev/ttyS0 ] && [ -w /dev/ttyS0 ]; then
+        printf '%s\n' "${msg}" > /dev/ttyS0 2>/dev/null && wrote_tty=1 || true
+    fi
+    if [ "${wrote_tty}" -eq 0 ]; then
+        printf '%s\n' "${msg}"
+    fi
+}
+
 # Mount efivarfs on UEFI systems so efibootmgr can manage NVRAM boot entries
 if [ -d /sys/firmware/efi/efivars ]; then
     mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
@@ -21,7 +37,14 @@ if command -v mdev >/dev/null 2>&1; then
 fi
 
 if [ -d /lib/modules ]; then
-    echo "[init] Loading hardware kernel modules..."
+    # Load lightweight framebuffer & VM video drivers first so UEFI/VGA console
+    # activates immediately instead of remaining frozen on GRUB's ramdisk message.
+    for fbmod in fbcon simpledrm efifb simplefb vesafb virtio-gpu bochs vboxvideo qxl; do
+        modprobe -q "${fbmod}" 2>/dev/null || true
+    done
+    mdev -s 2>/dev/null || true
+
+    emit "[init] Loading hardware kernel modules..."
     find /sys -name modalias -type f -exec cat {} + 2>/dev/null \
         | sort -u \
         | xargs -r modprobe -a -b -q 2>/dev/null || true
@@ -29,14 +52,15 @@ if [ -d /lib/modules ]; then
         modprobe -q "${mod}" 2>/dev/null || true
     done
     if ! grep -qw cifs /proc/filesystems 2>/dev/null; then
-        if ! modprobe cifs 2>&1; then
-            echo "[init] WARNING: failed to load cifs kernel module (SMB share mount will be unavailable)"
+        if ! modprobe cifs 2>>"${INIT_LOG}"; then
+            emit "[init] WARNING: failed to load cifs kernel module (SMB share mount will be unavailable)"
         fi
     fi
     mdev -s 2>/dev/null || true
 fi
 
 SERVER_URL=""
+AGENT_MODE="deploy"
 EXTRA_ARGS=""
 DEBUG_SHELL=0
 
@@ -44,6 +68,9 @@ for param in $(cat /proc/cmdline); do
     case "${param}" in
         server=*)
             SERVER_URL="${param#server=}"
+            ;;
+        lan_mode=*)
+            AGENT_MODE="${param#lan_mode=}"
             ;;
         dryrun=1|dry-run|dry-run=true)
             EXTRA_ARGS="${EXTRA_ARGS} -dry-run"
@@ -73,38 +100,43 @@ for attempt in 1 2 3 4 5; do
         fi
     done
     [ -n "${NET_IFACE}" ] && break
-    echo "[init] Waiting for network interface (${attempt}/5)..."
+    emit "[init] Waiting for network interface (${attempt}/5)..."
     sleep 1
 done
 
 if [ -n "${NET_IFACE}" ]; then
-    echo "[init] Bringing up ${NET_IFACE} and requesting DHCP lease..."
+    emit "[init] Bringing up ${NET_IFACE} and requesting DHCP lease..."
     ip link set "${NET_IFACE}" up 2>/dev/null || ifconfig "${NET_IFACE}" up 2>/dev/null || true
     # Wait briefly for carrier link-up
     sleep 2
     udhcpc -i "${NET_IFACE}" -t 10 -T 3 -q -s /usr/share/udhcpc/default.script || true
 else
-    echo "[init] WARNING: No Ethernet interface detected! Check NIC kernel modules."
+    emit "[init] WARNING: No Ethernet interface detected! Check NIC kernel modules."
 fi
 
-echo "============================================================"
-echo " lan-deploy Minimal Linux Client Environment"
-echo " Interface : ${NET_IFACE:-none}"
-echo " IP Address: $(ip -4 -o addr show dev "${NET_IFACE:-eth0}" 2>/dev/null | awk '{print $4}' | tr '\n' ' ')"
-echo " Server URL: ${SERVER_URL:-<auto/unset>}"
-echo " Firmware  : $([ -d /sys/firmware/efi ] && echo 'UEFI' || echo 'Legacy BIOS')"
-echo " CIFS/SMB  : $(grep -qw cifs /proc/filesystems 2>/dev/null && echo 'ready' || echo 'UNAVAILABLE')"
-echo "============================================================"
+IP_ADDR="$(ip -4 -o addr show dev "${NET_IFACE:-eth0}" 2>/dev/null | awk '{print $4}' | tr '\n' ' ')"
+FW_MODE="$( [ -d /sys/firmware/efi ] && echo 'UEFI' || echo 'Legacy BIOS' )"
+CIFS_STATE="$( grep -qw cifs /proc/filesystems 2>/dev/null && echo 'ready' || echo 'UNAVAILABLE' )"
+
+emit "============================================================"
+emit " lan-deploy Minimal Linux Client Environment"
+emit " Mode      : ${AGENT_MODE}"
+emit " Interface : ${NET_IFACE:-none}"
+emit " IP Address: ${IP_ADDR:-<pending>}"
+emit " Server URL: ${SERVER_URL:-<auto/unset>}"
+emit " Firmware  : ${FW_MODE}"
+emit " CIFS/SMB  : ${CIFS_STATE}"
+emit "============================================================"
 
 if [ "${DEBUG_SHELL}" -eq 1 ]; then
-    echo "[init] debug=1 specified; dropping to interactive shell (exit to start agent)."
+    emit "[init] debug=1 specified; dropping to interactive shell (exit to start agent)."
     /bin/sh
 fi
 
 AGENT_BIN="/usr/local/bin/lan-deploy"
 if [ -x "${AGENT_BIN}" ]; then
     while true; do
-        echo "[init] Starting ${AGENT_BIN} agent..."
+        emit "[init] Starting ${AGENT_BIN} agent..."
         if [ -n "${SERVER_URL}" ]; then
             # shellcheck disable=SC2086
             "${AGENT_BIN}" agent -server "${SERVER_URL}" ${EXTRA_ARGS}
@@ -113,13 +145,13 @@ if [ -x "${AGENT_BIN}" ]; then
             "${AGENT_BIN}" agent ${EXTRA_ARGS}
         fi
         RC=$?
-        echo "[init] lan-deploy agent exited with status ${RC}."
-        echo "[init] Press Enter within 5s for rescue shell, or restarting agent..."
+        emit "[init] lan-deploy agent exited with status ${RC}."
+        emit "[init] Press Enter within 5s for rescue shell, or restarting agent..."
         if read -r -t 5 _; then
             /bin/sh
         fi
     done
 else
-    echo "[init] ERROR: ${AGENT_BIN} not found or not executable!"
+    emit "[init] ERROR: ${AGENT_BIN} not found or not executable!"
     exec /bin/sh
 fi

@@ -167,7 +167,7 @@ func TestHTTPWindowsRunnerEndpoints(t *testing.T) {
 
 func TestSnapshotIncludesWindowsRunnerMSIAndBuiltinTasks(t *testing.T) {
 	root := t.TempDir()
-	scriptsDir := filepath.Join(root, "postinstall", "scripts")
+	scriptsDir := filepath.Join(root, "custom", "postinstall", "scripts")
 	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

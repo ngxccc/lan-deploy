@@ -1,26 +1,63 @@
-import { HardDrive } from "lucide-react";
+import { useState } from "react";
+import { Download, HardDrive, Loader2 } from "lucide-react";
 import {
   Badge,
+  Button,
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
 } from "@/index";
-import { formatBytes } from "@/lib/api";
+import { apiRequest, formatBytes } from "@/lib/api";
 import type { ImageFile, PluginStatus } from "@/types/api";
+
+interface TeraByteDownloadResponse {
+  ok: boolean;
+  binary_path: string;
+  size_bytes: number;
+  source_entry: string;
+  used_range: boolean;
+}
 
 interface PXEImagesTabProps {
   images: ImageFile[];
   plugins: PluginStatus[];
   selectedImageName: string;
+  onRefresh?: () => Promise<void> | void;
 }
 
 export function PXEImagesTab({
   images,
   plugins,
   selectedImageName,
+  onRefresh,
 }: PXEImagesTabProps) {
+  const [downloadingTB, setDownloadingTB] = useState(false);
+  const [tbMessage, setTbMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  async function handleDownloadTeraByte() {
+    setDownloadingTB(true);
+    setTbMessage(null);
+    try {
+      const res = await apiRequest<TeraByteDownloadResponse>("/api/plugins/terabyte/download", {
+        method: "POST",
+      });
+      setTbMessage({
+        kind: "ok",
+        text: `Đã tải ${res.binary_path} (${formatBytes(res.size_bytes)}) từ ${res.source_entry}.`,
+      });
+      await onRefresh?.();
+    } catch (err) {
+      setTbMessage({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Tải plugin TeraByte thất bại.",
+      });
+    } finally {
+      setDownloadingTB(false);
+    }
+  }
+
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <Card>
@@ -60,18 +97,53 @@ export function PXEImagesTab({
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Engine bung ảnh (Tích hợp, Plugin)</CardTitle>
-          <CardDescription>Trạng thái các engine sẵn có trên máy chủ PXE.</CardDescription>
+          <CardDescription>
+            Trạng thái các engine sẵn có trên máy chủ PXE (plugin lưu tại{" "}
+            <code>custom/plugins/</code>).
+          </CardDescription>
         </CardHeader>
         <CardContent className="divide-y divide-border">
           {plugins.map((pl) => (
-            <div key={pl.engine} className="space-y-1 py-2.5">
-              <div className="flex items-center justify-between">
+            <div key={pl.engine} className="space-y-1.5 py-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-medium">{pl.display_name}</span>
-                <Badge variant={pl.available ? "default" : "secondary"}>
-                  {pl.available ? "Sẵn sàng" : "Thiếu binary"}
-                </Badge>
+                <div className="flex items-center gap-2">
+                  {pl.engine === "terabyte" && (
+                    <Button
+                      size="sm"
+                      variant={pl.available ? "outline" : "default"}
+                      disabled={downloadingTB}
+                      onClick={handleDownloadTeraByte}
+                    >
+                      {downloadingTB ? (
+                        <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                      ) : (
+                        <Download className="mr-1.5 size-3.5" />
+                      )}
+                      {downloadingTB
+                        ? "Đang tải..."
+                        : pl.available
+                          ? "Tải lại"
+                          : "Tải tự động"}
+                    </Button>
+                  )}
+                  <Badge variant={pl.available ? "default" : "secondary"}>
+                    {pl.available ? "Sẵn sàng" : "Thiếu binary"}
+                  </Badge>
+                </div>
               </div>
               {pl.notes && <p className="text-xs text-muted-foreground">{pl.notes}</p>}
+              {pl.engine === "terabyte" && tbMessage && (
+                <p
+                  className={
+                    tbMessage.kind === "ok"
+                      ? "text-xs text-emerald-600 dark:text-emerald-400"
+                      : "text-xs text-destructive"
+                  }
+                >
+                  {tbMessage.text}
+                </p>
+              )}
             </div>
           ))}
         </CardContent>

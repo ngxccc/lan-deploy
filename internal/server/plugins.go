@@ -56,19 +56,25 @@ func (s *Scanner) CapturesDir() string {
 	return filepath.Join(s.rootDir, "captures")
 }
 
-// PluginsDir returns the directory containing optional external engine plugins.
-func (s *Scanner) PluginsDir() string {
-	return filepath.Join(s.rootDir, "plugins")
+// CustomDir returns the unified root directory for optional user-supplied assets
+// (WinPE ISOs, external plugins, and Windows post-install packs/scripts).
+func (s *Scanner) CustomDir() string {
+	return filepath.Join(s.rootDir, "custom")
 }
 
-// BootAssetsDir returns the directory containing PXE boot assets.
+// PluginsDir returns the directory containing optional external engine plugins (custom/plugins).
+func (s *Scanner) PluginsDir() string {
+	return filepath.Join(s.rootDir, "custom", "plugins")
+}
+
+// BootAssetsDir returns the directory containing system-managed PXE boot assets.
 func (s *Scanner) BootAssetsDir() string {
 	return filepath.Join(s.rootDir, "bootassets")
 }
 
-// WinPEDir returns the directory containing optional WinPE rescue ISOs.
+// WinPEDir returns the directory containing optional WinPE rescue ISOs (custom/winpe).
 func (s *Scanner) WinPEDir() string {
-	return filepath.Join(s.rootDir, "bootassets", "winpe")
+	return filepath.Join(s.rootDir, "custom", "winpe")
 }
 
 // BCDDir returns the directory containing prebuilt BCD templates.
@@ -76,24 +82,24 @@ func (s *Scanner) BCDDir() string {
 	return filepath.Join(s.rootDir, "bootassets", "bcd")
 }
 
-// PostInstallDir returns the root directory containing Windows post-install packs and scripts.
+// PostInstallDir returns the root directory containing Windows post-install packs and scripts (custom/postinstall).
 func (s *Scanner) PostInstallDir() string {
-	return filepath.Join(s.rootDir, "postinstall")
+	return filepath.Join(s.rootDir, "custom", "postinstall")
 }
 
 // PostInstallDriversDir returns the directory containing Windows driver packs (folders or .zip).
 func (s *Scanner) PostInstallDriversDir() string {
-	return filepath.Join(s.rootDir, "postinstall", "drivers")
+	return filepath.Join(s.rootDir, "custom", "postinstall", "drivers")
 }
 
 // PostInstallToolsDir returns the directory containing BYOB Windows driver tools (e.g. SDIO).
 func (s *Scanner) PostInstallToolsDir() string {
-	return filepath.Join(s.rootDir, "postinstall", "tools")
+	return filepath.Join(s.rootDir, "custom", "postinstall", "tools")
 }
 
 // PostInstallScriptsDir returns the directory containing ordered Windows post-install scripts.
 func (s *Scanner) PostInstallScriptsDir() string {
-	return filepath.Join(s.rootDir, "postinstall", "scripts")
+	return filepath.Join(s.rootDir, "custom", "postinstall", "scripts")
 }
 
 // ScanPlugins checks availability of external plugin binaries and built-in Linux engines.
@@ -102,7 +108,7 @@ func (s *Scanner) ScanPlugins() []contract.PluginStatus {
 	imagelAbs := filepath.Join(s.rootDir, imagelRel)
 
 	terabyteAvailable := false
-	terabyteNotes := "Thiếu binary imagel — chép file imagel (TeraByte Image for Linux) vào plugins/terabyte/imagel để bung file .TBI."
+	terabyteNotes := "Thiếu binary imagel — bấm \"Tải tự động\" hoặc chép file imagel (TeraByte Image for Linux) vào custom/plugins/imagel để bung file .TBI."
 	if info, err := os.Stat(imagelAbs); err == nil && !info.IsDir() && info.Size() > 0 {
 		terabyteAvailable = true
 		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI."
@@ -199,7 +205,7 @@ func (s *Scanner) FindImage(name string) (contract.ImageFile, bool) {
 	return contract.ImageFile{}, false
 }
 
-// ScanWinPEISOs lists .iso files inside bootassets/winpe/.
+// ScanWinPEISOs lists .iso files inside custom/winpe/.
 func (s *Scanner) ScanWinPEISOs() []string {
 	entries, err := os.ReadDir(s.WinPEDir())
 	if err != nil {

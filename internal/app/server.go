@@ -34,7 +34,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	ipFlag := fs.String("ip", "", "Địa chỉ IPv4 máy chủ (để trống để tự động nhận diện hoặc đọc từ config.json)")
 	ifaceFlag := fs.String("iface", "", "Tên card mạng (ví dụ: eth0, Ethernet)")
 	httpPortFlag := fs.Int("http-port", 8080, "Cổng HTTP cho Web UI và tải ảnh")
-	dirFlag := fs.String("dir", ".", "Thư mục gốc chứa images/, plugins/, bootassets/")
+	dirFlag := fs.String("dir", ".", "Thư mục gốc chứa images/, bootassets/, custom/")
 	configFlag := fs.String("config", "", "Đường dẫn file lưu cấu hình JSON (mặc định: <dir>/config.json)")
 	poolStartFlag := fs.String("pool-start", "", "IP đầu dải cấp phát (chỉ dùng cho chế độ standalone)")
 	poolEndFlag := fs.String("pool-end", "", "IP cuối dải cấp phát (chỉ dùng cho chế độ standalone)")
@@ -385,7 +385,7 @@ func printBanner(w io.Writer, st contract.RuntimeNetworkStatus, rootDir string, 
 	plugins := scanner.ScanPlugins()
 	isos := scanner.ScanWinPEISOs()
 
-	tbStatus := "CHƯA CÓ (chép vào plugins/terabyte/imagel)"
+	tbStatus := "CHƯA CÓ (tải tự động trên WebUI hoặc chép vào custom/plugins/imagel)"
 	for _, p := range plugins {
 		if p.Engine == contract.EngineTeraByte && p.Available {
 			tbStatus = "SẴN SÀNG"
@@ -404,7 +404,7 @@ func printBanner(w io.Writer, st contract.RuntimeNetworkStatus, rootDir string, 
 	_, _ = fmt.Fprintf(w, "  File ảnh phát hiện       : %d file trong images/\n", len(imgs))
 	_, _ = fmt.Fprintf(w, "  Plugin TeraByte (imagel) : %s\n", tbStatus)
 	_, _ = fmt.Fprintf(w, "  Multicast (Native Go)    : SẴN SÀNG (tích hợp sẵn)\n")
-	_, _ = fmt.Fprintf(w, "  WinPE Rescue ISO         : %d file trong bootassets/winpe/\n", len(isos))
+	_, _ = fmt.Fprintf(w, "  WinPE Rescue ISO         : %d file trong custom/winpe/\n", len(isos))
 	_, _ = fmt.Fprintln(w, "------------------------------------------------------------------")
 	_, _ = fmt.Fprintln(w, "  Nhấn Ctrl+C hoặc đóng cửa sổ này để dừng máy chủ an toàn.")
 	_, _ = fmt.Fprintln(w, "==================================================================")

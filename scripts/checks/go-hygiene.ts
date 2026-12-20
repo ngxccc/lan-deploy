@@ -77,6 +77,19 @@ export function evaluateGoHygiene(location: string, source: string): Architectur
           message: `contract.SanitizeRelPath() returns ("", nil) for "." / "./" / ""; guard \`err != nil || ${varName} == ""\``,
         });
       }
+      if (varName) {
+        const splitWindow = lines.slice(i + 1, Math.min(i + 20, lines.length));
+        for (let k = 0; k < splitWindow.length; k += 1) {
+          const splitLine = (splitWindow[k] ?? "").trim();
+          if (splitLine.includes(`strings.Split(${varName}, "/")`)) {
+            violations.push({
+              rule: "go-sanitize-relpath-slash-split",
+              location: `${location}:${i + 2 + k}`,
+              message: `contract.SanitizeRelPath() returns OS-native filepath.Join() separators (backslashes on Windows); use \`strings.Split(filepath.ToSlash(${varName}), "/")\``,
+            });
+          }
+        }
+      }
     }
 
     if (LEGACY_HOOK_CONST_RE.test(stripped)) {

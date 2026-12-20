@@ -4,8 +4,10 @@ package winagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -102,8 +104,14 @@ func svcMain(argc uint32, argv **uint16) uintptr {
 	svcMu.Unlock()
 
 	setWinServiceStatus(serviceRunning)
+	var runErr error
 	if fn != nil {
-		_ = fn(ctx)
+		runErr = fn(ctx)
+	}
+	// Windows SCM only executes `sc failure` restart actions on a crash/non-zero exit,
+	// NOT when SERVICE_STOPPED is reported with exit code 0.
+	if errors.Is(runErr, errSelfUpdated) {
+		os.Exit(1)
 	}
 	setWinServiceStatus(serviceStopped)
 	return 0

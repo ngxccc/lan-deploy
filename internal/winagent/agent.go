@@ -205,6 +205,8 @@ func runOneShot(ctx context.Context, version, serverURL, token, groups string, s
 	return postinstall.RunWithDeps(ctx, workDir, deps)
 }
 
+var errSelfUpdated = errors.New("lan-deploy.exe self-updated; restarting service")
+
 func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, token string, isService bool, stdout, stderr io.Writer) error {
 	logger := log.New(stdout, "[WinAgent] ", log.LstdFlags)
 	client := &http.Client{Timeout: 15 * time.Second}
@@ -264,7 +266,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 					lastUpdateFail = time.Now()
 				} else if updated {
 					logger.Printf("Đã tự cập nhật lan-deploy.exe lên bản mới nhất — thoát để Service tự khởi động lại.")
-					return nil
+					return errSelfUpdated
 				}
 			}
 			shouldExit := executeRemoteJob(ctx, client, serverURL, token, info.ID, info.OSVersion, configDir, *pollResp.Job, stdout, stderr, logger)
@@ -284,7 +286,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 				lastUpdateFail = time.Now()
 			} else if updated {
 				logger.Printf("Đã tự động cập nhật lan-deploy.exe theo server mới — thoát để Service tự khởi động lại.")
-				return nil
+				return errSelfUpdated
 			}
 		}
 

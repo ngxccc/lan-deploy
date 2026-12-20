@@ -582,12 +582,7 @@ func (r *AgentRunner) ExecuteCapture(
 		}
 		report(25, fmt.Sprintf("Đang capture %s -> %s (TeraByte imagel)...", part.Path, task.OutputName))
 		r.log("[CAPTURE] Running %s %s", spec.Name, strings.Join(spec.Args, " "))
-		if r.dryRun {
-			time.Sleep(150 * time.Millisecond)
-			if err := os.WriteFile(outFile, []byte("DRYRUN-TBI"), 0o644); err != nil {
-				return fmt.Errorf("write dry-run TBI: %w", err)
-			}
-		} else {
+		return r.finishCapture(ctx, clientID, outFile, task.OutputName, "imagel", "DRYRUN-TBI", func() error {
 			// TeraByte imagel (even with --con) initializes ncurses on startup and exits if TERM is unset.
 			prevTERM, hadTERM := os.LookupEnv("TERM")
 			if strings.TrimSpace(prevTERM) == "" {
@@ -631,19 +626,8 @@ func (r *AgentRunner) ExecuteCapture(
 			}); err != nil {
 				return fmt.Errorf("imagel capture failed: %w", err)
 			}
-			info, statErr := os.Stat(outFile)
-			if statErr != nil || info.Size() == 0 {
-				return fmt.Errorf("imagel capture finished but output file %s is missing or empty", task.OutputName)
-			}
-		}
-		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-			ClientID:        clientID,
-			State:           contract.StateCompleted,
-			ProgressPercent: 100,
-			SpeedMBps:       0,
-			CurrentStep:     fmt.Sprintf("Hoàn tất capture %s", task.OutputName),
+			return nil
 		})
-		return nil
 	}
 
 	if task.Engine == contract.EnginePartclone {
@@ -657,12 +641,7 @@ func (r *AgentRunner) ExecuteCapture(
 		} else {
 			r.log("[CAPTURE] Running %s %s", spec.Name, strings.Join(spec.Args, " "))
 		}
-		if r.dryRun {
-			time.Sleep(150 * time.Millisecond)
-			if err := os.WriteFile(outFile, []byte("DRYRUN-PARTCLONE"), 0o644); err != nil {
-				return fmt.Errorf("write dry-run partclone image: %w", err)
-			}
-		} else {
+		return r.finishCapture(ctx, clientID, outFile, task.OutputName, "partclone", "DRYRUN-PARTCLONE", func() error {
 			if err := r.host.RunStream(ctx, spec, func(line string) {
 				if trimmed := strings.TrimSpace(line); trimmed != "" {
 					r.log("[PARTCLONE] %s", trimmed)
@@ -670,19 +649,8 @@ func (r *AgentRunner) ExecuteCapture(
 			}); err != nil {
 				return fmt.Errorf("partclone capture failed: %w", err)
 			}
-			info, statErr := os.Stat(outFile)
-			if statErr != nil || info.Size() == 0 {
-				return fmt.Errorf("partclone capture finished but output file %s is missing or empty", task.OutputName)
-			}
-		}
-		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-			ClientID:        clientID,
-			State:           contract.StateCompleted,
-			ProgressPercent: 100,
-			SpeedMBps:       0,
-			CurrentStep:     fmt.Sprintf("Hoàn tất capture %s", task.OutputName),
+			return nil
 		})
-		return nil
 	}
 
 	cfgPath := filepath.Join(r.workDir, "wimlib-capture.cfg")
@@ -722,23 +690,45 @@ func (r *AgentRunner) ExecuteCapture(
 	report(25, fmt.Sprintf("Đang capture %s -> %s (%s)...", part.Path, task.OutputName, strings.ToUpper(task.Compression)))
 	r.log("[CAPTURE] Running wimlib-imagex %s", strings.Join(args, " "))
 
-	if r.dryRun {
-		time.Sleep(150 * time.Millisecond)
-		if err := os.WriteFile(outFile, []byte("DRYRUN-WIM"), 0o644); err != nil {
-			return fmt.Errorf("write dry-run WIM: %w", err)
-		}
-	} else {
+	return r.finishCapture(ctx, clientID, outFile, task.OutputName, "WIM", "DRYRUN-WIM", func() error {
 		if out, err := r.host.Run(ctx, deploy.CommandSpec{Name: "wimlib-imagex", Args: args}); err != nil {
 			return fmt.Errorf("wimlib-imagex capture failed: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
-	}
+		return nil
+	})
+}
 
+func (r *AgentRunner) finishCapture(
+	ctx context.Context,
+	clientID string,
+	outFile string,
+	outputName string,
+	engineLabel string,
+	dryRunStub string,
+	runFn func() error,
+) error {
+	if r.dryRun {
+		time.Sleep(150 * time.Millisecond)
+		if err := os.WriteFile(outFile, []byte(dryRunStub), 0o644); err != nil {
+			return fmt.Errorf("write dry-run %s: %w", engineLabel, err)
+		}
+	} else {
+		if err := runFn(); err != nil {
+			return err
+		}
+		if engineLabel != "WIM" {
+			info, statErr := os.Stat(outFile)
+			if statErr != nil || info.Size() == 0 {
+				return fmt.Errorf("%s capture finished but output file %s is missing or empty", engineLabel, outputName)
+			}
+		}
+	}
 	_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 		ClientID:        clientID,
 		State:           contract.StateCompleted,
 		ProgressPercent: 100,
 		SpeedMBps:       0,
-		CurrentStep:     fmt.Sprintf("Hoàn tất capture %s", task.OutputName),
+		CurrentStep:     fmt.Sprintf("Hoàn tất capture %s", outputName),
 	})
 	return nil
 }

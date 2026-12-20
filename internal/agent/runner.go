@@ -25,18 +25,18 @@ import (
 
 // RunnerConfig configures an AgentRunner.
 type RunnerConfig struct {
-	ServerURL     string
-	WorkDir       string
-	Mode          contract.AgentMode
-	MockFirmware  string
-	DryRun        bool
+	ServerURL         string
+	WorkDir           string
+	Mode              contract.AgentMode
+	MockFirmware      string
+	DryRun            bool
 	PollInterval      time.Duration
 	RetryInterval     time.Duration
 	HeartbeatInterval time.Duration
-	HTTPClient    *http.Client
-	Now           func() time.Time
-	Logf          func(string, ...interface{})
-	Console       *ConsoleLogger
+	HTTPClient        *http.Client
+	Now               func() time.Time
+	Logf              func(string, ...interface{})
+	Console           *ConsoleLogger
 }
 
 // AgentRunner orchestrates registration, polling, disk partitioning, image restore,
@@ -44,22 +44,22 @@ type RunnerConfig struct {
 // RTC sync, and post-deploy power actions through a single shared implementation
 // above the narrow HostAdapter and ArtifactTransport seams.
 type AgentRunner struct {
-	serverURL     string
-	serverHost    string
-	workDir       string
-	mode          contract.AgentMode
-	mockFirmware  string
-	dryRun        bool
+	serverURL         string
+	serverHost        string
+	workDir           string
+	mode              contract.AgentMode
+	mockFirmware      string
+	dryRun            bool
 	pollInterval      time.Duration
 	retryInterval     time.Duration
 	heartbeatInterval time.Duration
-	http          *http.Client
-	host          HostAdapter
-	transport     ArtifactTransport
-	now           func() time.Time
-	logf          func(string, ...interface{})
-	console       *ConsoleLogger
-	bootNICName   string
+	http              *http.Client
+	host              HostAdapter
+	transport         ArtifactTransport
+	now               func() time.Time
+	logf              func(string, ...interface{})
+	console           *ConsoleLogger
+	bootNICName       string
 }
 
 // NewRunner creates an AgentRunner backed by host and transport.
@@ -113,21 +113,21 @@ func NewRunner(cfg RunnerConfig, host HostAdapter, transport ArtifactTransport) 
 		logf = cfg.Console.Logf
 	}
 	return &AgentRunner{
-		serverURL:     serverURL,
-		serverHost:    parsedURL.Hostname(),
-		workDir:       workDir,
-		mode:          cfg.Mode,
-		mockFirmware:  strings.ToLower(strings.TrimSpace(cfg.MockFirmware)),
-		dryRun:        cfg.DryRun,
+		serverURL:         serverURL,
+		serverHost:        parsedURL.Hostname(),
+		workDir:           workDir,
+		mode:              cfg.Mode,
+		mockFirmware:      strings.ToLower(strings.TrimSpace(cfg.MockFirmware)),
+		dryRun:            cfg.DryRun,
 		pollInterval:      pollInterval,
 		retryInterval:     retryInterval,
 		heartbeatInterval: heartbeatInterval,
-		http:          httpClient,
-		host:          host,
-		transport:     transport,
-		now:           nowFn,
-		logf:          logf,
-		console:       cfg.Console,
+		http:              httpClient,
+		host:              host,
+		transport:         transport,
+		now:               nowFn,
+		logf:              logf,
+		console:           cfg.Console,
 	}, nil
 }
 
@@ -514,68 +514,6 @@ func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFa
 	}
 }
 
-const defaultDeployHeartbeatInterval = 10 * time.Second
-
-// startDeployHeartbeat sends lightweight periodic keepalive POSTs to /progress while an active
-// deploy or capture is running, preventing false stale-disconnect detection during silent stages
-// such as disk sync, ntfsfix, or wimlib finalization.
-func (r *AgentRunner) startDeployHeartbeat(ctx context.Context, clientID string) func() {
-	if strings.TrimSpace(clientID) == "" {
-		return func() {}
-	}
-	interval := r.heartbeatInterval
-	if interval <= 0 {
-		interval = defaultDeployHeartbeatInterval
-	}
-	hbCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-hbCtx.Done():
-				return
-			case <-ticker.C:
-				r.sendDeployHeartbeat(hbCtx, clientID)
-			}
-		}
-	}()
-	return func() {
-		cancel()
-		<-done
-	}
-}
-
-func (r *AgentRunner) sendDeployHeartbeat(ctx context.Context, clientID string) {
-	hbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	upd := contract.ProgressUpdate{
-		ClientID:        clientID,
-		ProgressPercent: -1,
-		SpeedMBps:       -1,
-	}
-	endpoint := fmt.Sprintf("%s%s/%s/progress", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
-	payload, err := json.Marshal(upd)
-	if err != nil {
-		return
-	}
-	req, err := http.NewRequestWithContext(hbCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.http.Do(req)
-	if err != nil {
-		return
-	}
-	_ = resp.Body.Close()
-}
-
-// ReportProgress sends a progress update to the server and mirrors a throttled
-// [PROGRESS] line onto the client console.
 func (r *AgentRunner) ReportProgress(ctx context.Context, upd contract.ProgressUpdate) error {
 	if r.console != nil {
 		r.console.LogProgress(upd)
@@ -629,139 +567,6 @@ func (r *AgentRunner) UploadLogs(ctx context.Context, clientID string) error {
 		return fmt.Errorf("upload client logs HTTP %d", resp.StatusCode)
 	}
 	return nil
-}
-
-func (r *AgentRunner) executeProbeRequest(ctx context.Context, clientID string, dir *contract.NetworkProbeDirective) {
-	if dir == nil {
-		return
-	}
-	switch strings.ToLower(strings.TrimSpace(dir.Type)) {
-	case "http":
-		probeRes := r.runHTTPProbe(ctx, dir)
-		endpoint := fmt.Sprintf("%s%s/%s/netprobe", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
-		payload, err := json.Marshal(probeRes)
-		if err != nil {
-			return
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := r.http.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
-		}
-	case "multicast":
-		var res contract.MulticastProbeClientResult
-		res.ProbeID = dir.ProbeID
-		res.ClientID = clientID
-		if dir.Multicast == nil {
-			res.Error = "thiếu cấu hình phiên kiểm tra Multicast"
-		} else {
-			probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-			stats, err := r.transport.ReceiveMulticastProbe(probeCtx, clientID, dir.Multicast)
-			cancel()
-			res.PacketsReceived = stats.DataPacketsReceived
-			res.NackChunks = stats.NackChunks
-			res.ThroughputMbps = stats.ThroughputMbps
-			res.RTTMs = stats.RTTMs
-			if stats.DataPacketsReceived > 0 {
-				res.PacketsSent = stats.DataPacketsReceived
-				loss := (float64(stats.NackChunks) * 100.0) / float64(stats.DataPacketsReceived)
-				if loss > 100 {
-					loss = 100
-				}
-				res.LossPercent = loss
-			}
-			if err != nil {
-				res.Error = err.Error()
-			}
-		}
-		endpoint := fmt.Sprintf("%s%s/%s/multicast-probe", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
-		payload, err := json.Marshal(res)
-		if err != nil {
-			return
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := r.http.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
-		}
-	}
-}
-
-func (r *AgentRunner) runHTTPProbe(ctx context.Context, dir *contract.NetworkProbeDirective) contract.ClientNetworkProbe {
-	probeURL := r.resolveURL(dir.URL)
-	if probeURL == "" {
-		probeURL = r.serverURL + contract.RouteNetProbe
-	}
-	bytesToFetch := dir.Bytes
-	if bytesToFetch <= 0 {
-		bytesToFetch = 2 * 1024 * 1024
-	}
-	out := contract.ClientNetworkProbe{
-		MeasuredAt: r.now(),
-		ProbeBytes: bytesToFetch,
-	}
-
-	var rttSum float64
-	var rttCount int
-	pingURL := probeURL + "?bytes=0"
-	for i := 0; i < 3; i++ {
-		t0 := time.Now()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pingURL, nil)
-		if err != nil {
-			break
-		}
-		resp, err := r.http.Do(req)
-		if err != nil {
-			out.Error = err.Error()
-			return out
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			rttSum += float64(time.Since(t0).Microseconds()) / 1000.0
-			rttCount++
-		}
-	}
-	if rttCount > 0 {
-		out.RTTMs = rttSum / float64(rttCount)
-	}
-
-	burstURL := fmt.Sprintf("%s?bytes=%d", probeURL, bytesToFetch)
-	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, burstURL, nil)
-	if err != nil {
-		out.Error = err.Error()
-		return out
-	}
-	resp, err := r.http.Do(req)
-	if err != nil {
-		out.Error = err.Error()
-		return out
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		out.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
-		return out
-	}
-	n, copyErr := io.Copy(io.Discard, resp.Body)
-	if copyErr != nil {
-		out.Error = copyErr.Error()
-		return out
-	}
-	elapsed := time.Since(start).Seconds()
-	out.ProbeBytes = n
-	if elapsed > 0 && n > 0 {
-		out.ThroughputMbps = (float64(n) * 8.0) / (elapsed * 1000000.0)
-	}
-	return out
 }
 
 func selectTargetDisk(reg contract.ClientRegistration, requestedPath string) (contract.DiskInfo, error) {
@@ -906,145 +711,6 @@ func (r *AgentRunner) ExecuteDeployment(
 		ProgressPercent: 100,
 		CurrentStep:     "Deployment completed",
 	})
-	return nil
-}
-
-func (r *AgentRunner) runRestoreStage(
-	ctx context.Context,
-	clientID string,
-	task *contract.DeployTask,
-	plan *deploy.PartitionPlan,
-	rp *deploy.RestorePlan,
-	ensurePartitioned func() error,
-) error {
-	switch rp.Transport {
-	case deploy.RestoreTransportMulticastStream:
-		if rp.Multicast == nil {
-			return errors.New("multicast configuration is missing")
-		}
-		// Format partitions first so the client joins the multicast wave ready to write at full LAN speed.
-		if err := ensurePartitioned(); err != nil {
-			return err
-		}
-		streamBody, err := r.transport.OpenMulticastStream(ctx, clientID, rp.Multicast)
-		if err != nil {
-			return fmt.Errorf("open native multicast stream: %w", err)
-		}
-		defer streamBody.Close()
-
-		counter := &countingReader{r: streamBody, started: r.now(), now: r.now}
-		cmdSpec, err := rp.BuildStreamCommand(counter)
-		if err != nil {
-			return fmt.Errorf("build multicast stream command: %w", err)
-		}
-		r.log("[DEPLOY] Streaming Multicast wave %s (Native Go) directly into %s: %s", rp.Multicast.SessionID, rp.Engine.Name(), cmdSpec.String())
-		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-			ClientID:        clientID,
-			State:           contract.StateDeploying,
-			ProgressPercent: 8,
-			CurrentStep:     fmt.Sprintf("Multicast streaming %s", rp.ImageFileName),
-		})
-		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, 90, "Multicast streaming", counter.MBps); err != nil {
-			return fmt.Errorf("multicast image restore failed: %w", err)
-		}
-		return nil
-
-	case deploy.RestoreTransportHTTPStream:
-		streamBody, _, err := r.transport.OpenStream(ctx, r.resolveURL(task.ImageURL))
-		if err != nil {
-			return fmt.Errorf("open HTTP image stream: %w", err)
-		}
-		defer streamBody.Close()
-
-		counter := &countingReader{r: streamBody, started: r.now(), now: r.now}
-		cmdSpec, err := rp.BuildStreamCommand(counter)
-		if err != nil {
-			return fmt.Errorf("build HTTP stream command: %w", err)
-		}
-		if err := ensurePartitioned(); err != nil {
-			return err
-		}
-		r.log("[DEPLOY] Direct HTTP streaming into %s (zero staging): %s", rp.Engine.Name(), cmdSpec.String())
-		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-			ClientID:        clientID,
-			State:           contract.StateDeploying,
-			ProgressPercent: 8,
-			CurrentStep:     fmt.Sprintf("Streaming %s (zero staging)", rp.ImageFileName),
-		})
-		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, 90, "Streaming & restoring", counter.MBps); err != nil {
-			return fmt.Errorf("streaming image restore failed: %w", err)
-		}
-		return nil
-	}
-
-	// File-backed restore (SMB zero-copy mount, Multicast file wave, or HTTP download + restore).
-	// PartitionBeforeAcquire is computed by deploy.PlanRestore so failed SMB mounts leave the disk untouched,
-	// while local-staging transports partition first so low-RAM hosts can stage onto D:.
-	if rp.PartitionBeforeAcquire {
-		if err := ensurePartitioned(); err != nil {
-			return err
-		}
-	}
-
-	localImagePath, releaseImage, err := r.acquireImage(ctx, clientID, task, plan, rp)
-	if err != nil {
-		return err
-	}
-	defer releaseImage()
-
-	selectedPartID := strings.TrimSpace(task.TBIImagePartID)
-	if task.Engine == contract.EngineTeraByte && selectedPartID == "" && !r.dryRun {
-		if picked, err := r.probeAndSelectTBIPartition(ctx, clientID, rp.BinaryPath, localImagePath); err != nil {
-			return err
-		} else if picked != "" {
-			selectedPartID = picked
-		}
-	}
-
-	cmdSpec, err := rp.BuildFileCommand(localImagePath)
-	if err != nil {
-		return fmt.Errorf("build restore command: %w", err)
-	}
-	if task.Engine == contract.EngineTeraByte && selectedPartID != "" {
-		if rebuilt, rerr := (&deploy.TeraByteAdapter{}).BuildCommand(rp.BinaryPath, deploy.RestoreRequest{
-			ImagePath:       localImagePath,
-			TargetDisk:      plan.DiskPath,
-			TargetPartIndex: plan.WindowsPartIndex,
-			ImagePartID:     selectedPartID,
-			AllowScaleDown:  task.AllowScaleDown,
-			ProbedDisks:     nil,
-		}); rerr == nil {
-			cmdSpec = rebuilt
-		}
-	}
-
-	if !(task.Engine == contract.EngineTeraByte && strings.EqualFold(selectedPartID, "all")) {
-		if err := ensurePartitioned(); err != nil {
-			return err
-		}
-	}
-
-	r.log("[DEPLOY] Running restore: %s", cmdSpec.String())
-	_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-		ClientID:        clientID,
-		State:           contract.StateDeploying,
-		ProgressPercent: 30,
-		CurrentStep:     fmt.Sprintf("Restoring image (%s)", rp.Engine.Name()),
-	})
-
-	err = r.runEngineWithProgress(ctx, clientID, cmdSpec, 30, 90, "Restoring image", nil)
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "source partition not allowed") {
-		if retrySpec, changed := stripTeraByteSourcePartArg(cmdSpec); changed {
-			r.log("[DEPLOY] Retrying TeraByte restore without --sp: %s", retrySpec.String())
-			err = r.runEngineWithProgress(ctx, clientID, retrySpec, 30, 90, "Restoring image", nil)
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("image restore failed: %w", err)
-	}
-
-	// Release staged image or SMB mount before post-deploy mounting and final sync.
-	releaseImage()
 	return nil
 }
 
@@ -1292,244 +958,6 @@ func (r *AgentRunner) fetchWindowsRunnerMeta(ctx context.Context, baseURL string
 	return &meta, nil
 }
 
-func (r *AgentRunner) applyPostInstall(ctx context.Context, winMount string, req deploy.PostInstallStageRequest) (bool, error) {
-	if !req.Config.Enabled || !req.Config.HasItems() {
-		return false, nil
-	}
-	if err := deploy.ValidatePostInstallConfig(req.Config); err != nil {
-		return false, err
-	}
-
-	programDataDir, _, err := deploy.ResolvePathCaseInsensitive(winMount, "ProgramData")
-	if err != nil {
-		return false, fmt.Errorf("resolve ProgramData for post-install staging: %w", err)
-	}
-	stageDir := filepath.Join(programDataDir, deploy.PostInstallDirName)
-	if err := os.MkdirAll(stageDir, 0o755); err != nil {
-		return false, fmt.Errorf("create post-install stage dir: %w", err)
-	}
-	baseURL := strings.TrimRight(strings.TrimSpace(req.ServerURL), "/")
-
-	if req.RunnerBinaryPath == "" {
-		tmpExePath := filepath.Join(stageDir, ".lan-deploy-agent.exe.tmp")
-		defer func() { _ = os.Remove(tmpExePath) }()
-
-		meta, metaErr := r.fetchWindowsRunnerMeta(ctx, baseURL)
-		downloadPath := contract.RouteWinRunnerBinary
-		expectedSHA := ""
-		needDryStub := false
-
-		if metaErr != nil {
-			var httpErr *HTTPStatusError
-			if r.dryRun && errors.As(metaErr, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
-				r.log("[DRY-RUN][WARN] windows runner meta missing (HTTP 404); using synthetic PE stub for staging validation")
-				needDryStub = true
-			} else {
-				return false, fmt.Errorf("fetch windows post-install runner metadata: %w", metaErr)
-			}
-		} else if !meta.Available {
-			if r.dryRun {
-				r.log("[DRY-RUN][WARN] windows runner lan-deploy-agent.exe unavailable on server; using synthetic PE stub for staging validation")
-				needDryStub = true
-			} else {
-				return false, fmt.Errorf("windows post-install runner lan-deploy-agent.exe is unavailable on server (place lan-deploy-agent.exe in dist/ or workspace root)")
-			}
-		} else {
-			if strings.TrimSpace(meta.DownloadPath) != "" {
-				downloadPath = meta.DownloadPath
-			}
-			expectedSHA = strings.ToLower(strings.TrimSpace(meta.SHA256))
-		}
-
-		if needDryStub {
-			if err := writeDryRunPEStub(tmpExePath); err != nil {
-				return false, fmt.Errorf("write dry-run PE stub: %w", err)
-			}
-			req.RunnerBinaryPath = tmpExePath
-		} else {
-			if !strings.HasPrefix(downloadPath, "/") {
-				downloadPath = "/" + downloadPath
-			}
-			runnerURL := baseURL + downloadPath
-			r.log("[AGENT] Downloading native Windows post-install runner %s", runnerURL)
-			if err := r.transport.DownloadFile(ctx, runnerURL, tmpExePath, 0o755, nil); err != nil {
-				var httpErr *HTTPStatusError
-				if r.dryRun && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
-					r.log("[DRY-RUN][WARN] windows runner binary missing (HTTP 404 at %s); using synthetic PE stub", runnerURL)
-					if err := writeDryRunPEStub(tmpExePath); err != nil {
-						return false, fmt.Errorf("write dry-run PE stub: %w", err)
-					}
-					expectedSHA = ""
-				} else {
-					return false, fmt.Errorf("download windows post-install runner: %w", err)
-				}
-			} else if _, statErr := os.Stat(tmpExePath); os.IsNotExist(statErr) && r.dryRun {
-				// DryRunTransport logs without writing to disk; materialize valid PE stub so staging validation executes.
-				if err := writeDryRunPEStub(tmpExePath); err != nil {
-					return false, fmt.Errorf("write dry-run PE stub: %w", err)
-				}
-				expectedSHA = ""
-			}
-
-			actualSHA, err := computeFileSHA256AndCheckPE(tmpExePath)
-			if err != nil {
-				return false, fmt.Errorf("verify windows post-install runner: %w", err)
-			}
-			if expectedSHA != "" && actualSHA != expectedSHA {
-				return false, fmt.Errorf("windows post-install runner SHA-256 mismatch: got %s, want %s", actualSHA, expectedSHA)
-			}
-			req.RunnerBinaryPath = tmpExePath
-			req.RunnerSHA256 = actualSHA
-		}
-	}
-
-	if req.Config.NICDriverPack != "" && req.NICDriverZipPath == "" {
-		tmpZipPath := filepath.Join(stageDir, ".nic-pack.zip")
-		defer func() { _ = os.Remove(tmpZipPath) }()
-		nicURL := baseURL + contract.RoutePostInstallPrefix + "drivers/" + url.PathEscape(req.Config.NICDriverPack)
-		r.log("[AGENT] Downloading offline NIC driver pack %s onto Windows partition", nicURL)
-		if err := r.transport.DownloadFile(ctx, nicURL, tmpZipPath, 0o644, nil); err != nil {
-			var httpErr *HTTPStatusError
-			if r.dryRun && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
-				r.log("[DRY-RUN][WARN] offline NIC driver pack missing (HTTP 404 at %s); skipping extraction", nicURL)
-			} else {
-				return false, fmt.Errorf("download offline NIC driver pack %s: %w", req.Config.NICDriverPack, err)
-			}
-		} else if _, statErr := os.Stat(tmpZipPath); statErr == nil {
-			req.NICDriverZipPath = tmpZipPath
-		}
-	}
-	if err := deploy.StagePostInstallOnWindows(ctx, r.host, winMount, req); err != nil {
-		return false, err
-	}
-	if r.dryRun {
-		r.log("[DRY-RUN] Post-Install staged and validated; completing without Windows reboot handoff")
-		return false, nil
-	}
-	return true, nil
-}
-
-func (r *AgentRunner) runPostDeploy(
-	ctx context.Context,
-	clientID string,
-	task *contract.DeployTask,
-	plan *deploy.PartitionPlan,
-	serverUnixTime int64,
-	pollReceivedAt time.Time,
-) (bool, error) {
-	_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-		ClientID:        clientID,
-		State:           contract.StatePostDeploy,
-		ProgressPercent: 92,
-		CurrentStep:     "Installing bootloader & patching BCD",
-	})
-
-	winMount := filepath.Join(r.workDir, "mnt-win")
-	espMount := filepath.Join(r.workDir, "mnt-esp")
-	postInstallPending := false
-
-	if err := func() error {
-		unmountWin, err := r.host.MountNTFS(ctx, plan.WindowsPartPath, winMount)
-		if err != nil {
-			return fmt.Errorf("mount Windows partition %s: %w", plan.WindowsPartPath, err)
-		}
-		if unmountWin != nil {
-			defer unmountWin()
-		}
-
-		if plan.Firmware == contract.FirmwareUEFI {
-			unmountESP, err := r.host.MountFAT(ctx, plan.ESPPartPath, espMount)
-			if err != nil {
-				return fmt.Errorf("mount ESP %s: %w", plan.ESPPartPath, err)
-			}
-			if unmountESP != nil {
-				defer unmountESP()
-			}
-		}
-
-		if task.BCDTemplateURL != "" {
-			templateBytes, skipped, err := r.fetchBCDTemplate(ctx, r.resolveURL(task.BCDTemplateURL))
-			if err != nil {
-				return fmt.Errorf("download BCD template: %w", err)
-			}
-			if !skipped {
-				var patchedBCD []byte
-				if plan.Firmware == contract.FirmwareUEFI {
-					diskGUID, winPartGUID, espPartGUID := r.resolveOnDiskUEFIGUIDs(ctx, plan)
-					patchedBCD, err = deploy.PatchUEFIBCDWithESP(templateBytes, diskGUID, winPartGUID, espPartGUID)
-				} else {
-					patchedBCD, err = deploy.PatchLegacyBCD(templateBytes, plan.DiskSignature, plan.WindowsPartStartBytes)
-				}
-				if err != nil {
-					return fmt.Errorf("patch BCD: %w", err)
-				}
-				if err := deploy.InstallBootloader(ctx, r.host, plan, winMount, espMount, patchedBCD, r.log); err != nil {
-					return fmt.Errorf("install bootloader: %w", err)
-				}
-			}
-		}
-
-		if task.AssignedHostname != "" {
-			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-				ClientID:        clientID,
-				State:           contract.StatePostDeploy,
-				ProgressPercent: 95,
-				CurrentStep:     fmt.Sprintf("Setting hostname %s", task.AssignedHostname),
-			})
-			systemHive := filepath.Join(winMount, "Windows", "System32", "config", "SYSTEM")
-			if err := deploy.PatchOfflineHostname(ctx, r.host, systemHive, task.AssignedHostname); err != nil {
-				return fmt.Errorf("patch offline hostname: %w", err)
-			}
-		}
-
-		if task.PostInstall.Enabled && task.PostInstall.HasItems() {
-			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-				ClientID:        clientID,
-				State:           contract.StatePostDeploy,
-				ProgressPercent: 96,
-				CurrentStep:     "Staging Windows Post-Install drivers & hook",
-			})
-			pending, err := r.applyPostInstall(ctx, winMount, deploy.PostInstallStageRequest{
-				ClientID:  clientID,
-				ServerURL: r.serverURL,
-				Config:    task.PostInstall,
-			})
-			if err != nil {
-				return err
-			}
-			postInstallPending = pending
-		}
-		return nil
-	}(); err != nil {
-		return false, err
-	}
-
-	// Unmounts above have completed before flushing filesystems and syncing RTC.
-	if task.SyncRTC && serverUnixTime > 0 {
-		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-			ClientID:        clientID,
-			State:           contract.StatePostDeploy,
-			ProgressPercent: 98,
-			CurrentStep:     "Syncing hardware RTC clock",
-		})
-		adjustedUnix := serverUnixTime
-		if !pollReceivedAt.IsZero() {
-			elapsed := int64(r.now().Sub(pollReceivedAt).Seconds())
-			if elapsed > 0 {
-				adjustedUnix += elapsed
-			}
-		}
-		if err := deploy.SyncRTC(ctx, r.host, adjustedUnix); err != nil {
-			r.log("[WARN] SyncRTC failed: %v", err)
-		}
-	}
-
-	if _, err := r.host.Run(ctx, deploy.CommandSpec{Name: "sync"}); err != nil {
-		r.log("[WARN] SyncFilesystems failed: %v", err)
-	}
-	return postInstallPending, nil
-}
-
 func (r *AgentRunner) probeAndSelectTBIPartition(ctx context.Context, clientID, engineBin, imagePath string) (string, error) {
 	bin := strings.TrimSpace(engineBin)
 	if bin == "" {
@@ -1613,37 +1041,6 @@ func (r *AgentRunner) probeAndSelectTBIPartition(ctx context.Context, clientID, 
 	}
 }
 
-func applyImagelEnv() func() {
-	prevTERM, hadTERM := os.LookupEnv("TERM")
-	if strings.TrimSpace(prevTERM) == "" {
-		_ = os.Setenv("TERM", "linux")
-	}
-	prevLD, hadLD := os.LookupEnv("LD_LIBRARY_PATH")
-	changedLD := false
-	if strings.TrimSpace(prevLD) == "" {
-		if _, err := os.Stat("/lib/x86_64-linux-gnu/libc.so.6"); err == nil {
-			_ = os.Setenv("LD_LIBRARY_PATH", "/lib/x86_64-linux-gnu")
-			changedLD = true
-		}
-	}
-	return func() {
-		if strings.TrimSpace(prevTERM) == "" {
-			if hadTERM {
-				_ = os.Setenv("TERM", prevTERM)
-			} else {
-				_ = os.Unsetenv("TERM")
-			}
-		}
-		if changedLD {
-			if hadLD {
-				_ = os.Setenv("LD_LIBRARY_PATH", prevLD)
-			} else {
-				_ = os.Unsetenv("LD_LIBRARY_PATH")
-			}
-		}
-	}
-}
-
 func (r *AgentRunner) resolveOnDiskUEFIGUIDs(ctx context.Context, plan *deploy.PartitionPlan) (diskGUID, winPartGUID, espPartGUID string) {
 	diskGUID, winPartGUID, espPartGUID = plan.DiskGUID, plan.WindowsPartGUID, plan.ESPPartGUID
 	if r.dryRun || strings.TrimSpace(plan.DiskPath) == "" {
@@ -1680,96 +1077,6 @@ func (r *AgentRunner) resolveOnDiskUEFIGUIDs(ctx context.Context, plan *deploy.P
 		}
 	}
 	return diskGUID, winPartGUID, espPartGUID
-}
-
-func (r *AgentRunner) runEngineWithProgress(
-	ctx context.Context,
-	clientID string,
-	spec deploy.CommandSpec,
-	startPct float64,
-	endPct float64,
-	stepLabel string,
-	fallbackSpeed func() float64,
-) error {
-	var mu sync.Mutex
-	var tailLines []string
-	lastReport := r.now()
-	lastPct := -1.0
-	span := endPct - startPct
-	if span <= 0 {
-		span = 60.0
-	}
-
-	if strings.Contains(strings.ToLower(filepath.Base(spec.Name)), "imagel") {
-		if strings.TrimSpace(os.Getenv("TERM")) == "" {
-			prevTERM, hadTERM := os.LookupEnv("TERM")
-			_ = os.Setenv("TERM", "linux")
-			defer func() {
-				if hadTERM {
-					_ = os.Setenv("TERM", prevTERM)
-				} else {
-					_ = os.Unsetenv("TERM")
-				}
-			}()
-		}
-		if strings.TrimSpace(os.Getenv("LD_LIBRARY_PATH")) == "" {
-			if _, err := os.Stat("/lib/x86_64-linux-gnu/libc.so.6"); err == nil {
-				prevLD, hadLD := os.LookupEnv("LD_LIBRARY_PATH")
-				_ = os.Setenv("LD_LIBRARY_PATH", "/lib/x86_64-linux-gnu")
-				defer func() {
-					if hadLD {
-						_ = os.Setenv("LD_LIBRARY_PATH", prevLD)
-					} else {
-						_ = os.Unsetenv("LD_LIBRARY_PATH")
-					}
-				}()
-			}
-		}
-	}
-
-	err := r.host.RunStream(ctx, spec, func(line string) {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			mu.Lock()
-			tailLines = append(tailLines, trimmed)
-			if len(tailLines) > 10 {
-				tailLines = tailLines[len(tailLines)-10:]
-			}
-			mu.Unlock()
-		}
-		pct, speed, ok := deploy.ParseProgress(line)
-		if !ok {
-			return
-		}
-		if speed <= 0 && fallbackSpeed != nil {
-			speed = fallbackSpeed()
-		}
-		mu.Lock()
-		shouldSend := pct >= 100 || pct-lastPct >= 2.0 || r.now().Sub(lastReport) >= time.Second
-		if shouldSend {
-			lastPct = pct
-			lastReport = r.now()
-		}
-		mu.Unlock()
-		if shouldSend {
-			overall := startPct + (pct/100.0)*span
-			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-				ClientID:        clientID,
-				State:           contract.StateDeploying,
-				ProgressPercent: overall,
-				SpeedMBps:       speed,
-				CurrentStep:     fmt.Sprintf("%s (%.1f%%)", stepLabel, pct),
-			})
-		}
-	})
-	if err != nil {
-		mu.Lock()
-		tail := strings.Join(tailLines, " | ")
-		mu.Unlock()
-		if tail != "" {
-			return fmt.Errorf("%w [output: %s]", err, tail)
-		}
-	}
-	return err
 }
 
 func stripTeraByteSourcePartArg(spec deploy.CommandSpec) (deploy.CommandSpec, bool) {

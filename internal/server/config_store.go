@@ -1,12 +1,8 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -222,9 +218,6 @@ func (s *ConfigStore) InitImageFromScanner(scanner *Scanner) {
 		}
 		needAuto = true
 	}
-	if !needAuto {
-		return
-	}
 
 	images := scanner.ScanImages()
 	s.config.ImageName = ""
@@ -308,26 +301,10 @@ func canonicalDHCPMode(mode contract.DHCPMode) contract.DHCPMode {
 func readConfigFile(path string, mode contract.DHCPMode) (contract.DeployConfig, bool, []string, error) {
 	def := contract.DefaultDeployConfig()
 
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return def, false, nil, nil
-		}
-		return def, false, nil, fmt.Errorf("mở file cấu hình %q: %w", path, err)
-	}
-	defer f.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
-	if err != nil {
-		return def, false, nil, fmt.Errorf("đọc file cấu hình %q: %w", path, err)
-	}
-	if len(raw) > maxConfigFileBytes {
-		return def, false, nil, fmt.Errorf("file cấu hình %q vượt quá giới hạn %d bytes", path, maxConfigFileBytes)
-	}
-
 	cfg := def
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return def, false, nil, fmt.Errorf("parse JSON %q: %w", path, err)
+	exists, err := readJSONFileBounded(path, maxConfigFileBytes, "cấu hình", &cfg)
+	if err != nil || !exists {
+		return def, false, nil, err
 	}
 
 	var warnings []string
@@ -359,47 +336,7 @@ func writeConfigAtomic(path string, mode contract.DHCPMode, cfg contract.DeployC
 		cfg.AutoApprove = false
 	}
 
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal config: %w", err)
-	}
-	data = append(data, '\n')
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
-	}
-
-	tmp, err := os.CreateTemp(dir, ".config-*.json.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp config: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp config: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp config: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp config: %w", err)
-	}
-	_ = os.Chmod(tmpPath, 0o600)
-
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename config into place: %w", err)
-	}
-	cleanupTmp = false
-	return nil
+	return writeJSONFileAtomic(path, ".config-*.json.tmp", "config", cfg)
 }
 
 func normalizeConfig(cfg contract.DeployConfig) contract.DeployConfig {

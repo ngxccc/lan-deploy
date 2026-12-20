@@ -1,11 +1,8 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -57,21 +54,7 @@ func (r *AgentRunner) sendDeployHeartbeat(ctx context.Context, clientID string) 
 		SpeedMBps:       -1,
 	}
 	endpoint := fmt.Sprintf("%s%s/%s/progress", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
-	payload, err := json.Marshal(upd)
-	if err != nil {
-		return
+	if resp, err := r.postJSON(hbCtx, endpoint, upd); err == nil {
+		_ = resp.Body.Close()
 	}
-	req, err := http.NewRequestWithContext(hbCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.http.Do(req)
-	if err != nil {
-		return
-	}
-	_ = resp.Body.Close()
 }
-
-// ReportProgress sends a progress update to the server and mirrors a throttled
-// [PROGRESS] line onto the client console.

@@ -1,9 +1,7 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,17 +20,7 @@ func (r *AgentRunner) executeProbeRequest(ctx context.Context, clientID string, 
 	case "http":
 		probeRes := r.runHTTPProbe(ctx, dir)
 		endpoint := fmt.Sprintf("%s%s/%s/netprobe", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
-		payload, err := json.Marshal(probeRes)
-		if err != nil {
-			return
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := r.http.Do(req)
-		if err == nil {
+		if resp, err := r.postJSON(ctx, endpoint, probeRes); err == nil {
 			_ = resp.Body.Close()
 		}
 	case "multicast":
@@ -62,17 +50,7 @@ func (r *AgentRunner) executeProbeRequest(ctx context.Context, clientID string, 
 			}
 		}
 		endpoint := fmt.Sprintf("%s%s/%s/multicast-probe", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
-		payload, err := json.Marshal(res)
-		if err != nil {
-			return
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := r.http.Do(req)
-		if err == nil {
+		if resp, err := r.postJSON(ctx, endpoint, res); err == nil {
 			_ = resp.Body.Close()
 		}
 	}

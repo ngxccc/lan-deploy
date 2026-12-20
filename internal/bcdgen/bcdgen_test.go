@@ -63,7 +63,7 @@ func TestBuiltDescriptorsPassStrictValidation(t *testing.T) {
 	}
 
 	buf := bytes.Repeat(gpt72, 3)
-	if n := replaceFixedBytes(buf, gpt72, mbr72); n != 3 {
-		t.Fatalf("replaceFixedBytes replaced %d blocks, want 3", n)
+	if n := deploy.ReplaceAllFixed(buf, gpt72, mbr72); n != 3 {
+		t.Fatalf("ReplaceAllFixed replaced %d blocks, want 3", n)
 	}
 }

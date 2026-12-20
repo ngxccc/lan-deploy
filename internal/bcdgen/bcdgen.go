@@ -46,24 +46,6 @@ func parseGUIDFromOutput(output string) (string, error) {
 	return m, nil
 }
 
-func replaceFixedBytes(buf, oldPat, newPat []byte) int {
-	if len(oldPat) == 0 || len(oldPat) != len(newPat) {
-		return 0
-	}
-	count := 0
-	pos := 0
-	for pos <= len(buf)-len(oldPat) {
-		idx := bytes.Index(buf[pos:], oldPat)
-		if idx < 0 {
-			break
-		}
-		copy(buf[pos+idx:pos+idx+len(newPat)], newPat)
-		count++
-		pos += idx + len(newPat)
-	}
-	return count
-}
-
 // extractPhysicalHostDescriptor reads the exact 72-byte physical BcdDevicePartitionData payload
 // emitted by Microsoft bcdedit.exe for `{bootmgr} device partition=C:` from a live BCD hive.
 func extractPhysicalHostDescriptor(hive []byte) ([]byte, error) {

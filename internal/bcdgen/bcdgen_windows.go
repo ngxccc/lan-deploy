@@ -197,7 +197,7 @@ func generateUEFITemplate(uefiOut string) error {
 	if err != nil {
 		return err
 	}
-	espReplaced := replaceFixedBytes(hiveBytes, hostDesc, espPlaceholder)
+	espReplaced := deploy.ReplaceAllFixed(hiveBytes, hostDesc, espPlaceholder)
 	if espReplaced != 1 {
 		return fmt.Errorf("UEFI {bootmgr} replacement matched %d host 72-byte blocks (want 1)", espReplaced)
 	}
@@ -247,7 +247,7 @@ func generateUEFITemplate(uefiOut string) error {
 	if err != nil {
 		return err
 	}
-	osReplaced := replaceFixedBytes(hiveBytes, hostDesc, gptPlaceholder)
+	osReplaced := deploy.ReplaceAllFixed(hiveBytes, hostDesc, gptPlaceholder)
 	if osReplaced < 2 {
 		return fmt.Errorf("UEFI osloader replacement matched %d host 72-byte blocks (want >=2)", osReplaced)
 	}
@@ -355,7 +355,7 @@ func generateLegacyTemplate(legacyOut string) error {
 		return err
 	}
 	mbrPlaceholder := deploy.BuildPhysicalMBRDescriptor(deploy.PlaceholderMBRSignature, deploy.PlaceholderMBROffset)
-	replaced := replaceFixedBytes(hiveBytes, hostDesc, mbrPlaceholder)
+	replaced := deploy.ReplaceAllFixed(hiveBytes, hostDesc, mbrPlaceholder)
 	if replaced < 3 {
 		return fmt.Errorf("Legacy BCD replacement matched %d host 72-byte blocks (want >=3)", replaced)
 	}

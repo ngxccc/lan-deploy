@@ -344,7 +344,7 @@ func (r *runnerState) runWingetPackages(ctx context.Context, manifest contract.P
 		switch u := uint32(res.ExitCode); {
 		case res.ExitCode == 0:
 			r.writeLog(fmt.Sprintf("winget (%s) installed successfully (exit 0)", pkgID))
-		case u == 0x8A15002B || u == 0x8A150061:
+		case int32(u) == wingetExitNoUpdateNeeded || int32(u) == wingetExitAlreadyInstalled:
 			r.writeLog(fmt.Sprintf("winget (%s) already installed / up to date (exit %d / 0x%08X)", pkgID, res.ExitCode, u))
 		case res.ExitCode == 3010 || res.ExitCode == 1641:
 			r.writeLog(fmt.Sprintf("winget (%s) installed and requested reboot (exit %d)", pkgID, res.ExitCode))

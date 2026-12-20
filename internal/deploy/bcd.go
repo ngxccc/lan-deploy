@@ -111,7 +111,8 @@ func VerifyREGFChecksum(hive []byte) error {
 	return nil
 }
 
-func replaceAllFixed(buf, oldPat, newPat []byte) int {
+// ReplaceAllFixed replaces all non-overlapping occurrences of oldPat with newPat (must be equal length) in buf in place.
+func ReplaceAllFixed(buf, oldPat, newPat []byte) int {
 	if len(oldPat) == 0 || len(oldPat) != len(newPat) {
 		return 0
 	}
@@ -177,15 +178,15 @@ func PatchUEFIBCDWithESP(template []byte, diskGUID string, partGUID string, espP
 	out := make([]byte, len(template))
 	copy(out, template)
 
-	diskCount := replaceAllFixed(out, oldDisk[:], newDisk[:])
+	diskCount := ReplaceAllFixed(out, oldDisk[:], newDisk[:])
 	if diskCount == 0 {
 		return nil, fmt.Errorf("patch UEFI BCD: placeholder disk GUID %s not found in template", PlaceholderUEFIDiskGUID)
 	}
-	partCount := replaceAllFixed(out, oldPart[:], newPart[:])
+	partCount := ReplaceAllFixed(out, oldPart[:], newPart[:])
 	if partCount == 0 {
 		return nil, fmt.Errorf("patch UEFI BCD: placeholder partition GUID %s not found in template", PlaceholderUEFIPartGUID)
 	}
-	_ = replaceAllFixed(out, oldESP[:], newESP[:])
+	_ = ReplaceAllFixed(out, oldESP[:], newESP[:])
 
 	if err := UpdateREGFChecksum(out); err != nil {
 		return nil, fmt.Errorf("patch UEFI BCD: %w", err)
@@ -252,12 +253,12 @@ func PatchLegacyBCD(template []byte, diskSig uint32, partStartBytes uint64) ([]b
 		if winEnd > len(out) {
 			winEnd = len(out)
 		}
-		offsetCount += replaceAllFixed(out[winStart:winEnd], oldOff[:], newOff[:])
+		offsetCount += ReplaceAllFixed(out[winStart:winEnd], oldOff[:], newOff[:])
 	}
 
 	// Fallback: if template stores offset outside +/-64 bytes of signature, scan the hive body.
 	if offsetCount == 0 {
-		offsetCount = replaceAllFixed(out[regfHeaderSize:], oldOff[:], newOff[:])
+		offsetCount = ReplaceAllFixed(out[regfHeaderSize:], oldOff[:], newOff[:])
 	}
 	if offsetCount == 0 {
 		return nil, fmt.Errorf("patch Legacy BCD: placeholder MBR partition offset 0x%016X not found in template", PlaceholderMBROffset)

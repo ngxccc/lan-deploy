@@ -13,9 +13,6 @@ import (
 	"lan-deploy/internal/imager"
 )
 
-func captureOutputExt(name string) string {
-	return contract.CaptureOutputExt(name)
-}
 
 // ValidateCaptureOutputName delegates to contract.ValidateCaptureOutputName.
 func ValidateCaptureOutputName(raw string) (string, error) {

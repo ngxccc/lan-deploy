@@ -274,9 +274,6 @@ func shouldSkipBlockDevice(name string) bool {
 	return false
 }
 
-func scanBlockDevices(sysBlockDir, devDir string) []contract.DiskInfo {
-	return scanBlockDevicesWithBlkid(sysBlockDir, devDir, nil)
-}
 
 func scanBlockDevicesWithBlkid(sysBlockDir, devDir string, blkidMap map[string]blkidEntry) []contract.DiskInfo {
 	entries, err := os.ReadDir(sysBlockDir)

@@ -1,12 +1,8 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -175,26 +171,10 @@ func normalizeAndValidateMachineIdentity(in contract.MachineIdentity) (contract.
 }
 
 func readMachinesFile(path string) (map[string]contract.MachineIdentity, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return make(map[string]contract.MachineIdentity), nil
-		}
-		return make(map[string]contract.MachineIdentity), fmt.Errorf("mở file danh bạ máy %q: %w", path, err)
-	}
-	defer f.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(f, maxMachinesFileBytes+1))
-	if err != nil {
-		return make(map[string]contract.MachineIdentity), fmt.Errorf("đọc file danh bạ máy %q: %w", path, err)
-	}
-	if len(raw) > maxMachinesFileBytes {
-		return make(map[string]contract.MachineIdentity), fmt.Errorf("file danh bạ máy %q vượt quá giới hạn %d bytes", path, maxMachinesFileBytes)
-	}
-
 	var parsed machineDirectoryFile
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return make(map[string]contract.MachineIdentity), fmt.Errorf("parse JSON %q: %w", path, err)
+	exists, err := readJSONFileBounded(path, maxMachinesFileBytes, "danh bạ máy", &parsed)
+	if err != nil || !exists {
+		return make(map[string]contract.MachineIdentity), err
 	}
 
 	out := make(map[string]contract.MachineIdentity, len(parsed.Machines))
@@ -222,45 +202,5 @@ func writeMachinesAtomic(path string, machines map[string]contract.MachineIdenti
 	payload := machineDirectoryFile{
 		Machines: machines,
 	}
-	data, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal machines: %w", err)
-	}
-	data = append(data, '\n')
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create machines dir: %w", err)
-	}
-
-	tmp, err := os.CreateTemp(dir, ".machines-*.json.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp machines file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp machines file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp machines file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp machines file: %w", err)
-	}
-	_ = os.Chmod(tmpPath, 0o600)
-
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename machines file into place: %w", err)
-	}
-	cleanupTmp = false
-	return nil
+	return writeJSONFileAtomic(path, ".machines-*.json.tmp", "machines", payload)
 }

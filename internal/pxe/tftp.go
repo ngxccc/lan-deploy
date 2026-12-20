@@ -34,7 +34,6 @@ const (
 	tftpErrAccessViolation uint16 = 2
 	tftpErrIllegalOp       uint16 = 4
 	tftpErrUnknownTID      uint16 = 5
-	tftpErrOptionNeg       uint16 = 8
 )
 
 const (

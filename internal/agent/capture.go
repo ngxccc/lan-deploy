@@ -583,32 +583,8 @@ func (r *AgentRunner) ExecuteCapture(
 		report(25, fmt.Sprintf("Đang capture %s -> %s (TeraByte imagel)...", part.Path, task.OutputName))
 		r.log("[CAPTURE] Running %s %s", spec.Name, strings.Join(spec.Args, " "))
 		return r.finishCapture(ctx, clientID, outFile, task.OutputName, "imagel", "DRYRUN-TBI", func() error {
-			// TeraByte imagel (even with --con) initializes ncurses on startup and exits if TERM is unset.
-			prevTERM, hadTERM := os.LookupEnv("TERM")
-			if strings.TrimSpace(prevTERM) == "" {
-				_ = os.Setenv("TERM", "linux")
-				defer func() {
-					if hadTERM {
-						_ = os.Setenv("TERM", prevTERM)
-					} else {
-						_ = os.Unsetenv("TERM")
-					}
-				}()
-			}
-			// Route imagel to the isolated glibc runtime in Alpine initramfs without affecting musl tools.
-			prevLD, hadLD := os.LookupEnv("LD_LIBRARY_PATH")
-			if strings.TrimSpace(prevLD) == "" {
-				if _, err := os.Stat("/lib/x86_64-linux-gnu/libc.so.6"); err == nil {
-					_ = os.Setenv("LD_LIBRARY_PATH", "/lib/x86_64-linux-gnu")
-					defer func() {
-						if hadLD {
-							_ = os.Setenv("LD_LIBRARY_PATH", prevLD)
-						} else {
-							_ = os.Unsetenv("LD_LIBRARY_PATH")
-						}
-					}()
-				}
-			}
+			restoreEnv := applyImagelEnv()
+			defer restoreEnv()
 			if err := r.host.RunStream(ctx, spec, func(line string) {
 				if trimmed := strings.TrimSpace(line); trimmed != "" {
 					r.log("[IMAGEL] %s", trimmed)

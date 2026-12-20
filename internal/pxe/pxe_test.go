@@ -586,7 +586,7 @@ func TestGenerateIPXEScript(t *testing.T) {
 		"timeout",
 		"Linux Deploy Agent",
 		"http://192.168.1.50:8080/boot/assets/vmlinuz server=http://192.168.1.50:8080 quiet",
-		"http://192.168.1.50:8080/boot/assets/initramfs.cpio.gz",
+		"initrd --name initramfs.cpio.gz http://192.168.1.50:8080/boot/assets/initramfs.cpio.gz",
 		"Win10PE.iso",
 		"Hirens%20Boot.iso",
 		"sanboot",
@@ -615,7 +615,7 @@ func TestGenerateGRUBConfig(t *testing.T) {
 		"linux (http,192.168.1.50:8080)/boot/assets/vmlinuz server=http://192.168.1.50:8080 quiet",
 		"initrd (http,192.168.1.50:8080)/boot/assets/initramfs.cpio.gz",
 		"Win10PE.iso",
-		"chainloader (http,192.168.1.50:8080)/boot/winpe-uefi/Win10PE.iso/snponly.efi",
+		"chainloader (http,192.168.1.50:8080)/boot/winpe-uefi/Win10PE.iso/ipxe.efi",
 		"Boot Local Disk",
 	}
 

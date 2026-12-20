@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"net/http"
@@ -174,11 +175,11 @@ func (h *HTTPHandler) handleBootWinPEUEFI(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.Path, contract.RouteBootWinPEUEFIPrefix)
-	if !strings.HasSuffix(rest, "/snponly.efi") {
+	if !strings.HasSuffix(rest, "/ipxe.efi") {
 		writeJSONError(w, http.StatusNotFound, "đường dẫn WinPE UEFI không hợp lệ")
 		return
 	}
-	relISO := strings.TrimSuffix(rest, "/snponly.efi")
+	relISO := strings.TrimSuffix(rest, "/ipxe.efi")
 	_, cleanRel, ok := h.resolveSafeWinPEISO(relISO)
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "không tìm thấy file WinPE ISO")
@@ -186,7 +187,7 @@ func (h *HTTPHandler) handleBootWinPEUEFI(w http.ResponseWriter, r *http.Request
 	}
 
 	h.setPendingWinPE(clientIPFromRequest(r), cleanRel)
-	h.serveSafeFile(w, r, h.scanner.BootAssetsDir(), "snponly.efi")
+	h.serveSafeFile(w, r, h.scanner.BootAssetsDir(), "ipxe.efi")
 }
 
 // handleBootWinPEISO serves per-ISO wimboot iPXE scripts and streams files directly
@@ -258,6 +259,13 @@ func (h *HTTPHandler) handleBootWinPEISO(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		rs := pxe.OpenISOFileReader(f, entry)
+		if r.URL.Query().Get("uefi_bcd") == "1" && entry.Size > 0 && entry.Size <= 4*1024*1024 {
+			if raw, rerr := io.ReadAll(rs); rerr == nil {
+				patched, _ := pxe.PatchBCDForUEFI(raw)
+				http.ServeContent(w, r, entry.Name, st.ModTime(), bytes.NewReader(patched))
+				return
+			}
+		}
 		http.ServeContent(w, r, entry.Name, st.ModTime(), rs)
 
 	case strings.HasSuffix(rest, "/winpeshl.ini"):

@@ -89,7 +89,7 @@ for req in \
     "${BUNDLE_DIR}/bootassets/shimx64.efi" \
     "${BUNDLE_DIR}/bootassets/grubx64.efi" \
     "${BUNDLE_DIR}/bootassets/undionly.kpxe" \
-    "${BUNDLE_DIR}/bootassets/snponly.efi" \
+    "${BUNDLE_DIR}/bootassets/ipxe.efi" \
     "${BUNDLE_DIR}/bootassets/wimboot"; do
     if [[ ! -s "${req}" ]]; then
         echo "ERROR: Required bundle asset missing or empty: ${req}" >&2
@@ -128,7 +128,7 @@ cp -f "${BUNDLE_ABS}/bootassets/bcd/bcd_legacy.template" "${OUT_ABS}/bcd_legacy.
 cp -f "${BUNDLE_ABS}/bootassets/shimx64.efi" "${OUT_ABS}/shimx64.efi"
 cp -f "${BUNDLE_ABS}/bootassets/grubx64.efi" "${OUT_ABS}/grubx64.efi"
 cp -f "${BUNDLE_ABS}/bootassets/undionly.kpxe" "${OUT_ABS}/undionly.kpxe"
-cp -f "${BUNDLE_ABS}/bootassets/snponly.efi" "${OUT_ABS}/snponly.efi"
+cp -f "${BUNDLE_ABS}/bootassets/ipxe.efi" "${OUT_ABS}/ipxe.efi"
 cp -f "${BUNDLE_ABS}/bootassets/wimboot" "${OUT_ABS}/wimboot"
 
 ASSETS=(
@@ -142,7 +142,7 @@ ASSETS=(
     shimx64.efi
     grubx64.efi
     undionly.kpxe
-    snponly.efi
+    ipxe.efi
     wimboot
     lan-deploy-bundle.zip
 )

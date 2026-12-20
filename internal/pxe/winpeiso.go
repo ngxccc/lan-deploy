@@ -119,9 +119,13 @@ func InspectWinPEISOReader(r io.ReaderAt, totalSize int64, isoName string) (*Win
 	plan.UEFIBCD = findFirstFile(files,
 		"efi/microsoft/boot/bcd",
 		"efi/boot/bcd",
-		"boot/bcd",
-		"sboot/bcd",
 	)
+	if plan.UEFIBCD == nil {
+		plan.UEFIBCD = findEFIBCDHive(r, files)
+	}
+	if plan.UEFIBCD == nil {
+		plan.UEFIBCD = findFirstFile(files, "boot/bcd", "sboot/bcd")
+	}
 	if plan.UEFIBCD == nil {
 		plan.UEFIBCD = findFileBySuffix(files, "/bcd", true)
 	}
@@ -928,4 +932,113 @@ func decodeUDFString(b []byte) string {
 	default:
 		return strings.TrimSpace(string(b))
 	}
+}
+
+// findEFIBCDHive searches under efi/ for Windows BCD registry hives ("regf")
+// that use non-standard names on multi-boot rescue ISOs (e.g. efi/microsoft/boot/b64, b11, bcdu).
+func findEFIBCDHive(r io.ReaderAt, files map[string]*WinPEISOFile) *WinPEISOFile {
+	var cands []*WinPEISOFile
+	for p, f := range files {
+		if !strings.HasPrefix(p, "efi/") || f == nil || f.Size < 4096 || f.Size > isoMaxBCDBytes {
+			continue
+		}
+		base := strings.ToLower(f.Name)
+		if !strings.HasPrefix(base, "b") || strings.Contains(base, ".") {
+			continue
+		}
+		cands = append(cands, f)
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		return cands[i].ISOPath < cands[j].ISOPath
+	})
+
+	var fallback *WinPEISOFile
+	var hdr [4]byte
+	for _, f := range cands {
+		rs := OpenISOFileReader(r, f)
+		if _, err := io.ReadFull(rs, hdr[:]); err != nil || string(hdr[:]) != "regf" {
+			continue
+		}
+		if fallback == nil {
+			fallback = f
+		}
+		// Prefer hives that already reference winload.efi
+		if _, err := rs.Seek(0, io.SeekStart); err == nil {
+			if raw, err := io.ReadAll(rs); err == nil && containsUTF16LEFold(raw, "winload.efi") {
+				return f
+			}
+		}
+	}
+	return fallback
+}
+
+// PatchBCDForUEFI replaces UTF-16LE "winload.exe" / "winresume.exe" paths inside a
+// Windows BCD registry hive with "winload.efi" / "winresume.efi" (identical byte length)
+// so BIOS-only WinPE BCD files boot cleanly on UEFI via wimboot.
+func PatchBCDForUEFI(data []byte) ([]byte, bool) {
+	if len(data) < 4096 || string(data[:4]) != "regf" {
+		return data, false
+	}
+	out := append([]byte(nil), data...)
+	changed := replaceUTF16LEFold(out, "winload.exe", "winload.efi")
+	if replaceUTF16LEFold(out, "winresume.exe", "winresume.efi") {
+		changed = true
+	}
+	return out, changed
+}
+
+func containsUTF16LEFold(data []byte, needle string) bool {
+	nLen := len(needle) * 2
+	if len(data) < nLen || nLen == 0 {
+		return false
+	}
+	lower := strings.ToLower(needle)
+	for i := 0; i+nLen <= len(data); i++ {
+		if matchUTF16LEASCIIFold(data[i:i+nLen], lower) {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceUTF16LEFold(data []byte, oldASCII, newASCII string) bool {
+	if len(oldASCII) != len(newASCII) || len(oldASCII) == 0 {
+		return false
+	}
+	nLen := len(oldASCII) * 2
+	if len(data) < nLen {
+		return false
+	}
+	lowerOld := strings.ToLower(oldASCII)
+	changed := false
+	for i := 0; i+nLen <= len(data); i++ {
+		if matchUTF16LEASCIIFold(data[i:i+nLen], lowerOld) {
+			for j := 0; j < len(newASCII); j++ {
+				data[i+2*j] = newASCII[j]
+				data[i+2*j+1] = 0
+			}
+			changed = true
+			i += nLen - 1
+		}
+	}
+	return changed
+}
+
+func matchUTF16LEASCIIFold(slice []byte, lowerASCII string) bool {
+	for j := 0; j < len(lowerASCII); j++ {
+		if slice[2*j+1] != 0 {
+			return false
+		}
+		c := slice[2*j]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerASCII[j] {
+			return false
+		}
+	}
+	return true
 }

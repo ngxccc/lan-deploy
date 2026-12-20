@@ -66,6 +66,7 @@ type HTTPHandler struct {
 	onRestartRequested func()
 	winRunner          *WindowsRunnerResolver
 	wingetResolver   *wingetpkg.Resolver
+	wingetCache      *WingetCacheManager
 	consoleLogs       *ConsoleLogHub
 	terabyteMu        sync.Mutex
 	terabyteDownloadURL string
@@ -105,6 +106,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		onRestartRequested: opts.OnRestartRequested,
 		winRunner:          NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
 		wingetResolver:  opts.WingetResolver,
+		wingetCache:     NewWingetCacheManager(postInstallDir, nil),
 		consoleLogs:     opts.ConsoleLogs,
 		sseClients:      make(map[chan []byte]struct{}),
 	}
@@ -161,6 +163,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.RouteOffice365InstallCmd, h.handleOffice365InstallCmd)
 	h.mux.HandleFunc(contract.RoutePostInstallFiles, h.handlePostInstallFiles)
 	h.mux.HandleFunc(contract.RouteWingetResolve, h.handleWingetResolve)
+	h.mux.HandleFunc(contract.RouteWingetDownload, h.handleWingetDownload)
 	h.mux.HandleFunc(contract.RouteWinRunnerMeta, h.handleWindowsRunnerMeta)
 	h.mux.HandleFunc(contract.RouteWinRunnerBinary, h.handleWindowsRunnerBinary)
 	h.mux.HandleFunc(contract.RouteClientsRegister, h.handleClientRegister)

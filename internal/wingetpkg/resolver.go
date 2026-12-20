@@ -32,8 +32,9 @@ type ResolvedInstaller struct {
 	Version       string `json:"version"`
 	URL           string `json:"url"`
 	SHA256        string `json:"sha256,omitempty"`
-	InstallerType string `json:"installer_type"`
-	SilentArgs    string `json:"silent_args,omitempty"`
+	InstallerType  string `json:"installer_type"`
+	SilentArgs     string `json:"silent_args,omitempty"`
+	LANDownloadURL string `json:"lan_download_url,omitempty"`
 }
 
 type cachedEntry struct {

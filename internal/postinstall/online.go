@@ -31,7 +31,11 @@ const (
 )
 
 func isWingetCLIFailure(code int) bool {
-	return uint32(code)&0xFFFF0000 == 0x8A150000
+	u := uint32(code)
+	// Match all AppInstaller/Winget CLI errors (0x8A15xxxx) plus WinINet/WinHTTP
+	// network/DNS failures (0x80072E00-0x80072FFF, e.g. isolated LAN without DNS)
+	// so isolated lab PCs fall back cleanly to the LAN Server Winget-Lite proxy/cache.
+	return (u&0xFFFF0000 == 0x8A150000) || (u >= 0x80072E00 && u <= 0x80072FFF)
 }
 
 // wuDriverInstallPS uses Windows' built-in Microsoft.Update.Session COM API (zero external modules)
@@ -257,25 +261,46 @@ func defaultFindWinget() (string, error) {
 // without winget.exe or Microsoft Store: first queries the LAN server cache (so an entire lab
 // shares 1 upstream lookup), then falls back to resolving microsoft/winget-pkgs directly over HTTPS.
 func defaultResolveWingetLite(ctx context.Context, lanClient, directClient *http.Client, serverURL string, reachable bool, pkgID string) (wingetpkg.ResolvedInstaller, error) {
+	var lanErr string
 	if reachable && strings.TrimSpace(serverURL) != "" {
 		base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
 		resolveURL := fmt.Sprintf("%s%s?id=%s", base, contract.RouteWingetResolve, url.QueryEscape(pkgID))
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, resolveURL, nil)
 		if err == nil {
 			resp, err := lanClient.Do(req)
-			if err == nil {
+			if err != nil {
+				lanErr = fmt.Sprintf("LAN server resolve failed: %v", err)
+			} else {
 				body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 				_ = resp.Body.Close()
 				if readErr == nil && resp.StatusCode == http.StatusOK {
 					var resolved wingetpkg.ResolvedInstaller
 					if json.Unmarshal(body, &resolved) == nil && strings.TrimSpace(resolved.URL) != "" {
+						// Prefer LAN Server proxy/cache URL so isolated lab PCs without Internet
+						// or DNS download the SHA-256-verified installer over LAN.
+						if lanDL := strings.TrimSpace(resolved.LANDownloadURL); lanDL != "" {
+							if strings.HasPrefix(lanDL, "http://") || strings.HasPrefix(lanDL, "https://") {
+								resolved.URL = lanDL
+							} else {
+								if !strings.HasPrefix(lanDL, "/") {
+									lanDL = "/" + lanDL
+								}
+								resolved.URL = base + lanDL
+							}
+						}
 						return resolved, nil
 					}
+				} else {
+					lanErr = fmt.Sprintf("LAN server HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 				}
 			}
 		}
 	}
-	return wingetpkg.NewResolver(directClient).Resolve(ctx, pkgID)
+	resolved, err := wingetpkg.NewResolver(directClient).Resolve(ctx, pkgID)
+	if err != nil && lanErr != "" {
+		return wingetpkg.ResolvedInstaller{}, fmt.Errorf("%s; direct fallback failed: %w", lanErr, err)
+	}
+	return resolved, err
 }
 
 // runWingetPackages installs configured Windows software packages silently via winget.exe,

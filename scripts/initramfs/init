@@ -118,15 +118,7 @@ IP_ADDR="$(ip -4 -o addr show dev "${NET_IFACE:-eth0}" 2>/dev/null | awk '{print
 FW_MODE="$( [ -d /sys/firmware/efi ] && echo 'UEFI' || echo 'Legacy BIOS' )"
 CIFS_STATE="$( grep -qw cifs /proc/filesystems 2>/dev/null && echo 'ready' || echo 'UNAVAILABLE' )"
 
-emit "============================================================"
-emit " lan-deploy Minimal Linux Client Environment"
-emit " Mode      : ${AGENT_MODE}"
-emit " Interface : ${NET_IFACE:-none}"
-emit " IP Address: ${IP_ADDR:-<pending>}"
-emit " Server URL: ${SERVER_URL:-<auto/unset>}"
-emit " Firmware  : ${FW_MODE}"
-emit " CIFS/SMB  : ${CIFS_STATE}"
-emit "============================================================"
+emit "[init] Ready: iface=${NET_IFACE:-none} ip=${IP_ADDR:-pending} fw=${FW_MODE} cifs=${CIFS_STATE}"
 
 if [ "${DEBUG_SHELL}" -eq 1 ]; then
     emit "[init] debug=1 specified; dropping to interactive shell (exit to start agent)."

@@ -184,8 +184,12 @@ func (l *ConsoleLogger) PrintBanner(shortCode, serverURL, firmware, mac, ip, mod
 		"============================================================",
 	}
 	l.writeRaw([]byte(strings.Join(lines, "\n") + "\n"))
-	l.Logf("[AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
-		shortCode, serverURL, firmware, mac, ip, diskCount)
+	ts := l.now().Format("15:04:05")
+	summary := fmt.Sprintf("[%s] [AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d\n",
+		ts, shortCode, serverURL, firmware, mac, ip, diskCount)
+	l.mu.Lock()
+	l.appendBufferLocked([]byte(summary))
+	l.mu.Unlock()
 }
 
 // LogProgress emits a throttled [PROGRESS] line on the client console.

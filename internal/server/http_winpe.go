@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -162,7 +163,7 @@ func (h *HTTPHandler) inspectWinPEISO(fullPath, isoName string) (*pxe.WinPEISOPl
 	return plan, nil
 }
 
-// handleBootWinPEUEFI serves bootassets/snponly.efi for a UEFI GRUB2 WinPE menu entry
+// handleBootWinPEUEFI serves bootassets/ipxe.efi for a UEFI GRUB2 WinPE menu entry
 // and records the selected ISO for the client IP so the subsequent /boot/boot.ipxe fetch
 // auto-boots directly into wimboot for that ISO.
 func (h *HTTPHandler) handleBootWinPEUEFI(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +187,9 @@ func (h *HTTPHandler) handleBootWinPEUEFI(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if _, err := resolveSafeFile(h.scanner.BootAssetsDir(), "ipxe.efi"); err != nil {
+		log.Printf("WARN: WinPE UEFI requested %s/ipxe.efi but bootassets/ipxe.efi is missing (%v) — run Update in WebUI to download ipxe.efi", cleanRel, err)
+	}
 	h.setPendingWinPE(clientIPFromRequest(r), cleanRel)
 	h.serveSafeFile(w, r, h.scanner.BootAssetsDir(), "ipxe.efi")
 }

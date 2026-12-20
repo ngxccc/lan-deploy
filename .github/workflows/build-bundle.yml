@@ -112,7 +112,14 @@ jobs:
           trap 'rm -rf "${KDIR}"' EXIT
           (
             cd "${KDIR}"
-            apt-get download "${IMG_PKG}" "linux-modules-${KVER}" "linux-modules-extra-${KVER}"
+            PKGS=("${IMG_PKG}")
+            for pkg in "linux-modules-${KVER}" "linux-modules-extra-${KVER}"; do
+              if apt-cache show "${pkg}" >/dev/null 2>&1; then
+                PKGS+=("${pkg}")
+              fi
+            done
+            echo "==> Downloading kernel packages: ${PKGS[*]}"
+            apt-get download "${PKGS[@]}"
             for deb in *.deb; do
               dpkg-deb -x "${deb}" "${KDIR}/root"
             done

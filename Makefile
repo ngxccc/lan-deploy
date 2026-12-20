@@ -1,10 +1,12 @@
 # lan-deploy Makefile (Go 1.19, zero external Go dependencies; Vite+React Web UI via Bun)
 
 DIST_DIR := dist
+MCAST ?= 230.0.0.1:1234
+VM_ARGS ?=
 
 .PHONY: all build build-webui win linux test test-webui vet \
         bootassets initramfs verify-transports run-dev dry-run-agent-legacy dry-run-agent-uefi \
-        vm-qemu-legacy vm-qemu-uefi vm-vbox clean help
+        vm-lab-legacy vm-lab-uefi vm-vbox clean help
 
 all: build
 
@@ -23,8 +25,8 @@ help:
 	@echo "  make run-dev               Run server in HTTP/UI-only mode (-no-pxe) on :8080"
 	@echo "  make dry-run-agent-legacy  Simulate Legacy BIOS agent against local server"
 	@echo "  make dry-run-agent-uefi    Simulate UEFI agent against local server"
-	@echo "  make vm-qemu-legacy        Launch QEMU Legacy BIOS test VM"
-	@echo "  make vm-qemu-uefi          Launch QEMU UEFI OVMF test VM"
+	@echo "  make vm-lab-legacy         Launch QEMU Legacy BIOS client VM on mcast PXE lab"
+	@echo "  make vm-lab-uefi           Launch QEMU UEFI client VM (e1000) on mcast PXE lab"
 	@echo "  make vm-vbox               Create isolated VirtualBox test VMs (lan-deploy-lab)"
 	@echo "  make clean                 Remove dist/ build outputs"
 
@@ -74,11 +76,11 @@ dry-run-agent-legacy:
 dry-run-agent-uefi:
 	go run ./cmd/lan-deploy agent -server http://127.0.0.1:8080 -dry-run -mock-firmware uefi
 
-vm-qemu-legacy:
-	./scripts/vm-testbed/test-qemu-pxe.sh legacy
+vm-lab-legacy:
+	./scripts/vm-testbed/test-qemu-pxe.sh legacy --mcast $(MCAST) $(VM_ARGS)
 
-vm-qemu-uefi:
-	./scripts/vm-testbed/test-qemu-pxe.sh uefi
+vm-lab-uefi:
+	./scripts/vm-testbed/test-qemu-pxe.sh uefi --mcast $(MCAST) --nic e1000 $(VM_ARGS)
 
 vm-vbox:
 	./scripts/vm-testbed/setup-virtualbox-lab.sh

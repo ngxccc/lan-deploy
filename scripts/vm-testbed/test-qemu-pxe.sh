@@ -13,6 +13,11 @@ set -euo pipefail
 #   --dry-run              Append dryrun=1 to kernel cmdline (in --direct-boot mode)
 #   --bridge BR            Attach VM NIC to Linux bridge via qemu-bridge-helper (for full PXE test)
 #   --tap TAP              Attach VM NIC to an existing TAP interface (for full PXE test)
+#   --mcast ADDR           Attach VM NIC to QEMU multicast L2 switch (e.g. 230.0.0.1:1234)
+#   --pxe-first            Boot from Network (PXE) before Disk (default: Disk first, fallback PXE)
+#   --boot-disk            Explicitly boot from Disk before Network (default behavior, kept for compat)
+#   --disk-bus BUS         Disk controller bus: virtio (default) or sata
+#   --nic MODEL            NIC model: virtio, e1000, or e1000e (default: e1000 for legacy, virtio for uefi)
 #   --secboot              Prefer OVMF Secure Boot firmware (UEFI mode)
 #   --disk-size SIZE       Virtual qcow2 disk size (default: 120G)
 #   --ram MB               RAM size in MB (default: 2048)
@@ -27,7 +32,7 @@ BOOT_DIR="${ROOT_DIR}/bootassets"
 
 MODE="${1:-}"
 if [[ -z "${MODE}" || "${MODE}" == "-h" || "${MODE}" == "--help" ]]; then
-    sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,27p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 shift
@@ -44,8 +49,9 @@ RAM_MB="2048"
 CPUS="2"
 RESET_DISK=0
 NOGRAPHIC=0
-BOOT_DISK=0
+PXE_FIRST=0
 DISK_BUS="virtio"
+NIC_OPT=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -61,8 +67,10 @@ while [[ $# -gt 0 ]]; do
         --cpus)        CPUS="$2"; shift 2 ;;
         --reset-disk)  RESET_DISK=1; shift ;;
         --nographic)   NOGRAPHIC=1; shift ;;
-        --boot-disk)   BOOT_DISK=1; shift ;;
+        --pxe-first)   PXE_FIRST=1; shift ;;
+        --boot-disk)   PXE_FIRST=0; shift ;;
         --disk-bus)    DISK_BUS="$2"; shift 2 ;;
+        --nic)         NIC_OPT="$2"; shift 2 ;;
         *)
             echo "Unknown option: $1" >&2
             exit 1
@@ -100,23 +108,25 @@ QEMU_ARGS=(
     -m "${RAM_MB}"
     -smp "${CPUS}"
 )
-DISK_BOOT=""
-if [[ "${BOOT_DISK}" -eq 1 ]]; then
-    DISK_BOOT=",bootindex=1"
+if [[ "${PXE_FIRST}" -eq 1 ]]; then
+    DISK_BOOTINDEX=2
+    NIC_BOOTINDEX=1
+else
+    DISK_BOOTINDEX=1
+    NIC_BOOTINDEX=2
 fi
+
 if [[ "${DISK_BUS}" == "sata" ]]; then
     QEMU_ARGS+=(
         -drive "file=${DISK_FILE},format=qcow2,if=none,id=disk0,cache=writeback"
         -device "ich9-ahci,id=ahci"
-        -device "ide-hd,drive=disk0,bus=ahci.0${DISK_BOOT}"
-    )
-elif [[ "${BOOT_DISK}" -eq 1 ]]; then
-    QEMU_ARGS+=(
-        -drive "file=${DISK_FILE},format=qcow2,if=none,id=disk0,cache=writeback"
-        -device "virtio-blk-pci,drive=disk0,bootindex=1"
+        -device "ide-hd,drive=disk0,bus=ahci.0,bootindex=${DISK_BOOTINDEX}"
     )
 else
-    QEMU_ARGS+=(-drive "file=${DISK_FILE},format=qcow2,if=virtio,cache=writeback")
+    QEMU_ARGS+=(
+        -drive "file=${DISK_FILE},format=qcow2,if=none,id=disk0,cache=writeback"
+        -device "virtio-blk-pci,drive=disk0,bootindex=${DISK_BOOTINDEX}"
+    )
 fi
 
 # Enable KVM hardware acceleration if available
@@ -198,20 +208,42 @@ else
 fi
 
 # Configure networking (TAP, Bridge, or User-mode NAT)
-# Use e1000 for Legacy SeaBIOS PXE and virtio-net-pci for UEFI OVMF (VirtioNetDxe is built into OVMF)
-NIC_MODEL="e1000"
-NIC_EXTRA=""
-if [[ "${MODE}" == "uefi" ]]; then
-    NIC_MODEL="virtio-net-pci"
-    # Disable QEMU's external iPXE option ROM (efi-virtio.rom) so OVMF uses its native
-    # VirtioNetDxe + UEFI PXEv4 stack (Arch=00007 -> shimx64.efi -> grubx64.efi -> grub.cfg).
-    NIC_EXTRA=",romfile="
+# Default: e1000 for Legacy SeaBIOS PXE, virtio-net-pci for UEFI OVMF (VirtioNetDxe is built into OVMF).
+if [[ -z "${NIC_OPT}" ]]; then
+    if [[ "${MODE}" == "uefi" ]]; then
+        NIC_OPT="virtio"
+    else
+        NIC_OPT="e1000"
+    fi
 fi
 
-NIC_BOOT=",bootindex=1"
-if [[ "${BOOT_DISK}" -eq 1 ]]; then
-    NIC_BOOT=""
-fi
+NIC_EXTRA=""
+case "${NIC_OPT}" in
+    virtio)
+        NIC_MODEL="virtio-net-pci"
+        if [[ "${MODE}" == "uefi" ]]; then
+            # Disable QEMU's external iPXE option ROM (efi-virtio.rom) so OVMF uses its native
+            # VirtioNetDxe + UEFI PXEv4 stack (Arch=00007 -> shimx64.efi -> grubx64.efi -> grub.cfg).
+            NIC_EXTRA=",romfile="
+        fi
+        ;;
+    e1000)
+        NIC_MODEL="e1000"
+        ;;
+    e1000e)
+        if [[ "${MODE}" == "legacy" && "${DIRECT_BOOT}" -eq 0 ]]; then
+            echo "ERROR: '--nic e1000e' has no Legacy BIOS PXE ROM (pxe-e1000e.rom). Use '--nic e1000' for legacy mode." >&2
+            exit 1
+        fi
+        NIC_MODEL="e1000e"
+        ;;
+    *)
+        echo "ERROR: Invalid '--nic' value '${NIC_OPT}'. Expected 'virtio', 'e1000', or 'e1000e'." >&2
+        exit 1
+        ;;
+esac
+
+NIC_BOOT=",bootindex=${NIC_BOOTINDEX}"
 
 if [[ -n "${TAP_IF}" ]]; then
     echo "==> Attaching VM to TAP interface: ${TAP_IF} (Full PXE mode)"
@@ -249,7 +281,7 @@ else
         fi
         QEMU_ARGS+=(
             -netdev "user,id=net0,tftp=${BOOT_DIR},bootfile=${BOOTFILE}"
-            -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR},bootindex=1${NIC_EXTRA}"
+            -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR}${NIC_BOOT}${NIC_EXTRA}"
         )
     fi
 fi
@@ -274,11 +306,7 @@ if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
         -append "${CMDLINE}"
     )
 else
-    if [[ "${BOOT_DISK}" -eq 1 ]]; then
-        QEMU_ARGS+=(-boot "order=cn,menu=on")
-    elif [[ "${MODE}" == "legacy" ]]; then
-        QEMU_ARGS+=(-boot "order=nc,menu=on")
-    fi
+    QEMU_ARGS+=(-boot "menu=on,splash-time=3000")
 fi
 
 if [[ "${NOGRAPHIC}" -eq 1 ]]; then
@@ -289,5 +317,5 @@ else
     QEMU_ARGS+=(-usb -device usb-tablet)
 fi
 
-echo "==> Starting QEMU (${MODE}) | Disk: ${DISK_FILE} (${DISK_SIZE}) | MAC: ${MAC_ADDR}"
+echo "==> Starting QEMU (${MODE}) | Disk: ${DISK_FILE} (${DISK_SIZE}) | NIC: ${NIC_MODEL} | MAC: ${MAC_ADDR}"
 exec qemu-system-x86_64 "${QEMU_ARGS[@]}"

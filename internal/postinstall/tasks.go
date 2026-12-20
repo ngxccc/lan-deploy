@@ -440,12 +440,34 @@ func (r *runnerState) taskTaskbarAlignLeft() error {
 	return nil
 }
 
+func isRegistryAccessDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "access is denied") || strings.Contains(low, "permission denied")
+}
+
 func (r *runnerState) taskTaskbarCleanClutter() error {
 	if err := r.deps.SetRegistryDWORD("HKCU", `Software\Microsoft\Windows\CurrentVersion\Search`, "SearchboxTaskbarMode", 0); err != nil {
 		return fmt.Errorf("hide taskbar search box registry write: %w", err)
 	}
-	for _, name := range []string{"ShowTaskViewButton", "TaskbarDa", "TaskbarMn"} {
+	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "ShowTaskViewButton", 0); err != nil {
+		return fmt.Errorf("clean taskbar (ShowTaskViewButton) registry write: %w", err)
+	}
+	// Disable Widgets via Group Policy (HKLM) so Windows 11 UCPD.sys cannot block it.
+	if err := r.deps.SetRegistryDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Dsh`, "AllowNewsAndInterests", 0); err != nil {
+		return fmt.Errorf("disable widgets policy registry write: %w", err)
+	}
+	// TaskbarDa (Widgets) and TaskbarMn (Chat) under HKCU are protected by Windows 11's UCPD.sys
+	// kernel driver on 22H2+/23H2+/24H2+, which returns ERROR_ACCESS_DENIED even for SYSTEM.
+	// Treat Access Denied on these two values as non-fatal since HKLM Dsh policy already disables Widgets.
+	for _, name := range []string{"TaskbarDa", "TaskbarMn"} {
 		if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, name, 0); err != nil {
+			if isRegistryAccessDenied(err) {
+				r.writeLog(fmt.Sprintf("Skipped HKCU\\%s\\%s (protected by Windows UCPD; Widgets disabled via HKLM Dsh policy)", explorerAdvancedSubKey, name))
+				continue
+			}
 			return fmt.Errorf("clean taskbar (%s) registry write: %w", name, err)
 		}
 	}

@@ -338,13 +338,34 @@ func InstallBootloader(
 			return fmt.Errorf("write UEFI BCD: %w", err)
 		}
 
+		const windowsBootLabel = "Windows Boot Manager"
+		listOut, listErr := r.Run(ctx, CommandSpec{Name: "efibootmgr"})
+		if listErr != nil {
+			if errors.Is(listErr, exec.ErrNotFound) {
+				log("[WARN] efibootmgr not found in PATH; relying on EFI/Boot/bootx64.efi fallback")
+				return nil
+			}
+			log("[WARN] efibootmgr list failed (continuing to register entry): %v", listErr)
+		} else {
+			for _, bootID := range parseEFIBootEntryIDs(string(listOut), windowsBootLabel) {
+				if _, delErr := r.Run(ctx, CommandSpec{
+					Name: "efibootmgr",
+					Args: []string{"-b", bootID, "-B"},
+				}); delErr != nil {
+					log("[WARN] Failed to remove stale UEFI entry Boot%s: %v", bootID, delErr)
+				} else {
+					log("[BOOT] Removed stale UEFI entry Boot%s: %s", bootID, windowsBootLabel)
+				}
+			}
+		}
+
 		efiSpec := CommandSpec{
 			Name: "efibootmgr",
 			Args: []string{
 				"-c",
 				"-d", plan.DiskPath,
 				"-p", "1",
-				"-L", "Windows Boot Manager",
+				"-L", windowsBootLabel,
 				"-l", `\EFI\Microsoft\Boot\bootmgfw.efi`,
 			},
 		}
@@ -355,7 +376,7 @@ func InstallBootloader(
 				log("[WARN] efibootmgr registration failed (fallback bootx64.efi is installed): %v", err)
 			}
 		} else {
-			log("[BOOT] Registered UEFI entry: Windows Boot Manager")
+			log("[BOOT] Registered UEFI entry: %s", windowsBootLabel)
 		}
 		return nil
 
@@ -459,4 +480,52 @@ func copyDirContents(srcDir, dstDir string) error {
 		}
 	}
 	return nil
+}
+
+// parseEFIBootEntryIDs parses standard `efibootmgr` output and returns the 4-hex-digit
+// boot numbers (e.g. "0001", "0004") whose label matches targetLabel (case-insensitive).
+func parseEFIBootEntryIDs(output, targetLabel string) []string {
+	want := strings.TrimSpace(targetLabel)
+	if want == "" {
+		return nil
+	}
+	var ids []string
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if len(line) < 9 || !strings.HasPrefix(line, "Boot") {
+			continue
+		}
+		id := line[4:8]
+		if !isHex4(id) {
+			continue
+		}
+		rest := line[8:]
+		if strings.HasPrefix(rest, "*") {
+			rest = rest[1:]
+		}
+		if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		if tab := strings.IndexByte(rest, '\t'); tab >= 0 {
+			rest = rest[:tab]
+		}
+		if strings.EqualFold(strings.TrimSpace(rest), want) {
+			ids = append(ids, strings.ToUpper(id))
+		}
+	}
+	return ids
+}
+
+func isHex4(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }

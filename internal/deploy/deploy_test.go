@@ -1484,3 +1484,62 @@ func TestValidateBCDPartitionDescriptor(t *testing.T) {
 		t.Fatal("expected GPT descriptor to fail Legacy validation")
 	}
 }
+
+func TestInstallBootloaderUEFIDeduplicatesWindowsBootManager(t *testing.T) {
+	ctx := context.Background()
+	uefiWin := t.TempDir()
+	uefiESP := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(uefiWin, "Windows", "Boot", "EFI"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uefiWin, "Windows", "Boot", "EFI", "bootmgfw.efi"), []byte("EFI"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	validHive := make([]byte, 4096)
+	copy(validHive, []byte("regf"))
+	binary.LittleEndian.PutUint32(validHive[0x1FC:0x200], 0x66676572)
+
+	plan := &PartitionPlan{
+		DiskPath:        "/dev/sda",
+		Firmware:        contract.FirmwareUEFI,
+		WindowsPartPath: "/dev/sda3",
+		ESPPartPath:     "/dev/sda1",
+	}
+
+	efiListOutput := strings.Join([]string{
+		"BootCurrent: 0003",
+		"Timeout: 1 seconds",
+		"BootOrder: 0001,0002,0003",
+		"Boot0001* Windows Boot Manager\tHD(1,GPT,1111)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)",
+		"Boot0002  Windows Boot Manager",
+		"Boot0003* UEFI PXEv4 (MAC:525400123457)",
+	}, "\n")
+
+	runner := &stubCommandRunner{
+		runFunc: func(_ context.Context, spec CommandSpec) ([]byte, error) {
+			if spec.Name == "efibootmgr" && len(spec.Args) == 0 {
+				return []byte(efiListOutput), nil
+			}
+			return nil, nil
+		},
+	}
+
+	if err := InstallBootloader(ctx, runner, plan, uefiWin, uefiESP, validHive, nil); err != nil {
+		t.Fatalf("InstallBootloader UEFI failed: %v", err)
+	}
+
+	wantCmds := []string{
+		"efibootmgr",
+		"efibootmgr -b 0001 -B",
+		"efibootmgr -b 0002 -B",
+		`efibootmgr -c -d /dev/sda -p 1 -L Windows Boot Manager -l \EFI\Microsoft\Boot\bootmgfw.efi`,
+	}
+	if len(runner.runs) != len(wantCmds) {
+		t.Fatalf("got %d efibootmgr runs (%+v), want %d", len(runner.runs), runner.runs, len(wantCmds))
+	}
+	for i, want := range wantCmds {
+		if runner.runs[i].String() != want {
+			t.Errorf("run[%d] = %q, want %q", i, runner.runs[i].String(), want)
+		}
+	}
+}

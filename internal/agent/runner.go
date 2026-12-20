@@ -1241,7 +1241,7 @@ func (r *AgentRunner) applyPostInstall(ctx context.Context, winMount string, req
 	baseURL := strings.TrimRight(strings.TrimSpace(req.ServerURL), "/")
 
 	if req.RunnerBinaryPath == "" {
-		tmpExePath := filepath.Join(stageDir, ".lan-deploy.exe.tmp")
+		tmpExePath := filepath.Join(stageDir, ".lan-deploy-agent.exe.tmp")
 		defer func() { _ = os.Remove(tmpExePath) }()
 
 		meta, metaErr := r.fetchWindowsRunnerMeta(ctx, baseURL)
@@ -1259,10 +1259,10 @@ func (r *AgentRunner) applyPostInstall(ctx context.Context, winMount string, req
 			}
 		} else if !meta.Available {
 			if r.dryRun {
-				r.log("[DRY-RUN][WARN] windows runner lan-deploy.exe unavailable on server; using synthetic PE stub for staging validation")
+				r.log("[DRY-RUN][WARN] windows runner lan-deploy-agent.exe unavailable on server; using synthetic PE stub for staging validation")
 				needDryStub = true
 			} else {
-				return false, fmt.Errorf("windows post-install runner lan-deploy.exe is unavailable on server (place lan-deploy.exe in dist/ or workspace root)")
+				return false, fmt.Errorf("windows post-install runner lan-deploy-agent.exe is unavailable on server (place lan-deploy-agent.exe in dist/ or workspace root)")
 			}
 		} else {
 			if strings.TrimSpace(meta.DownloadPath) != "" {

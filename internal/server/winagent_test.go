@@ -272,7 +272,7 @@ func TestWinUninstallAgentCmdEndpoint(t *testing.T) {
 		"winagent -uninstall",
 		"sc stop " + contract.WinAgentServiceName,
 		"sc delete " + contract.WinAgentServiceName,
-		"taskkill /F /IM lan-deploy.exe",
+		"taskkill /F /IM lan-deploy-agent.exe",
 		contract.PostInstallWindowsBaseDir,
 	} {
 		if !strings.Contains(body, want) {

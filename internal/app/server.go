@@ -41,7 +41,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	maskFlag := fs.String("mask", "255.255.255.0", "Subnet mask (chỉ dùng cho chế độ standalone)")
 	noPXEFlag := fs.Bool("no-pxe", false, "Không khởi chạy dịch vụ PXE/DHCP/TFTP lúc khởi động")
 	noFirewallFlag := fs.Bool("no-firewall", false, "Bỏ qua bước tự động mở rule firewall")
-	winRunnerFlag := fs.String("win-runner", "", "Đường dẫn binary Windows lan-deploy.exe cho Post-Install (tự tìm nếu để trống)")
+	winRunnerFlag := fs.String("win-runner", "", "Đường dẫn binary Windows lan-deploy-agent.exe cho Post-Install (tự tìm nếu để trống)")
 	noBrowserFlag := fs.Bool("no-browser", false, "Không tự mở trình duyệt web khi khởi động")
 	if err := fs.Parse(args); err != nil {
 		return err

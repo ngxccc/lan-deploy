@@ -6,7 +6,8 @@ set -euo pipefail
 #   ./scripts/build-all.sh [all|win|linux]
 #
 # Outputs:
-#   dist/lan-deploy.exe   (Windows amd64 unified CLI: server, bcdgen, doctor, version)
+#   dist/lan-deploy.exe        (Windows amd64 Server & Imaging CLI: server, bcdgen, prep-image, capture-wim, doctor, version)
+#   dist/lan-deploy-agent.exe  (Windows amd64 Client Agent: winagent, postinstall, version)
 #   dist/lan-deploy       (Linux amd64 static unified CLI: server, agent, doctor, version)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,10 +33,14 @@ echo "==> Using ${GO_VER_RAW}"
 
 build_win() {
     mkdir -p "${DIST_DIR}"
-    echo "==> Building Windows amd64 binary -> dist/lan-deploy.exe"
+    echo "==> Building Windows amd64 server -> dist/lan-deploy.exe"
     CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
         go build -trimpath -ldflags="${LDFLAGS}" \
         -o "${DIST_DIR}/lan-deploy.exe" ./cmd/lan-deploy
+    echo "==> Building Windows amd64 agent  -> dist/lan-deploy-agent.exe"
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+        go build -trimpath -ldflags="${LDFLAGS}" \
+        -o "${DIST_DIR}/lan-deploy-agent.exe" ./cmd/lan-deploy-agent
 }
 
 build_linux() {
@@ -50,12 +55,12 @@ write_checksums() {
     if command -v sha256sum >/dev/null 2>&1; then
         (
             cd "${DIST_DIR}"
-            sha256sum lan-deploy.exe lan-deploy > SHA256SUMS.txt
+            sha256sum lan-deploy.exe lan-deploy-agent.exe lan-deploy > SHA256SUMS.txt
         )
     elif command -v shasum >/dev/null 2>&1; then
         (
             cd "${DIST_DIR}"
-            shasum -a 256 lan-deploy.exe lan-deploy > SHA256SUMS.txt
+            shasum -a 256 lan-deploy.exe lan-deploy-agent.exe lan-deploy > SHA256SUMS.txt
         )
     fi
 }

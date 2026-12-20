@@ -80,10 +80,6 @@ func (r *WindowsRunnerResolver) candidates() []runnerCandidate {
 			exePath = strings.TrimSpace(p)
 		}
 	}
-	if r.goos == "windows" && exePath != "" && strings.EqualFold(filepath.Base(exePath), contract.PostInstallWindowsExeName) {
-		add(exePath, "self")
-	}
-
 	if r.rootDir != "" {
 		add(filepath.Join(r.rootDir, "dist", contract.PostInstallWindowsExeName), "dist")
 		add(filepath.Join(r.rootDir, contract.PostInstallWindowsExeName), "workspace")

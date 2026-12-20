@@ -134,6 +134,7 @@ jobs:
         run: |
           test -s internal/server/webui/dist/index.html
           test -s dist/lan-deploy.exe
+          test -s dist/lan-deploy-agent.exe
           test -s dist/lan-deploy
           test -s bootassets/undionly.kpxe
           test -s bootassets/shimx64.efi

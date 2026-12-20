@@ -17,7 +17,7 @@ import (
 
 func TestCheckAndSelfUpdateVerifiesSHA256AndSwapsBinary(t *testing.T) {
 	dir := t.TempDir()
-	exePath := filepath.Join(dir, "lan-deploy.exe")
+	exePath := filepath.Join(dir, "lan-deploy-agent.exe")
 	if err := os.WriteFile(exePath, []byte("old-binary-v1"), 0o755); err != nil {
 		t.Fatalf("write old binary: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestCheckAndSelfUpdateVerifiesSHA256AndSwapsBinary(t *testing.T) {
 
 func TestCheckAndSelfUpdateRejectsCorruptSHA256(t *testing.T) {
 	dir := t.TempDir()
-	exePath := filepath.Join(dir, "lan-deploy.exe")
+	exePath := filepath.Join(dir, "lan-deploy-agent.exe")
 	if err := os.WriteFile(exePath, []byte("original-binary"), 0o755); err != nil {
 		t.Fatalf("write original: %v", err)
 	}

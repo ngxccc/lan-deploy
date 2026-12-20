@@ -80,6 +80,7 @@ fi
 
 for req in \
     "${BUNDLE_DIR}/dist/lan-deploy.exe" \
+    "${BUNDLE_DIR}/dist/lan-deploy-agent.exe" \
     "${BUNDLE_DIR}/dist/lan-deploy" \
     "${BUNDLE_DIR}/bootassets/initramfs.cpio.gz" \
     "${BUNDLE_DIR}/bootassets/vmlinuz" \
@@ -116,6 +117,7 @@ rm -f "${OUT_ABS}/lan-deploy-bundle.zip"
     zip -qr "${OUT_ABS}/lan-deploy-bundle.zip" .
 )
 cp -f "${BUNDLE_ABS}/dist/lan-deploy.exe" "${OUT_ABS}/lan-deploy.exe"
+cp -f "${BUNDLE_ABS}/dist/lan-deploy-agent.exe" "${OUT_ABS}/lan-deploy-agent.exe"
 cp -f "${BUNDLE_ABS}/dist/lan-deploy" "${OUT_ABS}/lan-deploy"
 cp -f "${BUNDLE_ABS}/bootassets/initramfs.cpio.gz" "${OUT_ABS}/initramfs.cpio.gz"
 cp -f "${BUNDLE_ABS}/bootassets/vmlinuz" "${OUT_ABS}/vmlinuz"
@@ -127,6 +129,7 @@ cp -f "${BUNDLE_ABS}/bootassets/undionly.kpxe" "${OUT_ABS}/undionly.kpxe"
 
 ASSETS=(
     lan-deploy.exe
+    lan-deploy-agent.exe
     lan-deploy
     initramfs.cpio.gz
     vmlinuz

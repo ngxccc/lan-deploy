@@ -424,7 +424,7 @@ func TestStagePostInstallOnWindowsNativeRunner(t *testing.T) {
 	createTestZip(t, nicZip, []testZipEntry{
 		{name: "realtek/rt640x64.inf", content: "[Version]\r\n"},
 	})
-	runnerExe := filepath.Join(t.TempDir(), "lan-deploy.exe")
+	runnerExe := filepath.Join(t.TempDir(), "lan-deploy-agent.exe")
 	runnerSHA := writeValidTestPEFile(t, runnerExe, []byte("native-win-runner"))
 
 	var patchedHive, regPayload string

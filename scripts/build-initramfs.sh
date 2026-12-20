@@ -137,6 +137,9 @@ ALPINE_PKGS=(
     kmod
     gcompat
     ncurses-terminfo-base
+    ncurses-libs
+    libstdc++
+    libgcc
 )
 
 # Mandatory binaries audited against cmd/lan-deploy, internal/agent, internal/deploy, and scripts/initramfs/init.

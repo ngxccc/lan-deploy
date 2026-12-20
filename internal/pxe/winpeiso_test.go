@@ -275,3 +275,55 @@ func TestOpenISOFileReader_MultiExtentSeek(t *testing.T) {
 		t.Fatalf("after seek got %q (err=%v), want AACCCC", string(tail), err)
 	}
 }
+
+func TestInspectWinPEISO_ESDAndWindowsSetupISO(t *testing.T) {
+	t.Run("WinPE_ESD_BootImage", func(t *testing.T) {
+		fakeBCD := append([]byte("regf\x00\x00\x00\x00"), encodeUTF16LE(`\WIM\Win11PE.esd`)...)
+		fakeBCD = append(fakeBCD, 0, 0)
+		isoData := buildSyntheticJolietISO(t, map[string][]byte{
+			"EFI/Microsoft/Boot/BCD": fakeBCD,
+			"Boot/boot.sdi":          []byte("SDI"),
+			"WIM/Win11PE.esd":        []byte("ESD-BOOT-IMAGE"),
+		})
+		plan, err := InspectWinPEISOReader(bytes.NewReader(isoData), int64(len(isoData)), "Win11PE_ESD.iso")
+		if err != nil {
+			t.Fatalf("InspectWinPEISOReader failed: %v", err)
+		}
+		if plan.IsWindowsSetup {
+			t.Fatalf("expected IsWindowsSetup=false for pure WinPE ESD")
+		}
+		_, _, bootImg := plan.SelectForPlatform("efi")
+		if bootImg == nil || bootImg.Name != "Win11PE.esd" {
+			t.Fatalf("expected Win11PE.esd, got %+v", bootImg)
+		}
+	})
+
+	t.Run("WindowsSetupISO_InjectsWinpeshlAndInstallCMD", func(t *testing.T) {
+		isoData := buildSyntheticJolietISO(t, map[string][]byte{
+			"efi/microsoft/boot/bcd": []byte("UEFI-BCD"),
+			"boot/boot.sdi":          []byte("SDI"),
+			"sources/boot.wim":       []byte("SETUP-BOOT-WIM"),
+			"sources/install.esd":    []byte("INSTALL-ESD-IMAGE"),
+		})
+		plan, err := InspectWinPEISOReader(bytes.NewReader(isoData), int64(len(isoData)), "Win11_24H2.iso")
+		if err != nil {
+			t.Fatalf("InspectWinPEISOReader failed: %v", err)
+		}
+		if !plan.IsWindowsSetup || plan.InstallImage == nil || plan.InstallImage.ISOPath != "sources/install.esd" {
+			t.Fatalf("expected IsWindowsSetup=true with sources/install.esd, got %+v", plan)
+		}
+		script := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "Win11_24H2.iso", "efi", plan)
+		for _, want := range []string{
+			"initrd --name winpeshl.ini http://192.168.50.1:8080/boot/winpe-iso/Win11_24H2.iso/winpeshl.ini winpeshl.ini",
+			"initrd --name install.cmd http://192.168.50.1:8080/boot/winpe-iso/Win11_24H2.iso/install.cmd install.cmd",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("Windows Setup wimboot script missing %q\nfull script:\n%s", want, script)
+			}
+		}
+		cmd := GenerateWinPESetupInstallCMD("192.168.50.1", 8080, "Win11_24H2.iso", "sources/install.esd", "//192.168.50.1/images")
+		if !strings.Contains(cmd, `X:\setup.exe /installfrom:"Z:\sources\install.esd"`) || !strings.Contains(cmd, "wpeinit") {
+			t.Errorf("unexpected install.cmd content:\n%s", cmd)
+		}
+	})
+}

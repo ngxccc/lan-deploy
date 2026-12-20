@@ -38,13 +38,15 @@ type WinPEISOFile struct {
 
 // WinPEISOPlan holds the resolved boot files inside a WinPE ISO for wimboot.
 type WinPEISOPlan struct {
-	ISOName   string
-	UEFIBCD   *WinPEISOFile
-	LegacyBCD *WinPEISOFile
-	BootSDI   *WinPEISOFile
-	UEFIWIM   *WinPEISOFile
-	LegacyWIM *WinPEISOFile
-	AllFiles  map[string]*WinPEISOFile // keyed by lowercase ISOPath
+	ISOName        string
+	UEFIBCD        *WinPEISOFile
+	LegacyBCD      *WinPEISOFile
+	BootSDI        *WinPEISOFile
+	UEFIWIM        *WinPEISOFile
+	LegacyWIM      *WinPEISOFile
+	IsWindowsSetup bool
+	InstallImage   *WinPEISOFile            // sources/install.wim, install.esd, or install.swm
+	AllFiles       map[string]*WinPEISOFile // keyed by lowercase ISOPath
 }
 
 // SelectForPlatform returns the BCD, boot.sdi, and WIM file for the requested iPXE platform ("efi" or "pcbios").
@@ -151,6 +153,15 @@ func InspectWinPEISOReader(r io.ReaderAt, totalSize int64, isoName string) (*Win
 		plan.UEFIWIM = plan.LegacyWIM
 	}
 
+	plan.InstallImage = findFirstFile(files,
+		"sources/install.wim",
+		"sources/install.esd",
+		"sources/install.swm",
+	)
+	if plan.InstallImage != nil && (plan.UEFIWIM != nil || plan.LegacyWIM != nil) {
+		plan.IsWindowsSetup = true
+	}
+
 	return plan, nil
 }
 
@@ -220,9 +231,13 @@ func (m *multiExtentReader) Seek(offset int64, whence int) (int64, error) {
 	return m.pos, nil
 }
 
+func isBootImagePath(p string) bool {
+	return strings.HasSuffix(p, ".wim") || strings.HasSuffix(p, ".esd")
+}
+
 func hasWIMFile(files map[string]*WinPEISOFile) bool {
 	for p := range files {
-		if strings.HasSuffix(p, ".wim") {
+		if isBootImagePath(p) {
 			return true
 		}
 	}
@@ -289,13 +304,20 @@ func resolveWIMForBCD(r io.ReaderAt, files map[string]*WinPEISOFile, bcd *WinPEI
 	if f, ok := files["sources/boot.wim"]; ok {
 		return f
 	}
+	if f, ok := files["sources/boot.esd"]; ok {
+		return f
+	}
 
-	// 3. Fallback across all .wim files in the ISO.
+	// 3. Fallback across all .wim / .esd boot images in the ISO (excluding install.wim/install.esd).
 	var allWIMs []*WinPEISOFile
 	for p, f := range files {
-		if strings.HasSuffix(p, ".wim") {
-			allWIMs = append(allWIMs, f)
+		if !isBootImagePath(p) {
+			continue
 		}
+		if strings.HasSuffix(p, "/install.wim") || strings.HasSuffix(p, "/install.esd") || p == "install.wim" || p == "install.esd" {
+			continue
+		}
+		allWIMs = append(allWIMs, f)
 	}
 	if len(allWIMs) == 0 {
 		return nil
@@ -381,7 +403,12 @@ func extractBCDWIMRefs(data []byte) []string {
 			}
 			if len(cur) >= 5 {
 				s := string(utf16.Decode(cur))
-				if idx := strings.Index(strings.ToLower(s), ".wim"); idx >= 0 {
+				lowerS := strings.ToLower(s)
+				idx := strings.Index(lowerS, ".wim")
+				if idx < 0 {
+					idx = strings.Index(lowerS, ".esd")
+				}
+				if idx >= 0 {
 					cand := strings.TrimSpace(s[:idx+4])
 					if slash := strings.IndexAny(cand, "\\/"); slash >= 0 {
 						cand = cand[slash:]

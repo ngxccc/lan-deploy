@@ -260,6 +260,44 @@ func (h *HTTPHandler) handleBootWinPEISO(w http.ResponseWriter, r *http.Request)
 		rs := pxe.OpenISOFileReader(f, entry)
 		http.ServeContent(w, r, entry.Name, st.ModTime(), rs)
 
+	case strings.HasSuffix(rest, "/winpeshl.ini"):
+		relISO := strings.TrimSuffix(rest, "/winpeshl.ini")
+		if _, _, ok := h.resolveSafeWinPEISO(relISO); !ok {
+			writeJSONError(w, http.StatusNotFound, "không tìm thấy file WinPE ISO")
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, pxe.GenerateWinPESetupWinpeshlINI())
+		}
+
+	case strings.HasSuffix(rest, "/install.cmd"):
+		relISO := strings.TrimSuffix(rest, "/install.cmd")
+		fullPath, cleanRel, ok := h.resolveSafeWinPEISO(relISO)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "không tìm thấy file WinPE ISO")
+			return
+		}
+		plan, _ := h.inspectWinPEISO(fullPath, cleanRel)
+		installPath := "sources/install.wim"
+		if plan != nil && plan.InstallImage != nil {
+			installPath = plan.InstallImage.ISOPath
+		}
+		smbShareURL := ""
+		if h.queue != nil {
+			smbShareURL = strings.TrimSpace(h.queue.Config().SMBShareURL)
+		}
+		serverIP, httpPort := h.resolveBootServerAddr(r)
+		content := pxe.GenerateWinPESetupInstallCMD(serverIP, httpPort, cleanRel, installPath, smbShareURL)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, content)
+		}
+
 	default:
 		writeJSONError(w, http.StatusNotFound, "đường dẫn WinPE ISO không hợp lệ")
 	}

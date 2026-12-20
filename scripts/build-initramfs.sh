@@ -135,6 +135,8 @@ ALPINE_PKGS=(
     xz
     gzip
     kmod
+    gcompat
+    ncurses-terminfo-base
 )
 
 # Mandatory binaries audited against cmd/lan-deploy, internal/agent, internal/deploy, and scripts/initramfs/init.
@@ -202,6 +204,11 @@ ALPINE_PROVISION_SH="
 set -eu
 apk update
 apk add --no-cache ${ALPINE_PKGS[*]}
+# Ensure glibc loader path exists for UPX-packed/glibc plugin binaries (e.g. TeraByte imagel).
+if [ ! -e /lib64/ld-linux-x86-64.so.2 ] && [ -e /lib/ld-linux-x86-64.so.2 ]; then
+    mkdir -p /lib64
+    ln -sf /lib/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+fi
 perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
 perl -c /usr/bin/hivexregedit
 ${VERIFY_ROOTFS_BINARIES_SH}

@@ -258,6 +258,10 @@ func (s *UploadStore) Get(id string) (contract.UploadedFile, string, bool) {
 	}
 	fullPath, err := s.resolveSafePathLocked(it.StoredRelPath)
 	if err != nil {
+		if errors.Is(err, errPathNotFound) || os.IsNotExist(err) {
+			delete(s.items, it.ID)
+			_ = s.persistIndexLocked()
+		}
 		return contract.UploadedFile{}, "", false
 	}
 	if info, err := os.Stat(fullPath); err != nil || info.IsDir() {

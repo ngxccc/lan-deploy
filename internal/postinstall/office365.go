@@ -236,8 +236,15 @@ func (r *runnerState) mirrorOffice365HTTP(ctx context.Context, serverURL, destDi
 		return err
 	}
 	for _, rel := range listing.Files {
-		cleanRel, err := contract.SanitizeRelPath(rel)
-		if err != nil {
+		trimmed := strings.TrimSpace(rel)
+		if trimmed == "" {
+			return fmt.Errorf("unsafe office365 relative path %q: empty path", rel)
+		}
+		cleanRel, err := contract.SanitizeRelPath(trimmed)
+		if err != nil || cleanRel == "" {
+			if err == nil {
+				err = fmt.Errorf("resolves to empty relative path")
+			}
 			return fmt.Errorf("unsafe office365 relative path %q: %w", rel, err)
 		}
 		targetPath := filepath.Join(absDest, filepath.FromSlash(cleanRel))

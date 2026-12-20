@@ -40,9 +40,3 @@ func (w *safeCaptureWriter) Bytes() []byte {
 	copy(out, w.buf.Bytes())
 	return out
 }
-
-func (w *safeCaptureWriter) Len() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.Len()
-}

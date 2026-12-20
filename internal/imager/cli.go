@@ -111,15 +111,3 @@ func defaultSystemRoot() string {
 	return `C:\Windows`
 }
 
-// FormatVolumeList returns a human-readable summary of discovered volumes (for diagnostics).
-func FormatVolumeList(vols []WindowsVolumeCandidate) string {
-	if len(vols) == 0 {
-		return "(no volumes discovered)"
-	}
-	var lines []string
-	for _, v := range vols {
-		lines = append(lines, fmt.Sprintf("%s [%s] fs=%s kernel=%v winpe=%v bitlocker=%v dirty=%v",
-			v.RootPath, v.Label, v.FileSystem, v.HasKernel, v.IsWinPE, v.BitLockerLocked, v.HibernatedDirty))
-	}
-	return strings.Join(lines, "\n")
-}

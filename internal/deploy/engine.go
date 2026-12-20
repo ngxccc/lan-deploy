@@ -218,8 +218,10 @@ func (a *TeraByteAdapter) BuildCommand(binaryPath string, req RestoreRequest) (C
 	}
 
 	partID := strings.TrimSpace(req.ImagePartID)
-	if partID == "" {
-		partID = "0x1"
+	destArg := fmt.Sprintf("--d:%s@0x%x", tbDisk, req.TargetPartIndex)
+	if strings.EqualFold(partID, "all") {
+		destArg = fmt.Sprintf("--d:%s", tbDisk)
+		partID = ""
 	}
 
 	args := []string{
@@ -229,14 +231,63 @@ func (a *TeraByteAdapter) BuildCommand(binaryPath string, req RestoreRequest) (C
 		"-o",
 		"--rb:0",
 		fmt.Sprintf("--f:%s", req.ImagePath),
-		fmt.Sprintf("--d:%s@0x%x", tbDisk, req.TargetPartIndex),
-		fmt.Sprintf("--sp:%s", partID),
-		"-x",
+		destArg,
 	}
+	if partID != "" {
+		args = append(args, fmt.Sprintf("--sp:%s", partID))
+	}
+	args = append(args, "-x")
 	if req.AllowScaleDown {
 		args = append(args, "--cd")
 	}
 	return CommandSpec{Name: bin, Args: args}, nil
+}
+
+// ParseTeraByteImagePartitions extracts partition entries from `imagel --L --ALL --F:<tbi>` output.
+// It matches hex IDs (0x01 / 0x1 / etc.) along with any descriptive line text so callers can present
+// a picker when an archive contains more than one partition.
+func ParseTeraByteImagePartitions(output string) []contract.TBIImagePartition {
+	seen := make(map[string]bool)
+	var parts []contract.TBIImagePartition
+	hexIDRe := regexp.MustCompile(`(?i)\b0x([0-9a-f]{1,2})\b`)
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		// Ignore evaluation/banner/error lines.
+		if strings.Contains(lower, "evaluation") ||
+			strings.Contains(lower, "license") ||
+			strings.Contains(lower, "press enter") ||
+			strings.Contains(lower, "error code") ||
+			strings.Contains(lower, "invalid parameter") ||
+			strings.Contains(lower, "terabyteinc.com") {
+			continue
+		}
+		m := hexIDRe.FindStringSubmatch(line)
+		if len(m) < 2 {
+			continue
+		}
+		idNum := strings.TrimLeft(strings.ToLower(m[1]), "0")
+		if idNum == "" {
+			idNum = "0"
+		}
+		if idNum == "0" {
+			continue
+		}
+		normID := "0x" + idNum
+		if seen[normID] {
+			continue
+		}
+		seen[normID] = true
+		parts = append(parts, contract.TBIImagePartition{
+			ID:      normID,
+			Label:   line,
+			RawLine: line,
+		})
+	}
+	return parts
 }
 
 // PartcloneAdapter restores `.img.zst` or `.partclone` images into a target NTFS partition

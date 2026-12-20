@@ -402,7 +402,7 @@ func DefaultDeployConfig() DeployConfig {
 		HostnamePrefix:      "PC-",
 		HostnameStartNum:    1,
 		PostAction:          PostActionReboot,
-		TBIImagePartID:      "0x1",
+		TBIImagePartID:      "",
 		MulticastMinClients: 2,
 		MulticastWaitSec:    30,
 		MulticastPortBase:   9000,
@@ -484,6 +484,7 @@ type ClientStatus struct {
 	StartedAt               *time.Time            `json:"started_at,omitempty"`
 	FinishedAt              *time.Time            `json:"finished_at,omitempty"`
 	CaptureOutputName       string                `json:"capture_output_name,omitempty"`
+	TBIPartitions           []TBIImagePartition   `json:"tbi_partitions,omitempty"`
 	HasPostInstallLog       bool                  `json:"has_postinstall_log,omitempty"`
 	PostInstallLogUpdatedAt *time.Time            `json:"postinstall_log_updated_at,omitempty"`
 }
@@ -549,15 +550,25 @@ type CaptureTask struct {
 	PostAction      PostAction `json:"post_action"`
 }
 
+// TBIImagePartition describes a partition discovered inside a TeraByte .tbi image via `imagel --L --ALL`.
+type TBIImagePartition struct {
+	ID      string `json:"id"`
+	Label   string `json:"label,omitempty"`
+	FSType  string `json:"fs_type,omitempty"`
+	Size    string `json:"size,omitempty"`
+	RawLine string `json:"raw_line,omitempty"`
+}
+
 // PollResponse is returned to the client agent when polling for approval and queue slot.
 type PollResponse struct {
-	State          ClientState            `json:"state"`
-	QueuePosition  int                    `json:"queue_position"`
-	ServerUnixTime int64                  `json:"server_unix_time"`
-	Task           *DeployTask            `json:"task,omitempty"`
-	CaptureTask    *CaptureTask           `json:"capture_task,omitempty"`
-	ProbeRequest   *NetworkProbeDirective `json:"probe_request,omitempty"`
-	PowerAction    PostAction             `json:"power_action,omitempty"`
+	State             ClientState            `json:"state"`
+	QueuePosition     int                    `json:"queue_position"`
+	ServerUnixTime    int64                  `json:"server_unix_time"`
+	Task              *DeployTask            `json:"task,omitempty"`
+	CaptureTask       *CaptureTask           `json:"capture_task,omitempty"`
+	ProbeRequest      *NetworkProbeDirective `json:"probe_request,omitempty"`
+	PowerAction       PostAction             `json:"power_action,omitempty"`
+	TBISelectedPartID string                 `json:"tbi_selected_part_id,omitempty"`
 }
 
 // PluginStatus reports whether an external plugin binary is installed on the server.

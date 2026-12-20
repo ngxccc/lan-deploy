@@ -922,13 +922,36 @@ func (r *AgentRunner) runRestoreStage(
 	}
 	defer releaseImage()
 
+	selectedPartID := strings.TrimSpace(task.TBIImagePartID)
+	if task.Engine == contract.EngineTeraByte && selectedPartID == "" && !r.dryRun {
+		if picked, err := r.probeAndSelectTBIPartition(ctx, clientID, rp.BinaryPath, localImagePath); err != nil {
+			return err
+		} else if picked != "" {
+			selectedPartID = picked
+		}
+	}
+
 	cmdSpec, err := rp.BuildFileCommand(localImagePath)
 	if err != nil {
 		return fmt.Errorf("build restore command: %w", err)
 	}
+	if task.Engine == contract.EngineTeraByte && selectedPartID != "" {
+		if rebuilt, rerr := (&deploy.TeraByteAdapter{}).BuildCommand(rp.BinaryPath, deploy.RestoreRequest{
+			ImagePath:       localImagePath,
+			TargetDisk:      plan.DiskPath,
+			TargetPartIndex: plan.WindowsPartIndex,
+			ImagePartID:     selectedPartID,
+			AllowScaleDown:  task.AllowScaleDown,
+			ProbedDisks:     nil,
+		}); rerr == nil {
+			cmdSpec = rebuilt
+		}
+	}
 
-	if err := ensurePartitioned(); err != nil {
-		return err
+	if !(task.Engine == contract.EngineTeraByte && strings.EqualFold(selectedPartID, "all")) {
+		if err := ensurePartitioned(); err != nil {
+			return err
+		}
 	}
 
 	r.log("[DEPLOY] Running restore: %s", cmdSpec.String())
@@ -1435,6 +1458,120 @@ func (r *AgentRunner) runPostDeploy(
 		r.log("[WARN] SyncFilesystems failed: %v", err)
 	}
 	return postInstallPending, nil
+}
+
+func (r *AgentRunner) probeAndSelectTBIPartition(ctx context.Context, clientID, engineBin, imagePath string) (string, error) {
+	bin := strings.TrimSpace(engineBin)
+	if bin == "" {
+		bin = "imagel"
+	}
+	restoreEnv := applyImagelEnv()
+	defer restoreEnv()
+
+	out, err := r.host.Run(ctx, deploy.CommandSpec{
+		Name: bin,
+		Args: []string{"--L", "--ALL", fmt.Sprintf("--F:%s", imagePath)},
+	})
+	if err != nil {
+		r.log("[DEPLOY] WARN: imagel --L --ALL failed (%v); continuing with default restore", err)
+		return "", nil
+	}
+	parts := deploy.ParseTeraByteImagePartitions(string(out))
+	if len(parts) <= 1 {
+		r.log("[DEPLOY] TBI archive has %d partition(s); proceeding without prompt", len(parts))
+		return "", nil
+	}
+	r.log("[DEPLOY] TBI archive has %d partitions; sending list to server for operator selection", len(parts))
+	endpoint := fmt.Sprintf("%s%s/%s/tbi-partitions", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
+	payload, err := json.Marshal(map[string]interface{}{"partitions": parts})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("report TBI partitions: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("report TBI partitions: HTTP %d", resp.StatusCode)
+	}
+	_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+		ClientID:        clientID,
+		State:           contract.StateDeploying,
+		ProgressPercent: 25,
+		CurrentStep:     fmt.Sprintf("Chờ chọn phân vùng .tbi (%d phân vùng)...", len(parts)),
+	})
+
+	pollEndpoint := fmt.Sprintf("%s%s/%s/poll", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
+	ticker := time.NewTicker(r.pollInterval)
+	defer ticker.Stop()
+	for {
+		pollReq, perr := http.NewRequestWithContext(ctx, http.MethodGet, pollEndpoint, nil)
+		if perr == nil {
+			pollResp, derr := r.http.Do(pollReq)
+			if derr != nil {
+				r.log("[DEPLOY] WARN: poll while waiting for TBI selection failed: %v", derr)
+			} else {
+				var poll contract.PollResponse
+				decErr := json.NewDecoder(pollResp.Body).Decode(&poll)
+				_ = pollResp.Body.Close()
+				if decErr == nil {
+					if poll.PowerAction != "" {
+						_ = r.host.PowerAction(ctx, poll.PowerAction)
+						return "", fmt.Errorf("power action %s requested while waiting for TBI selection", poll.PowerAction)
+					}
+					if sel := strings.TrimSpace(poll.TBISelectedPartID); sel != "" {
+						r.log("[DEPLOY] Operator selected TBI partition: %s", sel)
+						return sel, nil
+					}
+					if poll.State == contract.StateRejected || poll.State == contract.StateFailed {
+						return "", fmt.Errorf("deployment cancelled (%s) while waiting for TBI selection", poll.State)
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func applyImagelEnv() func() {
+	prevTERM, hadTERM := os.LookupEnv("TERM")
+	if strings.TrimSpace(prevTERM) == "" {
+		_ = os.Setenv("TERM", "linux")
+	}
+	prevLD, hadLD := os.LookupEnv("LD_LIBRARY_PATH")
+	changedLD := false
+	if strings.TrimSpace(prevLD) == "" {
+		if _, err := os.Stat("/lib/x86_64-linux-gnu/libc.so.6"); err == nil {
+			_ = os.Setenv("LD_LIBRARY_PATH", "/lib/x86_64-linux-gnu")
+			changedLD = true
+		}
+	}
+	return func() {
+		if strings.TrimSpace(prevTERM) == "" {
+			if hadTERM {
+				_ = os.Setenv("TERM", prevTERM)
+			} else {
+				_ = os.Unsetenv("TERM")
+			}
+		}
+		if changedLD {
+			if hadLD {
+				_ = os.Setenv("LD_LIBRARY_PATH", prevLD)
+			} else {
+				_ = os.Unsetenv("LD_LIBRARY_PATH")
+			}
+		}
+	}
 }
 
 func (r *AgentRunner) resolveOnDiskUEFIGUIDs(ctx context.Context, plan *deploy.PartitionPlan) (diskGUID, winPartGUID, espPartGUID string) {

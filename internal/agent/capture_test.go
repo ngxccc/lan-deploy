@@ -48,6 +48,15 @@ func TestSplitPartitionDeviceAndBuildTeraByteCaptureCommand(t *testing.T) {
 	if strings.Contains(" "+joined+" ", " -o ") {
 		t.Errorf("imagel backup args %q must not include restore-only flag -o", joined)
 	}
+
+	wholeSpec, err := BuildTeraByteCaptureCommand("/tmp/bin/imagel", "/dev/sda", "/mnt/cap/full.tbi", []contract.DiskInfo{{Path: "/dev/sda"}})
+	if err != nil {
+		t.Fatalf("BuildTeraByteCaptureCommand whole disk failed: %v", err)
+	}
+	wholeJoined := strings.Join(wholeSpec.Args, " ")
+	if !strings.Contains(wholeJoined, "--d:/dev/sda") || strings.Contains(wholeJoined, "--d:/dev/sda@") {
+		t.Errorf("expected whole-disk arg --d:/dev/sda without partition suffix, got %q", wholeJoined)
+	}
 }
 
 func TestParseBlkidExportAndCaseInsensitiveKernel(t *testing.T) {

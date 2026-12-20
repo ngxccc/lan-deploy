@@ -266,6 +266,14 @@ export interface ClientNetworkProbe {
   error?: string;
 }
 
+export interface TBIImagePartition {
+  id: string;
+  label?: string;
+  fs_type?: string;
+  size?: string;
+  raw_line?: string;
+}
+
 export interface ClientStatus {
   id: string;
   display_name?: string;
@@ -297,6 +305,7 @@ export interface ClientStatus {
   started_at?: string;
   finished_at?: string;
   capture_output_name?: string;
+  tbi_partitions?: TBIImagePartition[];
   has_postinstall_log?: boolean;
   postinstall_log_updated_at?: string;
 }

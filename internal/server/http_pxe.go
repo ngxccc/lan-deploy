@@ -183,6 +183,46 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 
+	case "tbi-partitions":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		var req struct {
+			Partitions []contract.TBIImagePartition `json:"partitions"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "dữ liệu phân vùng .tbi không hợp lệ: "+err.Error())
+			return
+		}
+		if err := h.queue.SetClientTBIPartitions(clientID, req.Partitions); err != nil {
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+
+	case "select-tbi-partition":
+		if !h.requireAdmin(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		var req struct {
+			PartID string `json:"part_id"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "dữ liệu chọn phân vùng không hợp lệ: "+err.Error())
+			return
+		}
+		if err := h.queue.SelectClientTBIPartition(clientID, req.PartID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		status, _ := h.queue.GetClient(clientID)
+		writeJSON(w, http.StatusOK, status)
+
 	case "capture":
 		if !h.requireAdmin(w, r) {
 			return

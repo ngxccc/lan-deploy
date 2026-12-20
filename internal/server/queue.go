@@ -60,8 +60,9 @@ type QueueManager struct {
 	waitQueue    []string
 	clientTasks  map[string]string                // clientID -> current TaskID
 	captureTasks map[string]*contract.CaptureTask // clientID -> active CaptureTask
-	pendingPower map[string]contract.PostAction   // clientID -> queued remote reboot/shutdown
-	waves        waveState
+	pendingPower        map[string]contract.PostAction // clientID -> queued remote reboot/shutdown
+	pendingTBISelection map[string]string              // clientID -> selected .tbi partition ID or "all"
+	waves               waveState
 	nextHostSeq  int
 	taskSeq      uint64
 	anonClientID uint64
@@ -114,8 +115,9 @@ func NewQueueManager(opts QueueOptions) *QueueManager {
 		waitQueue:    make([]string, 0),
 		clientTasks:  make(map[string]string),
 		captureTasks: make(map[string]*contract.CaptureTask),
-		pendingPower: make(map[string]contract.PostAction),
-		waves:        newWaveState(),
+		pendingPower:        make(map[string]contract.PostAction),
+		pendingTBISelection: make(map[string]string),
+		waves:               newWaveState(),
 		nextHostSeq:  cfgStore.Get().HostnameStartNum,
 		observers:    make(map[uint64]func()),
 	}
@@ -244,6 +246,7 @@ func (q *QueueManager) RegisterClient(reg contract.ClientRegistration) contract.
 
 	existing, exists := q.clients[id]
 	delete(q.pendingPower, id)
+	delete(q.pendingTBISelection, id)
 	if exists && (existing.State == contract.StateQueued || existing.State == contract.StateDeploying || existing.State == contract.StatePostDeploy || existing.State == contract.StatePostInstall || existing.State == contract.StateFailed) {
 		// Preserve active/queued/failed lifecycle so errors stay visible until operator retries; refresh hardware/heartbeat metadata.
 		existing.Registration = enriched
@@ -676,6 +679,12 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 		return resp, nil
 	}
 
+	if sel := q.pendingTBISelection[c.ID]; sel != "" {
+		resp.TBISelectedPartID = sel
+		delete(q.pendingTBISelection, c.ID)
+		c.TBIPartitions = nil
+	}
+
 	if c.State == contract.StatePendingApproval {
 		resp.ProbeRequest = q.nextProbeDirectiveLocked(c, serverBaseURL, now)
 	}
@@ -767,6 +776,55 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 	}
 
 	return resp, nil
+}
+
+// SetClientTBIPartitions records multi-partition metadata reported by a Linux client
+// after inspecting a .tbi archive via `imagel --L --ALL`.
+func (q *QueueManager) SetClientTBIPartitions(clientID string, parts []contract.TBIImagePartition) error {
+	q.mu.Lock()
+	c, ok := q.findClientLocked(clientID)
+	if !ok {
+		q.mu.Unlock()
+		return fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
+	}
+	copied := make([]contract.TBIImagePartition, len(parts))
+	copy(copied, parts)
+	c.TBIPartitions = copied
+	if len(copied) > 1 {
+		c.CurrentStep = fmt.Sprintf("Chờ chọn phân vùng .tbi (%d phân vùng)...", len(copied))
+	}
+	c.LastSeen = time.Now()
+	obs := q.snapshotObserversLocked()
+	q.mu.Unlock()
+	notifyObservers(obs)
+	return nil
+}
+
+// SelectClientTBIPartition queues the operator's chosen partition ID (or "all")
+// for a client currently waiting to pick a partition inside a multi-partition .tbi.
+func (q *QueueManager) SelectClientTBIPartition(clientID, partID string) error {
+	pid := strings.TrimSpace(partID)
+	if pid == "" {
+		return fmt.Errorf("thiếu part_id phân vùng .tbi")
+	}
+	q.mu.Lock()
+	c, ok := q.findClientLocked(clientID)
+	if !ok {
+		q.mu.Unlock()
+		return fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
+	}
+	q.pendingTBISelection[c.ID] = pid
+	c.TBIPartitions = nil
+	if strings.EqualFold(pid, "all") {
+		c.CurrentStep = "Đã chọn tất cả phân vùng .tbi — đang bắt đầu restore..."
+	} else {
+		c.CurrentStep = fmt.Sprintf("Đã chọn phân vùng %s — đang bắt đầu restore...", pid)
+	}
+	c.LastSeen = time.Now()
+	obs := q.snapshotObserversLocked()
+	q.mu.Unlock()
+	notifyObservers(obs)
+	return nil
 }
 
 // UpdateProgress updates a client's deployment telemetry and releases its concurrency slot on terminal states.

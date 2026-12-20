@@ -431,9 +431,7 @@ func normalizeConfig(cfg contract.DeployConfig) contract.DeployConfig {
 	if cfg.PostAction == "" {
 		cfg.PostAction = def.PostAction
 	}
-	if cfg.TBIImagePartID == "" {
-		cfg.TBIImagePartID = def.TBIImagePartID
-	}
+	cfg.TBIImagePartID = strings.TrimSpace(cfg.TBIImagePartID)
 	cfg.SMBShareURL = contract.NormalizeSMBShareURL(cfg.SMBShareURL)
 	cfg.SMBUsername = strings.TrimSpace(cfg.SMBUsername)
 	if cfg.SMBShareURL == "" {

@@ -26,7 +26,7 @@ import {
   SelectValue,
 } from "@/index";
 import { EmptyState } from "@/components/empty-state";
-import { CLIENT_STATE_LABELS, formatBytes } from "@/lib/api";
+import { apiRequest, CLIENT_STATE_LABELS, formatBytes } from "@/lib/api";
 import type { PXEClientAction } from "@/lib/server-client";
 import type {
   ClientStatus,
@@ -108,6 +108,8 @@ export function PXEQueueTab({
   const [captureSourcePart, setCaptureSourcePart] = useState("");
   const [captureManualPart, setCaptureManualPart] = useState(false);
   const [capturePostAction, setCapturePostAction] = useState<"shutdown" | "reboot" | "idle">("shutdown");
+  const [tbiPickerClient, setTbiPickerClient] = useState<ClientStatus | null>(null);
+  const [tbiSubmitting, setTbiSubmitting] = useState(false);
   const mc = snapshot.multicast;
   const mcProbe = snapshot.network?.multicast_probe;
   const isProbing = probingMulticast || mcProbe?.status === "running";
@@ -448,6 +450,15 @@ export function PXEQueueTab({
                             >
                               <Cpu className="size-3.5" />
                             </Button>
+                            {c.tbi_partitions && c.tbi_partitions.length > 1 && (
+                              <Button
+                                size="sm"
+                                variant="default"
+                                onClick={() => setTbiPickerClient(c)}
+                              >
+                                Chọn phân vùng ({c.tbi_partitions.length})
+                              </Button>
+                            )}
                             {["pending_approval", "failed", "rejected"].includes(c.state) && isCapture && (
                               <Button
                                 size="sm"
@@ -624,6 +635,7 @@ export function PXEQueueTab({
               <Label htmlFor="capture-part">Phân vùng Windows nguồn</Label>
               {(() => {
                 const scanned = captureClient?.registration.capture_partitions ?? [];
+                const disks = captureEngine === "terabyte" ? (captureClient?.registration.disks ?? []) : [];
                 const formatPart = (p: (typeof scanned)[number]) => {
                   const status = p.bitlocker
                     ? "BitLocker"
@@ -634,7 +646,7 @@ export function PXEQueueTab({
                         : (p.fs_type || "NTFS").toUpperCase();
                   return [p.path, p.label, p.size, `[${status}]`].filter(Boolean).join(" · ");
                 };
-                if (scanned.length === 0) {
+                if (scanned.length === 0 && disks.length === 0) {
                   return (
                     <>
                       <Input
@@ -651,6 +663,7 @@ export function PXEQueueTab({
                 }
                 const selectedValue = captureManualPart ? "__manual__" : captureSourcePart;
                 const selectedObj = scanned.find((p) => p.path === captureSourcePart);
+                const selectedDisk = disks.find((d) => d.path === captureSourcePart);
                 return (
                   <div className="space-y-2">
                     <Select
@@ -669,12 +682,19 @@ export function PXEQueueTab({
                         <SelectValue>
                           {captureManualPart
                             ? "Nhập tay đường dẫn phân vùng..."
-                            : selectedObj
-                              ? formatPart(selectedObj)
-                              : "Chọn phân vùng nguồn"}
+                            : selectedDisk
+                              ? `Toàn bộ ổ đĩa ${selectedDisk.path} (tất cả phân vùng)`
+                              : selectedObj
+                                ? formatPart(selectedObj)
+                                : "Chọn phân vùng nguồn"}
                         </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
+                        {disks.map((d) => (
+                          <SelectItem key={`disk-${d.path}`} value={d.path}>
+                            {`Toàn bộ ổ đĩa ${d.path} (${formatBytes(d.size_bytes)} · tất cả phân vùng)`}
+                          </SelectItem>
+                        ))}
                         {scanned.map((p) => (
                           <SelectItem key={p.path} value={p.path}>
                             {formatPart(p)}
@@ -720,6 +740,67 @@ export function PXEQueueTab({
               }}
             >
               Bắt đầu Capture
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(tbiPickerClient)} onOpenChange={(open) => { if (!open) setTbiPickerClient(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Chọn phân vùng trong file .tbi</DialogTitle>
+            <DialogDescription>
+              Máy trạm {tbiPickerClient?.display_name || tbiPickerClient?.id} phát hiện{" "}
+              {tbiPickerClient?.tbi_partitions?.length ?? 0} phân vùng trong file ảnh .tbi. Chọn một phân vùng cụ thể hoặc restore tất cả.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-72 space-y-2 overflow-y-auto py-2">
+            {(tbiPickerClient?.tbi_partitions ?? []).map((p) => (
+              <Button
+                key={p.id}
+                variant="outline"
+                className="h-auto w-full justify-start py-2 text-left font-mono text-xs"
+                disabled={tbiSubmitting || !tbiPickerClient}
+                onClick={async () => {
+                  if (!tbiPickerClient) return;
+                  setTbiSubmitting(true);
+                  try {
+                    await apiRequest(`/api/clients/${encodeURIComponent(tbiPickerClient.id)}/select-tbi-partition`, {
+                      method: "POST",
+                      body: JSON.stringify({ part_id: p.id }),
+                    });
+                    setTbiPickerClient(null);
+                  } finally {
+                    setTbiSubmitting(false);
+                  }
+                }}
+              >
+                <span className="mr-2 font-semibold text-primary">{p.id}</span>
+                <span className="truncate text-muted-foreground">{p.label || p.raw_line || ""}</span>
+              </Button>
+            ))}
+          </div>
+          <DialogFooter className="flex-row justify-between sm:justify-between">
+            <Button variant="outline" disabled={tbiSubmitting} onClick={() => setTbiPickerClient(null)}>
+              Đóng
+            </Button>
+            <Button
+              disabled={tbiSubmitting || !tbiPickerClient}
+              onClick={async () => {
+                if (!tbiPickerClient) return;
+                setTbiSubmitting(true);
+                try {
+                  await apiRequest(`/api/clients/${encodeURIComponent(tbiPickerClient.id)}/select-tbi-partition`, {
+                    method: "POST",
+                    body: JSON.stringify({ part_id: "all" }),
+                  });
+                  setTbiPickerClient(null);
+                } finally {
+                  setTbiSubmitting(false);
+                }
+              }}
+            >
+              Chọn tất cả (toàn bộ ảnh)
             </Button>
           </DialogFooter>
         </DialogContent>

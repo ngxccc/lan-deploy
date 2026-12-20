@@ -403,18 +403,43 @@ func SplitPartitionDevice(partPath string) (string, int, error) {
 }
 
 // BuildTeraByteCaptureCommand builds the TeraByte Image for Linux (`imagel`) backup command
-// capturing a single NTFS partition into a .tbi file without splitting or rebooting.
+// capturing a single NTFS partition (e.g. /dev/sda3 -> --d:/dev/sda@0x3) or an entire disk
+// (e.g. /dev/sda -> --d:/dev/sda) into a .tbi file without splitting or rebooting.
 func BuildTeraByteCaptureCommand(binaryPath, sourcePartPath, outputFile string, disks []contract.DiskInfo) (deploy.CommandSpec, error) {
 	if strings.TrimSpace(outputFile) == "" {
 		return deploy.CommandSpec{}, fmt.Errorf("terabyte capture: output file is required")
 	}
-	diskPath, partIdx, err := SplitPartitionDevice(sourcePartPath)
-	if err != nil {
-		return deploy.CommandSpec{}, fmt.Errorf("terabyte capture: %w", err)
+	src := strings.TrimSpace(sourcePartPath)
+	isWholeDisk := false
+	for _, d := range disks {
+		if d.Path != "" && d.Path == src {
+			isWholeDisk = true
+			break
+		}
 	}
-	tbDisk, err := deploy.ResolveTeraByteDiskID(diskPath, disks)
-	if err != nil {
-		return deploy.CommandSpec{}, fmt.Errorf("terabyte capture: %w", err)
+	var targetArg string
+	if isWholeDisk {
+		tbDisk, err := deploy.ResolveTeraByteDiskID(src, disks)
+		if err != nil {
+			return deploy.CommandSpec{}, fmt.Errorf("terabyte capture: %w", err)
+		}
+		targetArg = fmt.Sprintf("--d:%s", tbDisk)
+	} else {
+		diskPath, partIdx, err := SplitPartitionDevice(src)
+		if err != nil {
+			// Also accept bare whole-disk paths like /dev/sda even when disks metadata is minimal.
+			if tbDisk, diskErr := deploy.ResolveTeraByteDiskID(src, disks); diskErr == nil {
+				targetArg = fmt.Sprintf("--d:%s", tbDisk)
+			} else {
+				return deploy.CommandSpec{}, fmt.Errorf("terabyte capture: %w", err)
+			}
+		} else {
+			tbDisk, err := deploy.ResolveTeraByteDiskID(diskPath, disks)
+			if err != nil {
+				return deploy.CommandSpec{}, fmt.Errorf("terabyte capture: %w", err)
+			}
+			targetArg = fmt.Sprintf("--d:%s@0x%x", tbDisk, partIdx)
+		}
 	}
 	bin := strings.TrimSpace(binaryPath)
 	if bin == "" {
@@ -427,7 +452,7 @@ func BuildTeraByteCaptureCommand(binaryPath, sourcePartPath, outputFile string, 
 			"--con",
 			"--uy",
 			"--rb:0",
-			fmt.Sprintf("--d:%s@0x%x", tbDisk, partIdx),
+			targetArg,
 			fmt.Sprintf("--f:%s", outputFile),
 			"--comp:1",
 			"--max:64GiB",
@@ -458,11 +483,36 @@ func (r *AgentRunner) ExecuteCapture(
 	}
 
 	report(5, "Đang quét phân vùng Windows NTFS...")
-	part, err := r.discoverWindowsPartition(ctx, task.SourcePartition)
-	if err != nil {
-		return err
+	var part LinuxPartitionCandidate
+	wholeDiskCapture := false
+	reqSrc := strings.TrimSpace(task.SourcePartition)
+	if task.Engine == contract.EngineTeraByte && reqSrc != "" {
+		if strings.EqualFold(reqSrc, "all") {
+			if len(reg.Disks) == 0 {
+				return fmt.Errorf("no disk detected for whole-disk TeraByte capture")
+			}
+			part = LinuxPartitionCandidate{Path: reg.Disks[0].Path, Label: "Whole Disk"}
+			wholeDiskCapture = true
+		} else {
+			for _, d := range reg.Disks {
+				if d.Path == reqSrc {
+					part = LinuxPartitionCandidate{Path: d.Path, Label: "Whole Disk"}
+					wholeDiskCapture = true
+					break
+				}
+			}
+		}
 	}
-	r.log("[CAPTURE] Selected Windows partition: %s (%s)", part.Path, part.Label)
+	if !wholeDiskCapture {
+		var err error
+		part, err = r.discoverWindowsPartition(ctx, task.SourcePartition)
+		if err != nil {
+			return err
+		}
+		r.log("[CAPTURE] Selected Windows partition: %s (%s)", part.Path, part.Label)
+	} else {
+		r.log("[CAPTURE] Selected whole disk for TeraByte capture: %s", part.Path)
+	}
 
 	report(15, fmt.Sprintf("Đang kết nối SMB captures/ (%s)...", task.CaptureSMBURL))
 	smbMount := filepath.Join(r.workDir, "captures_mnt")

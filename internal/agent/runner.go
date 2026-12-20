@@ -27,6 +27,7 @@ import (
 type RunnerConfig struct {
 	ServerURL     string
 	WorkDir       string
+	Mode          contract.AgentMode
 	MockFirmware  string
 	DryRun        bool
 	PollInterval  time.Duration
@@ -44,6 +45,7 @@ type AgentRunner struct {
 	serverURL     string
 	serverHost    string
 	workDir       string
+	mode          contract.AgentMode
 	mockFirmware  string
 	dryRun        bool
 	pollInterval  time.Duration
@@ -102,6 +104,7 @@ func NewRunner(cfg RunnerConfig, host HostAdapter, transport ArtifactTransport) 
 		serverURL:     serverURL,
 		serverHost:    parsedURL.Hostname(),
 		workDir:       workDir,
+		mode:          cfg.Mode,
 		mockFirmware:  strings.ToLower(strings.TrimSpace(cfg.MockFirmware)),
 		dryRun:        cfg.DryRun,
 		pollInterval:  pollInterval,
@@ -159,6 +162,9 @@ func (r *AgentRunner) resolveURL(ref string) string {
 // ProbeHardware probes client hardware and applies any explicit MockFirmware override.
 func (r *AgentRunner) ProbeHardware() (contract.ClientRegistration, error) {
 	reg := r.host.ProbeHardware(r.serverHost)
+	if r.mode != "" {
+		reg.Mode = r.mode
+	}
 	if r.mockFirmware != "" {
 		switch r.mockFirmware {
 		case string(contract.FirmwareLegacy):
@@ -193,14 +199,36 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 	}
 	r.log("[AGENT] Registered with server as client ID: %s", clientID)
 
-	task, serverUnixTime, pollReceivedAt, err := r.PollForTask(ctx, clientID)
+	poll, pollReceivedAt, err := r.pollForWork(ctx, clientID, false)
 	if err != nil {
 		return err
 	}
+	if poll.CaptureTask != nil {
+		r.log("[CAPTURE] Received capture task %s: output=%s compression=%s",
+			poll.CaptureTask.TaskID, poll.CaptureTask.OutputName, poll.CaptureTask.Compression)
+		if err := r.ExecuteCapture(ctx, clientID, reg, poll.CaptureTask); err != nil {
+			r.log("[CAPTURE] Capture failed: %v", err)
+			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+				ClientID:        clientID,
+				State:           contract.StateFailed,
+				ProgressPercent: -1,
+				SpeedMBps:       -1,
+				CurrentStep:     "Capture Failed",
+				ErrorMessage:    err.Error(),
+			})
+			return err
+		}
+		r.log("[CAPTURE] Capture completed successfully.")
+		return r.host.PowerAction(ctx, poll.CaptureTask.PostAction)
+	}
+	if r.mode == contract.AgentModeCapture {
+		return errors.New("refusing deploy task while agent is booted in protected lan_mode=capture")
+	}
+	task := poll.Task
 	r.log("[AGENT] Received task %s: image=%s engine=%s disk=%s firmware=%s layout=%s",
 		task.TaskID, task.ImageName, task.Engine, task.TargetDisk, task.Firmware, task.LayoutMode)
 
-	if err := r.ExecuteDeployment(ctx, clientID, reg, task, serverUnixTime, pollReceivedAt); err != nil {
+	if err := r.ExecuteDeployment(ctx, clientID, reg, task, poll.ServerUnixTime, pollReceivedAt); err != nil {
 		r.log("[AGENT] Deployment failed: %v", err)
 		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,
@@ -237,7 +265,7 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 	r.log("[AGENT] Registered with server as client ID: %s", clientID)
 
 	for {
-		task, serverUnixTime, pollReceivedAt, err := r.pollForTask(ctx, clientID, true)
+		poll, pollReceivedAt, err := r.pollForWork(ctx, clientID, true)
 		if err != nil {
 			if errors.Is(err, errClientNotRegistered) {
 				r.log("[AGENT] Client %s not found on server (404), re-registering...", clientID)
@@ -250,10 +278,39 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 			}
 			return err
 		}
+		if poll.CaptureTask != nil {
+			r.log("[CAPTURE] Received capture task %s: output=%s compression=%s",
+				poll.CaptureTask.TaskID, poll.CaptureTask.OutputName, poll.CaptureTask.Compression)
+			if err := r.ExecuteCapture(ctx, clientID, reg, poll.CaptureTask); err != nil {
+				r.log("[CAPTURE] Capture failed: %v (waiting in poll loop for operator retry)", err)
+				_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+					ClientID:        clientID,
+					State:           contract.StateFailed,
+					ProgressPercent: -1,
+					SpeedMBps:       -1,
+					CurrentStep:     "Capture Failed",
+					ErrorMessage:    err.Error(),
+				})
+				if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+					return err
+				}
+				continue
+			}
+			r.log("[CAPTURE] Capture completed successfully.")
+			return r.host.PowerAction(ctx, poll.CaptureTask.PostAction)
+		}
+		if r.mode == contract.AgentModeCapture {
+			r.log("[CAPTURE] Refusing unexpected deploy task in protected lan_mode=capture")
+			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+				return err
+			}
+			continue
+		}
+		task := poll.Task
 		r.log("[AGENT] Received task %s: image=%s engine=%s disk=%s firmware=%s layout=%s",
 			task.TaskID, task.ImageName, task.Engine, task.TargetDisk, task.Firmware, task.LayoutMode)
 
-		if err := r.ExecuteDeployment(ctx, clientID, reg, task, serverUnixTime, pollReceivedAt); err != nil {
+		if err := r.ExecuteDeployment(ctx, clientID, reg, task, poll.ServerUnixTime, pollReceivedAt); err != nil {
 			r.log("[AGENT] Deployment failed: %v (waiting in poll loop for operator retry)", err)
 			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 				ClientID:        clientID,
@@ -327,10 +384,14 @@ func (r *AgentRunner) RegisterWithRetry(ctx context.Context, reg contract.Client
 // It returns the monotonic timestamp at which ServerUnixTime was received so RTC sync can
 // compensate for elapsed deployment duration.
 func (r *AgentRunner) PollForTask(ctx context.Context, clientID string) (*contract.DeployTask, int64, time.Time, error) {
-	return r.pollForTask(ctx, clientID, false)
+	poll, recvAt, err := r.pollForWork(ctx, clientID, false)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	return poll.Task, poll.ServerUnixTime, recvAt, nil
 }
 
-func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFailed bool) (*contract.DeployTask, int64, time.Time, error) {
+func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFailed bool) (contract.PollResponse, time.Time, error) {
 	endpoint := fmt.Sprintf("%s%s/%s/poll", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
 	var lastState contract.ClientState
 	var lastQueuePos int
@@ -338,13 +399,13 @@ func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFa
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
-			return nil, 0, time.Time{}, err
+			return contract.PollResponse{}, time.Time{}, err
 		}
 		resp, err := r.http.Do(req)
 		if err != nil {
 			r.log("[AGENT] Poll error (%v), retrying in %s...", err, r.pollInterval)
 			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
-				return nil, 0, time.Time{}, err
+				return contract.PollResponse{}, time.Time{}, err
 			}
 			continue
 		}
@@ -352,12 +413,12 @@ func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFa
 		_ = resp.Body.Close()
 
 		if resp.StatusCode == http.StatusNotFound && waitOnFailed {
-			return nil, 0, time.Time{}, errClientNotRegistered
+			return contract.PollResponse{}, time.Time{}, errClientNotRegistered
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 || readErr != nil {
 			r.log("[AGENT] Poll HTTP %d: %s, retrying...", resp.StatusCode, strings.TrimSpace(string(body)))
 			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
-				return nil, 0, time.Time{}, err
+				return contract.PollResponse{}, time.Time{}, err
 			}
 			continue
 		}
@@ -366,7 +427,7 @@ func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFa
 		if err := json.Unmarshal(body, &poll); err != nil {
 			r.log("[AGENT] Invalid poll JSON (%v), retrying...", err)
 			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
-				return nil, 0, time.Time{}, err
+				return contract.PollResponse{}, time.Time{}, err
 			}
 			continue
 		}
@@ -378,19 +439,19 @@ func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFa
 		}
 
 		if poll.State == contract.StateRejected {
-			return nil, 0, time.Time{}, errors.New("client was rejected by operator")
+			return contract.PollResponse{}, time.Time{}, errors.New("client was rejected by operator")
 		}
 		if poll.State == contract.StatePostInstall {
-			return nil, 0, time.Time{}, errors.New("client is awaiting Windows post-install; boot from local disk to continue")
+			return contract.PollResponse{}, time.Time{}, errors.New("client is awaiting Windows post-install; boot from local disk to continue")
 		}
 		if poll.State == contract.StateCompleted {
-			return nil, 0, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
+			return contract.PollResponse{}, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
 		}
 		if poll.State == contract.StateFailed && !waitOnFailed {
-			return nil, 0, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
+			return contract.PollResponse{}, time.Time{}, fmt.Errorf("client already in terminal state: %s", poll.State)
 		}
-		if poll.Task != nil {
-			return poll.Task, poll.ServerUnixTime, r.now(), nil
+		if poll.CaptureTask != nil || poll.Task != nil {
+			return poll, r.now(), nil
 		}
 		if poll.ProbeRequest != nil {
 			r.executeProbeRequest(ctx, clientID, poll.ProbeRequest)
@@ -398,7 +459,7 @@ func (r *AgentRunner) pollForTask(ctx context.Context, clientID string, waitOnFa
 		}
 
 		if err := sleepWithContext(ctx, r.pollInterval); err != nil {
-			return nil, 0, time.Time{}, err
+			return contract.PollResponse{}, time.Time{}, err
 		}
 	}
 }

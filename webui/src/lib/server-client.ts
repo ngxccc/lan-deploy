@@ -10,6 +10,7 @@ import type {
   Office365Status,
   RuntimeNetworkStatus,
   ServerUpdateStatus,
+  StartCaptureRequest,
   WinAgentAction,
   WinAgentCustomSelection,
   WinAgentDispatchRequest,
@@ -43,6 +44,12 @@ export const serverClient = {
       body: JSON.stringify({ target_disk: targetDisk }),
     });
   },
+  startClientCapture(id: string, req: StartCaptureRequest) {
+    return apiRequest(`/api/clients/${encodeURIComponent(id)}/capture`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  },
   approveAllClients() {
     return apiRequest<{ approved?: number; skipped?: number }>("/api/clients/approve-all", {
       method: "POST",
@@ -68,6 +75,11 @@ export const serverClient = {
   },
   autoShareSMB() {
     return apiRequest<AutoShareSMBResponse>("/api/smb/auto-share", {
+      method: "POST",
+    });
+  },
+  autoShareCapturesSMB() {
+    return apiRequest<AutoShareSMBResponse>("/api/smb/auto-share-captures", {
       method: "POST",
     });
   },

@@ -1,4 +1,5 @@
-import { CheckCircle2, Cpu, FileText, Loader2, Radio, XCircle } from "lucide-react";
+import { useState } from "react";
+import { CheckCircle2, Cpu, FileText, HardDriveDownload, Loader2, Radio, XCircle } from "lucide-react";
 import {
   Alert,
   AlertDescription,
@@ -9,6 +10,14 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Label,
   Progress,
   Select,
   SelectContent,
@@ -24,6 +33,7 @@ import type {
   MulticastProbeReport,
   MulticastProbeStatus,
   ServerSnapshot,
+  StartCaptureRequest,
 } from "@/types/api";
 
 interface PXEQueueTabProps {
@@ -32,6 +42,8 @@ interface PXEQueueTabProps {
   probingMulticast?: boolean;
   onSelectDisk: (clientId: string, diskPath: string) => void;
   onApproveClient: (client: ClientStatus) => void;
+  onStartCapture?: (client: ClientStatus, req: StartCaptureRequest) => void;
+  onAutoShareCapturesSMB?: () => void;
   onApproveAll: () => void;
   onClientAction: (client: ClientStatus, action: PXEClientAction) => void;
   onInspectHardware: (client: ClientStatus) => void;
@@ -77,6 +89,8 @@ export function PXEQueueTab({
   probingMulticast = false,
   onSelectDisk,
   onApproveClient,
+  onStartCapture,
+  onAutoShareCapturesSMB,
   onApproveAll,
   onClientAction,
   onInspectHardware,
@@ -84,6 +98,11 @@ export function PXEQueueTab({
   onMulticastAction,
 }: PXEQueueTabProps) {
   const clients = snapshot.clients ?? [];
+  const [captureClient, setCaptureClient] = useState<ClientStatus | null>(null);
+  const [captureOutput, setCaptureOutput] = useState("windows-golden.wim");
+  const [captureCompression, setCaptureCompression] = useState<"lzx" | "xpress" | "lzms">("lzx");
+  const [captureSourcePart, setCaptureSourcePart] = useState("");
+  const [capturePostAction, setCapturePostAction] = useState<"shutdown" | "reboot" | "idle">("shutdown");
   const mc = snapshot.multicast;
   const mcProbe = snapshot.network?.multicast_probe;
   const isProbing = probingMulticast || mcProbe?.status === "running";
@@ -301,6 +320,7 @@ export function PXEQueueTab({
                       label: c.state,
                       variant: "outline" as const,
                     };
+                    const isCapture = c.registration.mode === "capture";
                     const disks = c.registration.disks ?? [];
                     const curDisk =
                       selectedDisks[c.id] || c.target_disk || disks[0]?.path || "";
@@ -314,6 +334,11 @@ export function PXEQueueTab({
                             <Badge variant="outline" className="text-[10px]">
                               {c.registration.firmware?.toUpperCase() || "PXE"}
                             </Badge>
+                            {isCapture && (
+                              <Badge variant="secondary" className="border-amber-500/40 bg-amber-500/15 text-[10px] text-amber-600 dark:text-amber-400">
+                                Capture Mode
+                              </Badge>
+                            )}
                             {c.short_code && (
                               <Badge variant="secondary" className="font-mono text-[10px]">
                                 #{c.short_code}
@@ -325,7 +350,11 @@ export function PXEQueueTab({
                           </div>
                         </td>
                         <td className="py-2.5 pr-3">
-                          {["pending_approval", "failed", "rejected"].includes(c.state) && disks.length > 0 ? (
+                          {isCapture ? (
+                            <span className="font-mono text-xs text-muted-foreground">
+                              {c.capture_output_name ? `→ ${c.capture_output_name}` : "Tự tìm phân vùng Windows"}
+                            </span>
+                          ) : ["pending_approval", "failed", "rejected"].includes(c.state) && disks.length > 0 ? (
                             (() => {
                               const curDiskInfo = disks.find((d) => d.path === curDisk);
                               const curDiskLabel = curDiskInfo
@@ -410,7 +439,20 @@ export function PXEQueueTab({
                             >
                               <Cpu className="size-3.5" />
                             </Button>
-                            {["pending_approval", "failed", "rejected"].includes(c.state) && (
+                            {["pending_approval", "failed", "rejected"].includes(c.state) && isCapture && (
+                              <Button
+                                size="sm"
+                                onClick={() => {
+                                  setCaptureOutput(c.capture_output_name || "windows-golden.wim");
+                                  setCaptureSourcePart("");
+                                  setCaptureClient(c);
+                                }}
+                              >
+                                <HardDriveDownload className="mr-1 size-3.5" />
+                                Capture WIM
+                              </Button>
+                            )}
+                            {["pending_approval", "failed", "rejected"].includes(c.state) && !isCapture && (
                               <Button size="sm" onClick={() => onApproveClient(c)}>
                                 {c.state === "pending_approval" ? "Duyệt" : "Duyệt lại"}
                               </Button>
@@ -455,6 +497,95 @@ export function PXEQueueTab({
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={captureClient !== null} onOpenChange={(open) => { if (!open) setCaptureClient(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Capture Windows thành file .wim</DialogTitle>
+            <DialogDescription>
+              Máy trạm {captureClient?.display_name || captureClient?.id} đang ở chế độ bảo vệ Capture (lan_mode=capture). File .wim sẽ được ghi vào share captures/ rồi tự động chuyển sang images/.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1">
+              <Label htmlFor="capture-output">Tên file đầu ra (.wim / .esd)</Label>
+              <Input
+                id="capture-output"
+                value={captureOutput}
+                onChange={(e) => setCaptureOutput(e.target.value)}
+                placeholder="win11-golden.wim"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>Mức nén</Label>
+                <Select value={captureCompression} onValueChange={(v) => { if (v === "lzx" || v === "xpress" || v === "lzms") setCaptureCompression(v); }}>
+                  <SelectTrigger size="sm">
+                    <SelectValue>
+                      {captureCompression === "lzx" ? "LZX (Chuẩn · Khuyên dùng)" : captureCompression === "xpress" ? "XPRESS (Nhanh)" : "LZMS (Nhỏ nhất · Chậm)"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="lzx">LZX (Chuẩn · Khuyên dùng)</SelectItem>
+                    <SelectItem value="xpress">XPRESS (Nhanh)</SelectItem>
+                    <SelectItem value="lzms">LZMS (Nhỏ nhất · Chậm)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>Sau khi capture</Label>
+                <Select value={capturePostAction} onValueChange={(v) => { if (v === "shutdown" || v === "reboot" || v === "idle") setCapturePostAction(v); }}>
+                  <SelectTrigger size="sm">
+                    <SelectValue>
+                      {capturePostAction === "shutdown" ? "Tắt máy" : capturePostAction === "reboot" ? "Khởi động lại" : "Giữ nguyên"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="shutdown">Tắt máy</SelectItem>
+                    <SelectItem value="reboot">Khởi động lại</SelectItem>
+                    <SelectItem value="idle">Giữ nguyên</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="capture-part">Phân vùng nguồn (tùy chọn)</Label>
+              <Input
+                id="capture-part"
+                value={captureSourcePart}
+                onChange={(e) => setCaptureSourcePart(e.target.value)}
+                placeholder="Để trống để tự tìm phân vùng Windows (vd: /dev/sda3)"
+              />
+            </div>
+            {onAutoShareCapturesSMB && (
+              <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+                <span className="text-muted-foreground">Cần SMB share ghi <code>captures/</code> trên server</span>
+                <Button size="sm" variant="outline" onClick={onAutoShareCapturesSMB}>
+                  Tạo share captures/
+                </Button>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCaptureClient(null)}>Hủy</Button>
+            <Button
+              disabled={!captureOutput.trim() || !captureClient || !onStartCapture}
+              onClick={() => {
+                if (!captureClient || !onStartCapture) return;
+                onStartCapture(captureClient, {
+                  output_name: captureOutput.trim(),
+                  compression: captureCompression,
+                  source_partition: captureSourcePart.trim() || undefined,
+                  post_action: capturePostAction,
+                });
+                setCaptureClient(null);
+              }}
+            >
+              Bắt đầu Capture
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

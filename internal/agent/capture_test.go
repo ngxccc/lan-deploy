@@ -1,0 +1,117 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"lan-deploy/internal/contract"
+)
+
+func TestParseModeFromCmdline(t *testing.T) {
+	if got := ParseModeFromCmdline("server=http://192.168.50.1:8080 lan_mode=capture quiet"); got != contract.AgentModeCapture {
+		t.Fatalf("expected capture mode, got %q", got)
+	}
+	if got := ParseModeFromCmdline("server=http://192.168.50.1:8080 quiet"); got != contract.AgentModeDeploy {
+		t.Fatalf("expected default deploy mode, got %q", got)
+	}
+}
+
+func TestParseLSBLKPairsAndSelectLinuxWindowsPartition(t *testing.T) {
+	raw := `NAME="sda1" PATH="/dev/sda1" FSTYPE="vfat" SIZE="100M" LABEL="ESP"
+NAME="sda3" PATH="/dev/sda3" FSTYPE="ntfs" SIZE="100G" LABEL="Windows"
+NAME="sdb1" PATH="/dev/sdb1" FSTYPE="BitLocker" SIZE="200G" LABEL=""
+`
+	cands := ParseLSBLKPairs(raw)
+	if len(cands) != 3 {
+		t.Fatalf("expected 3 parsed partitions, got %d", len(cands))
+	}
+	if !cands[2].BitLocker {
+		t.Fatal("expected sdb1 to be flagged as BitLocker")
+	}
+
+	cands[1].HasKernel = true
+	// With both clean Windows (sda3) and BitLocker (sdb1), auto-select fails fast.
+	if _, err := SelectLinuxWindowsPartition(cands, ""); err == nil || !strings.Contains(err.Error(), "multiple Windows") {
+		t.Fatalf("expected multi-candidate fail-fast, got: %v", err)
+	}
+
+	// Single clean Windows partition succeeds.
+	got, err := SelectLinuxWindowsPartition(cands[:2], "")
+	if err != nil || got.Path != "/dev/sda3" {
+		t.Fatalf("expected /dev/sda3, got %+v err=%v", got, err)
+	}
+
+	// Explicit BitLocker partition fails fast.
+	if _, err := SelectLinuxWindowsPartition(cands, "/dev/sdb1"); err == nil || !strings.Contains(err.Error(), "BitLocker") {
+		t.Fatalf("expected BitLocker fail-fast, got: %v", err)
+	}
+
+	// Hibernated NTFS fails fast.
+	cands[1].Hibernated = true
+	if _, err := SelectLinuxWindowsPartition(cands[:2], ""); err == nil || !strings.Contains(err.Error(), "hiberfil.sys") {
+		t.Fatalf("expected hibernated fail-fast, got: %v", err)
+	}
+}
+
+func TestAgentCaptureDryRunEndToEnd(t *testing.T) {
+	var registeredMode contract.AgentMode
+	var finalState contract.ClientState
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == contract.RouteClientsRegister:
+			var reg contract.ClientRegistration
+			_ = json.NewDecoder(r.Body).Decode(&reg)
+			registeredMode = reg.Mode
+			_ = json.NewEncoder(w).Encode(contract.ClientStatus{ID: "cap-client-1", Registration: reg, State: contract.StatePendingApproval})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/poll"):
+			_ = json.NewEncoder(w).Encode(contract.PollResponse{
+				State: contract.StateDeploying,
+				CaptureTask: &contract.CaptureTask{
+					TaskID:        "capture-1",
+					OutputName:    "win11-golden.wim",
+					ImageName:     "Windows 11 Pro",
+					Compression:   "lzx",
+					CaptureSMBURL: "//192.168.50.1/captures",
+					PostAction:    contract.PostActionIdle,
+				},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/progress"):
+			var upd contract.ProgressUpdate
+			_ = json.NewDecoder(r.Body).Decode(&upd)
+			finalState = upd.State
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	host := &DryRunHost{MockMAC: "aa:bb:cc:dd:ee:99"}
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:     ts.URL,
+		WorkDir:       t.TempDir(),
+		Mode:          contract.AgentModeCapture,
+		DryRun:        true,
+		PollInterval:  10 * time.Millisecond,
+		RetryInterval: 10 * time.Millisecond,
+	}, host, nil)
+	if err != nil {
+		t.Fatalf("NewRunner failed: %v", err)
+	}
+
+	if err := runner.Run(context.Background()); err != nil {
+		t.Fatalf("capture runner.Run failed: %v", err)
+	}
+	if registeredMode != contract.AgentModeCapture {
+		t.Fatalf("expected registered mode=capture, got %q", registeredMode)
+	}
+	if finalState != contract.StateCompleted {
+		t.Fatalf("expected final progress state=completed, got %q", finalState)
+	}
+}

@@ -46,3 +46,6 @@ func ValidateSMBConfig(shareURL, username, password string) error {
 	}
 	return nil
 }
+
+// RouteSMBAutoShareCaptures provisions the writable captures/ SMB share.
+const RouteSMBAutoShareCaptures = "/api/smb/auto-share-captures"

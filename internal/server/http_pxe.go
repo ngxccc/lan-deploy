@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/netdiag"
@@ -181,6 +182,35 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+
+	case "capture":
+		if !h.requireAdmin(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		var req contract.StartCaptureRequest
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "dữ liệu capture không hợp lệ: "+err.Error())
+			return
+		}
+		cfg := h.queue.Config()
+		serverIP := strings.TrimSpace(h.serverIP)
+		if serverIP == "" {
+			serverIP = strings.Split(r.Host, ":")[0]
+		}
+		captureSMBURL := ""
+		if serverIP != "" {
+			captureSMBURL = fmt.Sprintf("//%s/%s", serverIP, defaultAutoSMBCapturesShareName)
+		}
+		status, err := h.queue.StartCapture(clientID, req, captureSMBURL, cfg.SMBUsername, cfg.SMBPassword)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
 
 	case "approve":
 		if !h.requireAdmin(w, r) {
@@ -459,4 +489,28 @@ func (h *HTTPHandler) handleBootBCD(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.serveSafeFile(w, r, h.scanner.BCDDir(), filename)
+}
+
+func (h *HTTPHandler) handleSMBAutoShareCaptures(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if h.scanner == nil {
+		writeJSONError(w, http.StatusInternalServerError, "chưa khởi tạo scanner thư mục máy chủ")
+		return
+	}
+	cfg := h.queue.Config()
+	res, err := h.smbProvisioner.ProvisionCaptures(r.Context(), h.serverIP, h.scanner.CapturesDir(), cfg.SMBPassword)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Persist credentials if the server did not yet have an SMB user configured.
+	if strings.TrimSpace(cfg.SMBUsername) == "" || cfg.SMBPassword == "" {
+		cfg.SMBUsername = res.Username
+		cfg.SMBPassword = res.Password
+		_ = h.queue.UpdateConfig(cfg)
+	}
+	writeJSON(w, http.StatusOK, res)
 }

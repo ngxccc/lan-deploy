@@ -51,6 +51,11 @@ func (s *Scanner) ImagesDir() string {
 	return filepath.Join(s.rootDir, "images")
 }
 
+// CapturesDir returns the writable staging directory for PXE-captured WIM files.
+func (s *Scanner) CapturesDir() string {
+	return filepath.Join(s.rootDir, "captures")
+}
+
 // PluginsDir returns the directory containing optional external engine plugins.
 func (s *Scanner) PluginsDir() string {
 	return filepath.Join(s.rootDir, "plugins")

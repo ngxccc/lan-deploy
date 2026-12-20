@@ -211,12 +211,13 @@ func (q *QueueManager) UpdateConfig(cfg contract.DeployConfig) error {
 
 // RegisterClient registers or refreshes a PXE-booted client and evaluates the safety gate.
 func (q *QueueManager) RegisterClient(reg contract.ClientRegistration) contract.ClientStatus {
-	q.mu.Lock()
-
 	cfg := q.configStore.Get()
 	mode := q.configStore.Mode()
+	imgSize := q.resolveImageSize(cfg.ImageName)
 	now := time.Now()
 	enriched := enrichRegistration(reg)
+
+	q.mu.Lock()
 
 	id := normalizeClientID(enriched.MAC)
 	if id == "" {
@@ -233,8 +234,6 @@ func (q *QueueManager) RegisterClient(reg contract.ClientRegistration) contract.
 	if len(internalDisks) > 0 {
 		selectedDisk = internalDisks[0].Path
 	}
-
-	imgSize := q.resolveImageSize(cfg.ImageName)
 
 	existing, exists := q.clients[id]
 	delete(q.pendingPower, id)
@@ -327,22 +326,29 @@ func (q *QueueManager) RegisterClient(reg contract.ClientRegistration) contract.
 
 // SetClientIdentity persists a human-readable label, default NetBIOS hostname, and notes for a client's MAC.
 func (q *QueueManager) SetClientIdentity(clientID string, identity contract.MachineIdentity) (contract.ClientStatus, error) {
-	q.mu.Lock()
+	q.mu.RLock()
 	c, ok := q.findClientLocked(clientID)
 	if !ok {
-		q.mu.Unlock()
+		q.mu.RUnlock()
 		return contract.ClientStatus{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
 	key := normalizeClientID(c.Registration.MAC)
 	if key == "" {
 		key = c.ID
 	}
+	q.mu.RUnlock()
+
 	saved, err := q.machineStore.Set(key, identity)
 	if err != nil {
-		q.mu.Unlock()
 		return contract.ClientStatus{}, err
 	}
 
+	q.mu.Lock()
+	c, ok = q.findClientLocked(clientID)
+	if !ok {
+		q.mu.Unlock()
+		return contract.ClientStatus{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
+	}
 	q.applyIdentityLocked(c)
 	if c.State == contract.StatePendingApproval || c.State == contract.StateRejected || c.State == contract.StateFailed {
 		if saved.DefaultHostname != "" {
@@ -366,6 +372,9 @@ func (q *QueueManager) SetClientLayout(clientID string, ov *contract.ClientLayou
 		}
 	}
 
+	cfg := q.configStore.Get()
+	imgSize := q.resolveImageSize(cfg.ImageName)
+
 	q.mu.Lock()
 	c, ok := q.findClientLocked(clientID)
 	if !ok {
@@ -387,8 +396,6 @@ func (q *QueueManager) SetClientLayout(clientID string, ov *contract.ClientLayou
 		c.LayoutOverride = cp
 	}
 
-	cfg := q.configStore.Get()
-	imgSize := q.resolveImageSize(cfg.ImageName)
 	evaluateClientDiskAndWarnings(c, cfg, imgSize)
 
 	out := cloneClientStatus(c)
@@ -409,6 +416,9 @@ func (q *QueueManager) ApproveClient(clientID string, req contract.ApproveClient
 			return err
 		}
 	}
+
+	cfg := q.configStore.Get()
+	imgSize := q.resolveImageSize(cfg.ImageName)
 
 	q.mu.Lock()
 
@@ -441,9 +451,6 @@ func (q *QueueManager) ApproveClient(clientID string, req contract.ApproveClient
 		q.mu.Unlock()
 		return fmt.Errorf("ổ đĩa %s không tồn tại trên máy trạm %s", diskPath, c.ID)
 	}
-
-	cfg := q.configStore.Get()
-	imgSize := q.resolveImageSize(cfg.ImageName)
 
 	effectiveOverride := c.LayoutOverride
 	if req.LayoutOverride != nil {
@@ -494,10 +501,10 @@ func (q *QueueManager) ApproveClient(clientID string, req contract.ApproveClient
 // ApproveAll performs partial approval: valid pending clients enter the queue while clients
 // failing capacity or removable-disk safety checks remain pending with explicit reasons.
 func (q *QueueManager) ApproveAll() contract.ApproveAllResult {
-	q.mu.Lock()
-
 	cfg := q.configStore.Get()
 	imgSize := q.resolveImageSize(cfg.ImageName)
+
+	q.mu.Lock()
 	res := contract.ApproveAllResult{}
 
 	for _, id := range q.clientOrder {
@@ -750,6 +757,7 @@ func (q *QueueManager) UpdateProgress(upd contract.ProgressUpdate) error {
 	}
 
 	var pending *pendingWaveLaunch
+	var promoteClientID, promoteCapDir, promoteImgDir, promoteOutName string
 	if upd.State != "" {
 		c.State = upd.State
 		switch upd.State {
@@ -772,13 +780,11 @@ func (q *QueueManager) UpdateProgress(upd contract.ProgressUpdate) error {
 			if c.Registration.Mode == contract.AgentModeCapture {
 				delete(q.captureTasks, c.ID)
 				if q.scanner != nil && c.CaptureOutputName != "" {
-					if _, err := PromoteCapturedWIM(q.scanner.CapturesDir(), q.scanner.ImagesDir(), c.CaptureOutputName); err != nil {
-						c.State = contract.StateFailed
-						c.ErrorMessage = err.Error()
-						c.CurrentStep = "Chuyển file .wim vào images/ thất bại"
-					} else {
-						c.CurrentStep = "Đã capture và lưu " + c.CaptureOutputName + " vào images/"
-					}
+					promoteClientID = c.ID
+					promoteCapDir = q.scanner.CapturesDir()
+					promoteImgDir = q.scanner.ImagesDir()
+					promoteOutName = c.CaptureOutputName
+					c.CurrentStep = "Đang chuyển file .wim vào images/..."
 				} else if c.CurrentStep == "" {
 					c.CurrentStep = "Hoàn tất capture WIM"
 				}
@@ -807,6 +813,22 @@ func (q *QueueManager) UpdateProgress(upd contract.ProgressUpdate) error {
 
 	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
+
+	if promoteOutName != "" {
+		_, promoteErr := PromoteCapturedWIM(promoteCapDir, promoteImgDir, promoteOutName)
+		q.mu.Lock()
+		if c2, ok := q.clients[promoteClientID]; ok && c2.State == contract.StateCompleted {
+			if promoteErr != nil {
+				c2.State = contract.StateFailed
+				c2.ErrorMessage = promoteErr.Error()
+				c2.CurrentStep = "Chuyển file .wim vào images/ thất bại"
+			} else {
+				c2.CurrentStep = "Đã capture và lưu " + promoteOutName + " vào images/"
+			}
+		}
+		obs = q.snapshotObserversLocked()
+		q.mu.Unlock()
+	}
 
 	_ = q.startPendingWave(pending)
 	notifyObservers(obs)

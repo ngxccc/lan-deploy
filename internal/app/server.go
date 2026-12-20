@@ -143,6 +143,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 
 	// Setup firewall rules unless disabled.
 	firewallApplied := false
+	smbFirewallApplied := false
 	if !*noFirewallFlag {
 		if err := hostops.EnsurePXEFirewallRules(context.Background(), *httpPortFlag); err != nil {
 			log.Printf("[Cảnh báo] Không thể tự động cấu hình firewall (cần quyền root/Administrator): %v", err)
@@ -154,6 +155,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 			if err := hostops.EnsureSMBFirewallRule(context.Background()); err != nil {
 				log.Printf("[Cảnh báo] Không thể tự động mở Firewall TCP 445 cho SMB: %v", err)
 			} else {
+				smbFirewallApplied = true
 				log.Printf("[Firewall] Đã mở cổng SMB (TCP 445).")
 			}
 		}
@@ -296,11 +298,13 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		}
 	}
 
+	var serveErr error
 	select {
 	case <-runCtx.Done():
 		log.Println("\nĐang dừng máy chủ LAN Deploy...")
 	case err := <-errCh:
 		if err != nil {
+			serveErr = err
 			log.Printf("Lỗi máy chủ HTTP: %v", err)
 		}
 	}
@@ -331,11 +335,21 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	}
 
 	if firewallApplied {
-		if err := hostops.RemoveAllFirewallRules(context.Background(), *httpPortFlag); err != nil {
-			log.Printf("Cảnh báo dọn dẹp firewall: %v", err)
+		var fwErr error
+		if smbFirewallApplied || runtime.GOOS != "windows" {
+			fwErr = hostops.RemoveAllFirewallRules(context.Background(), *httpPortFlag)
+		} else {
+			fwErr = hostops.RemoveWindowsFirewallRules(context.Background(), nil, hostops.StandardFirewallRules(*httpPortFlag, false))
+		}
+		if fwErr != nil {
+			log.Printf("Cảnh báo dọn dẹp firewall: %v", fwErr)
 		} else {
 			log.Println("[Firewall] Đã gỡ bỏ các rule tạm thời.")
 		}
+	}
+
+	if serveErr != nil {
+		return fmt.Errorf("máy chủ HTTP dừng bất thường: %w", serveErr)
 	}
 
 	log.Println("LAN Deploy đã dừng an toàn.")

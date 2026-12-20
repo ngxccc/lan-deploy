@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"lan-deploy/internal/contract"
@@ -137,11 +138,13 @@ func runAsWindowsService(_ context.Context, worker func(context.Context) error) 
 }
 
 func installWindowsService(exePath, configDir string, stdout io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	binPath := fmt.Sprintf(`"%s" winagent -service -config-dir "%s"`, exePath, configDir)
-	_ = exec.Command("sc.exe", "stop", contract.WinAgentServiceName).Run()
-	_ = exec.Command("sc.exe", "delete", contract.WinAgentServiceName).Run()
+	_ = exec.CommandContext(ctx, "sc.exe", "stop", contract.WinAgentServiceName).Run()
+	_ = exec.CommandContext(ctx, "sc.exe", "delete", contract.WinAgentServiceName).Run()
 
-	if out, err := exec.Command("sc.exe", "create", contract.WinAgentServiceName,
+	if out, err := exec.CommandContext(ctx, "sc.exe", "create", contract.WinAgentServiceName,
 		"binPath=", binPath,
 		"start=", "auto",
 		"DisplayName=", contract.WinAgentServiceDisplayName,
@@ -149,8 +152,8 @@ func installWindowsService(exePath, configDir string, stdout io.Writer) error {
 		return fmt.Errorf("sc create thất bại: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	// Configure auto-restart on failure so self-update exits cleanly and SCM restarts on the new binary.
-	_ = exec.Command("sc.exe", "failure", contract.WinAgentServiceName, "reset=", "60", "actions=", "restart/3000/restart/5000/restart/10000").Run()
-	if out, err := exec.Command("sc.exe", "start", contract.WinAgentServiceName).CombinedOutput(); err != nil {
+	_ = exec.CommandContext(ctx, "sc.exe", "failure", contract.WinAgentServiceName, "reset=", "60", "actions=", "restart/3000/restart/5000/restart/10000").Run()
+	if out, err := exec.CommandContext(ctx, "sc.exe", "start", contract.WinAgentServiceName).CombinedOutput(); err != nil {
 		return fmt.Errorf("sc start thất bại: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	_, _ = fmt.Fprintf(stdout, "[OK] Đã cài đặt và khởi chạy Windows Service %s.\n", contract.WinAgentServiceName)
@@ -158,8 +161,10 @@ func installWindowsService(exePath, configDir string, stdout io.Writer) error {
 }
 
 func uninstallWindowsService(configDir string, stdout io.Writer) error {
-	_ = exec.Command("sc.exe", "stop", contract.WinAgentServiceName).Run()
-	_ = exec.Command("sc.exe", "delete", contract.WinAgentServiceName).Run()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "sc.exe", "stop", contract.WinAgentServiceName).Run()
+	_ = exec.CommandContext(ctx, "sc.exe", "delete", contract.WinAgentServiceName).Run()
 	_, _ = fmt.Fprintf(stdout, "[OK] Đã gỡ Windows Service %s.\n", contract.WinAgentServiceName)
 	return scheduleDetachedUninstall(configDir)
 }
@@ -192,7 +197,9 @@ func triggerWindowsPowerAction(action string) error {
 }
 
 func collectPlatformModelAndOS() (string, string) {
-	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
 		`$cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue; $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue; Write-Output (($cs.Manufacturer + ' ' + $cs.Model).Trim() + '|' + ($os.Caption).Trim())`,
 	).Output()
 	if err != nil {

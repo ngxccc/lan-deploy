@@ -12,11 +12,18 @@ import (
 // PollClient returns the client's current state, queue position, and full DeployTask when deploying.
 // Image metadata is resolved internally from Scanner under the same config snapshot.
 func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contract.PollResponse, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
+	cfg := q.configStore.Get()
+	var img contract.ImageFile
+	if q.scanner != nil && strings.TrimSpace(cfg.ImageName) != "" {
+		if found, foundOK := q.scanner.FindImage(cfg.ImageName); foundOK {
+			img = found
+		}
+	}
 
+	q.mu.Lock()
 	c, ok := q.findClientLocked(clientID)
 	if !ok {
+		q.mu.Unlock()
 		return contract.PollResponse{}, fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
 
@@ -32,6 +39,7 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 	if act := q.pendingPower[c.ID]; act != "" {
 		resp.PowerAction = act
 		delete(q.pendingPower, c.ID)
+		q.mu.Unlock()
 		return resp, nil
 	}
 
@@ -52,18 +60,14 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 				resp.CaptureTask = &cp
 			}
 		}
+		q.mu.Unlock()
 		return resp, nil
 	}
 
-	if c.State == contract.StateDeploying {
-		cfg := q.configStore.Get()
-		var img contract.ImageFile
-		if q.scanner != nil && strings.TrimSpace(cfg.ImageName) != "" {
-			if found, foundOK := q.scanner.FindImage(cfg.ImageName); foundOK {
-				img = found
-			}
-		}
+	var needPostInstall bool
+	var postInstallModel, postInstallBase string
 
+	if c.State == contract.StateDeploying {
 		base := strings.TrimRight(strings.TrimSpace(serverBaseURL), "/")
 		imgName := img.Name
 		if imgName == "" {
@@ -127,8 +131,16 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 			SMBUsername:        strings.TrimSpace(cfg.SMBUsername),
 			SMBPassword:        cfg.SMBPassword,
 			Multicast:          mcTask,
-			PostInstall:        q.resolveClientPostInstallLocked(c.Registration.Model, base, cfg),
 		}
+		needPostInstall = true
+		postInstallModel = c.Registration.Model
+		postInstallBase = base
+	}
+
+	q.mu.Unlock()
+
+	if needPostInstall && resp.Task != nil {
+		resp.Task.PostInstall = q.resolveClientPostInstallLocked(postInstallModel, postInstallBase, cfg)
 	}
 
 	return resp, nil

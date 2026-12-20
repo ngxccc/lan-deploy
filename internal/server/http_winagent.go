@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -70,7 +71,7 @@ func (h *HTTPHandler) verifyAgentToken(r *http.Request) bool {
 	if got == "" {
 		got = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
-	return got != "" && got == expected
+	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
 func (h *HTTPHandler) handleWinAgentsList(w http.ResponseWriter, r *http.Request) {

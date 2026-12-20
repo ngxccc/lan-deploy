@@ -196,15 +196,14 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			return fmt.Errorf("mở cổng nhận UDP %s:%d: %w", cfg.GroupAddr, cfg.PortBase, err)
 		}
 	}
-	defer dataConn.Close()
 	_ = dataConn.SetReadBuffer(4 << 20)
 
 	ctrlDst := &net.UDPAddr{IP: net.ParseIP(cfg.ServerIP).To4(), Port: cfg.PortBase + 1}
 	ctrlConn, err := net.DialUDP("udp4", nil, ctrlDst)
 	if err != nil {
+		_ = dataConn.Close()
 		return fmt.Errorf("kết nối cổng điều khiển Multicast %s:%d: %w", cfg.ServerIP, cfg.PortBase+1, err)
 	}
-	defer ctrlConn.Close()
 
 	sessHash := SessionHash(cfg.SessionID)
 	sendCtrl := func(pkt Packet) {
@@ -216,6 +215,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 		_, _ = ctrlConn.Write(raw)
 	}
 
+	readerCtx, cancelReaders := context.WithCancel(ctx)
 	pktCh := make(chan Packet, 512)
 	abortCh := make(chan string, 4)
 	readerDone := make(chan struct{})
@@ -245,7 +245,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			}
 			select {
 			case pktCh <- pkt:
-			case <-ctx.Done():
+			case <-readerCtx.Done():
 				return
 			}
 		}
@@ -255,6 +255,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	go startReader(dataConn, readerDone)
 	go startReader(ctrlConn, ctrlReaderDone)
 	defer func() {
+		cancelReaders()
 		_ = dataConn.Close()
 		_ = ctrlConn.Close()
 		<-readerDone

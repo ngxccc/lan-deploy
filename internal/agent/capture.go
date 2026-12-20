@@ -472,6 +472,9 @@ func (r *AgentRunner) ExecuteCapture(
 	if task == nil {
 		return fmt.Errorf("nil capture task")
 	}
+	stopHeartbeat := r.startDeployHeartbeat(ctx, clientID)
+	defer stopHeartbeat()
+
 	report := func(pct float64, step string) {
 		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 			ClientID:        clientID,

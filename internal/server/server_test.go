@@ -1662,6 +1662,146 @@ func TestPruneStaleClientsAndRequeue(t *testing.T) {
 	}
 }
 
+func TestPruneStaleClientsTimesOutOfflineDeployingAndPromotesQueue(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := contract.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	cfg.MaxConcurrency = 1
+
+	qm := NewQueueManager(QueueOptions{
+		ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil),
+		Scanner:     scanner,
+	})
+
+	var observerCalls int32
+	unsub := qm.Subscribe(func() {
+		atomic.AddInt32(&observerCalls, 1)
+	})
+	defer unsub()
+
+	mkReg := func(mac string) contract.ClientRegistration {
+		return contract.ClientRegistration{
+			MAC:      mac,
+			IP:       "192.168.50.10",
+			Firmware: contract.FirmwareUEFI,
+			Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 256 << 30}},
+		}
+	}
+
+	cDeploying := qm.RegisterClient(mkReg("00:aa:bb:cc:dd:01"))
+	cQueued := qm.RegisterClient(mkReg("00:aa:bb:cc:dd:02"))
+	cPostDeploy := qm.RegisterClient(mkReg("00:aa:bb:cc:dd:03"))
+	cPostInstall := qm.RegisterClient(mkReg("00:aa:bb:cc:dd:04"))
+	cCompleted := qm.RegisterClient(mkReg("00:aa:bb:cc:dd:05"))
+
+	if err := qm.ApproveClient(cDeploying.ID, contract.ApproveClientRequest{}); err != nil {
+		t.Fatalf("approve deploying: %v", err)
+	}
+	if err := qm.ApproveClient(cQueued.ID, contract.ApproveClientRequest{}); err != nil {
+		t.Fatalf("approve queued: %v", err)
+	}
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
+		ClientID: cPostDeploy.ID,
+		State:    contract.StatePostDeploy,
+	}); err != nil {
+		t.Fatalf("set post_deploy: %v", err)
+	}
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
+		ClientID: cPostInstall.ID,
+		State:    contract.StatePostInstall,
+	}); err != nil {
+		t.Fatalf("set post_install: %v", err)
+	}
+	if err := qm.UpdateProgress(contract.ProgressUpdate{
+		ClientID: cCompleted.ID,
+		State:    contract.StateCompleted,
+	}); err != nil {
+		t.Fatalf("set completed: %v", err)
+	}
+
+	// Attach a synthetic active multicast wave to verify it gets cancelled when its only client dies.
+	waveCtx, waveCancel := context.WithCancel(context.Background())
+	qm.mu.Lock()
+	qm.waves.active = &activeMulticastWave{
+		id:      "wave-stale-1",
+		clients: map[string]bool{cDeploying.ID: true},
+		cancel:  waveCancel,
+	}
+	now := time.Now().Add(2 * time.Minute)
+	deadDeployTime := now.Add(-(DefaultDeployStaleTimeout + 10*time.Second))
+	freshTime := now.Add(-5 * time.Second)
+	qm.clients[cDeploying.ID].LastSeen = deadDeployTime
+	qm.clients[cPostDeploy.ID].LastSeen = deadDeployTime
+	qm.clients[cPostInstall.ID].LastSeen = deadDeployTime
+	qm.clients[cCompleted.ID].LastSeen = deadDeployTime
+	qm.clients[cQueued.ID].LastSeen = freshTime
+	qm.mu.Unlock()
+
+	beforeObs := atomic.LoadInt32(&observerCalls)
+	qm.PruneStaleClients(now, DefaultClientStaleTimeout)
+
+	if atomic.LoadInt32(&observerCalls) <= beforeObs {
+		t.Fatalf("expected SSE observer notification after timing out stale deploying clients")
+	}
+
+	// Stale deploying and post_deploy clients must transition to failed and release slots.
+	for _, id := range []string{cDeploying.ID, cPostDeploy.ID} {
+		st, ok := qm.GetClient(id)
+		if !ok {
+			t.Fatalf("expected timed-out client %s to remain visible briefly in failed state", id)
+		}
+		if st.State != contract.StateFailed {
+			t.Fatalf("timed-out client %s state = %s, want failed", id, st.State)
+		}
+		if st.SpeedMBps != 0 || st.FinishedAt == nil || st.ErrorMessage == "" {
+			t.Fatalf("timed-out client %s missing failure metadata: %+v", id, st)
+		}
+	}
+
+	// Queued client must be promoted immediately once the active slot is released.
+	if st, ok := qm.GetClient(cQueued.ID); !ok || st.State != contract.StateDeploying || st.QueuePosition != 0 {
+		t.Fatalf("cQueued after stale deploy timeout = %+v (ok=%v), want deploying at QueuePosition 0", st, ok)
+	}
+
+	// Empty multicast wave must be cancelled and cleared.
+	select {
+	case <-waveCtx.Done():
+	default:
+		t.Fatalf("expected empty multicast wave context to be cancelled")
+	}
+	qm.mu.RLock()
+	if qm.waves.active != nil {
+		qm.mu.RUnlock()
+		t.Fatalf("expected qm.waves.active to be nil after all wave clients timed out")
+	}
+	qm.mu.RUnlock()
+
+	// Post-install and completed clients must remain untouched.
+	if st, ok := qm.GetClient(cPostInstall.ID); !ok || st.State != contract.StatePostInstall {
+		t.Fatalf("cPostInstall state = %s (ok=%v), want post_install", st.State, ok)
+	}
+	if st, ok := qm.GetClient(cCompleted.ID); !ok || st.State != contract.StateCompleted {
+		t.Fatalf("cCompleted state = %s (ok=%v), want completed", st.State, ok)
+	}
+
+	// After one more idle timeout window with no polls, the powered-off failed clients are pruned completely.
+	later := now.Add(DefaultClientStaleTimeout + 2*time.Second)
+	qm.mu.Lock()
+	qm.clients[cQueued.ID].LastSeen = later.Add(-2 * time.Second)
+	qm.mu.Unlock()
+
+	removed := qm.PruneStaleClients(later, DefaultClientStaleTimeout)
+	if removed != 2 {
+		t.Fatalf("second PruneStaleClients removed = %d, want 2", removed)
+	}
+	for _, id := range []string{cDeploying.ID, cPostDeploy.ID} {
+		if _, ok := qm.GetClient(id); ok {
+			t.Fatalf("expected permanently offline client %s to be pruned", id)
+		}
+	}
+}
+
 func TestHTTPWingetResolveEndpointAndCache(t *testing.T) {
 	var upstreamHits int
 	var ghMock *httptest.Server

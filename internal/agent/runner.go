@@ -30,8 +30,9 @@ type RunnerConfig struct {
 	Mode          contract.AgentMode
 	MockFirmware  string
 	DryRun        bool
-	PollInterval  time.Duration
-	RetryInterval time.Duration
+	PollInterval      time.Duration
+	RetryInterval     time.Duration
+	HeartbeatInterval time.Duration
 	HTTPClient    *http.Client
 	Now           func() time.Time
 	Logf          func(string, ...interface{})
@@ -49,8 +50,9 @@ type AgentRunner struct {
 	mode          contract.AgentMode
 	mockFirmware  string
 	dryRun        bool
-	pollInterval  time.Duration
-	retryInterval time.Duration
+	pollInterval      time.Duration
+	retryInterval     time.Duration
+	heartbeatInterval time.Duration
 	http          *http.Client
 	host          HostAdapter
 	transport     ArtifactTransport
@@ -87,6 +89,10 @@ func NewRunner(cfg RunnerConfig, host HostAdapter, transport ArtifactTransport) 
 	if retryInterval <= 0 {
 		retryInterval = 3 * time.Second
 	}
+	heartbeatInterval := cfg.HeartbeatInterval
+	if heartbeatInterval <= 0 {
+		heartbeatInterval = defaultDeployHeartbeatInterval
+	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 30 * time.Second}
@@ -113,8 +119,9 @@ func NewRunner(cfg RunnerConfig, host HostAdapter, transport ArtifactTransport) 
 		mode:          cfg.Mode,
 		mockFirmware:  strings.ToLower(strings.TrimSpace(cfg.MockFirmware)),
 		dryRun:        cfg.DryRun,
-		pollInterval:  pollInterval,
-		retryInterval: retryInterval,
+		pollInterval:      pollInterval,
+		retryInterval:     retryInterval,
+		heartbeatInterval: heartbeatInterval,
 		http:          httpClient,
 		host:          host,
 		transport:     transport,
@@ -507,6 +514,66 @@ func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFa
 	}
 }
 
+const defaultDeployHeartbeatInterval = 10 * time.Second
+
+// startDeployHeartbeat sends lightweight periodic keepalive POSTs to /progress while an active
+// deploy or capture is running, preventing false stale-disconnect detection during silent stages
+// such as disk sync, ntfsfix, or wimlib finalization.
+func (r *AgentRunner) startDeployHeartbeat(ctx context.Context, clientID string) func() {
+	if strings.TrimSpace(clientID) == "" {
+		return func() {}
+	}
+	interval := r.heartbeatInterval
+	if interval <= 0 {
+		interval = defaultDeployHeartbeatInterval
+	}
+	hbCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				r.sendDeployHeartbeat(hbCtx, clientID)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func (r *AgentRunner) sendDeployHeartbeat(ctx context.Context, clientID string) {
+	hbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	upd := contract.ProgressUpdate{
+		ClientID:        clientID,
+		ProgressPercent: -1,
+		SpeedMBps:       -1,
+	}
+	endpoint := fmt.Sprintf("%s%s/%s/progress", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
+	payload, err := json.Marshal(upd)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequestWithContext(hbCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return
+	}
+	_ = resp.Body.Close()
+}
+
 // ReportProgress sends a progress update to the server and mirrors a throttled
 // [PROGRESS] line onto the client console.
 func (r *AgentRunner) ReportProgress(ctx context.Context, upd contract.ProgressUpdate) error {
@@ -745,6 +812,9 @@ func (r *AgentRunner) ExecuteDeployment(
 	serverUnixTime int64,
 	pollReceivedAt time.Time,
 ) error {
+	stopHeartbeat := r.startDeployHeartbeat(ctx, clientID)
+	defer stopHeartbeat()
+
 	fw := task.Firmware
 	if fw == "" {
 		fw = reg.Firmware

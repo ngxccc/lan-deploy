@@ -1,0 +1,277 @@
+package pxe
+
+import (
+	"bytes"
+	"encoding/binary"
+	"io"
+	"strings"
+	"testing"
+	"unicode/utf16"
+)
+
+// buildSyntheticJolietISO constructs a valid minimal ISO9660+Joliet image in memory
+// containing the given map of "dir/file" -> content bytes.
+func buildSyntheticJolietISO(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+
+	type node struct {
+		name     string
+		isDir    bool
+		data     []byte
+		children map[string]*node
+		lba      uint32
+		size     uint32
+		dirBytes []byte
+	}
+	root := &node{isDir: true, children: map[string]*node{}}
+	for p, content := range files {
+		parts := strings.Split(strings.Trim(p, "/"), "/")
+		cur := root
+		for i, part := range parts {
+			isLast := i == len(parts)-1
+			if cur.children == nil {
+				cur.children = map[string]*node{}
+			}
+			child, ok := cur.children[part]
+			if !ok {
+				child = &node{name: part, isDir: !isLast}
+				if !isLast {
+					child.children = map[string]*node{}
+				}
+				cur.children[part] = child
+			}
+			if isLast {
+				child.data = content
+				child.size = uint32(len(content))
+			}
+			cur = child
+		}
+	}
+
+	encodeUCS2BE := func(s string) []byte {
+		u16 := utf16.Encode([]rune(s))
+		out := make([]byte, len(u16)*2)
+		for i, v := range u16 {
+			binary.BigEndian.PutUint16(out[2*i:2*i+2], v)
+		}
+		return out
+	}
+
+	makeDirRec := func(nameBytes []byte, lba, size uint32, isDir bool) []byte {
+		recLen := 33 + len(nameBytes)
+		if recLen%2 == 1 {
+			recLen++
+		}
+		rec := make([]byte, recLen)
+		rec[0] = byte(recLen)
+		binary.LittleEndian.PutUint32(rec[2:6], lba)
+		binary.BigEndian.PutUint32(rec[6:10], lba)
+		binary.LittleEndian.PutUint32(rec[10:14], size)
+		binary.BigEndian.PutUint32(rec[14:18], size)
+		if isDir {
+			rec[25] = 0x02
+		}
+		binary.LittleEndian.PutUint16(rec[28:30], 1)
+		binary.BigEndian.PutUint16(rec[30:32], 1)
+		rec[32] = byte(len(nameBytes))
+		copy(rec[33:], nameBytes)
+		return rec
+	}
+
+	// Collect all nodes in deterministic order.
+	var dirs []*node
+	var leafFiles []*node
+	var collect func(n *node)
+	collect = func(n *node) {
+		dirs = append(dirs, n)
+		// deterministic sort
+		names := make([]string, 0, len(n.children))
+		for k := range n.children {
+			names = append(names, k)
+		}
+		for i := 0; i < len(names); i++ {
+			for j := i + 1; j < len(names); j++ {
+				if names[j] < names[i] {
+					names[i], names[j] = names[j], names[i]
+				}
+			}
+		}
+		for _, name := range names {
+			ch := n.children[name]
+			if ch.isDir {
+				collect(ch)
+			} else {
+				leafFiles = append(leafFiles, ch)
+			}
+		}
+	}
+	collect(root)
+
+	// Sectors: 0..15 system area, 16 PVD, 17 Joliet SVD, 18 Terminator, 19+ dirs & files.
+	nextLBA := uint32(19)
+	for _, d := range dirs {
+		d.lba = nextLBA
+		d.size = isoSectorSize
+		nextLBA++
+	}
+	for _, f := range leafFiles {
+		f.lba = nextLBA
+		sectors := (uint32(len(f.data)) + isoSectorSize - 1) / isoSectorSize
+		if sectors == 0 {
+			sectors = 1
+		}
+		nextLBA += sectors
+	}
+
+	// Build Joliet directory sectors.
+	for _, d := range dirs {
+		var buf bytes.Buffer
+		buf.Write(makeDirRec([]byte{0x00}, d.lba, d.size, true))
+		buf.Write(makeDirRec([]byte{0x01}, root.lba, root.size, true))
+		for name, ch := range d.children {
+			recName := encodeUCS2BE(name)
+			if !ch.isDir {
+				recName = encodeUCS2BE(name + ";1")
+			}
+			buf.Write(makeDirRec(recName, ch.lba, ch.size, ch.isDir))
+		}
+		sec := make([]byte, isoSectorSize)
+		copy(sec, buf.Bytes())
+		d.dirBytes = sec
+	}
+
+	img := make([]byte, int(nextLBA)*isoSectorSize)
+
+	writeVD := func(sector int, vdType byte, joliet bool) {
+		vd := img[sector*isoSectorSize : (sector+1)*isoSectorSize]
+		vd[0] = vdType
+		copy(vd[1:6], "CD001")
+		vd[6] = 1
+		if joliet {
+			copy(vd[88:91], []byte("%/E"))
+		}
+		binary.LittleEndian.PutUint16(vd[128:130], isoSectorSize)
+		binary.BigEndian.PutUint16(vd[130:132], isoSectorSize)
+		rootRec := makeDirRec([]byte{0x00}, root.lba, root.size, true)
+		copy(vd[156:156+len(rootRec)], rootRec)
+	}
+	writeVD(16, 1, false)
+	writeVD(17, 2, true)
+	term := img[18*isoSectorSize : 19*isoSectorSize]
+	term[0] = 0xFF
+	copy(term[1:6], "CD001")
+	term[6] = 1
+
+	for _, d := range dirs {
+		copy(img[int(d.lba)*isoSectorSize:], d.dirBytes)
+	}
+	for _, f := range leafFiles {
+		copy(img[int(f.lba)*isoSectorSize:], f.data)
+	}
+	return img
+}
+
+func encodeUTF16LE(s string) []byte {
+	u16 := utf16.Encode([]rune(s))
+	out := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(out[2*i:2*i+2], v)
+	}
+	return out
+}
+
+func TestInspectWinPEISO_StandardAndAnhdvLayouts(t *testing.T) {
+	t.Run("AnhdvBoot_MultiWIM_BCDMatch", func(t *testing.T) {
+		fakeBCD := append([]byte("regf\x00\x00\x00\x00"), encodeUTF16LE(`\WIM\W11x64.wim`)...)
+		fakeBCD = append(fakeBCD, 0, 0)
+		isoData := buildSyntheticJolietISO(t, map[string][]byte{
+			"EFI/Microsoft/Boot/BCD": fakeBCD,
+			"Boot/boot.sdi":          []byte("SDI-PAYLOAD"),
+			"WIM/W11x64.wim":         []byte("WIM-WIN11-X64-DATA"),
+			"WIM/W10x86.wim":         []byte("WIM-WIN10-X86-DATA"),
+		})
+
+		plan, err := InspectWinPEISOReader(bytes.NewReader(isoData), int64(len(isoData)), "anhdv-boot-free-27.1.0.iso")
+		if err != nil {
+			t.Fatalf("InspectWinPEISOReader failed: %v", err)
+		}
+
+		bcd, sdi, wim := plan.SelectForPlatform("efi")
+		if bcd == nil || bcd.ISOPath != "efi/microsoft/boot/bcd" {
+			t.Fatalf("unexpected UEFI BCD: %+v", bcd)
+		}
+		if sdi == nil || sdi.ISOPath != "boot/boot.sdi" {
+			t.Fatalf("unexpected BootSDI: %+v", sdi)
+		}
+		if wim == nil || wim.ISOPath != "wim/w11x64.wim" || wim.Name != "W11x64.wim" {
+			t.Fatalf("expected WIM W11x64.wim matched from BCD, got: %+v", wim)
+		}
+
+		gotWIM, err := io.ReadAll(OpenISOFileReader(bytes.NewReader(isoData), wim))
+		if err != nil || string(gotWIM) != "WIM-WIN11-X64-DATA" {
+			t.Fatalf("OpenISOFileReader got %q (err=%v), want WIM-WIN11-X64-DATA", string(gotWIM), err)
+		}
+
+		script := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot-free-27.1.0.iso", "efi", plan)
+		for _, want := range []string{
+			"kernel http://192.168.50.1:8080/boot/assets/wimboot",
+			"initrd --name BCD http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=efi%2Fmicrosoft%2Fboot%2Fbcd BCD",
+			"initrd --name boot.sdi http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=boot%2Fboot.sdi boot.sdi",
+			"initrd --name W11x64.wim http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=wim%2Fw11x64.wim W11x64.wim",
+			"boot || goto failed",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("wimboot script missing %q\nfull script:\n%s", want, script)
+			}
+		}
+	})
+
+	t.Run("StandardWinPE_SourcesBootWim", func(t *testing.T) {
+		isoData := buildSyntheticJolietISO(t, map[string][]byte{
+			"efi/microsoft/boot/bcd": []byte("UEFI-BCD"),
+			"boot/bcd":               []byte("BIOS-BCD"),
+			"boot/boot.sdi":          []byte("SDI"),
+			"sources/boot.wim":       []byte("STANDARD-BOOT-WIM"),
+		})
+
+		plan, err := InspectWinPEISOReader(bytes.NewReader(isoData), int64(len(isoData)), "Win11PE.iso")
+		if err != nil {
+			t.Fatalf("InspectWinPEISOReader failed: %v", err)
+		}
+		ebcd, _, ewim := plan.SelectForPlatform("efi")
+		lbcd, _, lwim := plan.SelectForPlatform("pcbios")
+		if ebcd == nil || ebcd.ISOPath != "efi/microsoft/boot/bcd" {
+			t.Fatalf("expected efi/microsoft/boot/bcd, got %+v", ebcd)
+		}
+		if lbcd == nil || lbcd.ISOPath != "boot/bcd" {
+			t.Fatalf("expected boot/bcd, got %+v", lbcd)
+		}
+		if ewim == nil || ewim.ISOPath != "sources/boot.wim" || lwim == nil || lwim.ISOPath != "sources/boot.wim" {
+			t.Fatalf("expected sources/boot.wim, got efi=%+v bios=%+v", ewim, lwim)
+		}
+	})
+}
+
+func TestOpenISOFileReader_MultiExtentSeek(t *testing.T) {
+	backing := bytes.NewReader([]byte("AAAABBBBCCCC"))
+	f := &WinPEISOFile{
+		Name: "multi.wim",
+		Size: 8,
+		Extents: []ISOExtent{
+			{Offset: 0, Size: 4},
+			{Offset: 8, Size: 4},
+		},
+	}
+	rs := OpenISOFileReader(backing, f)
+	all, err := io.ReadAll(rs)
+	if err != nil || string(all) != "AAAACCCC" {
+		t.Fatalf("got %q (err=%v), want AAAACCCC", string(all), err)
+	}
+	if pos, err := rs.Seek(2, io.SeekStart); err != nil || pos != 2 {
+		t.Fatalf("Seek failed: pos=%d err=%v", pos, err)
+	}
+	tail, err := io.ReadAll(rs)
+	if err != nil || string(tail) != "AACCCC" {
+		t.Fatalf("after seek got %q (err=%v), want AACCCC", string(tail), err)
+	}
+}

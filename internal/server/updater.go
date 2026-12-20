@@ -239,6 +239,8 @@ var managedBootAssets = []managedBootAsset{
 	{assetName: "shimx64.efi", relParts: []string{"shimx64.efi"}},
 	{assetName: "grubx64.efi", relParts: []string{"grubx64.efi"}},
 	{assetName: "undionly.kpxe", relParts: []string{"undionly.kpxe"}},
+	{assetName: "snponly.efi", relParts: []string{"snponly.efi"}},
+	{assetName: "wimboot", relParts: []string{"wimboot"}},
 }
 
 func expectedServerAssetName(goos string) string {

@@ -114,17 +114,11 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 			continue
 		}
 		escaped := escapeURLPath(cleanName)
-		isoURL := fmt.Sprintf("%s%s%s", baseURL, contract.RouteWinPEPrefix, escaped)
+		chainURL := fmt.Sprintf("%s%s%s/boot.ipxe?platform=${platform}", baseURL, contract.RouteBootWinPEISOPrefix, escaped)
 
 		b.WriteString(fmt.Sprintf(":winpe-%d\n", i))
-		b.WriteString(fmt.Sprintf("echo Booting WinPE ISO (%s)...\n", cleanName))
-		b.WriteString(fmt.Sprintf("sanboot --no-describe %s || goto winpe-%d-wimboot\n\n", isoURL, i))
-
-		b.WriteString(fmt.Sprintf(":winpe-%d-wimboot\n", i))
-		b.WriteString(fmt.Sprintf("echo Falling back to wimboot for %s...\n", cleanName))
-		b.WriteString(fmt.Sprintf("kernel %s%swimboot\n", baseURL, contract.RouteBootAssetsPrefix))
-		b.WriteString(fmt.Sprintf("initrd %s %s\n", isoURL, cleanName))
-		b.WriteString("boot || goto failed\n\n")
+		b.WriteString(fmt.Sprintf("echo Booting WinPE ISO (%s) via wimboot (${platform})...\n", cleanName))
+		b.WriteString(fmt.Sprintf("chain %s || goto failed\n\n", chainURL))
 	}
 
 	b.WriteString(":local\n")
@@ -195,9 +189,8 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 		safeLabel := strings.ReplaceAll(cleanName, "'", "")
 		escaped := escapeURLPath(cleanName)
 		b.WriteString(fmt.Sprintf("\nmenuentry 'WinPE ISO: %s' {\n", safeLabel))
-		b.WriteString(fmt.Sprintf("    echo 'Loading WinPE ISO (%s)...'\n", safeLabel))
-		b.WriteString(fmt.Sprintf("    loopback loop %s%s%s\n", httpHost, contract.RouteWinPEPrefix, escaped))
-		b.WriteString("    chainloader (loop)/efi/boot/bootx64.efi\n")
+		b.WriteString(fmt.Sprintf("    echo 'Loading iPXE UEFI (snponly.efi) for WinPE ISO (%s)...'\n", safeLabel))
+		b.WriteString(fmt.Sprintf("    chainloader %s%s%s/snponly.efi\n", httpHost, contract.RouteBootWinPEUEFIPrefix, escaped))
 		b.WriteString("}\n")
 	}
 
@@ -222,4 +215,75 @@ func escapeURLPath(p string) string {
 		parts[i] = url.PathEscape(part)
 	}
 	return strings.Join(parts, "/")
+}
+
+// GenerateWinPEAutoBootIPXE generates a short iPXE script that immediately chains
+// into the per-ISO wimboot script after UEFI GRUB2 chainloads snponly.efi.
+func GenerateWinPEAutoBootIPXE(serverIP string, httpPort int, isoName string) string {
+	baseURL := fmt.Sprintf("http://%s:%d", serverIP, httpPort)
+	cleanName := strings.TrimSpace(isoName)
+	escaped := escapeURLPath(cleanName)
+	chainURL := fmt.Sprintf("%s%s%s/boot.ipxe?platform=${platform}", baseURL, contract.RouteBootWinPEISOPrefix, escaped)
+	menuURL := fmt.Sprintf("%s/boot/boot.ipxe?menu=1", baseURL)
+
+	var b strings.Builder
+	b.WriteString("#!ipxe\n")
+	b.WriteString(fmt.Sprintf("echo Auto-booting WinPE ISO (%s) via wimboot (${platform})...\n", cleanName))
+	b.WriteString(fmt.Sprintf("chain %s || chain %s\n", chainURL, menuURL))
+	return b.String()
+}
+
+// GenerateWinPEWimbootIPXE generates an iPXE script that boots a WinPE ISO via wimboot
+// by streaming BCD, boot.sdi, and the resolved WIM file directly from inside the ISO.
+// If the ISO does not contain WinPE boot files, it falls back to HTTP sanboot.
+func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform string, plan *WinPEISOPlan) string {
+	baseURL := fmt.Sprintf("http://%s:%d", serverIP, httpPort)
+	cleanName := strings.TrimSpace(isoName)
+	escapedISO := escapeURLPath(cleanName)
+	menuURL := fmt.Sprintf("%s/boot/boot.ipxe?menu=1", baseURL)
+
+	var b strings.Builder
+	b.WriteString("#!ipxe\n")
+
+	bcd, sdi, wim := plan.SelectForPlatform(platform)
+	if bcd != nil && sdi != nil && wim != nil {
+		fileURL := func(isoPath string) string {
+			return fmt.Sprintf("%s%s%s/file?path=%s", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO, url.QueryEscape(isoPath))
+		}
+		sdiName := sanitizeInitrdName(sdi.Name, "boot.sdi")
+		wimName := sanitizeInitrdName(wim.Name, "boot.wim")
+		platLabel := strings.TrimSpace(platform)
+		if platLabel == "" {
+			platLabel = "efi"
+		}
+
+		b.WriteString(fmt.Sprintf("echo Loading WinPE from %s (%s)...\n", cleanName, platLabel))
+		b.WriteString(fmt.Sprintf("echo   BCD      : %s\n", bcd.ISOPath))
+		b.WriteString(fmt.Sprintf("echo   boot.sdi : %s\n", sdi.ISOPath))
+		b.WriteString(fmt.Sprintf("echo   WIM      : %s\n", wim.ISOPath))
+		b.WriteString(fmt.Sprintf("kernel %s%swimboot || goto failed\n", baseURL, contract.RouteBootAssetsPrefix))
+		b.WriteString(fmt.Sprintf("initrd --name BCD %s BCD || goto failed\n", fileURL(bcd.ISOPath)))
+		b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", sdiName, fileURL(sdi.ISOPath), sdiName))
+		b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", wimName, fileURL(wim.ISOPath), wimName))
+		b.WriteString("boot || goto failed\n")
+	} else {
+		isoURL := fmt.Sprintf("%s%s%s", baseURL, contract.RouteWinPEPrefix, escapedISO)
+		b.WriteString(fmt.Sprintf("echo No WinPE BCD/boot.sdi/WIM found in %s; trying HTTP sanboot...\n", cleanName))
+		b.WriteString(fmt.Sprintf("sanboot --no-describe %s || goto failed\n", isoURL))
+	}
+
+	b.WriteString("\n:failed\n")
+	b.WriteString("echo WinPE boot failed! Returning to menu in 5 seconds...\n")
+	b.WriteString("sleep 5\n")
+	b.WriteString(fmt.Sprintf("chain %s\n", menuURL))
+	return b.String()
+}
+
+func sanitizeInitrdName(name, fallback string) string {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return fallback
+	}
+	n = strings.ReplaceAll(n, " ", "_")
+	return n
 }

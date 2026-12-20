@@ -80,18 +80,41 @@ if [[ "${INSTALL_MODE}" -eq 1 ]]; then
     sudo apt-get install -y ipxe shim-signed grub-efi-amd64-signed
 fi
 
-# 1. Legacy BIOS iPXE: undionly.kpxe
-echo "==> [1/4] Fetching undionly.kpxe (Legacy BIOS iPXE)..."
-if [[ -f /usr/lib/ipxe/undionly.kpxe ]]; then
+# 1. iPXE bootloaders: undionly.kpxe (Legacy BIOS) + snponly.efi (UEFI x64)
+echo "==> [1/5] Fetching undionly.kpxe and snponly.efi (iPXE BIOS + UEFI)..."
+if [[ -f /usr/lib/ipxe/undionly.kpxe && -f /usr/lib/ipxe/snponly.efi ]]; then
     cp -f /usr/lib/ipxe/undionly.kpxe "${OUT_DIR}/undionly.kpxe"
+    cp -f /usr/lib/ipxe/snponly.efi "${OUT_DIR}/snponly.efi"
 else
     require_debian_tools
     download_and_extract_deb "ipxe" "${WORK_DIR}/ipxe"
     cp -f "${WORK_DIR}/ipxe/usr/lib/ipxe/undionly.kpxe" "${OUT_DIR}/undionly.kpxe"
+    if [[ -f "${WORK_DIR}/ipxe/usr/lib/ipxe/snponly.efi" ]]; then
+        cp -f "${WORK_DIR}/ipxe/usr/lib/ipxe/snponly.efi" "${OUT_DIR}/snponly.efi"
+    elif [[ -f "${WORK_DIR}/ipxe/boot/ipxe.efi" ]]; then
+        cp -f "${WORK_DIR}/ipxe/boot/ipxe.efi" "${OUT_DIR}/snponly.efi"
+    else
+        echo "ERROR: Could not locate snponly.efi or ipxe.efi in ipxe package." >&2
+        exit 1
+    fi
+fi
+
+# 1b. iPXE wimboot (dual BIOS + 64-bit UEFI WinPE loader)
+WIMBOOT_VER="v2.9.0"
+WIMBOOT_URL="https://github.com/ipxe/wimboot/releases/download/${WIMBOOT_VER}/wimboot"
+WIMBOOT_SHA256="5f067ccdc4d084d5bf77b6c853bd0f8402dfc2b4cd1b103d358993ae97fae8e3"
+echo "==> [2/5] Fetching wimboot ${WIMBOOT_VER} (WinPE BIOS/UEFI loader)..."
+if [[ -s "${OUT_DIR}/wimboot" ]] && echo "${WIMBOOT_SHA256}  ${OUT_DIR}/wimboot" | sha256sum -c - >/dev/null 2>&1; then
+    echo "    -> Existing bootassets/wimboot matches ${WIMBOOT_VER} SHA256."
+else
+    curl -fsSL -o "${WORK_DIR}/wimboot" "${WIMBOOT_URL}"
+    echo "${WIMBOOT_SHA256}  ${WORK_DIR}/wimboot" | sha256sum -c - >/dev/null
+    cp -f "${WORK_DIR}/wimboot" "${OUT_DIR}/wimboot"
+    chmod 644 "${OUT_DIR}/wimboot"
 fi
 
 # 2. UEFI Secure Boot Shim: shimx64.efi
-echo "==> [2/4] Fetching shimx64.efi (UEFI Secure Boot signed shim)..."
+echo "==> [3/5] Fetching shimx64.efi (UEFI Secure Boot signed shim)..."
 SHIM_SRC=""
 for candidate in \
     /usr/lib/shim/shimx64.efi.signed \
@@ -124,7 +147,7 @@ fi
 cp -f "${SHIM_SRC}" "${OUT_DIR}/shimx64.efi"
 
 # 3. UEFI Secure Boot GRUB Netboot: grubnetx64.efi.signed -> grubx64.efi
-echo "==> [3/4] Fetching grubx64.efi (signed GRUB netboot binary)..."
+echo "==> [4/5] Fetching grubx64.efi (signed GRUB netboot binary)..."
 GRUB_SRC=""
 for candidate in \
     /usr/lib/grub/x86_64-efi-signed/grubnetx64.efi.signed \
@@ -156,7 +179,7 @@ cp -f "${GRUB_SRC}" "${OUT_DIR}/grubx64.efi"
 
 # 4. Signed Linux Kernel: vmlinuz
 if [[ "${FETCH_KERNEL}" -eq 1 ]]; then
-    echo "==> [4/4] Fetching signed Linux kernel -> bootassets/vmlinuz..."
+    echo "==> [5/5] Fetching signed Linux kernel -> bootassets/vmlinuz..."
     VMLINUZ_SRC=""
     # Prefer readable kernel from /boot first
     for candidate in $(ls -1t /boot/vmlinuz-* 2>/dev/null || true); do
@@ -195,7 +218,7 @@ if [[ "${FETCH_KERNEL}" -eq 1 ]]; then
         echo "      Or download a signed Debian/Ubuntu kernel package and copy boot/vmlinuz-* to ${OUT_DIR}/vmlinuz." >&2
     fi
 else
-    echo "==> [4/4] Skipping kernel extraction (--no-kernel)."
+    echo "==> [5/5] Skipping kernel extraction (--no-kernel)."
 fi
 
 echo ""

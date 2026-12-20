@@ -1439,6 +1439,7 @@ func (r *AgentRunner) runEngineWithProgress(
 	fallbackSpeed func() float64,
 ) error {
 	var mu sync.Mutex
+	var tailLines []string
 	lastReport := r.now()
 	lastPct := -1.0
 	span := endPct - startPct
@@ -1446,7 +1447,42 @@ func (r *AgentRunner) runEngineWithProgress(
 		span = 60.0
 	}
 
-	return r.host.RunStream(ctx, spec, func(line string) {
+	if strings.Contains(strings.ToLower(filepath.Base(spec.Name)), "imagel") {
+		if strings.TrimSpace(os.Getenv("TERM")) == "" {
+			prevTERM, hadTERM := os.LookupEnv("TERM")
+			_ = os.Setenv("TERM", "linux")
+			defer func() {
+				if hadTERM {
+					_ = os.Setenv("TERM", prevTERM)
+				} else {
+					_ = os.Unsetenv("TERM")
+				}
+			}()
+		}
+		if strings.TrimSpace(os.Getenv("LD_LIBRARY_PATH")) == "" {
+			if _, err := os.Stat("/lib/x86_64-linux-gnu/libc.so.6"); err == nil {
+				prevLD, hadLD := os.LookupEnv("LD_LIBRARY_PATH")
+				_ = os.Setenv("LD_LIBRARY_PATH", "/lib/x86_64-linux-gnu")
+				defer func() {
+					if hadLD {
+						_ = os.Setenv("LD_LIBRARY_PATH", prevLD)
+					} else {
+						_ = os.Unsetenv("LD_LIBRARY_PATH")
+					}
+				}()
+			}
+		}
+	}
+
+	err := r.host.RunStream(ctx, spec, func(line string) {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			mu.Lock()
+			tailLines = append(tailLines, trimmed)
+			if len(tailLines) > 10 {
+				tailLines = tailLines[len(tailLines)-10:]
+			}
+			mu.Unlock()
+		}
 		pct, speed, ok := deploy.ParseProgress(line)
 		if !ok {
 			return
@@ -1472,6 +1508,15 @@ func (r *AgentRunner) runEngineWithProgress(
 			})
 		}
 	})
+	if err != nil {
+		mu.Lock()
+		tail := strings.Join(tailLines, " | ")
+		mu.Unlock()
+		if tail != "" {
+			return fmt.Errorf("%w [output: %s]", err, tail)
+		}
+	}
+	return err
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

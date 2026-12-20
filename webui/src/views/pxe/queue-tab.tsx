@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Activity, CheckCircle2, Cpu, FileText, HardDriveDownload, Loader2, Plus, Power, Radio, RotateCw, SlidersHorizontal, Split, Trash2, XCircle } from "lucide-react";
+import { Activity, Ban, CheckCircle2, Cpu, FileText, HardDriveDownload, Loader2, MoreHorizontal, Plus, Power, Radio, RotateCw, SlidersHorizontal, Split, Trash2, XCircle } from "lucide-react";
 import {
   Alert,
   AlertDescription,
@@ -17,6 +17,11 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   Input,
   Label,
   Progress,
@@ -571,15 +576,7 @@ export function PXEQueueTab({
                           )}
                         </td>
                         <td className="py-2.5 text-right">
-                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => onInspectHardware(c)}
-                              title="Xem phần cứng"
-                            >
-                              <Cpu className="size-3.5" />
-                            </Button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
                             {c.tbi_partitions && c.tbi_partitions.length > 1 && (
                               <Button
                                 size="sm"
@@ -610,17 +607,6 @@ export function PXEQueueTab({
                             {["pending_approval", "failed", "rejected"].includes(c.state) && !isCapture && (
                               <Button
                                 size="sm"
-                                variant={c.layout_override || c.capacity_error ? "secondary" : "outline"}
-                                onClick={() => openLayoutDialog(c)}
-                                title="Ghi đè kiểu chia phân vùng riêng cho máy này"
-                              >
-                                <SlidersHorizontal className="mr-1 size-3.5" />
-                                Chia ổ riêng
-                              </Button>
-                            )}
-                            {["pending_approval", "failed", "rejected"].includes(c.state) && !isCapture && (
-                              <Button
-                                size="sm"
                                 onClick={() =>
                                   onApproveClient(c, {
                                     allow_removable_disk: Boolean(allowUSBByClient[c.id]),
@@ -628,46 +614,6 @@ export function PXEQueueTab({
                                 }
                               >
                                 {c.state === "pending_approval" ? "Duyệt" : "Duyệt lại"}
-                              </Button>
-                            )}
-                            {["pending_approval", "failed", "rejected"].includes(c.state) &&
-                              !isCapture &&
-                              snapshot.config.multicast_enabled && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  title="Duyệt riêng máy này bằng Unicast thay vì chờ đợt Multicast"
-                                  onClick={() =>
-                                    onApproveClient(c, {
-                                      force_unicast: true,
-                                      allow_removable_disk: Boolean(allowUSBByClient[c.id]),
-                                    })
-                                  }
-                                >
-                                  <Split className="mr-1 size-3.5" />
-                                  Tách Unicast
-                                </Button>
-                              )}
-                            {c.state === "deploying" &&
-                              mc.active &&
-                              !c.force_unicast && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  title="Tách máy này khỏi đợt phát Multicast đang chạy"
-                                  onClick={() => onClientAction(c, "multicast-kick")}
-                                >
-                                  <Split className="mr-1 size-3.5" />
-                                  Tách đợt
-                                </Button>
-                              )}
-                            {c.state === "pending_approval" && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => onClientAction(c, "reject")}
-                              >
-                                Từ chối
                               </Button>
                             )}
                             {["deploying", "queued", "post_deploy", "post_install"].includes(c.state) && (
@@ -680,36 +626,90 @@ export function PXEQueueTab({
                                 Hủy
                               </Button>
                             )}
-                            {["pending_approval", "queued", "failed"].includes(c.state) && (
-                              <>
-                                <Button
-                                  size="icon-sm"
-                                  variant="outline"
-                                  title="Khởi động lại máy trạm"
-                                  onClick={() => onClientAction(c, "reboot")}
-                                >
-                                  <RotateCw className="size-3.5" />
-                                </Button>
-                                <Button
-                                  size="icon-sm"
-                                  variant="outline"
-                                  title="Tắt nguồn máy trạm"
-                                  onClick={() => onClientAction(c, "shutdown")}
-                                >
-                                  <Power className="size-3.5" />
-                                </Button>
-                              </>
-                            )}
-                            {c.has_postinstall_log && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => onOpenLogs(c)}
+                            <DropdownMenu>
+                              <DropdownMenuTrigger
+                                render={
+                                  <Button
+                                    size="icon-sm"
+                                    variant="outline"
+                                    aria-label={`Thao tác thêm cho ${c.display_name || c.id}`}
+                                    title="Thao tác thêm"
+                                  />
+                                }
                               >
-                                <FileText className="mr-1 size-3.5" />
-                                Log
-                              </Button>
-                            )}
+                                <MoreHorizontal className="size-4" />
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                {["pending_approval", "failed", "rejected"].includes(c.state) && !isCapture && (
+                                  <DropdownMenuItem onClick={() => openLayoutDialog(c)}>
+                                    <SlidersHorizontal />
+                                    Chia ổ riêng{c.layout_override ? " (đang bật)" : ""}
+                                  </DropdownMenuItem>
+                                )}
+                                {["pending_approval", "failed", "rejected"].includes(c.state) &&
+                                  !isCapture &&
+                                  snapshot.config.multicast_enabled && (
+                                    <DropdownMenuItem
+                                      onClick={() =>
+                                        onApproveClient(c, {
+                                          force_unicast: true,
+                                          allow_removable_disk: Boolean(allowUSBByClient[c.id]),
+                                        })
+                                      }
+                                    >
+                                      <Split />
+                                      Tách Unicast
+                                    </DropdownMenuItem>
+                                  )}
+                                {c.state === "deploying" && mc.active && !c.force_unicast && (
+                                  <DropdownMenuItem
+                                    onClick={() => onClientAction(c, "multicast-kick")}
+                                  >
+                                    <Split />
+                                    Tách đợt Multicast
+                                  </DropdownMenuItem>
+                                )}
+                                {c.state === "pending_approval" && (
+                                  <DropdownMenuItem
+                                    variant="destructive"
+                                    onClick={() => onClientAction(c, "reject")}
+                                  >
+                                    <Ban />
+                                    Từ chối
+                                  </DropdownMenuItem>
+                                )}
+                                {(["pending_approval", "failed", "rejected"].includes(c.state) ||
+                                  (c.state === "deploying" && mc.active && !c.force_unicast)) && (
+                                  <DropdownMenuSeparator />
+                                )}
+                                <DropdownMenuItem onClick={() => onInspectHardware(c)}>
+                                  <Cpu />
+                                  Xem phần cứng
+                                </DropdownMenuItem>
+                                {c.has_postinstall_log && (
+                                  <DropdownMenuItem onClick={() => onOpenLogs(c)}>
+                                    <FileText />
+                                    Xem Log Post-Install
+                                  </DropdownMenuItem>
+                                )}
+                                {["pending_approval", "queued", "failed"].includes(c.state) && (
+                                  <>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem onClick={() => onClientAction(c, "reboot")}>
+                                      <RotateCw />
+                                      Khởi động lại
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      variant="destructive"
+                                      onClick={() => onClientAction(c, "shutdown")}
+                                    >
+                                      <Power />
+                                      Tắt nguồn
+                                    </DropdownMenuItem>
+                                  </>
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           </div>
                         </td>
                       </tr>

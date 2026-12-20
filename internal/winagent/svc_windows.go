@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -165,15 +164,19 @@ func uninstallWindowsService(configDir string, stdout io.Writer) error {
 	return scheduleDetachedUninstall(configDir)
 }
 
+const (
+	winDetachedProcess = 0x00000008
+	winCreateNoWindow  = 0x08000000
+)
+
 func scheduleDetachedUninstall(configDir string) error {
-	cleanDir := filepath.Clean(strings.TrimSpace(configDir))
-	if cleanDir == "" || cleanDir == `\` || cleanDir == "." {
-		cleanDir = contract.PostInstallWindowsBaseDir
+	cmd := exec.Command("cmd.exe")
+	cmd.Dir = os.TempDir()
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: winDetachedProcess | winCreateNoWindow,
+		CmdLine:       buildDetachedUninstallCmdLine(configDir),
 	}
-	cmdLine := fmt.Sprintf(`timeout /t 2 /nobreak >nul & sc stop %s >nul 2>&1 & sc delete %s >nul 2>&1 & rmdir /s /q "%s"`,
-		contract.WinAgentServiceName, contract.WinAgentServiceName, cleanDir)
-	cmd := exec.Command("cmd.exe", "/C", cmdLine)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Start()
 }
 

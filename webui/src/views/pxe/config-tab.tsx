@@ -441,6 +441,24 @@ export function PXEConfigTab({
                 />
                 Bật Network Auto-Tune (tự điều tiết tốc độ Multicast/Unicast theo nghẽn mạng)
               </label>
+              <label className="flex items-center gap-2 text-xs sm:col-span-2">
+                <Checkbox
+                  checked={draft.sync_rtc}
+                  onCheckedChange={(v) => onPatchDraft({ sync_rtc: Boolean(v) })}
+                />
+                Đồng bộ giờ phần cứng RTC từ máy chủ trước khi khởi động Windows
+              </label>
+              {(draft.engine === "terabyte" ||
+                draft.image_name.toLowerCase().endsWith(".tbi")) && (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>ID phân vùng .tbi mặc định (tùy chọn)</Label>
+                  <Input
+                    placeholder="Để trống để tự hỏi hoặc chọn tất cả (VD: 1, all)"
+                    value={draft.tbi_image_part_id || ""}
+                    onChange={(e) => onPatchDraft({ tbi_image_part_id: e.target.value })}
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>

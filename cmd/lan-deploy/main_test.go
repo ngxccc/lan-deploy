@@ -46,6 +46,12 @@ func TestMultiCallVersionAndDoctorJSON(t *testing.T) {
 	if err := d.Execute(context.Background(), []string{"lan-deploy", "postinstall"}, &out, &errBuf); err == nil {
 		t.Fatal("expected postinstall to be rejected on linux")
 	}
+	if err := d.Execute(context.Background(), []string{"lan-deploy", "prep-image"}, &out, &errBuf); err == nil {
+		t.Fatal("expected prep-image to be rejected on linux")
+	}
+	if err := d.Execute(context.Background(), []string{"lan-deploy", "capture-wim"}, &out, &errBuf); err == nil {
+		t.Fatal("expected capture-wim to be rejected on linux")
+	}
 
 	// Linux-only agent subcommand is rejected cleanly on Windows.
 	winDisp := buildDispatcher("windows")

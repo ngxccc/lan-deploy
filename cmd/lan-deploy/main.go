@@ -13,6 +13,7 @@ import (
 	"lan-deploy/internal/bcdgen"
 	"lan-deploy/internal/cli"
 	"lan-deploy/internal/hostops"
+	"lan-deploy/internal/imager"
 	"lan-deploy/internal/postinstall"
 	"lan-deploy/internal/winagent"
 )
@@ -61,6 +62,24 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 		AllowedOS: []string{"windows"},
 		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return winagent.Run(ctx, Version, args, stdout, stderr)
+		},
+	})
+
+	mustRegister(cli.CommandSpec{
+		Name:      "prep-image",
+		Summary:   "Clean Windows junk, strip safe OEM drivers, pre-flight Sysprep, and shut down for WIM capture (Windows Admin)",
+		AllowedOS: []string{"windows"},
+		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+			return imager.RunPrepImageCLI(ctx, args, stdout, stderr)
+		},
+	})
+
+	mustRegister(cli.CommandSpec{
+		Name:      "capture-wim",
+		Summary:   "Auto-detect Windows partition and capture a clean .wim/.esd image via DISM (WinPE/Windows Admin)",
+		AllowedOS: []string{"windows"},
+		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+			return imager.RunCaptureWIMCLI(ctx, args, stdout, stderr)
 		},
 	})
 

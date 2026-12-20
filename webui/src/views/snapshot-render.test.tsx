@@ -90,7 +90,8 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
 
     expect(html).toContain("Duyệt tất cả (1)");
     expect(html).toContain(">Duyệt<");
-    expect(html).toContain(">Từ chối<");
+    expect(html).toContain('aria-haspopup="menu"');
+    expect(html).toContain("Thao tác thêm");
     expect(html).toContain(">Duyệt lại<");
     expect(html).toContain("Phát sóng ngay");
     expect(html).toContain("Đang chờ gom máy (3 máy chờ)");
@@ -316,7 +317,7 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
     expect(decoded).toContain("Multicast (1 luồng)");
     expect(decoded).toContain("Đo mạng phòng");
     expect(decoded).toContain("Tách Unicast");
-    expect(decoded).toContain("Tách đợt");
+    expect(decoded).toContain('aria-haspopup="menu"');
     expect(decoded).toContain("Bị tách Multicast");
     expect(decoded).toContain("May-01-LabA");
     expect(decoded).toContain("Cho phép bung lên ổ USB");

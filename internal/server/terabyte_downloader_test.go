@@ -62,8 +62,12 @@ func TestDownloadTeraByteImagelRangeAndFallback(t *testing.T) {
 	elfPayload := append([]byte{0x7f, 'E', 'L', 'F'}, bytes.Repeat([]byte{0x90}, 256)...)
 	archive := buildMockTeraByteArchive(t, elfPayload)
 
-	// 1. Server with HTTP Range support (fast path via http.ServeContent).
+	// 1. Server with HTTP Range support + Cloudflare-like WAF rejecting Go-http-client UA with 403.
 	rangeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ua := r.Header.Get("User-Agent"); ua == "" || strings.Contains(ua, "Go-http-client") {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		http.ServeContent(w, r, "ifl_en_trial_x64.zip", time.Unix(1700000000, 0), bytes.NewReader(archive))
 	}))
 	defer rangeSrv.Close()

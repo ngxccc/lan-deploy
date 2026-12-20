@@ -939,7 +939,14 @@ func (r *AgentRunner) runRestoreStage(
 		CurrentStep:     fmt.Sprintf("Restoring image (%s)", rp.Engine.Name()),
 	})
 
-	if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 30, 90, "Restoring image", nil); err != nil {
+	err = r.runEngineWithProgress(ctx, clientID, cmdSpec, 30, 90, "Restoring image", nil)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "source partition not allowed") {
+		if retrySpec, changed := stripTeraByteSourcePartArg(cmdSpec); changed {
+			r.log("[DEPLOY] Retrying TeraByte restore without --sp: %s", retrySpec.String())
+			err = r.runEngineWithProgress(ctx, clientID, retrySpec, 30, 90, "Restoring image", nil)
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("image restore failed: %w", err)
 	}
 
@@ -1517,6 +1524,27 @@ func (r *AgentRunner) runEngineWithProgress(
 		}
 	}
 	return err
+}
+
+func stripTeraByteSourcePartArg(spec deploy.CommandSpec) (deploy.CommandSpec, bool) {
+	if !strings.Contains(strings.ToLower(filepath.Base(spec.Name)), "imagel") {
+		return spec, false
+	}
+	filtered := make([]string, 0, len(spec.Args))
+	removed := false
+	for _, arg := range spec.Args {
+		lower := strings.ToLower(arg)
+		if strings.HasPrefix(lower, "--sp:") || strings.HasPrefix(lower, "-sp:") {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, arg)
+	}
+	if !removed {
+		return spec, false
+	}
+	spec.Args = filtered
+	return spec, true
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

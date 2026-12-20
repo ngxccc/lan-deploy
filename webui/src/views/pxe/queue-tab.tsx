@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CheckCircle2, Cpu, FileText, HardDriveDownload, Loader2, Power, Radio, RotateCw, XCircle } from "lucide-react";
+import { CheckCircle2, Cpu, FileText, HardDriveDownload, Loader2, Plus, Power, Radio, RotateCw, SlidersHorizontal, Trash2, XCircle } from "lucide-react";
 import {
   Alert,
   AlertDescription,
@@ -10,6 +10,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -29,7 +30,10 @@ import { EmptyState } from "@/components/empty-state";
 import { apiRequest, CLIENT_STATE_LABELS, formatBytes } from "@/lib/api";
 import type { PXEClientAction } from "@/lib/server-client";
 import type {
+  ClientLayoutOverride,
   ClientStatus,
+  LayoutMode,
+  CustomPartitionSpec,
   MulticastProbeReport,
   MulticastProbeStatus,
   ServerSnapshot,
@@ -42,6 +46,7 @@ interface PXEQueueTabProps {
   probingMulticast?: boolean;
   onSelectDisk: (clientId: string, diskPath: string) => void;
   onApproveClient: (client: ClientStatus) => void;
+  onSetClientLayout?: (client: ClientStatus, override: ClientLayoutOverride | null) => Promise<void> | void;
   onStartCapture?: (client: ClientStatus, req: StartCaptureRequest) => void;
   onAutoShareCapturesSMB?: () => void;
   onApproveAll: () => void;
@@ -76,6 +81,14 @@ function hasProbeResult(probe?: MulticastProbeReport): probe is MulticastProbeRe
   );
 }
 
+function formatLayoutOverrideBadge(ov?: ClientLayoutOverride): string {
+  if (!ov) return "";
+  if (ov.layout_mode === "full_c") return "Chia riêng: Full C:";
+  if (ov.layout_mode === "split_cd") return `Chia riêng: C: ${ov.c_size_gb || 100} GB + D:`;
+  const count = ov.custom_partitions?.length || 0;
+  return `Chia riêng: Tùy chỉnh (${count} ổ)`;
+}
+
 function formatProbeTime(iso?: string): string {
   if (!iso) return "";
   const d = new Date(iso);
@@ -89,6 +102,7 @@ export function PXEQueueTab({
   probingMulticast = false,
   onSelectDisk,
   onApproveClient,
+  onSetClientLayout,
   onStartCapture,
   onAutoShareCapturesSMB,
   onApproveAll,
@@ -110,6 +124,42 @@ export function PXEQueueTab({
   const [capturePostAction, setCapturePostAction] = useState<"shutdown" | "reboot" | "idle">("shutdown");
   const [tbiPickerClient, setTbiPickerClient] = useState<ClientStatus | null>(null);
   const [tbiSubmitting, setTbiSubmitting] = useState(false);
+  const [layoutClient, setLayoutClient] = useState<ClientStatus | null>(null);
+  const [layoutMode, setLayoutMode] = useState<"default" | LayoutMode>("default");
+  const [layoutCSizeGB, setLayoutCSizeGB] = useState<number>(60);
+  const [layoutCustomParts, setLayoutCustomParts] = useState<CustomPartitionSpec[]>([
+    { label: "Windows", size_gb: 60, fill_remaining: false },
+    { label: "Data", size_gb: 0, fill_remaining: true },
+  ]);
+  const [layoutSaving, setLayoutSaving] = useState(false);
+
+  const openLayoutDialog = (c: ClientStatus) => {
+    setLayoutClient(c);
+    if (c.layout_override) {
+      setLayoutMode(c.layout_override.layout_mode ?? "split_cd");
+      setLayoutCSizeGB(c.layout_override.c_size_gb || 60);
+      setLayoutCustomParts(
+        c.layout_override.custom_partitions && c.layout_override.custom_partitions.length > 0
+          ? c.layout_override.custom_partitions.map((p) => ({ ...p }))
+          : [
+              { label: "Windows", size_gb: 60, fill_remaining: false },
+              { label: "Data", size_gb: 0, fill_remaining: true },
+            ]
+      );
+    } else {
+      const disks = c.registration.disks ?? [];
+      const curPath = selectedDisks[c.id] || c.target_disk || disks[0]?.path || "";
+      const diskInfo = disks.find((d) => d.path === curPath);
+      const diskGiB = diskInfo ? Math.floor(diskInfo.size_bytes / (1024 * 1024 * 1024)) : 0;
+      const suggestedC = diskGiB > 0 && diskGiB <= 140 ? Math.max(40, Math.floor(diskGiB * 0.6)) : Math.min(snapshot.config.c_size_gb || 100, 100);
+      setLayoutMode(diskGiB > 0 && diskGiB < (snapshot.config.c_size_gb || 100) ? "full_c" : "split_cd");
+      setLayoutCSizeGB(suggestedC);
+      setLayoutCustomParts([
+        { label: "Windows", size_gb: suggestedC, fill_remaining: false },
+        { label: "Data", size_gb: 0, fill_remaining: true },
+      ]);
+    }
+  };
   const mc = snapshot.multicast;
   const mcProbe = snapshot.network?.multicast_probe;
   const isProbing = probingMulticast || mcProbe?.status === "running";
@@ -355,6 +405,11 @@ export function PXEQueueTab({
                                 #{c.short_code}
                               </Badge>
                             )}
+                            {c.layout_override && (
+                              <Badge variant="secondary" className="border-sky-500/40 bg-sky-500/15 text-[10px] text-sky-600 dark:text-sky-400">
+                                {formatLayoutOverrideBadge(c.layout_override)}
+                              </Badge>
+                            )}
                           </div>
                           <div className="font-mono text-xs text-muted-foreground">
                             {c.registration.ip} · {c.registration.mac}
@@ -475,6 +530,17 @@ export function PXEQueueTab({
                               >
                                 <HardDriveDownload className="mr-1 size-3.5" />
                                 Capture Image
+                              </Button>
+                            )}
+                            {["pending_approval", "failed", "rejected"].includes(c.state) && !isCapture && (
+                              <Button
+                                size="sm"
+                                variant={c.layout_override || c.capacity_error ? "secondary" : "outline"}
+                                onClick={() => openLayoutDialog(c)}
+                                title="Ghi đè kiểu chia phân vùng riêng cho máy này"
+                              >
+                                <SlidersHorizontal className="mr-1 size-3.5" />
+                                Chia ổ riêng
                               </Button>
                             )}
                             {["pending_approval", "failed", "rejected"].includes(c.state) && !isCapture && (
@@ -801,6 +867,193 @@ export function PXEQueueTab({
               }}
             >
               Chọn tất cả (toàn bộ ảnh)
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(layoutClient)} onOpenChange={(open) => !open && setLayoutClient(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              Chia ổ riêng — {layoutClient?.display_name || layoutClient?.assigned_hostname || layoutClient?.id}
+            </DialogTitle>
+            <DialogDescription>
+              Ghi đè cấu hình phân vùng riêng cho máy này (không ảnh hưởng cấu hình chung{" "}
+              <code>{snapshot.config.layout_mode}</code>
+              {snapshot.config.layout_mode === "split_cd" ? ` · C: ${snapshot.config.c_size_gb} GB` : ""}).
+              {(() => {
+                if (!layoutClient) return null;
+                const ds = layoutClient.registration.disks ?? [];
+                const p = selectedDisks[layoutClient.id] || layoutClient.target_disk || ds[0]?.path || "";
+                const info = ds.find((d) => d.path === p);
+                return info ? ` Ổ đang chọn: ${info.path} (${formatBytes(info.size_bytes)}).` : null;
+              })()}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>Kiểu chia ổ cho máy này</Label>
+              <Select
+                value={layoutMode}
+                onValueChange={(v) => {
+                  if (v) setLayoutMode(v as "default" | LayoutMode);
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue>
+                    {layoutMode === "default"
+                      ? "Dùng theo cấu hình chung"
+                      : layoutMode === "full_c"
+                        ? "Gộp 1 ổ C: duy nhất (Full C:)"
+                        : layoutMode === "split_cd"
+                          ? "Chia 2 ổ C: + D: (tùy chỉnh dung lượng C:)"
+                          : "Tùy chỉnh nhiều phân vùng (1–4 ổ)"}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="default">Dùng theo cấu hình chung</SelectItem>
+                  <SelectItem value="full_c">Gộp 1 ổ C: duy nhất (Full C:)</SelectItem>
+                  <SelectItem value="split_cd">Chia 2 ổ C: + D: (tùy chỉnh dung lượng C:)</SelectItem>
+                  <SelectItem value="custom">Tùy chỉnh nhiều phân vùng (1–4 ổ)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {layoutMode === "split_cd" && (
+              <div className="space-y-1.5">
+                <Label htmlFor="client-override-c-size">Dung lượng ổ C: riêng (GB)</Label>
+                <Input
+                  id="client-override-c-size"
+                  type="number"
+                  min={20}
+                  max={4000}
+                  value={layoutCSizeGB}
+                  onChange={(e) => setLayoutCSizeGB(parseInt(e.target.value, 10) || 60)}
+                />
+              </div>
+            )}
+
+            {layoutMode === "custom" && (
+              <div className="space-y-2.5 border-t border-border pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Phân vùng tùy chỉnh (tối đa 4 ổ: C:, D:, E:, F:)
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={layoutCustomParts.length >= 4}
+                    onClick={() =>
+                      setLayoutCustomParts((prev) => [
+                        ...prev,
+                        { label: `Data${prev.length}`, size_gb: 30, fill_remaining: false },
+                      ])
+                    }
+                  >
+                    <Plus className="mr-1 size-3.5" />
+                    Thêm ổ
+                  </Button>
+                </div>
+                {layoutCustomParts.map((part, idx) => {
+                  const letter = ["C", "D", "E", "F"][idx] || "?";
+                  return (
+                    <div key={idx} className="grid grid-cols-12 items-center gap-2">
+                      <span className="col-span-1 font-mono text-xs font-semibold">{letter}:</span>
+                      <Input
+                        className="col-span-4 h-8 text-xs"
+                        value={part.label}
+                        placeholder="Nhãn ổ"
+                        onChange={(e) =>
+                          setLayoutCustomParts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, label: e.target.value } : item))
+                          )
+                        }
+                      />
+                      <Input
+                        className="col-span-3 h-8 text-xs"
+                        type="number"
+                        min={1}
+                        disabled={part.fill_remaining}
+                        value={part.fill_remaining ? "" : part.size_gb}
+                        placeholder={part.fill_remaining ? "Phần còn lại" : "GB"}
+                        onChange={(e) =>
+                          setLayoutCustomParts((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, size_gb: parseInt(e.target.value, 10) || 0 } : item
+                            )
+                          )
+                        }
+                      />
+                      <label className="col-span-3 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <Checkbox
+                          checked={part.fill_remaining}
+                          onCheckedChange={(v) =>
+                            setLayoutCustomParts((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, fill_remaining: Boolean(v), size_gb: Boolean(v) ? 0 : item.size_gb || 30 }
+                                  : Boolean(v)
+                                    ? { ...item, fill_remaining: false }
+                                    : item
+                              )
+                            )
+                          }
+                        />
+                        Còn lại
+                      </label>
+                      <div className="col-span-1 flex justify-end">
+                        {idx > 0 && (
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setLayoutCustomParts((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                          >
+                            <Trash2 className="size-3.5 text-destructive" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={layoutSaving} onClick={() => setLayoutClient(null)}>
+              Hủy
+            </Button>
+            <Button
+              disabled={layoutSaving || !layoutClient}
+              onClick={async () => {
+                if (!layoutClient) return;
+                setLayoutSaving(true);
+                try {
+                  const payload: ClientLayoutOverride | null =
+                    layoutMode === "default"
+                      ? null
+                      : layoutMode === "full_c"
+                        ? { layout_mode: "full_c" }
+                        : layoutMode === "split_cd"
+                          ? { layout_mode: "split_cd", c_size_gb: layoutCSizeGB }
+                          : { layout_mode: "custom", custom_partitions: layoutCustomParts };
+                  if (onSetClientLayout) {
+                    await onSetClientLayout(layoutClient, payload);
+                  } else {
+                    await apiRequest(`/api/clients/${encodeURIComponent(layoutClient.id)}/layout`, {
+                      method: "POST",
+                      body: JSON.stringify({ layout_override: payload }),
+                    });
+                  }
+                  setLayoutClient(null);
+                } finally {
+                  setLayoutSaving(false);
+                }
+              }}
+            >
+              {layoutSaving ? "Đang lưu..." : "Lưu chia ổ riêng"}
             </Button>
           </DialogFooter>
         </DialogContent>

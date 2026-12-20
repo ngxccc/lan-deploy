@@ -22,7 +22,7 @@ import {
 } from "@/lib/server-client";
 import { useBeforeUnload } from "@/lib/router";
 import { useDraftConfig } from "@/lib/use-draft-config";
-import type { ClientStatus, DeployConfig, ServerSnapshot } from "@/types/api";
+import type { ClientLayoutOverride, ClientStatus, DeployConfig, ServerSnapshot } from "@/types/api";
 import type { StartCaptureRequest } from "@/types/api";
 import { PXEConfigTab } from "@/views/pxe/config-tab";
 import { PXEImagesTab } from "@/views/pxe/images-tab";
@@ -106,6 +106,24 @@ export function PXEWorkflowView({
       },
       onFinally: () => setSaving(false),
     });
+  }
+
+  async function handleSetClientLayout(
+    c: ClientStatus,
+    override: ClientLayoutOverride | null
+  ) {
+    try {
+      await serverClient.setClientLayout(c.id, override);
+      toast.success(
+        override
+          ? `Đã lưu chia ổ riêng cho ${c.display_name || c.id}`
+          : `Đã đưa ${c.display_name || c.id} về cấu hình chia ổ chung`
+      );
+      onRefreshSnapshot();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lưu chia ổ riêng thất bại");
+      throw err;
+    }
   }
 
   function handleApproveClient(c: ClientStatus) {
@@ -306,6 +324,7 @@ export function PXEWorkflowView({
               setSelectedDisks((prev) => ({ ...prev, [id]: path }))
             }
             onApproveClient={handleApproveClient}
+            onSetClientLayout={handleSetClientLayout}
             onStartCapture={handleStartCapture}
             onAutoShareCapturesSMB={handleAutoShareCapturesSMB}
             onApproveAll={handleApproveAll}

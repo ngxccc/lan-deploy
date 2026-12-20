@@ -251,7 +251,7 @@ func (r *runnerState) mirrorOffice365HTTP(ctx context.Context, serverURL, destDi
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return err
 		}
-		segs := strings.Split(cleanRel, "/")
+		segs := strings.Split(filepath.ToSlash(cleanRel), "/")
 		for i, s := range segs {
 			segs[i] = url.PathEscape(s)
 		}

@@ -69,6 +69,23 @@ describe("go hygiene guardrails", () => {
     expect(evaluateGoHygiene("internal/postinstall/office365.go", good)).toEqual([]);
   });
 
+  it("rejects strings.Split(cleanRel, \"/\") without filepath.ToSlash after contract.SanitizeRelPath()", () => {
+    const bad = [
+      "cleanRel, err := contract.SanitizeRelPath(trimmed)",
+      'if err != nil || cleanRel == "" { return err }',
+      'segs := strings.Split(cleanRel, "/")',
+    ].join("\n");
+    const hits = evaluateGoHygiene("internal/postinstall/office365.go", bad);
+    expect(hits.some((h) => h.rule === "go-sanitize-relpath-slash-split")).toBe(true);
+
+    const good = [
+      "cleanRel, err := contract.SanitizeRelPath(trimmed)",
+      'if err != nil || cleanRel == "" { return err }',
+      'segs := strings.Split(filepath.ToSlash(cleanRel), "/")',
+    ].join("\n");
+    expect(evaluateGoHygiene("internal/postinstall/office365.go", good)).toEqual([]);
+  });
+
   it("rejects legacy HookRunOnce / HookSetupComplete duplicate constants", () => {
     const bad = 'm.Hook = HookRunOnce\n';
     const hits = evaluateGoHygiene("internal/contract/postinstall.go", bad);

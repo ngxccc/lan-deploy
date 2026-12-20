@@ -197,3 +197,30 @@ func TestAgentCaptureDryRunEndToEnd(t *testing.T) {
 		t.Fatalf("expected final progress state=completed, got %q", finalState)
 	}
 }
+
+func TestBuildPartcloneCaptureCommand(t *testing.T) {
+	specZst, err := BuildPartcloneCaptureCommand("/dev/sda3", "/mnt/captures/win11.img.zst", "xpress")
+	if err != nil {
+		t.Fatalf("BuildPartcloneCaptureCommand(.img.zst): %v", err)
+	}
+	if specZst.Name != "zstd" || specZst.PipeFrom == nil || specZst.PipeFrom.Name != "partclone.ntfs" {
+		t.Fatalf("expected partclone.ntfs | zstd pipeline, got %+v", specZst)
+	}
+	if strings.Join(specZst.PipeFrom.Args, " ") != "-c -s /dev/sda3 -o -" {
+		t.Fatalf("unexpected partclone args: %v", specZst.PipeFrom.Args)
+	}
+	if strings.Join(specZst.Args, " ") != "-T0 -1 -f -o /mnt/captures/win11.img.zst" {
+		t.Fatalf("unexpected zstd args: %v", specZst.Args)
+	}
+
+	specRaw, err := BuildPartcloneCaptureCommand("/dev/nvme0n1p3", "/mnt/captures/win11.partclone", "")
+	if err != nil {
+		t.Fatalf("BuildPartcloneCaptureCommand(.partclone): %v", err)
+	}
+	if specRaw.PipeFrom != nil || specRaw.Name != "partclone.ntfs" {
+		t.Fatalf("expected direct partclone.ntfs command, got %+v", specRaw)
+	}
+	if strings.Join(specRaw.Args, " ") != "-c -s /dev/nvme0n1p3 -o /mnt/captures/win11.partclone" {
+		t.Fatalf("unexpected raw partclone args: %v", specRaw.Args)
+	}
+}

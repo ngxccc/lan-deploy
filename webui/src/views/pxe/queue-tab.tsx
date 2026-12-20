@@ -128,7 +128,7 @@ export function PXEQueueTab({
   const [allowUSBByClient, setAllowUSBByClient] = useState<Record<string, boolean>>({});
   const clients = snapshot.clients ?? [];
   const [captureClient, setCaptureClient] = useState<ClientStatus | null>(null);
-  const [captureEngine, setCaptureEngine] = useState<"wimlib" | "terabyte">("wimlib");
+  const [captureEngine, setCaptureEngine] = useState<"wimlib" | "terabyte" | "partclone">("wimlib");
   const [captureOutput, setCaptureOutput] = useState("windows-golden.wim");
   const terabyteAvailable = (snapshot.plugins ?? []).some(
     (p) => p.engine === "terabyte" && p.available
@@ -757,45 +757,57 @@ export function PXEQueueTab({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
-            {terabyteAvailable && (
-              <div className="space-y-1">
-                <Label>Engine capture</Label>
-                <Select
-                  value={captureEngine}
-                  onValueChange={(v) => {
-                    if (v !== "wimlib" && v !== "terabyte") return;
-                    setCaptureEngine(v);
-                    setCaptureOutput((prev) => {
-                      const base = prev.trim().replace(/\.(wim|esd|tbi)$/i, "") || "windows-golden";
-                      return `${base}.${v === "terabyte" ? "tbi" : "wim"}`;
-                    });
-                  }}
-                >
-                  <SelectTrigger size="sm">
-                    <SelectValue>
-                      {captureEngine === "terabyte"
-                        ? "TeraByte imagel (.tbi)"
+            <div className="space-y-1">
+              <Label>Engine capture</Label>
+              <Select
+                value={captureEngine}
+                onValueChange={(v) => {
+                  if (v !== "wimlib" && v !== "terabyte" && v !== "partclone") return;
+                  setCaptureEngine(v);
+                  setCaptureOutput((prev) => {
+                    const base = prev.trim().replace(/\.(img\.zst|partclone|wim|esd|tbi)$/i, "") || "windows-golden";
+                    const ext = v === "terabyte" ? "tbi" : v === "partclone" ? "img.zst" : "wim";
+                    return `${base}.${ext}`;
+                  });
+                }}
+              >
+                <SelectTrigger size="sm">
+                  <SelectValue>
+                    {captureEngine === "terabyte"
+                      ? "TeraByte imagel (.tbi)"
+                      : captureEngine === "partclone"
+                        ? "Partclone (.img.zst · Stream nhanh)"
                         : "wimlib-imagex (.wim / .esd)"}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="wimlib">wimlib-imagex (.wim / .esd)</SelectItem>
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="wimlib">wimlib-imagex (.wim / .esd)</SelectItem>
+                  <SelectItem value="partclone">Partclone (.img.zst · Stream nhanh)</SelectItem>
+                  {terabyteAvailable && (
                     <SelectItem value="terabyte">TeraByte imagel (.tbi)</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
+                  )}
+                </SelectContent>
+              </Select>
+            </div>
             <div className="space-y-1">
               <Label htmlFor="capture-output">
                 {captureEngine === "terabyte"
                   ? "Tên file đầu ra (.tbi)"
-                  : "Tên file đầu ra (.wim / .esd)"}
+                  : captureEngine === "partclone"
+                    ? "Tên file đầu ra (.img.zst / .partclone)"
+                    : "Tên file đầu ra (.wim / .esd)"}
               </Label>
               <Input
                 id="capture-output"
                 value={captureOutput}
                 onChange={(e) => setCaptureOutput(e.target.value)}
-                placeholder={captureEngine === "terabyte" ? "win11-golden.tbi" : "win11-golden.wim"}
+                placeholder={
+                  captureEngine === "terabyte"
+                    ? "win11-golden.tbi"
+                    : captureEngine === "partclone"
+                      ? "win11-golden.img.zst"
+                      : "win11-golden.wim"
+                }
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -809,7 +821,9 @@ export function PXEQueueTab({
                   <Select value={captureCompression} onValueChange={(v) => { if (v === "lzx" || v === "xpress" || v === "lzms") setCaptureCompression(v); }}>
                     <SelectTrigger size="sm">
                       <SelectValue>
-                        {captureCompression === "lzx" ? "LZX (Chuẩn · Khuyên dùng)" : captureCompression === "xpress" ? "XPRESS (Nhanh)" : "LZMS (Nhỏ nhất · Chậm)"}
+                        {captureEngine === "partclone"
+                          ? (captureCompression === "lzx" ? "Zstd -3 (Chuẩn · Khuyên dùng)" : captureCompression === "xpress" ? "Zstd -1 (Nhanh)" : "Zstd -9 (Nhỏ nhất · Chậm)")
+                          : (captureCompression === "lzx" ? "LZX (Chuẩn · Khuyên dùng)" : captureCompression === "xpress" ? "XPRESS (Nhanh)" : "LZMS (Nhỏ nhất · Chậm)")}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
@@ -937,7 +951,7 @@ export function PXEQueueTab({
                 onStartCapture(captureClient, {
                   output_name: captureOutput.trim(),
                   engine: captureEngine,
-                  compression: captureEngine === "wimlib" ? captureCompression : undefined,
+                  compression: captureEngine === "terabyte" ? undefined : captureCompression,
                   source_partition: captureSourcePart.trim() || undefined,
                   post_action: capturePostAction,
                 });

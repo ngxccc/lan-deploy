@@ -1862,3 +1862,40 @@ func TestHTTPWingetResolveEndpointAndCache(t *testing.T) {
 		t.Fatalf("expected 3 upstream hits total (1 uncached lookup shared by 3 clients), got %d", upstreamHits)
 	}
 }
+
+func TestValidateCaptureEngineOutputPartclone(t *testing.T) {
+	cases := []struct {
+		name      string
+		engine    contract.EngineType
+		raw       string
+		wantEng   contract.EngineType
+		wantName  string
+		wantError bool
+	}{
+		{"auto img.zst", "", "win11-golden.img.zst", contract.EnginePartclone, "win11-golden.img.zst", false},
+		{"auto partclone", "", "win11-golden.partclone", contract.EnginePartclone, "win11-golden.partclone", false},
+		{"explicit default ext", contract.EnginePartclone, "win11-golden", contract.EnginePartclone, "win11-golden.img.zst", false},
+		{"explicit raw ext", contract.EnginePartclone, "lab.partclone", contract.EnginePartclone, "lab.partclone", false},
+		{"reject wim mismatch", contract.EnginePartclone, "win11.wim", "", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotEng, gotName, err := ValidateCaptureEngineOutput(tc.engine, tc.raw, false)
+			if tc.wantError {
+				if err == nil {
+					t.Fatalf("expected error, got %s %s", gotEng, gotName)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if gotEng != tc.wantEng || gotName != tc.wantName {
+				t.Fatalf("got (%s, %s), want (%s, %s)", gotEng, gotName, tc.wantEng, tc.wantName)
+			}
+		})
+	}
+	if got, err := ValidateCaptureOutputName("golden.img.zst"); err != nil || got != "golden.img.zst" {
+		t.Fatalf("ValidateCaptureOutputName(.img.zst) = (%q, %v)", got, err)
+	}
+}

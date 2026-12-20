@@ -84,33 +84,55 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
+            bootassets/vmlinuz
+            /tmp/trimmed-mods
+          key: kernel-v2-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/trim-kernel-modules.sh') }}
+
+      - name: Restore bootassets cache
+        id: bootassets-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
             bootassets/undionly.kpxe
             bootassets/ipxe.efi
             bootassets/wimboot
             bootassets/shimx64.efi
             bootassets/grubx64.efi
-            bootassets/vmlinuz
-            /tmp/trimmed-mods
-          key: kernel-bootassets-v1-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/trim-kernel-modules.sh', 'scripts/fetch-bootassets.sh') }}
+          key: bootassets-v2-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/fetch-bootassets.sh') }}
 
-      - name: Install kernel
+      - name: Extract kernel & trim modules
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y -qq linux-image-generic
+          IMG_PKG="$(apt-cache depends linux-image-generic | awk '/Depends: linux-image-[0-9]/ {print $2; exit}')"
+          test -n "${IMG_PKG}"
+          KVER="${IMG_PKG#linux-image-}"
+          KDIR="$(mktemp -d /tmp/kernel-deb.XXXXXX)"
+          trap 'rm -rf "${KDIR}"' EXIT
+          (
+            cd "${KDIR}"
+            apt-get download "${IMG_PKG}" "linux-modules-${KVER}" "linux-modules-extra-${KVER}"
+            for deb in *.deb; do
+              dpkg-deb -x "${deb}" "${KDIR}/root"
+            done
+          )
+          mkdir -p bootassets
+          VMLINUZ_PATH="$(ls -1t "${KDIR}/root/boot/vmlinuz-"* | head -n 1)"
+          cp -f "${VMLINUZ_PATH}" bootassets/vmlinuz
+          chmod 644 bootassets/vmlinuz
+          if [[ -d "${KDIR}/root/usr/lib/modules/${KVER}" && ! -d "${KDIR}/root/lib/modules/${KVER}" ]]; then
+            mkdir -p "${KDIR}/root/lib"
+            ln -s ../usr/lib/modules "${KDIR}/root/lib/modules"
+          fi
+          /sbin/depmod -b "${KDIR}/root" "${KVER}"
+          ./scripts/trim-kernel-modules.sh --src "${KDIR}/root/lib/modules/${KVER}" --out /tmp/trimmed-mods
 
       - name: Fetch bootassets
-        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        if: steps.bootassets-cache.outputs.cache-hit != 'true'
         run: |
-          make bootassets
-          GENERIC_VMLINUZ="$(ls -1t /boot/vmlinuz-*-generic | head -n 1)"
-          sudo cp -f "${GENERIC_VMLINUZ}" bootassets/vmlinuz
-          sudo chown "$(id -u):$(id -g)" bootassets/vmlinuz
-          chmod 644 bootassets/vmlinuz
-
-      - name: Trim kernel modules
-        if: steps.kernel-cache.outputs.cache-hit != 'true'
-        run: ./scripts/trim-kernel-modules.sh --out /tmp/trimmed-mods
+          sudo apt-get update -qq
+          ./scripts/fetch-bootassets.sh --no-kernel
 
       - name: Resolve kernel version
         id: kernel-ver

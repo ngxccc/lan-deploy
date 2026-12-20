@@ -134,11 +134,21 @@ func (r *Resolver) resolveUncached(ctx context.Context, pkgID string) (ResolvedI
 		return ResolvedInstaller{}, fmt.Errorf("list winget-pkgs versions for %s: %w", pkgID, err)
 	}
 
-	var versions []string
+	var versionDirs []string
+	var allDirs []string
 	for _, e := range entries {
-		if e.Type == "dir" && strings.TrimSpace(e.Name) != "" && !strings.HasPrefix(e.Name, ".") {
-			versions = append(versions, e.Name)
+		name := strings.TrimSpace(e.Name)
+		if e.Type != "dir" || name == "" || strings.HasPrefix(name, ".") {
+			continue
 		}
+		allDirs = append(allDirs, name)
+		if isLikelyVersionDir(name) {
+			versionDirs = append(versionDirs, name)
+		}
+	}
+	versions := versionDirs
+	if len(versions) == 0 {
+		versions = allDirs
 	}
 	if len(versions) == 0 {
 		return ResolvedInstaller{}, fmt.Errorf("no manifest versions found in winget-pkgs for %s", pkgID)
@@ -146,32 +156,44 @@ func (r *Resolver) resolveUncached(ctx context.Context, pkgID string) (ResolvedI
 	sort.Slice(versions, func(i, j int) bool {
 		return compareVersionStrings(versions[i], versions[j]) < 0
 	})
-	latestVer := versions[len(versions)-1]
-
-	verURL := versionsURL + "/" + url.PathEscape(latestVer)
-	files, err := fetchGitHubDir(ctx, client, verURL)
-	if err != nil {
-		return ResolvedInstaller{}, fmt.Errorf("list winget-pkgs manifest files for %s@%s: %w", pkgID, latestVer, err)
-	}
 
 	installerSuffix := strings.ToLower(pkgID + ".installer.yaml")
 	singletonName := strings.ToLower(pkgID + ".yaml")
-	var downloadURL string
-	for _, f := range files {
-		if f.Type != "file" || strings.TrimSpace(f.DownloadURL) == "" {
-			continue
+
+	// Probe up to 5 newest candidate directories in descending order so any nested
+	// sub-package folder (e.g. Google/Chrome/EXE or Beta/Canary) is skipped cleanly.
+	var latestVer, downloadURL string
+	const maxProbe = 5
+	probed := 0
+	for idx := len(versions) - 1; idx >= 0 && probed < maxProbe; idx-- {
+		cand := versions[idx]
+		probed++
+		verURL := versionsURL + "/" + url.PathEscape(cand)
+		files, err := fetchGitHubDir(ctx, client, verURL)
+		if err != nil {
+			return ResolvedInstaller{}, fmt.Errorf("list winget-pkgs manifest files for %s@%s: %w", pkgID, cand, err)
 		}
-		lowerName := strings.ToLower(f.Name)
-		if lowerName == installerSuffix || strings.HasSuffix(lowerName, ".installer.yaml") {
-			downloadURL = f.DownloadURL
+		for _, f := range files {
+			if f.Type != "file" || strings.TrimSpace(f.DownloadURL) == "" {
+				continue
+			}
+			lowerName := strings.ToLower(f.Name)
+			if lowerName == installerSuffix || strings.HasSuffix(lowerName, ".installer.yaml") {
+				downloadURL = f.DownloadURL
+				latestVer = cand
+				break
+			}
+			if lowerName == singletonName && downloadURL == "" {
+				downloadURL = f.DownloadURL
+				latestVer = cand
+			}
+		}
+		if downloadURL != "" {
 			break
-		}
-		if lowerName == singletonName && downloadURL == "" {
-			downloadURL = f.DownloadURL
 		}
 	}
 	if downloadURL == "" {
-		return ResolvedInstaller{}, fmt.Errorf("installer manifest YAML not found for %s@%s", pkgID, latestVer)
+		return ResolvedInstaller{}, fmt.Errorf("installer manifest YAML not found for %s@%s", pkgID, versions[len(versions)-1])
 	}
 
 	rawYAML, err := fetchRawText(ctx, client, downloadURL)
@@ -611,4 +633,19 @@ func splitVersionTokens(s string) []string {
 	return strings.FieldsFunc(strings.TrimSpace(s), func(r rune) bool {
 		return r == '.' || r == '-' || r == '_'
 	})
+}
+
+// isLikelyVersionDir distinguishes real Winget version directories (e.g. "132.0.6834.83", "v2.4.0")
+// from sibling sub-package folders inside microsoft/winget-pkgs (e.g. "EXE", "Beta", "Canary", "Dev").
+func isLikelyVersionDir(name string) bool {
+	if name == "" {
+		return false
+	}
+	if name[0] >= '0' && name[0] <= '9' {
+		return true
+	}
+	if (name[0] == 'v' || name[0] == 'V') && len(name) > 1 && name[1] >= '0' && name[1] <= '9' {
+		return true
+	}
+	return false
 }

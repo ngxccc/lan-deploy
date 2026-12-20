@@ -35,6 +35,7 @@ type RunnerConfig struct {
 	HTTPClient    *http.Client
 	Now           func() time.Time
 	Logf          func(string, ...interface{})
+	Console       *ConsoleLogger
 }
 
 // AgentRunner orchestrates registration, polling, disk partitioning, image restore,
@@ -55,6 +56,7 @@ type AgentRunner struct {
 	transport     ArtifactTransport
 	now           func() time.Time
 	logf          func(string, ...interface{})
+	console       *ConsoleLogger
 	bootNICName   string
 }
 
@@ -100,6 +102,10 @@ func NewRunner(cfg RunnerConfig, host HostAdapter, transport ArtifactTransport) 
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	logf := cfg.Logf
+	if logf == nil && cfg.Console != nil {
+		logf = cfg.Console.Logf
+	}
 	return &AgentRunner{
 		serverURL:     serverURL,
 		serverHost:    parsedURL.Hostname(),
@@ -113,7 +119,8 @@ func NewRunner(cfg RunnerConfig, host HostAdapter, transport ArtifactTransport) 
 		host:          host,
 		transport:     transport,
 		now:           nowFn,
-		logf:          cfg.Logf,
+		logf:          logf,
+		console:       cfg.Console,
 	}, nil
 }
 
@@ -190,8 +197,12 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 		return err
 	}
 	shortCode := contract.ShortPairingCode(reg.IP, reg.MAC)
-	r.log("[AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
-		shortCode, r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
+	if r.console != nil {
+		r.console.PrintBanner(shortCode, r.serverURL, string(reg.Firmware), reg.MAC, reg.IP, string(reg.Mode), len(reg.Disks))
+	} else {
+		r.log("[AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
+			shortCode, r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
+	}
 
 	clientID, err := r.RegisterWithRetry(ctx, reg)
 	if err != nil {
@@ -216,9 +227,11 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 				CurrentStep:     "Capture Failed",
 				ErrorMessage:    err.Error(),
 			})
+			_ = r.UploadLogs(ctx, clientID)
 			return err
 		}
 		r.log("[CAPTURE] Capture completed successfully.")
+		_ = r.UploadLogs(ctx, clientID)
 		return r.host.PowerAction(ctx, poll.CaptureTask.PostAction)
 	}
 	if r.mode == contract.AgentModeCapture {
@@ -238,10 +251,12 @@ func (r *AgentRunner) Run(ctx context.Context) error {
 			CurrentStep:     "Failed",
 			ErrorMessage:    err.Error(),
 		})
+		_ = r.UploadLogs(ctx, clientID)
 		return err
 	}
 
 	r.log("[AGENT] Deployment completed successfully.")
+	_ = r.UploadLogs(ctx, clientID)
 	return r.host.PowerAction(ctx, task.PostAction)
 }
 
@@ -255,8 +270,12 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 		return err
 	}
 	shortCode := contract.ShortPairingCode(reg.IP, reg.MAC)
-	r.log("[AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
-		shortCode, r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
+	if r.console != nil {
+		r.console.PrintBanner(shortCode, r.serverURL, string(reg.Firmware), reg.MAC, reg.IP, string(reg.Mode), len(reg.Disks))
+	} else {
+		r.log("[AGENT] Pairing Code: %s | Server: %s | Firmware: %s | MAC: %s | IP: %s | Disks: %d",
+			shortCode, r.serverURL, reg.Firmware, reg.MAC, reg.IP, len(reg.Disks))
+	}
 
 	clientID, err := r.RegisterWithRetry(ctx, reg)
 	if err != nil {
@@ -291,12 +310,14 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 					CurrentStep:     "Capture Failed",
 					ErrorMessage:    err.Error(),
 				})
+				_ = r.UploadLogs(ctx, clientID)
 				if err := sleepWithContext(ctx, r.pollInterval); err != nil {
 					return err
 				}
 				continue
 			}
 			r.log("[CAPTURE] Capture completed successfully.")
+			_ = r.UploadLogs(ctx, clientID)
 			return r.host.PowerAction(ctx, poll.CaptureTask.PostAction)
 		}
 		if r.mode == contract.AgentModeCapture {
@@ -320,6 +341,7 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 				CurrentStep:     "Failed",
 				ErrorMessage:    err.Error(),
 			})
+			_ = r.UploadLogs(ctx, clientID)
 			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
 				return err
 			}
@@ -327,6 +349,7 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 		}
 
 		r.log("[AGENT] Deployment completed successfully.")
+		_ = r.UploadLogs(ctx, clientID)
 		return r.host.PowerAction(ctx, task.PostAction)
 	}
 }
@@ -464,8 +487,12 @@ func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFa
 	}
 }
 
-// ReportProgress sends a progress update to the server.
+// ReportProgress sends a progress update to the server and mirrors a throttled
+// [PROGRESS] line onto the client console.
 func (r *AgentRunner) ReportProgress(ctx context.Context, upd contract.ProgressUpdate) error {
+	if r.console != nil {
+		r.console.LogProgress(upd)
+	}
 	if upd.NIC == nil && !r.dryRun && r.bootNICName != "" {
 		upd.NIC = deploy.ProbeNICStats(r.bootNICName)
 	}
@@ -485,6 +512,35 @@ func (r *AgentRunner) ReportProgress(ctx context.Context, upd contract.ProgressU
 		return err
 	}
 	_ = resp.Body.Close()
+	return nil
+}
+
+// UploadLogs posts the buffered client console log (<= 256 KiB) to
+// POST /api/clients/{id}/logs so administrators can inspect it in the WebUI.
+func (r *AgentRunner) UploadLogs(ctx context.Context, clientID string) error {
+	if r.console == nil || strings.TrimSpace(clientID) == "" {
+		return nil
+	}
+	snapshot := r.console.Snapshot()
+	if strings.TrimSpace(snapshot) == "" {
+		return nil
+	}
+	uploadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	endpoint := fmt.Sprintf("%s%s/%s/logs", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
+	req, err := http.NewRequestWithContext(uploadCtx, http.MethodPost, endpoint, strings.NewReader(snapshot))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("upload client logs HTTP %d", resp.StatusCode)
+	}
 	return nil
 }
 

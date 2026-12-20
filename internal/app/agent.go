@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"time"
@@ -49,6 +48,22 @@ func RunAgent(ctx context.Context, args []string, _ io.Writer, stderr io.Writer)
 		return fmt.Errorf("create work dir %s: %w", *workDirFlag, err)
 	}
 
+	primaryOut := stderr
+	if primaryOut == nil {
+		primaryOut = os.Stderr
+	}
+	consoleOpts := agent.ConsoleLoggerOptions{
+		Primary:        primaryOut,
+		MaxBufferBytes: agent.MaxConsoleLogBufferBytes,
+	}
+	if !*dryRunFlag {
+		consoleOpts.AutoOpenTTYs = true
+		consoleOpts.LogFilePath = "/var/log/lan-deploy.log"
+		consoleOpts.InitLogPath = "/var/log/lan-deploy-init.log"
+	}
+	consoleLog := agent.NewConsoleLogger(consoleOpts)
+	defer func() { _ = consoleLog.Close() }()
+
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	var (
 		host      agent.HostAdapter
@@ -58,15 +73,15 @@ func RunAgent(ctx context.Context, args []string, _ io.Writer, stderr io.Writer)
 		host = &agent.DryRunHost{
 			MockMAC:   *mockMACFlag,
 			StepDelay: 300 * time.Millisecond,
-			Logf:      log.Printf,
+			Logf:      consoleLog.Logf,
 		}
 		transport = &agent.DryRunTransport{
 			HTTPClient: httpClient,
-			Logf:       log.Printf,
+			Logf:       consoleLog.Logf,
 		}
 	} else {
 		host = &agent.LiveHost{
-			Logf: log.Printf,
+			Logf: consoleLog.Logf,
 		}
 		transport = &agent.HTTPArtifactTransport{
 			HTTPClient: httpClient,
@@ -80,7 +95,8 @@ func RunAgent(ctx context.Context, args []string, _ io.Writer, stderr io.Writer)
 		MockFirmware: *mockFWFlag,
 		DryRun:       *dryRunFlag,
 		HTTPClient:   httpClient,
-		Logf:         log.Printf,
+		Logf:         consoleLog.Logf,
+		Console:      consoleLog,
 	}, host, transport)
 	if err != nil {
 		return fmt.Errorf("[AGENT] Init failed: %w", err)

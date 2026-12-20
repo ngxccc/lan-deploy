@@ -237,6 +237,7 @@ export interface ClientRegistration {
   secure_boot?: boolean;
   cifs_supported?: boolean;
   arch: string;
+  mode?: "deploy" | "capture";
   disks: DiskInfo[];
 }
 
@@ -284,6 +285,7 @@ export interface ClientStatus {
   last_seen?: string;
   started_at?: string;
   finished_at?: string;
+  capture_output_name?: string;
   has_postinstall_log?: boolean;
   postinstall_log_updated_at?: string;
 }
@@ -599,4 +601,12 @@ export interface ConsoleLogEntry {
   timestamp: string;
   level: ConsoleLogLevel | string;
   message: string;
+}
+
+export interface StartCaptureRequest {
+  output_name: string;
+  image_name?: string;
+  source_partition?: string;
+  compression?: "lzx" | "xpress" | "lzms";
+  post_action?: "reboot" | "shutdown" | "idle";
 }

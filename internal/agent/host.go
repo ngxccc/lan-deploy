@@ -23,6 +23,7 @@ type HostAdapter interface {
 	ProbeHardware(serverHost string) contract.ClientRegistration
 	FreeBytesAt(path string) uint64
 	MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (unmount func(), err error)
+	MountSMBRW(ctx context.Context, shareURL, username, password, mountPoint string) (unmount func(), err error)
 	MountNTFS(ctx context.Context, device, mountPoint string) (unmount func(), err error)
 	MountFAT(ctx context.Context, device, mountPoint string) (unmount func(), err error)
 	PowerAction(ctx context.Context, action contract.PostAction) error
@@ -104,6 +105,14 @@ func (l *LiveHost) ensureCIFSModule(ctx context.Context) error {
 }
 
 func (l *LiveHost) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
+	return l.mountSMBMode(ctx, shareURL, username, password, mountPoint, false)
+}
+
+func (l *LiveHost) MountSMBRW(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
+	return l.mountSMBMode(ctx, shareURL, username, password, mountPoint, true)
+}
+
+func (l *LiveHost) mountSMBMode(ctx context.Context, shareURL, username, password, mountPoint string, writable bool) (func(), error) {
 	share := contract.NormalizeSMBShareURL(shareURL)
 	if share == "" {
 		return nil, errors.New("mount SMB: empty share URL")
@@ -115,7 +124,11 @@ func (l *LiveHost) MountSMB(ctx context.Context, shareURL, username, password, m
 		return nil, fmt.Errorf("create smb mount dir: %w", err)
 	}
 
-	baseOpt := "guest,ro"
+	accessMode := "ro"
+	if writable {
+		accessMode = "rw"
+	}
+	baseOpt := "guest," + accessMode
 	if strings.TrimSpace(username) != "" {
 		credContent, err := BuildSMBCredentialsContent(username, password)
 		if err != nil {
@@ -138,7 +151,7 @@ func (l *LiveHost) MountSMB(ctx context.Context, shareURL, username, password, m
 		if err := credFile.Close(); err != nil {
 			return nil, fmt.Errorf("close SMB credentials file: %w", err)
 		}
-		baseOpt = "credentials=" + credPath + ",ro"
+		baseOpt = "credentials=" + credPath + "," + accessMode
 	}
 
 	optionAttempts := []string{
@@ -328,6 +341,10 @@ func (d *DryRunHost) RunStream(ctx context.Context, spec deploy.CommandSpec, onL
 		}
 	}
 	return nil
+}
+
+func (d *DryRunHost) MountSMBRW(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {
+	return d.MountSMB(ctx, shareURL, username, password, mountPoint)
 }
 
 func (d *DryRunHost) MountSMB(_ context.Context, shareURL, username, password, mountPoint string) (func(), error) {

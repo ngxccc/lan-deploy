@@ -101,6 +101,14 @@ const (
 	PostActionIdle     PostAction = "idle"
 )
 
+// AgentMode distinguishes normal PXE deployment clients from protected WIM capture clients.
+type AgentMode string
+
+const (
+	AgentModeDeploy  AgentMode = "deploy"
+	AgentModeCapture AgentMode = "capture"
+)
+
 // PostInstallHook chooses how Windows triggers the first-boot post-install runner.
 type PostInstallHook string
 
@@ -316,6 +324,7 @@ type ClientRegistration struct {
 	SecureBoot       bool         `json:"secure_boot"`
 	CIFSSupported    bool         `json:"cifs_supported,omitempty"` // true when Linux kernel /proc/filesystems supports cifs
 	Arch             string       `json:"arch"`                     // amd64, 386
+	Mode             AgentMode    `json:"mode,omitempty"`
 	Disks            []DiskInfo   `json:"disks"`
 }
 
@@ -458,6 +467,7 @@ type ClientStatus struct {
 	LastSeen                time.Time             `json:"last_seen"`
 	StartedAt               *time.Time            `json:"started_at,omitempty"`
 	FinishedAt              *time.Time            `json:"finished_at,omitempty"`
+	CaptureOutputName       string                `json:"capture_output_name,omitempty"`
 	HasPostInstallLog       bool                  `json:"has_postinstall_log,omitempty"`
 	PostInstallLogUpdatedAt *time.Time            `json:"postinstall_log_updated_at,omitempty"`
 }
@@ -498,12 +508,35 @@ type ProgressUpdate struct {
 	NIC             *NICInfo    `json:"nic,omitempty"`
 }
 
+// StartCaptureRequest carries operator parameters for POST /api/clients/{id}/capture.
+type StartCaptureRequest struct {
+	OutputName      string     `json:"output_name"`
+	ImageName       string     `json:"image_name,omitempty"`
+	SourcePartition string     `json:"source_partition,omitempty"`
+	Compression     string     `json:"compression,omitempty"`
+	PostAction      PostAction `json:"post_action,omitempty"`
+}
+
+// CaptureTask instructs a lan_mode=capture PXE agent to capture a Windows NTFS partition to .wim over SMB.
+type CaptureTask struct {
+	TaskID          string     `json:"task_id"`
+	SourcePartition string     `json:"source_partition,omitempty"`
+	OutputName      string     `json:"output_name"`
+	ImageName       string     `json:"image_name,omitempty"`
+	Compression     string     `json:"compression"`
+	CaptureSMBURL   string     `json:"capture_smb_url"`
+	CaptureSMBUser  string     `json:"capture_smb_user,omitempty"`
+	CaptureSMBPass  string     `json:"capture_smb_pass,omitempty"`
+	PostAction      PostAction `json:"post_action"`
+}
+
 // PollResponse is returned to the client agent when polling for approval and queue slot.
 type PollResponse struct {
 	State          ClientState            `json:"state"`
 	QueuePosition  int                    `json:"queue_position"`
 	ServerUnixTime int64                  `json:"server_unix_time"`
 	Task           *DeployTask            `json:"task,omitempty"`
+	CaptureTask    *CaptureTask           `json:"capture_task,omitempty"`
 	ProbeRequest   *NetworkProbeDirective `json:"probe_request,omitempty"`
 }
 

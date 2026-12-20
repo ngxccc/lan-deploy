@@ -23,6 +23,7 @@ import {
 import { useBeforeUnload } from "@/lib/router";
 import { useDraftConfig } from "@/lib/use-draft-config";
 import type { ClientStatus, DeployConfig, ServerSnapshot } from "@/types/api";
+import type { StartCaptureRequest } from "@/types/api";
 import { PXEConfigTab } from "@/views/pxe/config-tab";
 import { PXEImagesTab } from "@/views/pxe/images-tab";
 import { PXEPostInstallTab } from "@/views/pxe/postinstall-tab";
@@ -116,8 +117,27 @@ export function PXEWorkflowView({
     });
   }
 
+  function handleStartCapture(c: ClientStatus, req: StartCaptureRequest) {
+    void runServerAction(() => serverClient.startClientCapture(c.id, req), {
+      successMessage: `Đã gửi lệnh Capture ${req.output_name} cho ${c.display_name || c.id}`,
+      errorMessage: "Không thể bắt đầu Capture WIM",
+      onSuccess: onRefreshSnapshot,
+    });
+  }
+
+  function handleAutoShareCapturesSMB() {
+    void runServerAction(() => serverClient.autoShareCapturesSMB(), {
+      successMessage: (res) =>
+        res.share_url
+          ? `Đã tạo share ghi captures/: ${res.share_url}`
+          : "Đã tạo SMB share captures/ có quyền ghi",
+      errorMessage: "Lỗi tạo SMB share captures/",
+      onSuccess: onRefreshSnapshot,
+    });
+  }
+
   function handleApproveAll() {
-    const pendingCount = clients.filter((c) => c.state === "pending_approval").length;
+    const pendingCount = clients.filter((c) => c.state === "pending_approval" && c.registration.mode !== "capture").length;
     if (pendingCount === 0) {
       toast.info("Không có máy PXE nào đang chờ duyệt");
       return;
@@ -280,6 +300,8 @@ export function PXEWorkflowView({
               setSelectedDisks((prev) => ({ ...prev, [id]: path }))
             }
             onApproveClient={handleApproveClient}
+            onStartCapture={handleStartCapture}
+            onAutoShareCapturesSMB={handleAutoShareCapturesSMB}
             onApproveAll={handleApproveAll}
             onClientAction={handleClientAction}
             onInspectHardware={setHwClient}

@@ -150,6 +150,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.APIPathConfig, h.adminOnly(h.handleConfig))
 	h.mux.HandleFunc(contract.APIPathSMBAutoShare, h.adminOnly(h.handleSMBAutoShare))
 	h.mux.HandleFunc(contract.RouteSMBAutoSharePostInstall, h.adminOnly(h.handleSMBAutoSharePostInstall))
+	h.mux.HandleFunc(contract.RouteSMBAutoShareCaptures, h.adminOnly(h.handleSMBAutoShareCaptures))
 	h.mux.HandleFunc(contract.RouteOffice365Download, h.adminOnly(h.handleOffice365Download))
 	h.mux.HandleFunc(contract.RouteOffice365ConfigXML, h.handleOffice365ConfigXML)
 	h.mux.HandleFunc(contract.RouteOffice365InstallCmd, h.handleOffice365InstallCmd)

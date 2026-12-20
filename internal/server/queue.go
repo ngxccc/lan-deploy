@@ -58,7 +58,8 @@ type QueueManager struct {
 	clients      map[string]*contract.ClientStatus
 	clientOrder  []string
 	waitQueue    []string
-	clientTasks  map[string]string // clientID -> current TaskID
+	clientTasks  map[string]string                // clientID -> current TaskID
+	captureTasks map[string]*contract.CaptureTask // clientID -> active CaptureTask
 	waves        waveState
 	nextHostSeq  int
 	taskSeq      uint64
@@ -111,6 +112,7 @@ func NewQueueManager(opts QueueOptions) *QueueManager {
 		clientOrder:  make([]string, 0),
 		waitQueue:    make([]string, 0),
 		clientTasks:  make(map[string]string),
+		captureTasks: make(map[string]*contract.CaptureTask),
 		waves:        newWaveState(),
 		nextHostSeq:  cfgStore.Get().HostnameStartNum,
 		observers:    make(map[uint64]func()),
@@ -300,7 +302,12 @@ func (q *QueueManager) RegisterClient(reg contract.ClientRegistration) contract.
 
 	var pending *pendingWaveLaunch
 	// Safety Gate: ONLY auto-approve when Standalone DHCP + AutoApprove enabled + internal disk found + no capacity error + selected image ready.
-	if mode == contract.DHCPModeStandalone &&
+	if enriched.Mode == contract.AgentModeCapture {
+		status.CurrentStep = "Sẵn sàng Capture Windows (.wim)"
+	}
+
+	if enriched.Mode != contract.AgentModeCapture &&
+		mode == contract.DHCPModeStandalone &&
 		cfg.AutoApprove &&
 		len(internalDisks) > 0 &&
 		status.CapacityError == "" &&
@@ -413,6 +420,10 @@ func (q *QueueManager) ApproveClient(clientID string, req contract.ApproveClient
 		return fmt.Errorf("không tìm thấy máy trạm: %s", clientID)
 	}
 
+	if c.Registration.Mode == contract.AgentModeCapture {
+		q.mu.Unlock()
+		return fmt.Errorf("máy trạm %s đang ở chế độ Capture (lan_mode=capture), tuyệt đối không thể nhận lệnh bung ảnh Deploy", c.ID)
+	}
 	if c.State != contract.StatePendingApproval && c.State != contract.StateRejected && c.State != contract.StateFailed {
 		q.mu.Unlock()
 		return fmt.Errorf("máy trạm %s đang ở trạng thái %s, không thể duyệt lại", c.ID, c.State)
@@ -494,6 +505,18 @@ func (q *QueueManager) ApproveAll() contract.ApproveAllResult {
 	for _, id := range q.clientOrder {
 		c, ok := q.clients[id]
 		if !ok || c.State != contract.StatePendingApproval {
+			continue
+		}
+		if c.Registration.Mode == contract.AgentModeCapture {
+			res.Skipped++
+			if res.SkippedReasons == nil {
+				res.SkippedReasons = make(map[string]string)
+			}
+			label := c.DisplayName
+			if label == "" {
+				label = c.ID
+			}
+			res.SkippedReasons[label] = "đang ở chế độ Capture (lan_mode=capture)"
 			continue
 		}
 		evaluateClientDiskAndWarnings(c, cfg, imgSize)
@@ -606,6 +629,16 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 
 	if c.State == contract.StatePendingApproval {
 		resp.ProbeRequest = q.nextProbeDirectiveLocked(c, serverBaseURL, now)
+	}
+
+	if c.Registration.Mode == contract.AgentModeCapture {
+		if c.State == contract.StateDeploying {
+			if ct := q.captureTasks[c.ID]; ct != nil {
+				cp := *ct
+				resp.CaptureTask = &cp
+			}
+		}
+		return resp, nil
 	}
 
 	if c.State == contract.StateDeploying {
@@ -762,13 +795,29 @@ func (q *QueueManager) UpdateProgress(upd contract.ProgressUpdate) error {
 			c.QueuePosition = 0
 			c.ErrorMessage = ""
 			c.FinishedAt = &now
-			if c.CurrentStep == "" {
-				c.CurrentStep = "Hoàn tất bung ảnh"
+			if c.Registration.Mode == contract.AgentModeCapture {
+				delete(q.captureTasks, c.ID)
+				if q.scanner != nil && c.CaptureOutputName != "" {
+					if _, err := PromoteCapturedWIM(q.scanner.CapturesDir(), q.scanner.ImagesDir(), c.CaptureOutputName); err != nil {
+						c.State = contract.StateFailed
+						c.ErrorMessage = err.Error()
+						c.CurrentStep = "Chuyển file .wim vào images/ thất bại"
+					} else {
+						c.CurrentStep = "Đã capture và lưu " + c.CaptureOutputName + " vào images/"
+					}
+				} else if c.CurrentStep == "" {
+					c.CurrentStep = "Hoàn tất capture WIM"
+				}
+			} else {
+				if c.CurrentStep == "" {
+					c.CurrentStep = "Hoàn tất bung ảnh"
+				}
+				q.detachClientFromWaveLocked(c.ID)
+				q.removeFromWaitQueueLocked(c.ID)
+				pending = q.scheduleLocked()
 			}
-			q.detachClientFromWaveLocked(c.ID)
-			q.removeFromWaitQueueLocked(c.ID)
-			pending = q.scheduleLocked()
 		case contract.StateFailed, contract.StateRejected:
+			delete(q.captureTasks, c.ID)
 			c.SpeedMBps = 0
 			c.QueuePosition = 0
 			c.FinishedAt = &now

@@ -49,8 +49,6 @@ const (
 	MaxOnlineInstallerArgsLen            = 256
 
 
-	HookRunOnce       = "runonce"
-	HookSetupComplete = "setupcomplete"
 
 	// Group 1: system (Hệ thống, Hiệu năng & Phòng máy)
 	BuiltinTaskPowerLabNoSleep      = "power_lab_no_sleep"
@@ -489,7 +487,7 @@ type PostInstallManifest struct {
 	SchemaVersion    int               `json:"schema_version"`
 	ClientID         string            `json:"client_id"`
 	ServerURL        string            `json:"server_url"`
-	Hook             string            `json:"hook"`
+	Hook             PostInstallHook   `json:"hook"`
 	RunnerSHA256     string            `json:"runner_sha256,omitempty"`
 	NICDriversDir    string            `json:"nic_drivers_dir,omitempty"`
 	DriverPack       string            `json:"driver_pack,omitempty"`
@@ -724,7 +722,7 @@ func ValidateManifest(m PostInstallManifest) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("invalid manifest server_url %q", m.ServerURL)
 	}
-	if m.Hook != "" && m.Hook != HookRunOnce && m.Hook != HookSetupComplete {
+	if m.Hook != "" && m.Hook != PostInstallHookRunOnce && m.Hook != PostInstallHookSetupComplete {
 		return fmt.Errorf("invalid manifest hook %q", m.Hook)
 	}
 	if m.DriverPack != "" {
@@ -777,7 +775,7 @@ func MarshalManifest(m PostInstallManifest) ([]byte, error) {
 		m.SchemaVersion = ManifestSchemaVersion
 	}
 	if m.Hook == "" {
-		m.Hook = HookRunOnce
+		m.Hook = PostInstallHookRunOnce
 	}
 	m.ServerURL = strings.TrimRight(strings.TrimSpace(m.ServerURL), "/")
 	if err := ValidateManifest(m); err != nil {

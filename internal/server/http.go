@@ -203,8 +203,8 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
-	h.mux.HandleFunc("/boot/boot.ipxe", h.handleBootIPXE)
-	h.mux.HandleFunc("/boot/grub.cfg", h.handleBootGRUB)
+	h.mux.HandleFunc(contract.RouteBootIPXE, h.handleBootIPXE)
+	h.mux.HandleFunc(contract.RouteBootGRUB, h.handleBootGRUB)
 	h.mux.HandleFunc(contract.RouteBootBCDPrefix, h.handleBootBCD)
 	h.mux.HandleFunc(contract.RouteBootWinPEUEFIPrefix, h.handleBootWinPEUEFI)
 	h.mux.HandleFunc(contract.RouteBootWinPEISOPrefix, h.handleBootWinPEISO)
@@ -540,14 +540,7 @@ func (h *HTTPHandler) serveSafeFile(w http.ResponseWriter, r *http.Request, base
 }
 
 func (h *HTTPHandler) resolveBaseURL(r *http.Request) string {
-	serverIP, _ := h.currentServerNetwork()
-	if serverIP != "" && h.httpPort > 0 {
-		return fmt.Sprintf("http://%s:%d", serverIP, h.httpPort)
-	}
-	if r != nil && r.Host != "" {
-		return "http://" + r.Host
-	}
-	return fmt.Sprintf("http://127.0.0.1:%d", h.httpPort)
+	return h.serverBaseURL(r)
 }
 
 func decodeJSONBody(r *http.Request, dst interface{}) error {
@@ -619,10 +612,10 @@ func (h *HTTPHandler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		hasPIN = h.queue.configStore.HasAdminPIN()
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"authenticated": authed,
-		"is_loopback":   isLoopback,
-		"has_admin_pin": hasPIN,
+	writeJSON(w, http.StatusOK, contract.AuthStatus{
+		Authenticated: authed,
+		IsLoopback:    isLoopback,
+		HasAdminPIN:   hasPIN,
 	})
 }
 
@@ -696,7 +689,7 @@ func (h *HTTPHandler) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 
 func (h *HTTPHandler) handleDownloadTeraBytePlugin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ POST")
+		writeMethodNotAllowed(w, http.MethodPost)
 		return
 	}
 	if h.scanner == nil {
@@ -722,14 +715,20 @@ func (h *HTTPHandler) handleDownloadTeraBytePlugin(w http.ResponseWriter, r *htt
 		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("không thể tải TeraByte imagel: %v", err))
 		return
 	}
-	res.Plugins = h.scanner.ScanPlugins()
 	h.BroadcastSnapshot()
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, contract.TeraByteDownloadResponse{
+		OK:          res.OK,
+		BinaryPath:  res.BinaryPath,
+		SizeBytes:   res.SizeBytes,
+		SourceEntry: res.SourceEntry,
+		UsedRange:   res.UsedRange,
+		Plugins:     h.scanner.ScanPlugins(),
+	})
 }
 
 func (h *HTTPHandler) handleImportTeraBytePlugin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ POST")
+		writeMethodNotAllowed(w, http.MethodPost)
 		return
 	}
 	if h.scanner == nil {
@@ -766,7 +765,13 @@ func (h *HTTPHandler) handleImportTeraBytePlugin(w http.ResponseWriter, r *http.
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("import TeraByte imagel thất bại: %v", err))
 		return
 	}
-	res.Plugins = h.scanner.ScanPlugins()
 	h.BroadcastSnapshot()
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, contract.TeraByteDownloadResponse{
+		OK:          res.OK,
+		BinaryPath:  res.BinaryPath,
+		SizeBytes:   res.SizeBytes,
+		SourceEntry: res.SourceEntry,
+		UsedRange:   res.UsedRange,
+		Plugins:     h.scanner.ScanPlugins(),
+	})
 }

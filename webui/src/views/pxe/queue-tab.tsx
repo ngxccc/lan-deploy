@@ -98,14 +98,15 @@ export function PXEQueueTab({
   const mc = snapshot.multicast;
   const mcProbe = snapshot.network?.multicast_probe;
   const isProbing = probingMulticast || mcProbe?.status === "running";
-  const pendingCount = clients.filter((c) => c.state === "pending_approval").length;
+  const pendingCount = clients.filter(
+    (c) => c.state === "pending_approval" && c.registration.mode !== "capture"
+  ).length;
   const openLayoutDialog = (c: ClientStatus) => setLayoutClient(c);
 
   return (
     <div className="space-y-4">
       <MulticastPanels
         snapshot={snapshot}
-        probingMulticast={probingMulticast}
         onMulticastAction={onMulticastAction}
       />
 

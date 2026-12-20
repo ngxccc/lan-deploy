@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   HardDrive,
   LayoutDashboard,
@@ -158,7 +158,7 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<ServerSnapshot | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLogEntry[]>([]);
-  const [maxConsoleEntries, setMaxConsoleEntries] = useState(500);
+  const maxConsoleEntriesRef = useRef(500);
   const { section, subtab, navigate: handleNavigate } = useAppRoute();
   const [dark, setDark] = useState(() => {
     if (typeof window === "undefined") return true;
@@ -194,7 +194,7 @@ export function App() {
         "/api/console/logs"
       );
       if (typeof data?.max_entries === "number" && data.max_entries > 0) {
-        setMaxConsoleEntries(data.max_entries);
+        maxConsoleEntriesRef.current = data.max_entries;
       }
       if (Array.isArray(data?.entries)) {
         setConsoleLogs(data.entries);
@@ -254,17 +254,10 @@ export function App() {
         // ignore non-JSON keepalive
       }
     };
-    es.addEventListener("snapshot", (ev) => {
-      try {
-        setSnapshot(JSON.parse((ev as MessageEvent).data) as ServerSnapshot);
-      } catch {
-        // ignore
-      }
-    });
     es.addEventListener("console", (ev) => {
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as ConsoleLogEntry;
-        setConsoleLogs((prev) => [...prev.slice(-(maxConsoleEntries - 1)), entry]);
+        setConsoleLogs((prev) => [...prev.slice(-(maxConsoleEntriesRef.current - 1)), entry]);
       } catch {
         // ignore
       }
@@ -273,7 +266,7 @@ export function App() {
     return () => {
       es.close();
     };
-  }, [auth?.authenticated, loadSnapshot, loadConsoleLogs, maxConsoleEntries]);
+  }, [auth?.authenticated, loadSnapshot, loadConsoleLogs]);
 
   async function handleLogout() {
     try {

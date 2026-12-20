@@ -52,37 +52,6 @@ export function useDraftConfig(source: DeployConfig) {
     });
   }
 
-  function addCustomPartition() {
-    setDraft((prev) => {
-      const cur = prev.custom_partitions ?? [];
-      if (cur.length >= 4) return prev;
-      const next: CustomPartitionSpec[] = [
-        ...cur.map((p) => ({ ...p, fill_remaining: false })),
-        {
-          label: (["Windows", "Data", "Apps", "Backup"] as const)[cur.length] ?? `Data${cur.length}`,
-          size_gb: 100,
-          fill_remaining: true,
-        },
-      ];
-      return { ...prev, custom_partitions: next };
-    });
-  }
-
-  function updateCustomPartition(idx: number, patch: Partial<CustomPartitionSpec>) {
-    setDraft((prev) => {
-      const cur = [...(prev.custom_partitions ?? [])];
-      cur[idx] = { ...cur[idx], ...patch };
-      return { ...prev, custom_partitions: cur };
-    });
-  }
-
-  function removeCustomPartition(idx: number) {
-    setDraft((prev) => ({
-      ...prev,
-      custom_partitions: (prev.custom_partitions ?? []).filter((_, i) => i !== idx),
-    }));
-  }
-
   function resetDraft() {
     setDraft(structuredClone(source));
     setForceDirty(false);
@@ -95,9 +64,6 @@ export function useDraftConfig(source: DeployConfig) {
     patchDraft,
     patchPostInstall,
     togglePostInstallItem,
-    addCustomPartition,
-    updateCustomPartition,
-    removeCustomPartition,
     resetDraft,
   };
 }

@@ -386,8 +386,31 @@ export interface ClientLogResponse {
   updated_at: string;
 }
 
+export interface ServerNetworkInfo {
+  interface_name?: string;
+  ip?: string;
+  speed_mbps?: number;
+  duplex?: string;
+  mtu?: number;
+  link_up?: boolean;
+  is_wireless?: boolean;
+  driver?: string;
+  rx_errors?: number;
+  tx_errors?: number;
+  rx_dropped?: number;
+  tx_dropped?: number;
+}
+
+export interface NetworkAlert {
+  severity: string;
+  code: string;
+  client_id?: string;
+  message: string;
+  suggestion?: string;
+}
+
 export interface NetworkHealthSnapshot {
-  server?: Record<string, unknown>;
+  server?: ServerNetworkInfo;
   auto_tune_enabled?: boolean;
   total_throughput_mbps?: number;
   link_utilization_pct?: number;
@@ -395,7 +418,7 @@ export interface NetworkHealthSnapshot {
   concurrency_throttle_reason?: string;
   active_probe_client_id?: string;
   multicast_probe?: MulticastProbeReport;
-  alerts?: Array<Record<string, unknown>>;
+  alerts?: NetworkAlert[];
 }
 
 export interface LANScanHost {
@@ -557,11 +580,31 @@ export interface WinAgentServerInfo {
   busy_count: number;
 }
 
+export interface RuntimeNetworkUpdateRequest {
+  mode: DHCPMode;
+  interface: string;
+  ip: string;
+  pool_start: string;
+  pool_end: string;
+  mask: string;
+  pxe_enabled: boolean;
+  persist?: boolean;
+}
+
 export interface AutoShareSMBResponse {
   share_url: string;
   username?: string;
   share_name?: string;
   config?: DeployConfig;
+}
+
+export interface TeraByteDownloadResponse {
+  ok: boolean;
+  binary_path: string;
+  size_bytes: number;
+  source_entry: string;
+  used_range: boolean;
+  plugins?: PluginStatus[];
 }
 
 export interface ServerUpdateComponent {
@@ -667,8 +710,8 @@ export interface ConsoleLogEntry {
 export interface StartCaptureRequest {
   output_name: string;
   image_name?: string;
-  engine?: "wimlib" | "terabyte" | "partclone";
+  engine?: EngineType;
   source_partition?: string;
   compression?: "lzx" | "xpress" | "lzms";
-  post_action?: "reboot" | "shutdown" | "idle";
+  post_action?: PostAction;
 }

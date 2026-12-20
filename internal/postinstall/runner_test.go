@@ -198,7 +198,7 @@ func TestRunWithDepsSuccessFullPipelineAndCleanup(t *testing.T) {
 		SchemaVersion:   contract.ManifestSchemaVersion,
 		ClientID:        "client-01",
 		ServerURL:       ms.srv.URL,
-		Hook:            contract.HookRunOnce,
+		Hook:            contract.PostInstallHookRunOnce,
 		NICDriversDir:   nicDir,
 		DriverPack:      "all-drivers.zip",
 		DriverTool:      "sdio.zip",
@@ -299,7 +299,7 @@ func TestRunWithDepsFolderPackAndRebootAfter(t *testing.T) {
 		SchemaVersion:   contract.ManifestSchemaVersion,
 		ClientID:        "client-02",
 		ServerURL:       ms.srv.URL,
-		Hook:            contract.HookSetupComplete,
+		Hook:            contract.PostInstallHookSetupComplete,
 		DriverPack:      "dell-7010",
 		RebootAfter:     true,
 		KeepStagedFiles: true,
@@ -337,7 +337,7 @@ func TestRunWithDepsNonAdminFailsAndReports(t *testing.T) {
 		SchemaVersion: contract.ManifestSchemaVersion,
 		ClientID:      "client-nonadmin",
 		ServerURL:     ms.srv.URL,
-		Hook:          contract.HookRunOnce,
+		Hook:          contract.PostInstallHookRunOnce,
 		Scripts:       []string{"01.cmd"},
 	})
 
@@ -369,7 +369,7 @@ func TestRunWithDepsScriptFailureAndServerUnreachable(t *testing.T) {
 			SchemaVersion:   contract.ManifestSchemaVersion,
 			ClientID:        "client-fail",
 			ServerURL:       ms.srv.URL,
-			Hook:            contract.HookRunOnce,
+			Hook:            contract.PostInstallHookRunOnce,
 			Scripts:         []string{"99-fail.cmd"},
 			KeepStagedFiles: false,
 		})
@@ -419,7 +419,7 @@ func TestRunWithDepsScriptFailureAndServerUnreachable(t *testing.T) {
 			SchemaVersion: contract.ManifestSchemaVersion,
 			ClientID:      "client-offline",
 			ServerURL:     ms.srv.URL,
-			Hook:          contract.HookRunOnce,
+			Hook:          contract.PostInstallHookRunOnce,
 			NICDriversDir: nicDir,
 			DriverPack:    "all.zip",
 		})
@@ -453,7 +453,7 @@ func TestRunWithDepsScriptFailureAndServerUnreachable(t *testing.T) {
 			SchemaVersion: contract.ManifestSchemaVersion,
 			ClientID:      "client-evil",
 			ServerURL:     ms.srv.URL,
-			Hook:          contract.HookRunOnce,
+			Hook:          contract.PostInstallHookRunOnce,
 			DriverPack:    "evil",
 		})
 
@@ -490,7 +490,7 @@ func TestRunWithDepsMSIAndNativeBuiltinTasks(t *testing.T) {
 		SchemaVersion: contract.ManifestSchemaVersion,
 		ClientID:      "client-msi-builtin",
 		ServerURL:     ms.srv.URL,
-		Hook:          contract.HookRunOnce,
+		Hook:          contract.PostInstallHookRunOnce,
 		Scripts:       []string{"01-7zip.msi"},
 		BuiltinTasks: []string{
 			contract.BuiltinTaskPowerLabNoSleep,
@@ -598,7 +598,7 @@ func TestRunWithDepsBuiltinTasksRunOfflineWithoutServer(t *testing.T) {
 		SchemaVersion: contract.ManifestSchemaVersion,
 		ClientID:      "client-offline-builtin",
 		ServerURL:     ms.srv.URL,
-		Hook:          contract.HookRunOnce,
+		Hook:          contract.PostInstallHookRunOnce,
 		BuiltinTasks:  []string{contract.BuiltinTaskDisableFastStartup},
 	})
 
@@ -631,7 +631,7 @@ func TestRunWithDepsOnlineDriversDisabledWUResumeAndRestore(t *testing.T) {
 		SchemaVersion: contract.ManifestSchemaVersion,
 		ClientID:      "client-wu-disabled",
 		ServerURL:     ms.srv.URL,
-		Hook:          contract.HookRunOnce,
+		Hook:          contract.PostInstallHookRunOnce,
 		OnlineDrivers: true,
 	})
 
@@ -716,7 +716,7 @@ func TestRunWithDepsOnlineDriversStrippedWindowsLiteFallbackAndNoFallback(t *tes
 			SchemaVersion: contract.ManifestSchemaVersion,
 			ClientID:      "client-winlite-sdio",
 			ServerURL:     ms.srv.URL,
-			Hook:          contract.HookRunOnce,
+			Hook:          contract.PostInstallHookRunOnce,
 			OnlineDrivers: true,
 			DriverTool:    "sdio.zip",
 		})
@@ -766,7 +766,7 @@ func TestRunWithDepsOnlineDriversStrippedWindowsLiteFallbackAndNoFallback(t *tes
 			SchemaVersion: contract.ManifestSchemaVersion,
 			ClientID:      "client-winlite-nofallback",
 			ServerURL:     ms.srv.URL,
-			Hook:          contract.HookRunOnce,
+			Hook:          contract.PostInstallHookRunOnce,
 			OnlineDrivers: true,
 		})
 
@@ -822,7 +822,7 @@ func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
 			SchemaVersion:  contract.ManifestSchemaVersion,
 			ClientID:       "client-apps-online",
 			ServerURL:      ms.srv.URL,
-			Hook:           contract.HookRunOnce,
+			Hook:           contract.PostInstallHookRunOnce,
 			WingetPackages: []string{"Google.Chrome", "7zip.7zip"},
 			OnlineInstallers: []contract.OnlineInstaller{
 				{Name: "7zip.msi", URL: dlSrv.URL + "/7zip.msi", SHA256: msiSHA},
@@ -871,7 +871,7 @@ func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
 			SchemaVersion:  contract.ManifestSchemaVersion,
 			ClientID:       "client-winlite-autofallback",
 			ServerURL:      ms.srv.URL,
-			Hook:           contract.HookRunOnce,
+			Hook:           contract.PostInstallHookRunOnce,
 			WingetPackages: []string{"7zip.7zip", "Custom.Tool"},
 		})
 
@@ -927,7 +927,7 @@ func TestRunWithDepsWingetAndDirectHTTPSOnlineInstallers(t *testing.T) {
 			SchemaVersion:  contract.ManifestSchemaVersion,
 			ClientID:       "client-winlite-apps",
 			ServerURL:      ms.srv.URL,
-			Hook:           contract.HookRunOnce,
+			Hook:           contract.PostInstallHookRunOnce,
 			WingetPackages: []string{"Vendor.StoreOnly"},
 			OnlineInstallers: []contract.OnlineInstaller{
 				{Name: "bad-sha.msi", URL: dlSrv.URL + "/7zip.msi", SHA256: strings.Repeat("0", 64)},
@@ -973,7 +973,7 @@ func TestRunWithDepsSelectableExplorerUtilityTasks(t *testing.T) {
 		SchemaVersion: contract.ManifestSchemaVersion,
 		ClientID:      "client-explorer-subset",
 		ServerURL:     ms.srv.URL,
-		Hook:          contract.HookRunOnce,
+		Hook:          contract.PostInstallHookRunOnce,
 		BuiltinTasks: []string{
 			contract.BuiltinTaskExplorerShowFileExt,
 			contract.BuiltinTaskExplorerDisableGroupByDate,
@@ -1076,7 +1076,7 @@ func TestRunWithDepsSelectableFullWindowsUtilityCategories(t *testing.T) {
 		SchemaVersion: contract.ManifestSchemaVersion,
 		ClientID:      "client-win-tweaks-subset",
 		ServerURL:     ms.srv.URL,
-		Hook:          contract.HookRunOnce,
+		Hook:          contract.PostInstallHookRunOnce,
 		BuiltinTasks: []string{
 			contract.BuiltinTaskPowerHighPerformance,
 			contract.BuiltinTaskEnableLongPaths,
@@ -1213,7 +1213,7 @@ func TestRunWithDepsInstallWinAgentOptIn(t *testing.T) {
 			SchemaVersion:   contract.ManifestSchemaVersion,
 			ClientID:        "client-optin",
 			ServerURL:       srv.URL,
-			Hook:            contract.HookRunOnce,
+			Hook:            contract.PostInstallHookRunOnce,
 			InstallWinAgent: true,
 			WinAgentToken:   "super-secret-cluster-token",
 			KeepStagedFiles: false,
@@ -1263,7 +1263,7 @@ func TestRunWithDepsInstallWinAgentOptIn(t *testing.T) {
 			SchemaVersion:   contract.ManifestSchemaVersion,
 			ClientID:        "client-optin-fail",
 			ServerURL:       srv.URL,
-			Hook:            contract.HookRunOnce,
+			Hook:            contract.PostInstallHookRunOnce,
 			InstallWinAgent: true,
 			WinAgentToken:   "top-secret-token-xyz",
 		}

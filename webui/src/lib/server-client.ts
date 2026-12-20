@@ -3,7 +3,7 @@ import { apiRequest } from "@/lib/api";
 import type {
   AutoShareSMBResponse,
   DeployConfig,
-  DHCPMode,
+  RuntimeNetworkUpdateRequest,
   ClientLayoutOverride,
   ClientLogResponse,
   LANScanReport,
@@ -20,17 +20,6 @@ import type {
   WinAgentDispatchRequest,
   WinAgentDispatchResponse,
 } from "@/types/api";
-
-export interface RuntimeNetworkPayload {
-  mode: DHCPMode;
-  interface: string;
-  ip: string;
-  pool_start: string;
-  pool_end: string;
-  mask: string;
-  pxe_enabled: boolean;
-  persist: boolean;
-}
 
 export type PXEClientAction = "cancel" | "reject" | "multicast-kick" | "reboot" | "shutdown";
 export type { WinAgentAction };
@@ -149,7 +138,7 @@ export const serverClient = {
   triggerLANScan() {
     return apiRequest<LANScanReport>("/api/lan/scan", { method: "POST" });
   },
-  applyRuntimeNetwork(payload: RuntimeNetworkPayload) {
+  applyRuntimeNetwork(payload: RuntimeNetworkUpdateRequest) {
     return apiRequest<RuntimeNetworkStatus>("/api/runtime/network", {
       method: "POST",
       body: JSON.stringify(payload),

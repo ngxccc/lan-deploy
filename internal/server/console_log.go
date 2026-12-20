@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"lan-deploy/internal/contract"
 	"strings"
 	"sync"
 	"time"
@@ -10,12 +11,7 @@ import (
 const defaultConsoleLogCapacity = 500
 
 // ConsoleLogEntry represents a single captured server console log line.
-type ConsoleLogEntry struct {
-	Seq       uint64 `json:"seq"`
-	Timestamp string `json:"timestamp"`
-	Level     string `json:"level"`
-	Message   string `json:"message"`
-}
+type ConsoleLogEntry = contract.ConsoleLogEntry
 
 // ConsoleLogHub captures server stdout/log lines into a bounded ring buffer and fans them
 // out non-blockingly to live SSE subscribers.

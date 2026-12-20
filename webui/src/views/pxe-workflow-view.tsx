@@ -60,11 +60,13 @@ export function PXEWorkflowView({
     resetDraft,
   } = useDraftConfig(snapshot.config);
 
-  useBeforeUnload(dirty);
   const [saving, setSaving] = useState(false);
   const [smbPasswordInput, setSmbPasswordInput] = useState("");
   const [clearSmbPassword, setClearSmbPassword] = useState(false);
   const [wingetCustomText, setWingetCustomText] = useState("");
+  const hasUnsavedChanges =
+    dirty || smbPasswordInput.length > 0 || clearSmbPassword || wingetCustomText.trim().length > 0;
+  useBeforeUnload(hasUnsavedChanges);
 
   const [selectedDisks, setSelectedDisks] = useState<Record<string, string>>({});
   const [hwClient, setHwClient] = useState<ClientStatus | null>(null);
@@ -341,12 +343,21 @@ export function PXEWorkflowView({
             </TabsTrigger>
           </TabsList>
 
-          {dirty && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5">
-              <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+          {hasUnsavedChanges && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5">
+              <span className="text-xs font-medium text-foreground">
                 Có thay đổi cấu hình chưa lưu
               </span>
-              <Button variant="outline" size="sm" onClick={resetDraft}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  resetDraft();
+                  setSmbPasswordInput("");
+                  setClearSmbPassword(false);
+                  setWingetCustomText("");
+                }}
+              >
                 Hủy thay đổi
               </Button>
               <Button size="sm" onClick={handleSaveConfig} disabled={saving}>
@@ -391,10 +402,7 @@ export function PXEWorkflowView({
             smbPasswordInput={smbPasswordInput}
             clearSmbPassword={clearSmbPassword}
             onSmbPasswordChange={setSmbPasswordInput}
-            onClearSmbPasswordChange={(v) => {
-              setDirty(true);
-              setClearSmbPassword(v);
-            }}
+            onClearSmbPasswordChange={setClearSmbPassword}
             onPatchDraft={patchDraft}
             onAddPartition={addCustomPartition}
             onUpdatePartition={updateCustomPartition}
@@ -410,10 +418,7 @@ export function PXEWorkflowView({
             draft={draft}
             saving={saving}
             wingetCustomText={wingetCustomText}
-            onWingetCustomChange={(v) => {
-              setDirty(true);
-              setWingetCustomText(v);
-            }}
+            onWingetCustomChange={setWingetCustomText}
             onPatchPostInstall={patchPostInstall}
             onToggleItem={togglePostInstallItem}
             onDownloadOffice365={handleDownloadOffice365}

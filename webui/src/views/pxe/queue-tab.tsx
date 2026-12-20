@@ -342,7 +342,7 @@ export function PXEQueueTab({
                 Hàng đợi máy trạm PXE ({snapshot.active_slots}/{snapshot.max_slots} luồng đang chạy)
               </span>
               {snapshot.config.multicast_enabled ? (
-                <Badge variant="default" className="bg-emerald-600 text-[11px] hover:bg-emerald-600">
+                <Badge variant="default" className="text-[11px]">
                   <Radio className="mr-1 size-3" />
                   Multicast (1 luồng)
                 </Badge>

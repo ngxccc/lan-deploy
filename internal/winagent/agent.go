@@ -60,11 +60,20 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if stdout == nil {
-		stdout = os.Stdout
-	}
-	if stderr == nil {
-		stderr = os.Stderr
+	if *runAsSvc {
+		if stdout == nil || stdout == os.Stdout {
+			stdout = io.Discard
+		}
+		if stderr == nil || stderr == os.Stderr {
+			stderr = io.Discard
+		}
+	} else {
+		if stdout == nil {
+			stdout = os.Stdout
+		}
+		if stderr == nil {
+			stderr = os.Stderr
+		}
 	}
 
 	configDir := strings.TrimSpace(*configDirFlag)
@@ -353,10 +362,9 @@ func executeRemoteJob(
 
 	case contract.WinAgentActionUWFFreeze:
 		report("running", 25, "Đang bật đóng băng UWF (ổ C:)...", "")
-		var logBuf bytes.Buffer
-		mw := io.MultiWriter(stdout, &logBuf)
-		newState, needReboot, err := applyUWFFreeze(ctx, osVersion, mw)
-		uploadLog(logBuf.Bytes())
+		logCap := newSafeCaptureWriter(stdout)
+		newState, needReboot, err := applyUWFFreeze(ctx, osVersion, logCap)
+		uploadLog(logCap.Bytes())
 		if err != nil {
 			reportWithUWF("failed", 100, "Bật đóng băng UWF thất bại", err.Error(), newState)
 			return false
@@ -369,10 +377,9 @@ func executeRemoteJob(
 
 	case contract.WinAgentActionUWFUnfreeze:
 		report("running", 25, "Đang tắt đóng băng UWF...", "")
-		var logBuf bytes.Buffer
-		mw := io.MultiWriter(stdout, &logBuf)
-		newState, needReboot, err := applyUWFUnfreeze(ctx, osVersion, mw)
-		uploadLog(logBuf.Bytes())
+		logCap := newSafeCaptureWriter(stdout)
+		newState, needReboot, err := applyUWFUnfreeze(ctx, osVersion, logCap)
+		uploadLog(logCap.Bytes())
 		if err != nil {
 			reportWithUWF("failed", 100, "Mở băng UWF thất bại", err.Error(), newState)
 			return false
@@ -393,10 +400,9 @@ func executeRemoteJob(
 			shellLabel = "POWERSHELL"
 		}
 		report("running", 20, fmt.Sprintf("Đang chạy script %s từ xa...", shellLabel), "")
-		var logBuf bytes.Buffer
-		mw := io.MultiWriter(stdout, &logBuf)
-		exitCode, runErr := executeInlineScript(ctx, job.Script, mw)
-		uploadLog(logBuf.Bytes())
+		logCap := newSafeCaptureWriter(stdout)
+		exitCode, runErr := executeInlineScript(ctx, job.Script, logCap)
+		uploadLog(logCap.Bytes())
 		if runErr != nil {
 			report("failed", 100, fmt.Sprintf("Script %s lỗi (exit %d)", shellLabel, exitCode), runErr.Error())
 			return false
@@ -424,26 +430,12 @@ func executeRemoteJob(
 		rawM, _ := json.MarshalIndent(m, "", "  ")
 		_ = os.WriteFile(filepath.Join(workDir, "manifest.json"), rawM, 0o600)
 
-		var logBuf bytes.Buffer
-		mwOut := io.MultiWriter(stdout, &logBuf)
-		mwErr := io.MultiWriter(stderr, &logBuf)
-		deps := postinstall.DefaultDeps(mwOut, mwErr)
+		logCap := newSafeCaptureWriter(stdout)
+		deps := postinstall.DefaultDeps(logCap, logCap)
 		runErr := postinstall.RunWithDeps(ctx, workDir, deps)
 
 		// Upload captured log back to server.
-		if logBuf.Len() > 0 {
-			logURL := fmt.Sprintf("%s%s/%s/logs", serverURL, contract.RouteWinAgentsPrefix, url.PathEscape(agentID))
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, logURL, bytes.NewReader(logBuf.Bytes()))
-			if err == nil {
-				req.Header.Set("Content-Type", "text/plain; charset=utf-8")
-				if token != "" {
-					req.Header.Set(contract.HeaderAgentToken, token)
-				}
-				if resp, err := client.Do(req); err == nil {
-					_ = resp.Body.Close()
-				}
-			}
-		}
+		uploadLog(logCap.Bytes())
 
 		if runErr != nil {
 			logger.Printf("Job %s thất bại: %v", job.JobID, runErr)

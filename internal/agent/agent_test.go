@@ -1546,3 +1546,59 @@ func TestLiveMountSMBRealSamba(t *testing.T) {
 		t.Fatal("expected MountSMB with wrong password to fail")
 	}
 }
+
+func TestStartDeployHeartbeatSendsKeepaliveProgress(t *testing.T) {
+	var hits int
+	var lastUpdate contract.ProgressUpdate
+	var mu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/progress") {
+			var upd contract.ProgressUpdate
+			if err := json.NewDecoder(r.Body).Decode(&upd); err == nil {
+				mu.Lock()
+				lastUpdate = upd
+				hits++
+				mu.Unlock()
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	rec := &recordingHost{}
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:         srv.URL,
+		HeartbeatInterval: 15 * time.Millisecond,
+		HTTPClient:        srv.Client(),
+	}, rec, nil)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	stop := runner.startDeployHeartbeat(context.Background(), "client-hb-1")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := hits
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+
+	mu.Lock()
+	n := hits
+	got := lastUpdate
+	mu.Unlock()
+	if n == 0 {
+		t.Fatalf("expected at least one keepalive heartbeat POST to /progress")
+	}
+	if got.ClientID != "client-hb-1" || got.State != "" || got.ProgressPercent != -1 || got.SpeedMBps != -1 {
+		t.Fatalf("unexpected heartbeat payload: %+v", got)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -373,12 +374,75 @@ func (r *AgentRunner) discoverWindowsPartition(ctx context.Context, explicitPart
 	return SelectLinuxWindowsPartition(inspected, explicitPart)
 }
 
+// SplitPartitionDevice splits a Linux block partition path (e.g. /dev/sda3 or /dev/nvme0n1p3)
+// into its parent disk path and 1-based partition number.
+func SplitPartitionDevice(partPath string) (string, int, error) {
+	p := strings.TrimSpace(partPath)
+	if p == "" {
+		return "", 0, fmt.Errorf("empty partition path")
+	}
+	i := len(p)
+	for i > 0 && p[i-1] >= '0' && p[i-1] <= '9' {
+		i--
+	}
+	if i == len(p) {
+		return "", 0, fmt.Errorf("partition path %q has no trailing partition number", partPath)
+	}
+	idx, err := strconv.Atoi(p[i:])
+	if err != nil || idx <= 0 {
+		return "", 0, fmt.Errorf("invalid partition index in %q", partPath)
+	}
+	disk := p[:i]
+	if strings.HasSuffix(disk, "p") && len(disk) >= 2 && disk[len(disk)-2] >= '0' && disk[len(disk)-2] <= '9' {
+		disk = strings.TrimSuffix(disk, "p")
+	}
+	if disk == "" || disk == "/dev/" {
+		return "", 0, fmt.Errorf("invalid disk prefix in %q", partPath)
+	}
+	return disk, idx, nil
+}
+
+// BuildTeraByteCaptureCommand builds the TeraByte Image for Linux (`imagel`) backup command
+// capturing a single NTFS partition into a .tbi file without splitting or rebooting.
+func BuildTeraByteCaptureCommand(binaryPath, sourcePartPath, outputFile string, disks []contract.DiskInfo) (deploy.CommandSpec, error) {
+	if strings.TrimSpace(outputFile) == "" {
+		return deploy.CommandSpec{}, fmt.Errorf("terabyte capture: output file is required")
+	}
+	diskPath, partIdx, err := SplitPartitionDevice(sourcePartPath)
+	if err != nil {
+		return deploy.CommandSpec{}, fmt.Errorf("terabyte capture: %w", err)
+	}
+	tbDisk, err := deploy.ResolveTeraByteDiskID(diskPath, disks)
+	if err != nil {
+		return deploy.CommandSpec{}, fmt.Errorf("terabyte capture: %w", err)
+	}
+	bin := strings.TrimSpace(binaryPath)
+	if bin == "" {
+		bin = "imagel"
+	}
+	return deploy.CommandSpec{
+		Name: bin,
+		Args: []string{
+			"-b",
+			"--con",
+			"--uy",
+			"-o",
+			"--rb:0",
+			fmt.Sprintf("--d:%s@0x%x", tbDisk, partIdx),
+			fmt.Sprintf("--f:%s", outputFile),
+			"--comp:1",
+			"--max:64GiB",
+		},
+	}, nil
+}
+
 // ExecuteCapture mounts the writable captures/ SMB share and captures the discovered Windows NTFS
-// partition into a standard DISM-compatible .wim/.esd file via wimlib-imagex.
+// partition into a standard DISM-compatible .wim/.esd file via wimlib-imagex, or a .tbi file via
+// TeraByte imagel when task.Engine == terabyte.
 func (r *AgentRunner) ExecuteCapture(
 	ctx context.Context,
 	clientID string,
-	_ contract.ClientRegistration,
+	reg contract.ClientRegistration,
 	task *contract.CaptureTask,
 ) error {
 	if task == nil {
@@ -409,13 +473,73 @@ func (r *AgentRunner) ExecuteCapture(
 	}
 	defer unmountSMB()
 
+	outFile := filepath.Join(smbMount, task.OutputName)
+	if task.Engine == contract.EngineTeraByte {
+		binaryPath := "imagel"
+		if !r.dryRun {
+			if strings.TrimSpace(task.PluginURL) == "" {
+				return fmt.Errorf("terabyte capture requires plugin_url (/plugins/terabyte/imagel)")
+			}
+			report(20, "Đang tải plugin TeraByte (imagel)...")
+			binName := filepath.Base(task.PluginURL)
+			if binName == "" || binName == "." || binName == "/" {
+				binName = "imagel"
+			}
+			binaryPath = filepath.Join(r.workDir, "bin", binName)
+			if err := r.transport.DownloadFile(ctx, r.resolveURL(task.PluginURL), binaryPath, 0o755, nil); err != nil {
+				return fmt.Errorf("download plugin %s: %w", task.PluginURL, err)
+			}
+		}
+		spec, err := BuildTeraByteCaptureCommand(binaryPath, part.Path, outFile, reg.Disks)
+		if err != nil {
+			return err
+		}
+		report(25, fmt.Sprintf("Đang capture %s -> %s (TeraByte imagel)...", part.Path, task.OutputName))
+		r.log("[CAPTURE] Running %s %s", spec.Name, strings.Join(spec.Args, " "))
+		if r.dryRun {
+			time.Sleep(150 * time.Millisecond)
+			if err := os.WriteFile(outFile, []byte("DRYRUN-TBI"), 0o644); err != nil {
+				return fmt.Errorf("write dry-run TBI: %w", err)
+			}
+		} else {
+			if err := r.host.RunStream(ctx, spec, func(line string) {
+				if trimmed := strings.TrimSpace(line); trimmed != "" {
+					r.log("[IMAGEL] %s", trimmed)
+				}
+				if pct, speed, ok := deploy.ParseProgress(line); ok {
+					mapped := 25 + pct*0.74
+					_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+						ClientID:        clientID,
+						State:           contract.StateDeploying,
+						ProgressPercent: mapped,
+						SpeedMBps:       speed,
+						CurrentStep:     fmt.Sprintf("Đang capture %s -> %s (%.0f%%)...", part.Path, task.OutputName, pct),
+					})
+				}
+			}); err != nil {
+				return fmt.Errorf("imagel capture failed: %w", err)
+			}
+			info, statErr := os.Stat(outFile)
+			if statErr != nil || info.Size() == 0 {
+				return fmt.Errorf("imagel capture finished but output file %s is missing or empty", task.OutputName)
+			}
+		}
+		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+			ClientID:        clientID,
+			State:           contract.StateCompleted,
+			ProgressPercent: 100,
+			SpeedMBps:       0,
+			CurrentStep:     fmt.Sprintf("Hoàn tất capture %s", task.OutputName),
+		})
+		return nil
+	}
+
 	cfgPath := filepath.Join(r.workDir, "wimlib-capture.cfg")
 	if err := os.WriteFile(cfgPath, []byte(imager.DefaultWimScriptINI(nil)), 0o644); err != nil {
 		return fmt.Errorf("write wimlib exclusion config: %w", err)
 	}
 	defer func() { _ = os.Remove(cfgPath) }()
 
-	outFile := filepath.Join(smbMount, task.OutputName)
 	imgName := strings.TrimSpace(task.ImageName)
 	if imgName == "" {
 		imgName = "Windows"

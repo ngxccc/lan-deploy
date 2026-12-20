@@ -13,12 +13,12 @@ import (
 	"lan-deploy/internal/imager"
 )
 
-// ValidateCaptureOutputName normalizes and validates a requested WIM/ESD output filename.
+// ValidateCaptureOutputName normalizes and validates a requested WIM/ESD/TBI output filename.
 // Rejects path traversal, path separators, or empty names; defaults missing extension to .wim.
 func ValidateCaptureOutputName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)
 	if name == "" {
-		return "", errors.New("tên file .wim đầu ra không được để trống")
+		return "", errors.New("tên file đầu ra không được để trống")
 	}
 	if strings.ContainsAny(name, `/\:*?"<>|`) || strings.Contains(name, "..") {
 		return "", fmt.Errorf("tên file capture không hợp lệ (không được chứa ký tự đường dẫn hoặc đặc biệt): %q", raw)
@@ -28,10 +28,56 @@ func ValidateCaptureOutputName(raw string) (string, error) {
 		name += ".wim"
 		ext = ".wim"
 	}
-	if ext != ".wim" && ext != ".esd" {
-		return "", fmt.Errorf("định dạng file capture không hỗ trợ %q (chỉ hỗ trợ .wim hoặc .esd)", ext)
+	if ext != ".wim" && ext != ".esd" && ext != ".tbi" {
+		return "", fmt.Errorf("định dạng file capture không hỗ trợ %q (chỉ hỗ trợ .wim, .esd hoặc .tbi)", ext)
 	}
 	return name, nil
+}
+
+// ValidateCaptureEngineOutput resolves the capture engine and validates filename extension
+// against engine capabilities and TeraByte imagel plugin availability.
+func ValidateCaptureEngineOutput(engine contract.EngineType, rawName string, terabyteAvailable bool) (contract.EngineType, string, error) {
+	name := strings.TrimSpace(rawName)
+	if name == "" {
+		return "", "", errors.New("tên file đầu ra không được để trống")
+	}
+	if strings.ContainsAny(name, `/\:*?"<>|`) || strings.Contains(name, "..") {
+		return "", "", fmt.Errorf("tên file capture không hợp lệ (không được chứa ký tự đường dẫn hoặc đặc biệt): %q", rawName)
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	eng := contract.EngineType(strings.ToLower(strings.TrimSpace(string(engine))))
+	if eng == "" {
+		if ext == ".tbi" {
+			eng = contract.EngineTeraByte
+		} else {
+			eng = contract.EngineWimlib
+		}
+	}
+	switch eng {
+	case contract.EngineTeraByte:
+		if !terabyteAvailable {
+			return "", "", errors.New("chưa có plugin TeraByte imagel (plugins/terabyte/imagel), không thể capture định dạng .tbi")
+		}
+		if ext == "" {
+			name += ".tbi"
+			ext = ".tbi"
+		}
+		if ext != ".tbi" {
+			return "", "", fmt.Errorf("engine TeraByte chỉ hỗ trợ file .tbi (nhận được %q)", ext)
+		}
+		return contract.EngineTeraByte, name, nil
+	case contract.EngineWimlib:
+		if ext == "" {
+			name += ".wim"
+			ext = ".wim"
+		}
+		if ext != ".wim" && ext != ".esd" {
+			return "", "", fmt.Errorf("engine wimlib chỉ hỗ trợ file .wim hoặc .esd (nhận được %q)", ext)
+		}
+		return contract.EngineWimlib, name, nil
+	default:
+		return "", "", fmt.Errorf("engine capture không được hỗ trợ: %q", engine)
+	}
 }
 
 // PromoteCapturedWIM validates a captured WIM/ESD inside capturesDir and moves it into imagesDir
@@ -97,13 +143,29 @@ func (q *QueueManager) StartCapture(
 	req contract.StartCaptureRequest,
 	captureSMBURL, captureSMBUser, captureSMBPass string,
 ) (contract.ClientStatus, error) {
-	cleanName, err := ValidateCaptureOutputName(req.OutputName)
+	terabyteAvailable := false
+	if q.scanner != nil {
+		for _, p := range q.scanner.ScanPlugins() {
+			if p.Engine == contract.EngineTeraByte && p.Available {
+				terabyteAvailable = true
+				break
+			}
+		}
+	}
+	engine, cleanName, err := ValidateCaptureEngineOutput(req.Engine, req.OutputName, terabyteAvailable)
 	if err != nil {
 		return contract.ClientStatus{}, err
 	}
-	normComp, _, err := imager.NormalizeCompression(req.Compression)
-	if err != nil {
-		return contract.ClientStatus{}, err
+	normComp := "std"
+	pluginURL := ""
+	if engine == contract.EngineWimlib {
+		var cErr error
+		normComp, _, cErr = imager.NormalizeCompression(req.Compression)
+		if cErr != nil {
+			return contract.ClientStatus{}, cErr
+		}
+	} else {
+		pluginURL = contract.TeraBytePluginRoute
 	}
 	if strings.TrimSpace(captureSMBURL) == "" {
 		return contract.ClientStatus{}, errors.New("chưa có SMB share captures/ có quyền ghi (hãy bấm Tạo share captures/ hoặc cấu hình SMB trước)")
@@ -144,6 +206,8 @@ func (q *QueueManager) StartCapture(
 	now := time.Now()
 	q.captureTasks[c.ID] = &contract.CaptureTask{
 		TaskID:          taskID,
+		Engine:          engine,
+		PluginURL:       pluginURL,
 		SourcePartition: strings.TrimSpace(req.SourcePartition),
 		OutputName:      cleanName,
 		ImageName:       imgMetaName,

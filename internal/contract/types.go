@@ -524,14 +524,17 @@ type ProgressUpdate struct {
 type StartCaptureRequest struct {
 	OutputName      string     `json:"output_name"`
 	ImageName       string     `json:"image_name,omitempty"`
+	Engine          EngineType `json:"engine,omitempty"` // wimlib (default) or terabyte (.tbi, requires plugins/terabyte/imagel)
 	SourcePartition string     `json:"source_partition,omitempty"`
 	Compression     string     `json:"compression,omitempty"`
 	PostAction      PostAction `json:"post_action,omitempty"`
 }
 
-// CaptureTask instructs a lan_mode=capture PXE agent to capture a Windows NTFS partition to .wim over SMB.
+// CaptureTask instructs a lan_mode=capture PXE agent to capture a Windows NTFS partition to .wim/.esd/.tbi over SMB.
 type CaptureTask struct {
 	TaskID          string     `json:"task_id"`
+	Engine          EngineType `json:"engine,omitempty"`
+	PluginURL       string     `json:"plugin_url,omitempty"`
 	SourcePartition string     `json:"source_partition,omitempty"`
 	OutputName      string     `json:"output_name"`
 	ImageName       string     `json:"image_name,omitempty"`

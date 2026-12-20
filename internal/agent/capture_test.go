@@ -14,6 +14,39 @@ import (
 	"lan-deploy/internal/contract"
 )
 
+func TestSplitPartitionDeviceAndBuildTeraByteCaptureCommand(t *testing.T) {
+	cases := []struct {
+		in   string
+		disk string
+		idx  int
+	}{
+		{"/dev/sda3", "/dev/sda", 3},
+		{"/dev/vda1", "/dev/vda", 1},
+		{"/dev/nvme0n1p3", "/dev/nvme0n1", 3},
+		{"/dev/mmcblk0p2", "/dev/mmcblk0", 2},
+	}
+	for _, tc := range cases {
+		d, idx, err := SplitPartitionDevice(tc.in)
+		if err != nil || d != tc.disk || idx != tc.idx {
+			t.Fatalf("SplitPartitionDevice(%q) = (%q, %d, %v), want (%q, %d, nil)", tc.in, d, idx, err, tc.disk, tc.idx)
+		}
+	}
+	if _, _, err := SplitPartitionDevice("/dev/sda"); err == nil {
+		t.Fatal("expected error for disk without partition index")
+	}
+
+	spec, err := BuildTeraByteCaptureCommand("/tmp/bin/imagel", "/dev/nvme0n1p3", "/mnt/cap/win10.tbi", []contract.DiskInfo{{Path: "/dev/nvme0n1"}})
+	if err != nil {
+		t.Fatalf("BuildTeraByteCaptureCommand failed: %v", err)
+	}
+	joined := strings.Join(spec.Args, " ")
+	for _, want := range []string{"-b", "--con", "--uy", "-o", "--rb:0", "--d:/dev/nvme0n1@0x3", "--f:/mnt/cap/win10.tbi", "--comp:1", "--max:64GiB"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("imagel capture args %q missing %q", joined, want)
+		}
+	}
+}
+
 func TestParseBlkidExportAndCaseInsensitiveKernel(t *testing.T) {
 	raw := `DEVNAME=/dev/sda1
 UUID=1234-ABCD

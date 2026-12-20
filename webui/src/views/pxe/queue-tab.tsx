@@ -99,7 +99,11 @@ export function PXEQueueTab({
 }: PXEQueueTabProps) {
   const clients = snapshot.clients ?? [];
   const [captureClient, setCaptureClient] = useState<ClientStatus | null>(null);
+  const [captureEngine, setCaptureEngine] = useState<"wimlib" | "terabyte">("wimlib");
   const [captureOutput, setCaptureOutput] = useState("windows-golden.wim");
+  const terabyteAvailable = (snapshot.plugins ?? []).some(
+    (p) => p.engine === "terabyte" && p.available
+  );
   const [captureCompression, setCaptureCompression] = useState<"lzx" | "xpress" | "lzms">("lzx");
   const [captureSourcePart, setCaptureSourcePart] = useState("");
   const [captureManualPart, setCaptureManualPart] = useState(false);
@@ -447,6 +451,7 @@ export function PXEQueueTab({
                                   const scanned = c.registration.capture_partitions ?? [];
                                   const cleanWin = scanned.find((p) => p.has_kernel && !p.hibernated && !p.bitlocker);
                                   const fallback = scanned.find((p) => p.has_kernel) ?? scanned[0];
+                                  setCaptureEngine("wimlib");
                                   setCaptureOutput(c.capture_output_name || "windows-golden.wim");
                                   setCaptureSourcePart(cleanWin?.path ?? fallback?.path ?? "");
                                   setCaptureManualPart(scanned.length === 0);
@@ -508,34 +513,72 @@ export function PXEQueueTab({
           <DialogHeader>
             <DialogTitle>Capture Windows thành file .wim</DialogTitle>
             <DialogDescription>
-              Máy trạm {captureClient?.display_name || captureClient?.id} đang ở chế độ bảo vệ Capture (lan_mode=capture). File .wim sẽ được ghi vào share captures/ rồi tự động chuyển sang images/.
+              Máy trạm {captureClient?.display_name || captureClient?.id} đang ở chế độ bảo vệ Capture (lan_mode=capture). File ảnh sẽ được ghi vào share captures/ rồi tự động chuyển sang images/.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
+            {terabyteAvailable && (
+              <div className="space-y-1">
+                <Label>Engine capture</Label>
+                <Select
+                  value={captureEngine}
+                  onValueChange={(v) => {
+                    if (v !== "wimlib" && v !== "terabyte") return;
+                    setCaptureEngine(v);
+                    setCaptureOutput((prev) => {
+                      const base = prev.trim().replace(/\.(wim|esd|tbi)$/i, "") || "windows-golden";
+                      return `${base}.${v === "terabyte" ? "tbi" : "wim"}`;
+                    });
+                  }}
+                >
+                  <SelectTrigger size="sm">
+                    <SelectValue>
+                      {captureEngine === "terabyte"
+                        ? "TeraByte imagel (.tbi)"
+                        : "wimlib-imagex (.wim / .esd)"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="wimlib">wimlib-imagex (.wim / .esd)</SelectItem>
+                    <SelectItem value="terabyte">TeraByte imagel (.tbi)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div className="space-y-1">
-              <Label htmlFor="capture-output">Tên file đầu ra (.wim / .esd)</Label>
+              <Label htmlFor="capture-output">
+                {captureEngine === "terabyte"
+                  ? "Tên file đầu ra (.tbi)"
+                  : "Tên file đầu ra (.wim / .esd)"}
+              </Label>
               <Input
                 id="capture-output"
                 value={captureOutput}
                 onChange={(e) => setCaptureOutput(e.target.value)}
-                placeholder="win11-golden.wim"
+                placeholder={captureEngine === "terabyte" ? "win11-golden.tbi" : "win11-golden.wim"}
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label>Mức nén</Label>
-                <Select value={captureCompression} onValueChange={(v) => { if (v === "lzx" || v === "xpress" || v === "lzms") setCaptureCompression(v); }}>
-                  <SelectTrigger size="sm">
-                    <SelectValue>
-                      {captureCompression === "lzx" ? "LZX (Chuẩn · Khuyên dùng)" : captureCompression === "xpress" ? "XPRESS (Nhanh)" : "LZMS (Nhỏ nhất · Chậm)"}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="lzx">LZX (Chuẩn · Khuyên dùng)</SelectItem>
-                    <SelectItem value="xpress">XPRESS (Nhanh)</SelectItem>
-                    <SelectItem value="lzms">LZMS (Nhỏ nhất · Chậm)</SelectItem>
-                  </SelectContent>
-                </Select>
+                {captureEngine === "terabyte" ? (
+                  <div className="flex h-8 items-center rounded-md border border-border bg-muted/40 px-2.5 text-xs text-muted-foreground">
+                    TeraByte chuẩn (--comp:1)
+                  </div>
+                ) : (
+                  <Select value={captureCompression} onValueChange={(v) => { if (v === "lzx" || v === "xpress" || v === "lzms") setCaptureCompression(v); }}>
+                    <SelectTrigger size="sm">
+                      <SelectValue>
+                        {captureCompression === "lzx" ? "LZX (Chuẩn · Khuyên dùng)" : captureCompression === "xpress" ? "XPRESS (Nhanh)" : "LZMS (Nhỏ nhất · Chậm)"}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="lzx">LZX (Chuẩn · Khuyên dùng)</SelectItem>
+                      <SelectItem value="xpress">XPRESS (Nhanh)</SelectItem>
+                      <SelectItem value="lzms">LZMS (Nhỏ nhất · Chậm)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
               </div>
               <div className="space-y-1">
                 <Label>Sau khi capture</Label>
@@ -644,7 +687,8 @@ export function PXEQueueTab({
                 if (!captureClient || !onStartCapture) return;
                 onStartCapture(captureClient, {
                   output_name: captureOutput.trim(),
-                  compression: captureCompression,
+                  engine: captureEngine,
+                  compression: captureEngine === "wimlib" ? captureCompression : undefined,
                   source_partition: captureSourcePart.trim() || undefined,
                   post_action: capturePostAction,
                 });

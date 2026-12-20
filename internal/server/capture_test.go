@@ -145,3 +145,26 @@ func TestCaptureModeHardSafetyLockAndPromote(t *testing.T) {
 		t.Fatalf("expected win11-lab.wim to be promoted to images/, err=%v", err)
 	}
 }
+
+func TestValidateCaptureEngineOutput(t *testing.T) {
+	if _, _, err := ValidateCaptureEngineOutput(contract.EngineTeraByte, "gold.tbi", false); err == nil {
+		t.Fatal("expected error when TeraByte plugin is unavailable")
+	}
+	if _, _, err := ValidateCaptureEngineOutput("", "gold.tbi", false); err == nil {
+		t.Fatal("expected error when inferring TeraByte from .tbi without plugin")
+	}
+	eng, name, err := ValidateCaptureEngineOutput(contract.EngineTeraByte, "gold", true)
+	if err != nil || eng != contract.EngineTeraByte || name != "gold.tbi" {
+		t.Fatalf("unexpected result: eng=%q name=%q err=%v", eng, name, err)
+	}
+	if _, _, err := ValidateCaptureEngineOutput(contract.EngineTeraByte, "gold.wim", true); err == nil {
+		t.Fatal("expected extension mismatch error for terabyte + .wim")
+	}
+	if _, _, err := ValidateCaptureEngineOutput(contract.EngineWimlib, "gold.tbi", true); err == nil {
+		t.Fatal("expected extension mismatch error for wimlib + .tbi")
+	}
+	eng, name, err = ValidateCaptureEngineOutput("", "gold", false)
+	if err != nil || eng != contract.EngineWimlib || name != "gold.wim" {
+		t.Fatalf("unexpected default wimlib result: eng=%q name=%q err=%v", eng, name, err)
+	}
+}

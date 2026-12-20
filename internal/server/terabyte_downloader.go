@@ -27,7 +27,17 @@ const (
 	zipEOCDSignature       = 0x06054b50
 	zipCentralDirSignature = 0x02014b50
 	zipLocalFileSignature  = 0x04034b50
+	// Cloudflare on terabyteunlimited.com blocks Go's default "Go-http-client/1.1" UA with HTTP 403.
+	teraByteRequestUA      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	teraByteRequestReferer = "https://www.terabyteunlimited.com/downloads/"
 )
+
+func applyTeraByteRequestHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", teraByteRequestUA)
+	req.Header.Set("Accept", "application/zip, application/octet-stream, */*")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Referer", teraByteRequestReferer)
+}
 
 // TeraByteDownloadResult summarizes an automated TeraByte imagel download and extraction.
 type TeraByteDownloadResult struct {
@@ -106,6 +116,7 @@ func tryRangeExtractImagel(ctx context.Context, client *http.Client, downloadURL
 	if err != nil {
 		return nil, "", false
 	}
+	applyTeraByteRequestHeaders(headReq)
 	headReq.Header.Set("Accept-Encoding", "identity")
 	headResp, err := client.Do(headReq)
 	if err != nil {
@@ -207,6 +218,7 @@ func fullDownloadExtractImagel(ctx context.Context, client *http.Client, downloa
 	if err != nil {
 		return nil, "", fmt.Errorf("create download request: %w", err)
 	}
+	applyTeraByteRequestHeaders(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("download TeraByte archive: %w", err)
@@ -304,6 +316,7 @@ func fetchByteRange(ctx context.Context, client *http.Client, downloadURL string
 	if err != nil {
 		return nil, err
 	}
+	applyTeraByteRequestHeaders(req)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := client.Do(req)

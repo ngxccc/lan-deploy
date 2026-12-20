@@ -162,6 +162,45 @@ func TestServerUpdaterCheckAndApply(t *testing.T) {
 		if _, err := os.Stat(exePath + ".old"); !os.IsNotExist(err) {
 			t.Fatalf("expected CleanupStaleOldBinary to remove .old file")
 		}
+		// Timestamped .old.<ns> leftovers must also be cleaned up.
+		stamped := exePath + ".old.123456"
+		if err := os.WriteFile(stamped, []byte("stale"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		CleanupStaleOldBinary(exePath)
+		if _, err := os.Stat(stamped); !os.IsNotExist(err) {
+			t.Fatalf("expected CleanupStaleOldBinary to remove timestamped .old file")
+		}
+	})
+
+	t.Run("windows swap falls back to timestamped .old when .old cannot be removed", func(t *testing.T) {
+		dir := t.TempDir()
+		exePath := filepath.Join(dir, "lan-deploy.exe")
+		if err := os.WriteFile(exePath, []byte("old-win-exe"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// A non-empty directory at .old forces os.Remove to fail without needing Windows file locks.
+		blocker := exePath + ".old"
+		if err := os.MkdirAll(filepath.Join(blocker, "locked"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tmpPath := filepath.Join(dir, "lan-deploy.exe.tmp")
+		if err := os.WriteFile(tmpPath, []byte("new-win-exe"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := swapExecutable(exePath, tmpPath, "windows"); err != nil {
+			t.Fatalf("swapExecutable failed when .old was non-removable: %v", err)
+		}
+		if got, _ := os.ReadFile(exePath); string(got) != "new-win-exe" {
+			t.Fatalf("expected new exe content, got %q", string(got))
+		}
+		matches, _ := filepath.Glob(exePath + ".old.*")
+		if len(matches) != 1 {
+			t.Fatalf("expected 1 timestamped .old backup, got %v", matches)
+		}
+		if gotOld, _ := os.ReadFile(matches[0]); string(gotOld) != "old-win-exe" {
+			t.Fatalf("expected timestamped backup to keep old exe, got %q", string(gotOld))
+		}
 	})
 }
 

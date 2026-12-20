@@ -150,26 +150,54 @@ func NewServerUpdater(opts ServerUpdaterOptions) *ServerUpdater {
 	return u
 }
 
-// CleanupStaleOldBinary removes a leftover "<exe>.old" binary created during a previous Windows self-update.
-// If the previous process is still exiting on Windows, it retries briefly in the background.
+// CleanupStaleOldBinary removes leftover "<exe>.old" and "<exe>.old.<timestamp>" binaries
+// created during previous Windows self-updates. If a previous process is still exiting on Windows,
+// it retries briefly in the background.
 func CleanupStaleOldBinary(exePath string) {
 	p := strings.TrimSpace(exePath)
 	if p == "" {
 		return
 	}
-	oldPath := p + ".old"
-	err := os.Remove(oldPath)
-	if err == nil || os.IsNotExist(err) {
+	pending := staleOldBinaries(p)
+	if len(pending) == 0 {
+		return
+	}
+	stillLocked := removeOldBinaries(pending)
+	if len(stillLocked) == 0 {
 		return
 	}
 	go func() {
-		for i := 0; i < 6; i++ {
+		for i := 0; i < 6 && len(stillLocked) > 0; i++ {
 			time.Sleep(500 * time.Millisecond)
-			if rErr := os.Remove(oldPath); rErr == nil || os.IsNotExist(rErr) {
-				return
-			}
+			stillLocked = removeOldBinaries(stillLocked)
 		}
 	}()
+}
+
+func staleOldBinaries(exePath string) []string {
+	matches, err := filepath.Glob(exePath + ".old*")
+	if err != nil {
+		return []string{exePath + ".old"}
+	}
+	exact := exePath + ".old"
+	prefix := exePath + ".old."
+	var out []string
+	for _, m := range matches {
+		if m == exact || strings.HasPrefix(m, prefix) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func removeOldBinaries(paths []string) []string {
+	var remaining []string
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			remaining = append(remaining, path)
+		}
+	}
+	return remaining
 }
 
 // Status returns a snapshot copy of the current update status.
@@ -559,9 +587,11 @@ func (u *ServerUpdater) Apply(ctx context.Context) (contract.ServerUpdateStatus,
 func swapExecutable(exePath, tmpPath, goos string) error {
 	if strings.EqualFold(goos, "windows") {
 		oldPath := exePath + ".old"
-		_ = os.Remove(oldPath)
+		if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+			oldPath = fmt.Sprintf("%s.old.%d", exePath, time.Now().UnixNano())
+		}
 		if err := os.Rename(exePath, oldPath); err != nil {
-			return fmt.Errorf("đổi tên file cũ sang .old thất bại: %w", err)
+			return fmt.Errorf("đổi tên file cũ sang %s thất bại: %w", filepath.Base(oldPath), err)
 		}
 		if err := os.Rename(tmpPath, exePath); err != nil {
 			// Roll back if final rename fails.

@@ -426,7 +426,7 @@ func (r *runnerState) logLines(prefix, output string) {
 }
 
 func (r *runnerState) sendProgress(ctx context.Context, m contract.PostInstallManifest, state contract.ClientState, percent float64, step, errMsg string) {
-	if strings.TrimSpace(m.ServerURL) == "" || strings.TrimSpace(m.ClientID) == "" {
+	if m.SkipPXEReporting || strings.TrimSpace(m.ServerURL) == "" || strings.TrimSpace(m.ClientID) == "" {
 		return
 	}
 	payload, err := json.Marshal(progressPayload{
@@ -464,7 +464,7 @@ func (r *runnerState) sendProgress(ctx context.Context, m contract.PostInstallMa
 }
 
 func (r *runnerState) sendLog(ctx context.Context, m contract.PostInstallManifest) {
-	if strings.TrimSpace(m.ServerURL) == "" || strings.TrimSpace(m.ClientID) == "" {
+	if m.SkipPXEReporting || strings.TrimSpace(m.ServerURL) == "" || strings.TrimSpace(m.ClientID) == "" {
 		return
 	}
 	raw, err := os.ReadFile(r.logFile)

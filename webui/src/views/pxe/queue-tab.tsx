@@ -321,11 +321,15 @@ export function PXEQueueTab({
                 </thead>
                 <tbody className="divide-y divide-border">
                   {clients.map((c) => {
-                    const stMeta = CLIENT_STATE_LABELS[c.state] ?? {
+                    const isCapture = c.registration.mode === "capture";
+                    const baseMeta = CLIENT_STATE_LABELS[c.state] ?? {
                       label: c.state,
                       variant: "outline" as const,
                     };
-                    const isCapture = c.registration.mode === "capture";
+                    const stMeta =
+                      isCapture && c.state === "deploying"
+                        ? { label: "Đang capture ảnh", variant: baseMeta.variant }
+                        : baseMeta;
                     const disks = c.registration.disks ?? [];
                     const curDisk =
                       selectedDisks[c.id] || c.target_disk || disks[0]?.path || "";

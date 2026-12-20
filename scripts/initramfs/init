@@ -122,7 +122,15 @@ emit "[init] Ready: iface=${NET_IFACE:-none} ip=${IP_ADDR:-pending} fw=${FW_MODE
 
 if [ "${DEBUG_SHELL}" -eq 1 ]; then
     emit "[init] debug=1 specified; dropping to interactive shell (exit to start agent)."
-    /bin/sh
+    if [ -c /dev/tty0 ]; then
+        if command -v setsid >/dev/null 2>&1; then
+            setsid -c /bin/sh -i </dev/tty0 >/dev/tty0 2>&1 || /bin/sh -i </dev/tty0 >/dev/tty0 2>&1
+        else
+            /bin/sh -i </dev/tty0 >/dev/tty0 2>&1
+        fi
+    else
+        /bin/sh -i
+    fi
 fi
 
 AGENT_BIN="/usr/local/bin/lan-deploy"

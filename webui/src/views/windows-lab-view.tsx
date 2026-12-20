@@ -3,6 +3,7 @@ import {
   Download,
   FileText,
   Flame,
+  FolderDown,
   Import,
   MonitorCheck,
   Play,
@@ -10,6 +11,7 @@ import {
   Snowflake,
   Terminal,
   Trash2,
+  Upload,
 } from "lucide-react";
 import {
   Badge,
@@ -20,6 +22,7 @@ import {
   CardHeader,
   CardTitle,
   Checkbox,
+  Input,
   Label,
   Progress,
   Select,
@@ -48,6 +51,7 @@ import {
   type WinAgentAction,
 } from "@/lib/server-client";
 import { LANScanTab } from "@/views/windows/lan-scan-tab";
+import { UploadsTab } from "@/views/windows/uploads-tab";
 import type {
   ServerSnapshot,
   WinAgentCustomSelection,
@@ -83,6 +87,9 @@ export function WindowsLabView({
   const [lanFix, setLanFix] = useState(false);
   const [inlineShell, setInlineShell] = useState<"powershell" | "cmd">("powershell");
   const [inlineScript, setInlineScript] = useState("");
+  const [collectPaths, setCollectPaths] = useState("");
+  const [collectLabel, setCollectLabel] = useState("");
+  const [collectMaxMB, setCollectMaxMB] = useState("256");
 
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [logModalTitle, setLogModalTitle] = useState("");
@@ -179,6 +186,49 @@ export function WindowsLabView({
     }
   }
 
+  async function handleCollectFiles() {
+    if (effectiveSelected.length === 0) {
+      toast.error("Vui lòng chọn ít nhất 1 máy Windows Online.");
+      return;
+    }
+    const paths = collectPaths
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (paths.length === 0) {
+      toast.error("Vui lòng nhập ít nhất 1 đường dẫn file hoặc thư mục cần thu.");
+      return;
+    }
+    const parsedMax = parseInt(collectMaxMB, 10);
+    const maxSizeMB = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 256;
+    setDispatching(true);
+    try {
+      const res = await serverClient.dispatchWinAgents(
+        effectiveSelected,
+        "collect_files",
+        undefined,
+        undefined,
+        {
+          paths,
+          label: collectLabel.trim() || undefined,
+          max_size_mb: maxSizeMB,
+        }
+      );
+      if (res.dispatched > 0) {
+        toast.success(
+          `Đã gửi lệnh thu file tới ${res.dispatched} máy — chuyển sang tab "File đã nhận" để tải về.`
+        );
+      } else {
+        toast.warning("Không có máy nào nhận lệnh (máy bận hoặc ngoại tuyến).");
+      }
+      onRefreshSnapshot();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gửi lệnh thu file thất bại.");
+    } finally {
+      setDispatching(false);
+    }
+  }
+
   async function dispatchAction(agentIDs: string[], action: WinAgentAction) {
     if (agentIDs.length === 0) {
       toast.error("Hãy chọn ít nhất 1 máy Windows Online");
@@ -257,7 +307,7 @@ export function WindowsLabView({
     }
   }
 
-  const tabValue = ["online", "lanscan", "scripts"].includes(activeSubtab)
+  const tabValue = ["online", "lanscan", "uploads", "scripts"].includes(activeSubtab)
     ? activeSubtab
     : "online";
 
@@ -272,6 +322,10 @@ export function WindowsLabView({
           <TabsTrigger value="lanscan">
             <Radar className="mr-1.5 size-4" />
             Quét mạng LAN
+          </TabsTrigger>
+          <TabsTrigger value="uploads">
+            <Upload className="mr-1.5 size-4" />
+            File đã nhận
           </TabsTrigger>
           <TabsTrigger value="scripts">
             <Download className="mr-1.5 size-4" />
@@ -492,6 +546,10 @@ export function WindowsLabView({
                     <Terminal className="mr-1.5 size-3.5" />
                     Chạy Script nhanh
                   </TabsTrigger>
+                  <TabsTrigger value="collect">
+                    <FolderDown className="mr-1.5 size-3.5" />
+                    Thu file từ máy
+                  </TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="apps" className="space-y-4">
@@ -639,6 +697,91 @@ export function WindowsLabView({
                     </p>
                   </div>
                 </TabsContent>
+
+                <TabsContent value="collect" className="space-y-3">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+                    <div className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="wa-collect-label">Nhãn / Ca thi / Môn học (tuỳ chọn)</Label>
+                        <Input
+                          id="wa-collect-label"
+                          placeholder="VD: CaThi-1, KiemTra-15p"
+                          value={collectLabel}
+                          onChange={(e) => setCollectLabel(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="wa-collect-maxmb">Giới hạn dung lượng mỗi máy (MB)</Label>
+                        <Input
+                          id="wa-collect-maxmb"
+                          type="number"
+                          min={1}
+                          max={2048}
+                          value={collectMaxMB}
+                          onChange={(e) => setCollectMaxMB(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={dispatching || effectiveSelected.length === 0 || !collectPaths.trim()}
+                      onClick={handleCollectFiles}
+                    >
+                      <FolderDown className="mr-1.5 size-3.5" />
+                      Thu file từ {effectiveSelected.length} máy đã chọn
+                    </Button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-muted-foreground">Mẫu nhanh:</span>
+                    {[
+                      { label: "Desktop tất cả user", path: "C:\\Users\\*\\Desktop\\*" },
+                      { label: "Documents tất cả user", path: "C:\\Users\\*\\Documents\\*" },
+                      { label: "Log Windows Panther", path: "C:\\Windows\\Panther\\*.log" },
+                      { label: "Log LanDeploy", path: "C:\\ProgramData\\LanDeploy\\*.log" },
+                    ].map((preset) => (
+                      <Button
+                        key={preset.label}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-xs"
+                        onClick={() =>
+                          setCollectPaths((prev) =>
+                            prev.trim() ? `${prev.trim()}\n${preset.path}` : preset.path
+                          )
+                        }
+                      >
+                        + {preset.label}
+                      </Button>
+                    ))}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="wa-collect-paths">
+                      Đường dẫn file, thư mục hoặc wildcard (mỗi dòng 1 đường dẫn)
+                    </Label>
+                    <Textarea
+                      id="wa-collect-paths"
+                      rows={5}
+                      className="font-mono text-xs"
+                      placeholder={"C:\\Users\\*\\Desktop\\BaiThi\\*\nC:\\Logs\\*.log"}
+                      value={collectPaths}
+                      onChange={(e) => setCollectPaths(e.target.value)}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Nếu khớp nhiều file hoặc thư mục, Agent sẽ tự nén thành 1 tệp <code>.zip</code> rồi đẩy về Server. Mở tab{" "}
+                      <button
+                        type="button"
+                        className="underline hover:text-foreground"
+                        onClick={() => onSubtabChange("uploads")}
+                      >
+                        File đã nhận
+                      </button>{" "}
+                      để xem và tải về.
+                    </p>
+                  </div>
+                </TabsContent>
               </Tabs>
             </CardContent>
           </Card>
@@ -648,6 +791,13 @@ export function WindowsLabView({
           <LANScanTab
             lanScan={snapshot.lan_scan}
             onRefreshSnapshot={onRefreshSnapshot}
+          />
+        </TabsContent>
+
+        <TabsContent value="uploads" className="space-y-4">
+          <UploadsTab
+            serverIP={snapshot.server_ip}
+            httpPort={snapshot.http_port}
           />
         </TabsContent>
 

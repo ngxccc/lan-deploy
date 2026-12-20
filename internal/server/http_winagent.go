@@ -251,6 +251,31 @@ func (h *HTTPHandler) handleWinAgentSubroute(w http.ResponseWriter, r *http.Requ
 		default:
 			writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodPost)
 		}
+	case "uploads":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		if !h.verifyAgentToken(r) {
+			writeJSONError(w, http.StatusUnauthorized, "cluster token không hợp lệ")
+			return
+		}
+		if h.uploads == nil {
+			writeJSONError(w, http.StatusInternalServerError, "chưa khởi tạo kho lưu trữ tệp tải lên")
+			return
+		}
+		meta := UploadSaveMeta{
+			ClientID: agentID,
+			Source:   contract.UploadSourceWinAgent,
+		}
+		if st, ok := h.winAgents.GetStatus(agentID); ok {
+			meta.Hostname = st.Registration.Hostname
+			meta.Sender = firstNonEmpty(st.DisplayName, st.Registration.Hostname, agentID)
+			if st.Registration.IP != "" {
+				meta.ClientIP = st.Registration.IP
+			}
+		}
+		h.saveIncomingUpload(w, r, meta)
 	default:
 		writeJSONError(w, http.StatusNotFound, "tác vụ win-agent không hỗ trợ")
 	}

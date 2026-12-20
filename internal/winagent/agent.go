@@ -269,7 +269,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 					return errSelfUpdated
 				}
 			}
-			shouldExit := executeRemoteJob(ctx, client, serverURL, token, info.ID, info.OSVersion, configDir, *pollResp.Job, stdout, stderr, logger)
+			shouldExit := executeRemoteJob(ctx, client, serverURL, token, info.ID, info.Hostname, info.OSVersion, configDir, *pollResp.Job, stdout, stderr, logger)
 			if shouldExit {
 				return nil
 			}
@@ -297,7 +297,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 func executeRemoteJob(
 	ctx context.Context,
 	client *http.Client,
-	serverURL, token, agentID, osVersion, configDir string,
+	serverURL, token, agentID, hostname, osVersion, configDir string,
 	job contract.WinAgentJob,
 	stdout, stderr io.Writer,
 	logger *log.Logger,
@@ -381,6 +381,23 @@ func executeRemoteJob(
 		if needReboot {
 			_ = triggerWindowsPowerAction("reboot")
 		}
+		return false
+
+	case contract.WinAgentActionCollectFiles:
+		if job.Collect == nil || len(job.Collect.Paths) == 0 {
+			report("failed", 0, "Thiếu đường dẫn thu thập từ server", "paths rỗng")
+			return false
+		}
+		report("running", 25, "Đang thu thập và gửi tệp lên Server...", "")
+		var logBuf bytes.Buffer
+		mw := io.MultiWriter(stdout, &logBuf)
+		count, totalBytes, colErr := collectAndUploadFiles(ctx, client, serverURL, token, agentID, hostname, job.Collect, mw)
+		uploadLog(logBuf.Bytes())
+		if colErr != nil {
+			report("failed", 100, "Thu thập tệp thất bại", colErr.Error())
+			return false
+		}
+		report("completed", 100, fmt.Sprintf("Đã gửi %d tệp (%d KB) lên Server", count, (totalBytes+1023)/1024), "")
 		return false
 
 	case contract.WinAgentActionRunScript:

@@ -67,6 +67,7 @@ type HTTPHandler struct {
 	winRunner          *WindowsRunnerResolver
 	wingetResolver   *wingetpkg.Resolver
 	wingetCache      *WingetCacheManager
+	uploads          *UploadStore
 	consoleLogs       *ConsoleLogHub
 	terabyteMu        sync.Mutex
 	terabyteDownloadURL string
@@ -81,9 +82,11 @@ type HTTPHandler struct {
 func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HTTPHandler {
 	rootDir := ""
 	postInstallDir := ""
+	uploadsDir := ""
 	if scanner != nil {
 		rootDir = scanner.RootDir()
 		postInstallDir = scanner.PostInstallDir()
+		uploadsDir = scanner.UploadsDir()
 	}
 	h := &HTTPHandler{
 		queue:           queue,
@@ -107,6 +110,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		winRunner:          NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
 		wingetResolver:  opts.WingetResolver,
 		wingetCache:     NewWingetCacheManager(postInstallDir, nil),
+		uploads:         NewUploadStore(uploadsDir),
 		consoleLogs:     opts.ConsoleLogs,
 		sseClients:      make(map[chan []byte]struct{}),
 	}
@@ -184,6 +188,10 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.RouteWinRunCmd, h.handleWinRunCmd)
 	h.mux.HandleFunc(contract.RouteWinInstallAgentCmd, h.handleWinInstallAgentCmd)
 	h.mux.HandleFunc(contract.RouteWinUninstallAgentCmd, h.handleWinUninstallAgentCmd)
+	h.mux.HandleFunc(contract.RouteUploadPage, h.handleUploadPage)
+	h.mux.HandleFunc(contract.RouteUploads, h.handleUploads)
+	h.mux.HandleFunc(contract.RouteUploadsArchive, h.adminOnly(h.handleUploadsArchive))
+	h.mux.HandleFunc(contract.RouteUploadsPrefix+"/", h.adminOnly(h.handleUploadSubroute))
 	h.mux.HandleFunc(contract.APIPathServerUpdate, h.adminOnly(h.handleServerUpdateStatus))
 	h.mux.HandleFunc(contract.APIPathServerUpdateCheck, h.adminOnly(h.handleServerUpdateCheck))
 	h.mux.HandleFunc(contract.APIPathServerUpdateApply, h.adminOnly(h.handleServerUpdateApply))
@@ -216,6 +224,7 @@ var spaReservedPrefixes = []string{
 	"/postinstall/",
 	"/win/",
 	"/lan/",
+	"/upload",
 	"/assets/",
 }
 

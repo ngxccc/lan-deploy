@@ -21,7 +21,8 @@ export type WinAgentAction =
   | "uninstall"
   | "uwf_freeze"
   | "uwf_unfreeze"
-  | "run_script";
+  | "run_script"
+  | "collect_files";
 export type UWFState =
   | ""
   | "unsupported"
@@ -502,12 +503,42 @@ export interface WinAgentScriptPayload {
   timeout_seconds?: number;
 }
 
+export interface WinAgentCollectPayload {
+  paths: string[];
+  label?: string;
+  max_size_mb?: number;
+  max_files?: number;
+}
+
+export interface UploadedFile {
+  id: string;
+  filename: string;
+  stored_rel_path?: string;
+  size_bytes: number;
+  sha256?: string;
+  sender?: string;
+  hostname?: string;
+  client_ip?: string;
+  client_id?: string;
+  source?: string;
+  note?: string;
+  uploaded_at: string;
+}
+
+export interface UploadsListResponse {
+  items: UploadedFile[];
+  total_bytes: number;
+  upload_url?: string;
+  uploads_dir?: string;
+}
+
 export interface WinAgentDispatchRequest {
   agent_ids: string[];
   action: WinAgentAction;
   groups?: string[];
   custom?: WinAgentCustomSelection;
   script?: WinAgentScriptPayload;
+  collect?: WinAgentCollectPayload;
 }
 
 export interface WinAgentDispatchResponse {

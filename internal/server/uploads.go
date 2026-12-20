@@ -1,0 +1,473 @@
+package server
+
+import (
+	"archive/zip"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"lan-deploy/internal/contract"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+const uploadIndexFileName = "index.json"
+
+var (
+	errUploadTooLarge = errors.New("tệp tải lên vượt quá giới hạn dung lượng cho phép")
+	errUploadNotFound = errors.New("không tìm thấy tệp đã tải lên")
+)
+
+// UploadSaveMeta describes the provenance of an incoming client upload.
+type UploadSaveMeta struct {
+	Filename string
+	Sender   string
+	Hostname string
+	ClientIP string
+	ClientID string
+	Source   string // web, cli, winagent
+	Note     string
+}
+
+// UploadStore persists client-uploaded files on disk with metadata indexing and ZIP export.
+type UploadStore struct {
+	mu       sync.Mutex
+	dir      string
+	maxBytes int64
+	items    map[string]contract.UploadedFile
+	loaded   bool
+	now      func() time.Time
+}
+
+// NewUploadStore constructs an UploadStore rooted at uploadsDir.
+func NewUploadStore(uploadsDir string) *UploadStore {
+	return &UploadStore{
+		dir:      strings.TrimSpace(uploadsDir),
+		maxBytes: contract.MaxClientUploadBytes,
+		items:    make(map[string]contract.UploadedFile),
+		now:      time.Now,
+	}
+}
+
+// Dir returns the configured on-disk directory for client uploads.
+func (s *UploadStore) Dir() string {
+	return s.dir
+}
+
+func (s *UploadStore) ensureLoadedLocked() {
+	if s.loaded {
+		return
+	}
+	s.loaded = true
+	if s.dir == "" {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(s.dir, uploadIndexFileName))
+	if err != nil {
+		return
+	}
+	var list []contract.UploadedFile
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return
+	}
+	for _, it := range list {
+		if it.ID == "" || it.StoredRelPath == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(s.dir, filepath.FromSlash(it.StoredRelPath))); err != nil {
+			continue
+		}
+		s.items[it.ID] = it
+	}
+}
+
+func (s *UploadStore) persistIndexLocked() error {
+	if s.dir == "" {
+		return nil
+	}
+	list := make([]contract.UploadedFile, 0, len(s.items))
+	for _, it := range s.items {
+		list = append(list, it)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].UploadedAt.After(list[j].UploadedAt)
+	})
+	raw, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.dir, ".index-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	_, wErr := tmp.Write(append(raw, '\n'))
+	cErr := tmp.Close()
+	if wErr != nil {
+		_ = os.Remove(tmpName)
+		return wErr
+	}
+	if cErr != nil {
+		_ = os.Remove(tmpName)
+		return cErr
+	}
+	if err := os.Rename(tmpName, filepath.Join(s.dir, uploadIndexFileName)); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// Save streams r to disk under <dir>/<sender>/<timestamp>_<id>_<filename> while computing SHA-256.
+func (s *UploadStore) Save(meta UploadSaveMeta, r io.Reader) (contract.UploadedFile, error) {
+	if strings.TrimSpace(s.dir) == "" {
+		return contract.UploadedFile{}, errors.New("chưa cấu hình thư mục lưu tệp tải lên")
+	}
+	if r == nil {
+		return contract.UploadedFile{}, errors.New("luồng dữ liệu rỗng")
+	}
+
+	safeName := sanitizeUploadFilename(meta.Filename)
+	folderSlug := sanitizeUploadFolder(firstNonEmpty(meta.Sender, meta.Hostname, meta.ClientIP, "unknown"))
+
+	now := s.now().UTC()
+	id := newUploadID()
+	storedName := fmt.Sprintf("%s_%s_%s", now.Format("20060102-150405"), id[:8], safeName)
+	relPath := filepath.ToSlash(filepath.Join(folderSlug, storedName))
+	destDir := filepath.Join(s.dir, folderSlug)
+	destPath := filepath.Join(destDir, storedName)
+
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return contract.UploadedFile{}, fmt.Errorf("không thể tạo thư mục uploads: %w", err)
+	}
+
+	tmpFile, err := os.CreateTemp(destDir, ".upload-*.part")
+	if err != nil {
+		return contract.UploadedFile{}, fmt.Errorf("không thể tạo tệp tạm: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	maxBytes := s.maxBytes
+	if maxBytes <= 0 {
+		maxBytes = contract.MaxClientUploadBytes
+	}
+	limited := io.LimitReader(r, maxBytes+1)
+	written, copyErr := io.Copy(io.MultiWriter(tmpFile, hasher), limited)
+	closeErr := tmpFile.Close()
+	if copyErr != nil {
+		return contract.UploadedFile{}, fmt.Errorf("lỗi đọc dữ liệu tải lên: %w", copyErr)
+	}
+	if closeErr != nil {
+		return contract.UploadedFile{}, fmt.Errorf("lỗi ghi tệp tải lên: %w", closeErr)
+	}
+	if written > maxBytes {
+		return contract.UploadedFile{}, fmt.Errorf("%w (tối đa %d MB)", errUploadTooLarge, maxBytes/(1024*1024))
+	}
+
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return contract.UploadedFile{}, fmt.Errorf("không thể lưu tệp tải lên: %w", err)
+	}
+	cleanup = false
+
+	source := strings.ToLower(strings.TrimSpace(meta.Source))
+	if source == "" {
+		source = contract.UploadSourceWeb
+	}
+
+	item := contract.UploadedFile{
+		ID:            id,
+		Filename:      safeName,
+		StoredRelPath: relPath,
+		SizeBytes:     written,
+		SHA256:        hex.EncodeToString(hasher.Sum(nil)),
+		Sender:        trimMax(meta.Sender, 120),
+		Hostname:      trimMax(meta.Hostname, 120),
+		ClientIP:      trimMax(meta.ClientIP, 64),
+		ClientID:      trimMax(meta.ClientID, 64),
+		Source:        source,
+		Note:          trimMax(meta.Note, 300),
+		UploadedAt:    now,
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+	s.items[item.ID] = item
+	_ = s.persistIndexLocked()
+	return item, nil
+}
+
+// List returns all existing uploaded files sorted newest-first along with their combined size.
+func (s *UploadStore) List() ([]contract.UploadedFile, int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+
+	out := make([]contract.UploadedFile, 0, len(s.items))
+	var total int64
+	changed := false
+	for id, it := range s.items {
+		fullPath := filepath.Join(s.dir, filepath.FromSlash(it.StoredRelPath))
+		if info, err := os.Stat(fullPath); err != nil || info.IsDir() {
+			delete(s.items, id)
+			changed = true
+			continue
+		}
+		out = append(out, it)
+		total += it.SizeBytes
+	}
+	if changed {
+		_ = s.persistIndexLocked()
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UploadedAt.Equal(out[j].UploadedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].UploadedAt.After(out[j].UploadedAt)
+	})
+	return out, total
+}
+
+// Get returns metadata and the verified absolute on-disk path for an uploaded file ID.
+func (s *UploadStore) Get(id string) (contract.UploadedFile, string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+
+	it, ok := s.items[strings.TrimSpace(id)]
+	if !ok {
+		return contract.UploadedFile{}, "", false
+	}
+	fullPath, err := s.resolveSafePathLocked(it.StoredRelPath)
+	if err != nil {
+		return contract.UploadedFile{}, "", false
+	}
+	if info, err := os.Stat(fullPath); err != nil || info.IsDir() {
+		delete(s.items, it.ID)
+		_ = s.persistIndexLocked()
+		return contract.UploadedFile{}, "", false
+	}
+	return it, fullPath, true
+}
+
+// Delete removes one uploaded file from disk and metadata index.
+func (s *UploadStore) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+
+	id = strings.TrimSpace(id)
+	it, ok := s.items[id]
+	if !ok {
+		return errUploadNotFound
+	}
+	if fullPath, err := s.resolveSafePathLocked(it.StoredRelPath); err == nil {
+		_ = os.Remove(fullPath)
+		parent := filepath.Dir(fullPath)
+		if parent != s.dir {
+			_ = os.Remove(parent) // only removes if empty
+		}
+	}
+	delete(s.items, id)
+	return s.persistIndexLocked()
+}
+
+// ClearAll removes all stored upload files and resets the metadata index.
+func (s *UploadStore) ClearAll() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+
+	removed := 0
+	for id, it := range s.items {
+		if fullPath, err := s.resolveSafePathLocked(it.StoredRelPath); err == nil {
+			_ = os.Remove(fullPath)
+			parent := filepath.Dir(fullPath)
+			if parent != s.dir {
+				_ = os.Remove(parent)
+			}
+		}
+		delete(s.items, id)
+		removed++
+	}
+	if err := s.persistIndexLocked(); err != nil {
+		return removed, err
+	}
+	return removed, nil
+}
+
+// WriteZipArchive streams all matching uploaded files into w as a ZIP archive.
+func (s *UploadStore) WriteZipArchive(w io.Writer, filterSender string) (int, error) {
+	items, _ := s.List()
+	filter := strings.ToLower(strings.TrimSpace(filterSender))
+
+	zw := zip.NewWriter(w)
+	usedNames := make(map[string]int)
+	added := 0
+
+	for _, it := range items {
+		if filter != "" {
+			hay := strings.ToLower(it.Sender + " " + it.Hostname + " " + it.ClientIP + " " + it.Note)
+			if !strings.Contains(hay, filter) {
+				continue
+			}
+		}
+		_, fullPath, ok := s.Get(it.ID)
+		if !ok {
+			continue
+		}
+		f, err := os.Open(fullPath)
+		if err != nil {
+			continue
+		}
+		folder := sanitizeUploadFolder(firstNonEmpty(it.Sender, it.Hostname, it.ClientIP, "unknown"))
+		entryName := folder + "/" + it.Filename
+		if count := usedNames[strings.ToLower(entryName)]; count > 0 {
+			ext := filepath.Ext(it.Filename)
+			base := strings.TrimSuffix(it.Filename, ext)
+			entryName = fmt.Sprintf("%s/%s_%d%s", folder, base, count+1, ext)
+		}
+		usedNames[strings.ToLower(entryName)]++
+
+		hdr := &zip.FileHeader{
+			Name:     entryName,
+			Method:   zip.Deflate,
+			Modified: it.UploadedAt,
+		}
+		ew, err := zw.CreateHeader(hdr)
+		if err != nil {
+			_ = f.Close()
+			_ = zw.Close()
+			return added, err
+		}
+		if _, err := io.Copy(ew, f); err != nil {
+			_ = f.Close()
+			_ = zw.Close()
+			return added, err
+		}
+		_ = f.Close()
+		added++
+	}
+	if err := zw.Close(); err != nil {
+		return added, err
+	}
+	return added, nil
+}
+
+func (s *UploadStore) resolveSafePathLocked(relPath string) (string, error) {
+	if s.dir == "" || relPath == "" {
+		return "", errUploadNotFound
+	}
+	cleanRoot := filepath.Clean(s.dir)
+	joined := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(relPath)))
+	rel, err := filepath.Rel(cleanRoot, joined)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errors.New("đường dẫn tệp không hợp lệ")
+	}
+	return joined, nil
+}
+
+func newUploadID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		sum := sha256.Sum256([]byte(time.Now().UTC().Format(time.RFC3339Nano)))
+		return hex.EncodeToString(sum[:8])
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func sanitizeUploadFilename(raw string) string {
+	name := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+	}
+	var b strings.Builder
+	for _, r := range name {
+		if r < 32 || r == 127 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			b.WriteByte('_')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(strings.Trim(b.String(), "."))
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		return "upload.bin"
+	}
+	if len(cleaned) > 160 {
+		ext := filepath.Ext(cleaned)
+		if len(ext) > 20 {
+			ext = ""
+		}
+		base := strings.TrimSuffix(cleaned, ext)
+		maxBase := 160 - len(ext)
+		if maxBase < 1 {
+			maxBase = 1
+		}
+		if len(base) > maxBase {
+			base = base[:maxBase]
+		}
+		cleaned = base + ext
+	}
+	return cleaned
+}
+
+func sanitizeUploadFolder(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "unknown"
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteByte('_')
+		default:
+			b.WriteByte('_')
+		}
+	}
+	cleaned := strings.Trim(b.String(), "._")
+	if cleaned == "" {
+		return "unknown"
+	}
+	if len(cleaned) > 64 {
+		cleaned = cleaned[:64]
+	}
+	return cleaned
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func trimMax(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= max {
+		return s
+	}
+	return s[:max]
+}

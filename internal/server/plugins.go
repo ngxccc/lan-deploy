@@ -56,6 +56,11 @@ func (s *Scanner) CapturesDir() string {
 	return filepath.Join(s.rootDir, "captures")
 }
 
+// UploadsDir returns the writable directory for files uploaded from clients and Windows agents.
+func (s *Scanner) UploadsDir() string {
+	return filepath.Join(s.rootDir, "uploads")
+}
+
 // CustomDir returns the unified root directory for optional user-supplied assets
 // (WinPE ISOs, external plugins, and Windows post-install packs/scripts).
 func (s *Scanner) CustomDir() string {

@@ -11,7 +11,9 @@ import type {
   RuntimeNetworkStatus,
   ServerUpdateStatus,
   StartCaptureRequest,
+  UploadsListResponse,
   WinAgentAction,
+  WinAgentCollectPayload,
   WinAgentCustomSelection,
   WinAgentScriptPayload,
   WinAgentDispatchRequest,
@@ -97,14 +99,29 @@ export const serverClient = {
     agentIDs: string[],
     action: WinAgentAction,
     custom?: WinAgentCustomSelection,
-    script?: WinAgentScriptPayload
+    script?: WinAgentScriptPayload,
+    collect?: WinAgentCollectPayload
   ) {
     const body: WinAgentDispatchRequest = { agent_ids: agentIDs, action };
     if (custom) body.custom = custom;
     if (script) body.script = script;
+    if (collect) body.collect = collect;
     return apiRequest<WinAgentDispatchResponse>("/api/win-agents/dispatch", {
       method: "POST",
       body: JSON.stringify(body),
+    });
+  },
+  listUploads() {
+    return apiRequest<UploadsListResponse>("/api/uploads");
+  },
+  deleteUpload(id: string) {
+    return apiRequest<{ ok: boolean }>(`/api/uploads/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+  clearUploads() {
+    return apiRequest<{ removed: number }>("/api/uploads", {
+      method: "DELETE",
     });
   },
   async fetchWinAgentLogs(id: string): Promise<string> {

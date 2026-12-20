@@ -43,9 +43,14 @@ const (
 	WinAgentActionUninstall   = "uninstall"
 	WinAgentActionUWFFreeze   = "uwf_freeze"
 	WinAgentActionUWFUnfreeze = "uwf_unfreeze"
-	WinAgentActionRunScript   = "run_script"
+	WinAgentActionRunScript    = "run_script"
+	WinAgentActionCollectFiles = "collect_files"
 
-	MaxWinAgentInlineScriptBytes = 64 * 1024
+	MaxWinAgentInlineScriptBytes   = 64 * 1024
+	DefaultWinAgentCollectMaxMB    = 256
+	MaxWinAgentCollectMaxMB        = 2048
+	DefaultWinAgentCollectMaxFiles = 2000
+	MaxWinAgentCollectMaxFiles     = 10000
 )
 
 // WinAgentScriptPayload carries an ad-hoc inline PowerShell or CMD script pushed from Web UI.
@@ -53,6 +58,14 @@ type WinAgentScriptPayload struct {
 	Shell          string `json:"shell"`                     // "powershell" (default) or "cmd"
 	Content        string `json:"content"`                   // inline script text (<= 64 KiB)
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"` // default 300s (max 1800s)
+}
+
+// WinAgentCollectPayload specifies files, directories, or glob patterns to collect from a Windows client back to the server.
+type WinAgentCollectPayload struct {
+	Paths     []string `json:"paths"`
+	Label     string   `json:"label,omitempty"`
+	MaxSizeMB int      `json:"max_size_mb,omitempty"`
+	MaxFiles  int      `json:"max_files,omitempty"`
 }
 
 // Unified Write Filter (UWF) protection states reported by Windows Lab Agent.
@@ -131,7 +144,8 @@ type WinAgentJob struct {
 	Action    string               `json:"action"` // run_manifest, reboot, shutdown, uninstall
 	Groups    []string             `json:"groups,omitempty"`
 	Manifest  *PostInstallManifest   `json:"manifest,omitempty"`
-	Script    *WinAgentScriptPayload `json:"script,omitempty"`
+	Script    *WinAgentScriptPayload  `json:"script,omitempty"`
+	Collect   *WinAgentCollectPayload `json:"collect,omitempty"`
 	CreatedAt time.Time              `json:"created_at"`
 }
 
@@ -216,7 +230,8 @@ type WinAgentDispatchRequest struct {
 	Action   string                   `json:"action"`           // run_manifest (default), reboot, shutdown, uninstall
 	Groups   []string                 `json:"groups,omitempty"` // drivers, apps, utilities, lan_fix
 	Custom   *WinAgentCustomSelection `json:"custom,omitempty"` // explicit per-item selection from Web UI
-	Script   *WinAgentScriptPayload   `json:"script,omitempty"` // inline PowerShell/CMD script for run_script
+	Script   *WinAgentScriptPayload   `json:"script,omitempty"`  // inline PowerShell/CMD script for run_script
+	Collect  *WinAgentCollectPayload  `json:"collect,omitempty"` // paths/globs to pull back to server for collect_files
 }
 
 // WinAgentDispatchResponse summarizes a batch dispatch call.

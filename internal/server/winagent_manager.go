@@ -224,6 +224,21 @@ func (m *WinAgentManager) SaveLog(id, content string) bool {
 }
 
 // GetLog retrieves the latest execution log for a Windows agent.
+// GetStatus returns the latest tracked WinAgentStatus for one agent ID.
+func (m *WinAgentManager) GetStatus(id string) (contract.WinAgentStatus, bool) {
+	normID := normalizeClientID(id)
+	if normID == "" {
+		return contract.WinAgentStatus{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.agents[normID]
+	if !ok {
+		return contract.WinAgentStatus{}, false
+	}
+	return rec.status, true
+}
+
 func (m *WinAgentManager) GetLog(id string) (string, bool) {
 	normID := normalizeClientID(id)
 	m.mu.Lock()
@@ -253,7 +268,8 @@ func (m *WinAgentManager) Dispatch(
 		contract.WinAgentActionUninstall,
 		contract.WinAgentActionUWFFreeze,
 		contract.WinAgentActionUWFUnfreeze,
-		contract.WinAgentActionRunScript:
+		contract.WinAgentActionRunScript,
+		contract.WinAgentActionCollectFiles:
 	default:
 		return contract.WinAgentDispatchResponse{}, fmt.Errorf("hành động không hợp lệ: %q", req.Action)
 	}
@@ -287,6 +303,44 @@ func (m *WinAgentManager) Dispatch(
 			Shell:          shell,
 			Content:        req.Script.Content,
 			TimeoutSeconds: timeoutSec,
+		}
+	}
+
+	var normalizedCollect *contract.WinAgentCollectPayload
+	if action == contract.WinAgentActionCollectFiles {
+		if req.Collect == nil {
+			return contract.WinAgentDispatchResponse{}, fmt.Errorf("vui lòng nhập ít nhất 1 đường dẫn file/thư mục cần thu thập")
+		}
+		var paths []string
+		seenPaths := make(map[string]bool)
+		for _, rawPath := range req.Collect.Paths {
+			p := strings.TrimSpace(rawPath)
+			if p == "" || seenPaths[p] {
+				continue
+			}
+			seenPaths[p] = true
+			paths = append(paths, p)
+		}
+		if len(paths) == 0 {
+			return contract.WinAgentDispatchResponse{}, fmt.Errorf("vui lòng nhập ít nhất 1 đường dẫn file/thư mục cần thu thập")
+		}
+		maxMB := req.Collect.MaxSizeMB
+		if maxMB <= 0 {
+			maxMB = contract.DefaultWinAgentCollectMaxMB
+		} else if maxMB > contract.MaxWinAgentCollectMaxMB {
+			maxMB = contract.MaxWinAgentCollectMaxMB
+		}
+		maxFiles := req.Collect.MaxFiles
+		if maxFiles <= 0 {
+			maxFiles = contract.DefaultWinAgentCollectMaxFiles
+		} else if maxFiles > contract.MaxWinAgentCollectMaxFiles {
+			maxFiles = contract.MaxWinAgentCollectMaxFiles
+		}
+		normalizedCollect = &contract.WinAgentCollectPayload{
+			Paths:     paths,
+			Label:     trimMax(req.Collect.Label, 80),
+			MaxSizeMB: maxMB,
+			MaxFiles:  maxFiles,
 		}
 	}
 
@@ -347,6 +401,10 @@ func (m *WinAgentManager) Dispatch(
 		} else if action == contract.WinAgentActionRunScript && normalizedScript != nil {
 			scriptCopy := *normalizedScript
 			job.Script = &scriptCopy
+		} else if action == contract.WinAgentActionCollectFiles && normalizedCollect != nil {
+			collectCopy := *normalizedCollect
+			collectCopy.Paths = append([]string(nil), normalizedCollect.Paths...)
+			job.Collect = &collectCopy
 		}
 		rec.pendingJob = job
 		resp.Dispatched++

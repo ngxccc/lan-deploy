@@ -9,7 +9,7 @@ export interface AppRoute {
 export const SECTION_SUBTABS: Record<NavSection, readonly string[]> = {
   overview: [],
   pxe: ["queue", "config", "postinstall", "images"],
-  windows: ["online", "lanscan", "scripts"],
+  windows: ["online", "lanscan", "uploads", "scripts"],
   system: ["network", "security", "logs"],
 };
 

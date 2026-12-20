@@ -8,6 +8,7 @@ import {
   Play,
   Radar,
   Snowflake,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import {
@@ -31,6 +32,7 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  Textarea,
   toast,
 } from "@/index";
 import { BuiltinTaskPicker } from "@/components/builtin-task-picker";
@@ -79,6 +81,8 @@ export function WindowsLabView({
   const [onlineDrivers, setOnlineDrivers] = useState(false);
   const [driverPack, setDriverPack] = useState("");
   const [lanFix, setLanFix] = useState(false);
+  const [inlineShell, setInlineShell] = useState<"powershell" | "cmd">("powershell");
+  const [inlineScript, setInlineScript] = useState("");
 
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [logModalTitle, setLogModalTitle] = useState("");
@@ -141,6 +145,38 @@ export function WindowsLabView({
       driver_pack: driverPack || undefined,
       lan_fix: lanFix,
     };
+  }
+
+  async function handleRunInlineScript() {
+    if (effectiveSelected.length === 0) {
+      toast.error("Vui lòng chọn ít nhất 1 máy Windows Online.");
+      return;
+    }
+    if (!inlineScript.trim()) {
+      toast.error("Vui lòng nhập nội dung script cần thực thi.");
+      return;
+    }
+    setDispatching(true);
+    try {
+      const res = await serverClient.dispatchWinAgents(
+        effectiveSelected,
+        "run_script",
+        undefined,
+        { shell: inlineShell, content: inlineScript }
+      );
+      if (res.dispatched > 0) {
+        toast.success(
+          `Đã gửi script ${inlineShell.toUpperCase()} xuống ${res.dispatched} máy — bấm "Xem log" trên từng máy để xem kết quả.`
+        );
+      } else {
+        toast.warning("Không có máy nào nhận lệnh (máy bận hoặc ngoại tuyến).");
+      }
+      onRefreshSnapshot();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gửi script thất bại.");
+    } finally {
+      setDispatching(false);
+    }
   }
 
   async function dispatchAction(agentIDs: string[], action: WinAgentAction) {
@@ -452,6 +488,10 @@ export function WindowsLabView({
                   <TabsTrigger value="drivers">
                     Drivers, Sửa mạng LAN ({(onlineDrivers ? 1 : 0) + (driverPack ? 1 : 0) + (lanFix ? 1 : 0)})
                   </TabsTrigger>
+                  <TabsTrigger value="script">
+                    <Terminal className="mr-1.5 size-3.5" />
+                    Chạy Script nhanh
+                  </TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="apps" className="space-y-4">
@@ -549,6 +589,55 @@ export function WindowsLabView({
                     checked={lanFix}
                     onCheckedChange={setLanFix}
                   />
+                </TabsContent>
+
+                <TabsContent value="script" className="space-y-3">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="wa-inline-shell">Trình thực thi (chạy dưới quyền SYSTEM)</Label>
+                      <Select
+                        value={inlineShell}
+                        onValueChange={(v) => setInlineShell(v === "cmd" ? "cmd" : "powershell")}
+                      >
+                        <SelectTrigger id="wa-inline-shell" className="w-56">
+                          <SelectValue>
+                            {inlineShell === "cmd" ? "Command Prompt (.cmd)" : "PowerShell (.ps1)"}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="powershell">PowerShell (.ps1)</SelectItem>
+                          <SelectItem value="cmd">Command Prompt (.cmd)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={dispatching || effectiveSelected.length === 0 || !inlineScript.trim()}
+                      onClick={handleRunInlineScript}
+                    >
+                      <Play className="mr-1.5 size-3.5" />
+                      Chạy Script trên {effectiveSelected.length} máy đã chọn
+                    </Button>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="wa-inline-script">Nội dung Script (tối đa 64 KiB)</Label>
+                    <Textarea
+                      id="wa-inline-script"
+                      rows={8}
+                      className="font-mono text-xs"
+                      placeholder={
+                        inlineShell === "cmd"
+                          ? "@echo off\nipconfig /all"
+                          : "whoami\nGet-PSDrive C"
+                      }
+                      value={inlineScript}
+                      onChange={(e) => setInlineScript(e.target.value)}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Toàn bộ stdout/stderr sẽ tự động gửi về Server sau khi chạy xong — bấm{" "}
+                      <strong>Xem log</strong> ở bảng máy phía trên để đọc kết quả.
+                    </p>
+                  </div>
                 </TabsContent>
               </Tabs>
             </CardContent>

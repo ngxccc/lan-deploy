@@ -175,6 +175,7 @@ func TestTypeScriptEnumUnionParity(t *testing.T) {
 				WinAgentActionUninstall,
 				WinAgentActionUWFFreeze,
 				WinAgentActionUWFUnfreeze,
+				WinAgentActionRunScript,
 			},
 		},
 		{

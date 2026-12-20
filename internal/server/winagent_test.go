@@ -397,3 +397,44 @@ func TestDispatchUWFActionsAndProgressUpdate(t *testing.T) {
 		t.Fatalf("Dispatch uwf_unfreeze: resp=%+v err=%v", resp2, err)
 	}
 }
+
+func TestDispatchInlineScriptValidationAndPoll(t *testing.T) {
+	q := NewQueueManager(QueueOptions{})
+	mgr := NewWinAgentManager(q)
+
+	_, err := mgr.Register(contract.WinAgentRegistration{
+		ID:       "aa:bb:cc:dd:ee:99",
+		Hostname: "LAB-SCRIPT-01",
+		IP:       "192.168.10.99",
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	// Empty script content must be rejected.
+	if _, err := mgr.Dispatch(contract.WinAgentDispatchRequest{
+		AgentIDs: []string{"aa:bb:cc:dd:ee:99"},
+		Action:   contract.WinAgentActionRunScript,
+		Script:   &contract.WinAgentScriptPayload{Shell: "powershell", Content: "   "},
+	}, contract.DefaultDeployConfig(), "http://192.168.10.1:8080", ""); err == nil {
+		t.Fatalf("expected error for empty inline script")
+	}
+
+	// Valid inline script dispatches cleanly and is returned on Poll.
+	disp, err := mgr.Dispatch(contract.WinAgentDispatchRequest{
+		AgentIDs: []string{"aa:bb:cc:dd:ee:99"},
+		Action:   contract.WinAgentActionRunScript,
+		Script:   &contract.WinAgentScriptPayload{Shell: "powershell", Content: "whoami"},
+	}, contract.DefaultDeployConfig(), "http://192.168.10.1:8080", "")
+	if err != nil || disp.Dispatched != 1 {
+		t.Fatalf("Dispatch run_script: disp=%+v err=%v", disp, err)
+	}
+
+	poll, ok := mgr.Poll("aa:bb:cc:dd:ee:99")
+	if !ok || poll.Job == nil || poll.Job.Action != contract.WinAgentActionRunScript {
+		t.Fatalf("Poll missing run_script job: ok=%v job=%+v", ok, poll.Job)
+	}
+	if poll.Job.Script == nil || poll.Job.Script.Shell != "powershell" || poll.Job.Script.Content != "whoami" {
+		t.Fatalf("unexpected script payload: %+v", poll.Job.Script)
+	}
+}

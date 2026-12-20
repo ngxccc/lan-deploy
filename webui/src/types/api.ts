@@ -20,7 +20,8 @@ export type WinAgentAction =
   | "shutdown"
   | "uninstall"
   | "uwf_freeze"
-  | "uwf_unfreeze";
+  | "uwf_unfreeze"
+  | "run_script";
 export type UWFState =
   | ""
   | "unsupported"
@@ -495,11 +496,18 @@ export interface WinAgentCustomSelection {
   lan_fix?: boolean;
 }
 
+export interface WinAgentScriptPayload {
+  shell: "powershell" | "cmd";
+  content: string;
+  timeout_seconds?: number;
+}
+
 export interface WinAgentDispatchRequest {
   agent_ids: string[];
   action: WinAgentAction;
   groups?: string[];
   custom?: WinAgentCustomSelection;
+  script?: WinAgentScriptPayload;
 }
 
 export interface WinAgentDispatchResponse {

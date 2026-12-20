@@ -43,7 +43,17 @@ const (
 	WinAgentActionUninstall   = "uninstall"
 	WinAgentActionUWFFreeze   = "uwf_freeze"
 	WinAgentActionUWFUnfreeze = "uwf_unfreeze"
+	WinAgentActionRunScript   = "run_script"
+
+	MaxWinAgentInlineScriptBytes = 64 * 1024
 )
+
+// WinAgentScriptPayload carries an ad-hoc inline PowerShell or CMD script pushed from Web UI.
+type WinAgentScriptPayload struct {
+	Shell          string `json:"shell"`                     // "powershell" (default) or "cmd"
+	Content        string `json:"content"`                   // inline script text (<= 64 KiB)
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"` // default 300s (max 1800s)
+}
 
 // Unified Write Filter (UWF) protection states reported by Windows Lab Agent.
 const (
@@ -120,8 +130,9 @@ type WinAgentJob struct {
 	JobID     string               `json:"job_id"`
 	Action    string               `json:"action"` // run_manifest, reboot, shutdown, uninstall
 	Groups    []string             `json:"groups,omitempty"`
-	Manifest  *PostInstallManifest `json:"manifest,omitempty"`
-	CreatedAt time.Time            `json:"created_at"`
+	Manifest  *PostInstallManifest   `json:"manifest,omitempty"`
+	Script    *WinAgentScriptPayload `json:"script,omitempty"`
+	CreatedAt time.Time              `json:"created_at"`
 }
 
 // WinAgentPollResponse is returned by GET /api/win-agents/{id}/poll.
@@ -205,6 +216,7 @@ type WinAgentDispatchRequest struct {
 	Action   string                   `json:"action"`           // run_manifest (default), reboot, shutdown, uninstall
 	Groups   []string                 `json:"groups,omitempty"` // drivers, apps, utilities, lan_fix
 	Custom   *WinAgentCustomSelection `json:"custom,omitempty"` // explicit per-item selection from Web UI
+	Script   *WinAgentScriptPayload   `json:"script,omitempty"` // inline PowerShell/CMD script for run_script
 }
 
 // WinAgentDispatchResponse summarizes a batch dispatch call.

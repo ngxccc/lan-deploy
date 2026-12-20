@@ -229,6 +229,8 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 	serverURL := initialServerURL
 	registered := false
 	var lastUpdateFail time.Time
+	staticModel, staticOSVer := collectPlatformModelAndOS()
+	cachedUWFState := detectUWFState(staticOSVer)
 
 	for {
 		if ctx.Err() != nil {
@@ -248,7 +250,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 				logger.Printf("Đã phát hiện LAN Deploy Server tại %s", serverURL)
 			}
 
-			info := collectHostInfo(version, exeSHA, isService)
+			info := buildHostInfo(version, exeSHA, isService, staticModel, staticOSVer, cachedUWFState)
 			if err := postJSON(ctx, client, serverURL+contract.RouteWinAgentsRegister, token, info, nil); err != nil {
 				logger.Printf("Đăng ký với server %s thất bại: %v", serverURL, err)
 				serverURL = ""
@@ -259,7 +261,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 			logger.Printf("Đã đăng ký máy %s (%s) với server %s", info.Hostname, info.ID, serverURL)
 		}
 
-		info := collectHostInfo(version, exeSHA, isService)
+		info := buildHostInfo(version, exeSHA, isService, staticModel, staticOSVer, cachedUWFState)
 		var pollResp contract.WinAgentPollResponse
 		pollURL := fmt.Sprintf("%s%s/%s/poll", serverURL, contract.RouteWinAgentsPrefix, url.PathEscape(info.ID))
 		if err := getJSON(ctx, client, pollURL, token, &pollResp); err != nil {
@@ -282,7 +284,10 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 					return errSelfUpdated
 				}
 			}
-			shouldExit := executeRemoteJob(ctx, client, serverURL, token, info.ID, info.Hostname, info.OSVersion, configDir, *pollResp.Job, stdout, stderr, logger)
+			shouldExit, updatedUWF := executeRemoteJob(ctx, client, serverURL, token, info.ID, info.Hostname, info.OSVersion, configDir, *pollResp.Job, stdout, stderr, logger)
+			if updatedUWF != "" {
+				cachedUWFState = updatedUWF
+			}
 			if shouldExit {
 				return nil
 			}
@@ -314,7 +319,7 @@ func executeRemoteJob(
 	job contract.WinAgentJob,
 	stdout, stderr io.Writer,
 	logger *log.Logger,
-) (exitProcess bool) {
+) (exitProcess bool, updatedUWFState string) {
 	reportWithUWF := func(state string, pct float64, step, errMsg, uwfState string) {
 		upd := contract.WinAgentProgressUpdate{
 			JobID:           job.JobID,
@@ -352,17 +357,17 @@ func executeRemoteJob(
 	case contract.WinAgentActionReboot:
 		report("completed", 100, "Đang khởi động lại máy...", "")
 		_ = triggerWindowsPowerAction("reboot")
-		return false
+		return false, ""
 
 	case contract.WinAgentActionShutdown:
 		report("completed", 100, "Đang tắt máy...", "")
 		_ = triggerWindowsPowerAction("shutdown")
-		return false
+		return false, ""
 
 	case contract.WinAgentActionUninstall:
 		report("completed", 100, "Đang gỡ sạch LanDeployAgent và dọn thư mục...", "")
 		_ = scheduleDetachedUninstall(configDir)
-		return true
+		return true, ""
 
 	case contract.WinAgentActionUWFFreeze:
 		report("running", 25, "Đang bật đóng băng UWF (ổ C:)...", "")
@@ -371,13 +376,13 @@ func executeRemoteJob(
 		uploadLog(logCap.Bytes())
 		if err != nil {
 			reportWithUWF("failed", 100, "Bật đóng băng UWF thất bại", err.Error(), newState)
-			return false
+			return false, newState
 		}
 		reportWithUWF("completed", 100, "Đã bật đóng băng UWF — đang khởi động lại...", "", newState)
 		if needReboot {
 			_ = triggerWindowsPowerAction("reboot")
 		}
-		return false
+		return false, newState
 
 	case contract.WinAgentActionUWFUnfreeze:
 		report("running", 25, "Đang tắt đóng băng UWF...", "")
@@ -386,18 +391,18 @@ func executeRemoteJob(
 		uploadLog(logCap.Bytes())
 		if err != nil {
 			reportWithUWF("failed", 100, "Mở băng UWF thất bại", err.Error(), newState)
-			return false
+			return false, newState
 		}
 		reportWithUWF("completed", 100, "Đã tắt đóng băng UWF — đang khởi động lại...", "", newState)
 		if needReboot {
 			_ = triggerWindowsPowerAction("reboot")
 		}
-		return false
+		return false, newState
 
 	case contract.WinAgentActionCollectFiles:
 		if job.Collect == nil || len(job.Collect.Paths) == 0 {
 			report("failed", 0, "Thiếu đường dẫn thu thập từ server", "paths rỗng")
-			return false
+			return false, ""
 		}
 		report("running", 25, "Đang thu thập và gửi tệp lên Server...", "")
 		var logBuf bytes.Buffer
@@ -406,15 +411,15 @@ func executeRemoteJob(
 		uploadLog(logBuf.Bytes())
 		if colErr != nil {
 			report("failed", 100, "Thu thập tệp thất bại", colErr.Error())
-			return false
+			return false, ""
 		}
 		report("completed", 100, fmt.Sprintf("Đã gửi %d tệp (%d KB) lên Server", count, (totalBytes+1023)/1024), "")
-		return false
+		return false, ""
 
 	case contract.WinAgentActionRunScript:
 		if job.Script == nil || strings.TrimSpace(job.Script.Content) == "" {
 			report("failed", 0, "Thiếu nội dung script từ server", "script rỗng")
-			return false
+			return false, ""
 		}
 		shellLabel := strings.ToUpper(strings.TrimSpace(job.Script.Shell))
 		if shellLabel == "" {
@@ -426,21 +431,21 @@ func executeRemoteJob(
 		uploadLog(logCap.Bytes())
 		if runErr != nil {
 			report("failed", 100, fmt.Sprintf("Script %s lỗi (exit %d)", shellLabel, exitCode), runErr.Error())
-			return false
+			return false, ""
 		}
 		report("completed", 100, fmt.Sprintf("Đã chạy xong script %s (exit 0)", shellLabel), "")
-		return false
+		return false, ""
 
 	case contract.WinAgentActionRunManifest:
 		if job.Manifest == nil {
 			report("failed", 0, "Thiếu manifest từ server", "manifest rỗng")
-			return false
+			return false, ""
 		}
 		report("running", 5, "Đang chuẩn bị thực thi tác vụ Windows...", "")
 		workDir, err := os.MkdirTemp("", "landeploy-job-*")
 		if err != nil {
 			report("failed", 0, "Không thể tạo thư mục tạm", err.Error())
-			return false
+			return false, ""
 		}
 		defer os.RemoveAll(workDir)
 
@@ -454,8 +459,15 @@ func executeRemoteJob(
 		// WinAgent already reports progress and uploads logs via /api/win-agents/{id}/*;
 		// skip PXE-only /api/clients/{id}/* endpoints while keeping ClientID valid for ValidateManifest.
 		m.SkipPXEReporting = true
-		rawM, _ := json.MarshalIndent(m, "", "  ")
-		_ = os.WriteFile(filepath.Join(workDir, "manifest.json"), rawM, 0o600)
+		rawM, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			report("failed", 0, "Lỗi tuần tự hóa manifest", err.Error())
+			return false, ""
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "manifest.json"), rawM, 0o600); err != nil {
+			report("failed", 0, "Không thể ghi manifest.json", err.Error())
+			return false, ""
+		}
 
 		logCap := newSafeCaptureWriter(stdout)
 		deps := postinstall.DefaultDeps(logCap, logCap)
@@ -470,10 +482,10 @@ func executeRemoteJob(
 		} else {
 			report("completed", 100, "Hoàn tất tác vụ", "")
 		}
-		return false
+		return false, ""
 	default:
 		report("failed", 0, "Hành động không hỗ trợ", job.Action)
-		return false
+		return false, ""
 	}
 }
 
@@ -504,6 +516,14 @@ func CheckAndSelfUpdate(ctx context.Context, client *http.Client, serverURL, tok
 	oldPath := exePath + ".old"
 	_ = os.Remove(newPath)
 
+	dlClient := &http.Client{Timeout: 5 * time.Minute}
+	if client != nil {
+		c := *client
+		if c.Timeout <= 0 || c.Timeout < 5*time.Minute {
+			c.Timeout = 5 * time.Minute
+		}
+		dlClient = &c
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(serverURL, "/")+contract.RouteWinRunnerBinary, nil)
 	if err != nil {
 		return false, err
@@ -511,7 +531,7 @@ func CheckAndSelfUpdate(ctx context.Context, client *http.Client, serverURL, tok
 	if token != "" {
 		req.Header.Set(contract.HeaderAgentToken, token)
 	}
-	resp, err := client.Do(req)
+	resp, err := dlClient.Do(req)
 	if err != nil {
 		return false, err
 	}
@@ -629,13 +649,17 @@ func DiscoverServerUDP(ctx context.Context, token string, port int, targetHost s
 }
 
 func collectHostInfo(version, exeSHA string, isService bool) contract.WinAgentRegistration {
+	model, osVer := collectPlatformModelAndOS()
+	return buildHostInfo(version, exeSHA, isService, model, osVer, detectUWFState(osVer))
+}
+
+func buildHostInfo(version, exeSHA string, isService bool, model, osVer, uwfState string) contract.WinAgentRegistration {
 	host, _ := os.Hostname()
 	mac, ip := primaryMACAndIP()
 	id := mac
 	if id == "" {
 		id = strings.ToLower(strings.TrimSpace(host))
 	}
-	model, osVer := collectPlatformModelAndOS()
 	return contract.WinAgentRegistration{
 		ID:               id,
 		Hostname:         strings.TrimSpace(host),
@@ -646,7 +670,7 @@ func collectHostInfo(version, exeSHA string, isService bool) contract.WinAgentRe
 		AgentVersion:     version,
 		AgentSHA256:      exeSHA,
 		RunningAsService: isService,
-		UWFState:         detectUWFState(osVer),
+		UWFState:         uwfState,
 	}
 }
 

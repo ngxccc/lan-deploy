@@ -238,7 +238,8 @@ func (h *HTTPHandler) handleClientSubroute(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		cfg := h.queue.Config()
-		serverIP := strings.TrimSpace(h.serverIP)
+		serverIP, _ := h.currentServerNetwork()
+		serverIP = strings.TrimSpace(serverIP)
 		if serverIP == "" {
 			serverIP = strings.Split(r.Host, ":")[0]
 		}
@@ -576,12 +577,13 @@ func (h *HTTPHandler) handleSMBAutoShareCaptures(w http.ResponseWriter, r *http.
 		writeMethodNotAllowed(w, http.MethodPost)
 		return
 	}
-	if h.scanner == nil {
-		writeJSONError(w, http.StatusInternalServerError, "chưa khởi tạo scanner thư mục máy chủ")
+	if h.scanner == nil || h.queue == nil || h.smbProvisioner == nil {
+		writeJSONError(w, http.StatusInternalServerError, "chưa khởi tạo dịch vụ chia sẻ SMB máy chủ")
 		return
 	}
+	serverIP, _ := h.currentServerNetwork()
 	cfg := h.queue.Config()
-	res, err := h.smbProvisioner.ProvisionCaptures(r.Context(), h.serverIP, h.scanner.CapturesDir(), cfg.SMBPassword)
+	res, err := h.smbProvisioner.ProvisionCaptures(r.Context(), serverIP, h.scanner.CapturesDir(), cfg.SMBPassword)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return

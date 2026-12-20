@@ -208,9 +208,7 @@ func (m *WinAgentManager) ReportProgress(id string, upd contract.WinAgentProgres
 // SaveLog stores a capped log payload for the given Windows agent.
 func (m *WinAgentManager) SaveLog(id, content string) bool {
 	normID := normalizeClientID(id)
-	if len(content) > contract.MaxPostInstallLogBytes {
-		content = content[len(content)-contract.MaxPostInstallLogBytes:]
-	}
+	content = string(contract.TrimUTF8Tail([]byte(content), contract.MaxPostInstallLogBytes))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := m.agents[normID]
@@ -236,7 +234,7 @@ func (m *WinAgentManager) GetStatus(id string) (contract.WinAgentStatus, bool) {
 	if !ok {
 		return contract.WinAgentStatus{}, false
 	}
-	return rec.status, true
+	return cloneWinAgentStatus(rec.status), true
 }
 
 func (m *WinAgentManager) GetLog(id string) (string, bool) {

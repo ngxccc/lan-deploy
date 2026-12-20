@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CheckCircle2, Cpu, FileText, HardDriveDownload, Loader2, Plus, Power, Radio, RotateCw, SlidersHorizontal, Trash2, XCircle } from "lucide-react";
+import { Activity, CheckCircle2, Cpu, FileText, HardDriveDownload, Loader2, Plus, Power, Radio, RotateCw, SlidersHorizontal, Split, Trash2, XCircle } from "lucide-react";
 import {
   Alert,
   AlertDescription,
@@ -45,7 +45,10 @@ interface PXEQueueTabProps {
   selectedDisks: Record<string, string>;
   probingMulticast?: boolean;
   onSelectDisk: (clientId: string, diskPath: string) => void;
-  onApproveClient: (client: ClientStatus) => void;
+  onApproveClient: (
+    client: ClientStatus,
+    opts?: { force_unicast?: boolean; allow_removable_disk?: boolean }
+  ) => void;
   onSetClientLayout?: (client: ClientStatus, override: ClientLayoutOverride | null) => Promise<void> | void;
   onStartCapture?: (client: ClientStatus, req: StartCaptureRequest) => void;
   onAutoShareCapturesSMB?: () => void;
@@ -57,6 +60,7 @@ interface PXEQueueTabProps {
     endpoint: "/api/multicast/start" | "/api/multicast/cancel" | "/api/multicast/probe",
     label: string
   ) => void;
+  onProbeAllNetwork?: () => void;
 }
 
 const PROBE_STATUS_META: Record<
@@ -110,7 +114,9 @@ export function PXEQueueTab({
   onInspectHardware,
   onOpenLogs,
   onMulticastAction,
+  onProbeAllNetwork,
 }: PXEQueueTabProps) {
+  const [allowUSBByClient, setAllowUSBByClient] = useState<Record<string, boolean>>({});
   const clients = snapshot.clients ?? [];
   const [captureClient, setCaptureClient] = useState<ClientStatus | null>(null);
   const [captureEngine, setCaptureEngine] = useState<"wimlib" | "terabyte">("wimlib");
@@ -322,8 +328,20 @@ export function PXEQueueTab({
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <CardTitle className="text-base">
-              Hàng đợi máy trạm PXE ({snapshot.active_slots}/{snapshot.max_slots} luồng đang chạy)
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+              <span>
+                Hàng đợi máy trạm PXE ({snapshot.active_slots}/{snapshot.max_slots} luồng đang chạy)
+              </span>
+              {snapshot.config.multicast_enabled ? (
+                <Badge variant="default" className="bg-emerald-600 text-[11px] hover:bg-emerald-600">
+                  <Radio className="mr-1 size-3" />
+                  Multicast (1 luồng)
+                </Badge>
+              ) : (
+                <Badge variant="secondary" className="text-[11px]">
+                  Unicast (tối đa {snapshot.max_slots} luồng)
+                </Badge>
+              )}
             </CardTitle>
             <CardDescription>
               Ảnh đang chọn:{" "}
@@ -333,6 +351,18 @@ export function PXEQueueTab({
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-2">
+            {onProbeAllNetwork && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={clients.length === 0}
+                onClick={onProbeAllNetwork}
+                title="Đo băng thông & độ trễ mạng Unicast tới tất cả máy trạm đang trực tuyến"
+              >
+                <Activity className="mr-1.5 size-3.5" />
+                Đo mạng phòng
+              </Button>
+            )}
             <Button
               size="sm"
               variant="outline"
@@ -410,9 +440,20 @@ export function PXEQueueTab({
                                 {formatLayoutOverrideBadge(c.layout_override)}
                               </Badge>
                             )}
+                            {c.force_unicast && (
+                              <Badge variant="outline" className="border-violet-500/40 text-[10px] text-violet-500">
+                                Tách Unicast
+                              </Badge>
+                            )}
+                            {c.multicast_kicked && (
+                              <Badge variant="destructive" className="text-[10px]">
+                                Bị tách Multicast
+                              </Badge>
+                            )}
                           </div>
                           <div className="font-mono text-xs text-muted-foreground">
                             {c.registration.ip} · {c.registration.mac}
+                            {c.machine_label && c.machine_label !== c.display_name ? ` · ${c.machine_label}` : ""}
                           </div>
                         </td>
                         <td className="py-2.5 pr-3">
@@ -427,6 +468,7 @@ export function PXEQueueTab({
                                 ? `${curDiskInfo.path} · ${formatBytes(curDiskInfo.size_bytes)} (${curDiskInfo.model || curDiskInfo.transport})${curDiskInfo.removable ? " [USB]" : ""}`
                                 : curDisk || "--";
                               return (
+                                <>
                                 <Select
                                   value={curDisk}
                                   onValueChange={(v) => {
@@ -445,6 +487,18 @@ export function PXEQueueTab({
                                     ))}
                                   </SelectContent>
                                 </Select>
+                                {curDiskInfo?.removable && (
+                                  <label className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+                                    <Checkbox
+                                      checked={Boolean(allowUSBByClient[c.id])}
+                                      onCheckedChange={(v) =>
+                                        setAllowUSBByClient((prev) => ({ ...prev, [c.id]: Boolean(v) }))
+                                      }
+                                    />
+                                    Cho phép bung lên ổ USB
+                                  </label>
+                                )}
+                              </>
                               );
                             })()
                           ) : (
@@ -452,11 +506,22 @@ export function PXEQueueTab({
                           )}
                         </td>
                         <td className="py-2.5 pr-3">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <Badge variant={stMeta.variant}>{stMeta.label}</Badge>
+                            {c.state === "queued" && (c.queue_position ?? 0) > 0 && (
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                #{c.queue_position}
+                              </Badge>
+                            )}
                             {c.speed_mbps > 0 && (
                               <span className="font-mono text-xs text-muted-foreground">
                                 {c.speed_mbps.toFixed(1)} MB/s
+                              </span>
+                            )}
+                            {c.network_probe && (c.network_probe.throughput_mbps ?? 0) > 0 && (
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                Mạng: {c.network_probe.throughput_mbps?.toFixed(1)} MB/s
+                                {c.network_probe.rtt_ms != null ? ` (${c.network_probe.rtt_ms.toFixed(1)} ms)` : ""}
                               </span>
                             )}
                           </div>
@@ -484,6 +549,16 @@ export function PXEQueueTab({
                           {c.warnings && c.warnings.length > 0 && (
                             <div className="mt-0.5 text-xs text-amber-500">
                               {c.warnings.join(" · ")}
+                            </div>
+                          )}
+                          {c.network_warnings && c.network_warnings.length > 0 && (
+                            <div className="mt-0.5 text-xs text-amber-500">
+                              Mạng: {c.network_warnings.join(" · ")}
+                            </div>
+                          )}
+                          {c.bottleneck && (
+                            <div className="mt-0.5 text-xs text-amber-600 dark:text-amber-400">
+                              Nghẽn: {c.bottleneck}
                             </div>
                           )}
                           {c.error_message && (
@@ -544,10 +619,48 @@ export function PXEQueueTab({
                               </Button>
                             )}
                             {["pending_approval", "failed", "rejected"].includes(c.state) && !isCapture && (
-                              <Button size="sm" onClick={() => onApproveClient(c)}>
+                              <Button
+                                size="sm"
+                                onClick={() =>
+                                  onApproveClient(c, {
+                                    allow_removable_disk: Boolean(allowUSBByClient[c.id]),
+                                  })
+                                }
+                              >
                                 {c.state === "pending_approval" ? "Duyệt" : "Duyệt lại"}
                               </Button>
                             )}
+                            {["pending_approval", "failed", "rejected"].includes(c.state) &&
+                              !isCapture &&
+                              snapshot.config.multicast_enabled && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  title="Duyệt riêng máy này bằng Unicast thay vì chờ đợt Multicast"
+                                  onClick={() =>
+                                    onApproveClient(c, {
+                                      force_unicast: true,
+                                      allow_removable_disk: Boolean(allowUSBByClient[c.id]),
+                                    })
+                                  }
+                                >
+                                  <Split className="mr-1 size-3.5" />
+                                  Tách Unicast
+                                </Button>
+                              )}
+                            {c.state === "deploying" &&
+                              mc.active &&
+                              !c.force_unicast && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  title="Tách máy này khỏi đợt phát Multicast đang chạy"
+                                  onClick={() => onClientAction(c, "multicast-kick")}
+                                >
+                                  <Split className="mr-1 size-3.5" />
+                                  Tách đợt
+                                </Button>
+                              )}
                             {c.state === "pending_approval" && (
                               <Button
                                 size="sm"

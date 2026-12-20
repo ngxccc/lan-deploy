@@ -42,10 +42,18 @@ export const serverClient = {
       body: JSON.stringify(payload),
     });
   },
-  approveClient(id: string, targetDisk: string) {
+  approveClient(
+    id: string,
+    targetDisk: string,
+    opts?: { force_unicast?: boolean; allow_removable_disk?: boolean }
+  ) {
     return apiRequest(`/api/clients/${encodeURIComponent(id)}/approve`, {
       method: "POST",
-      body: JSON.stringify({ target_disk: targetDisk }),
+      body: JSON.stringify({
+        target_disk: targetDisk,
+        ...(opts?.force_unicast ? { force_unicast: true } : {}),
+        ...(opts?.allow_removable_disk ? { allow_removable_disk: true } : {}),
+      }),
     });
   },
   setClientLayout(id: string, layoutOverride: ClientLayoutOverride | null) {
@@ -101,6 +109,9 @@ export const serverClient = {
   },
   probeMulticast() {
     return apiRequest<MulticastProbeReport>("/api/multicast/probe", { method: "POST" });
+  },
+  probeAllNetwork() {
+    return apiRequest<{ queued: number }>("/api/network/probe-all", { method: "POST" });
   },
   dispatchWinAgents(
     agentIDs: string[],

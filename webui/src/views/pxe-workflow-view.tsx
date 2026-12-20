@@ -126,11 +126,25 @@ export function PXEWorkflowView({
     }
   }
 
-  function handleApproveClient(c: ClientStatus) {
+  function handleApproveClient(
+    c: ClientStatus,
+    opts?: { force_unicast?: boolean; allow_removable_disk?: boolean }
+  ) {
     const disk = selectedDisks[c.id] || c.target_disk || c.registration.disks?.[0]?.path || "";
-    void runServerAction(() => serverClient.approveClient(c.id, disk), {
-      successMessage: `Đã duyệt bung ảnh cho ${c.display_name || c.id}`,
+    void runServerAction(() => serverClient.approveClient(c.id, disk, opts), {
+      successMessage: opts?.force_unicast
+        ? `Đã duyệt tách Unicast cho ${c.display_name || c.id}`
+        : `Đã duyệt bung ảnh cho ${c.display_name || c.id}`,
       errorMessage: "Không thể duyệt máy",
+      onSuccess: onRefreshSnapshot,
+    });
+  }
+
+  function handleProbeAllNetwork() {
+    void runServerAction(() => serverClient.probeAllNetwork(), {
+      successMessage: (res) =>
+        `Đã gửi lệnh đo tốc độ mạng tới ${res?.queued ?? 0} máy trạm`,
+      errorMessage: "Lỗi đo mạng toàn phòng",
       onSuccess: onRefreshSnapshot,
     });
   }
@@ -302,8 +316,11 @@ export function PXEWorkflowView({
             </TabsTrigger>
           </TabsList>
 
-          {dirty && (tabValue === "config" || tabValue === "postinstall") && (
-            <div className="flex items-center gap-2">
+          {dirty && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5">
+              <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                Có thay đổi cấu hình chưa lưu
+              </span>
               <Button variant="outline" size="sm" onClick={resetDraft}>
                 Hủy thay đổi
               </Button>
@@ -332,6 +349,7 @@ export function PXEWorkflowView({
             onInspectHardware={setHwClient}
             onOpenLogs={openClientLogs}
             onMulticastAction={handleMulticastAction}
+            onProbeAllNetwork={handleProbeAllNetwork}
           />
         </TabsContent>
 
@@ -380,6 +398,7 @@ export function PXEWorkflowView({
           <PXEImagesTab
             images={images}
             plugins={plugins}
+            winpeISOs={snapshot.winpe_isos ?? []}
             selectedImageName={draft.image_name}
             onRefresh={onRefreshSnapshot}
           />

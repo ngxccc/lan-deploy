@@ -8,6 +8,7 @@ import { OverviewView } from "./overview-view";
 import { PXEQueueTab } from "./pxe/queue-tab";
 import { PXEConfigTab } from "./pxe/config-tab";
 import { PXEPostInstallTab } from "./pxe/postinstall-tab";
+import { PXEImagesTab } from "./pxe/images-tab";
 import { WindowsLabView } from "./windows-lab-view";
 import { LANScanTab } from "./windows/lan-scan-tab";
 import { SystemView } from "./system-view";
@@ -248,5 +249,96 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
     expect(decoded).toContain("72.3 MB/s");
     expect(decoded).toContain(longStep);
     expect(html).not.toContain("max-w-[260px] truncate");
+  });
+
+  test("PXEQueueTab renders restored Multicast/Unicast mode badge, network probe, USB checkbox, and kick/split actions", () => {
+    const baseClient = snapshot.clients[0];
+    const customSnapshot: ServerSnapshot = {
+      ...snapshot,
+      config: { ...snapshot.config, multicast_enabled: true },
+      multicast: { ...snapshot.multicast, active: true },
+      clients: [
+        {
+          ...baseClient,
+          id: "c-usb",
+          state: "pending_approval",
+          machine_label: "May-01-LabA",
+          force_unicast: true,
+          network_probe: { throughput_mbps: 94.2, rtt_ms: 0.6 },
+          network_warnings: ["Link 100 Mbps"],
+          bottleneck: "Disk write",
+          registration: {
+            ...baseClient.registration,
+            disks: [
+              {
+                path: "/dev/sdb",
+                size_bytes: 32 * 1024 ** 3,
+                model: "SanDisk USB",
+                transport: "usb",
+                removable: true,
+                part_table: "gpt",
+              },
+            ],
+          },
+        },
+        {
+          ...baseClient,
+          id: "c-deploy",
+          state: "deploying",
+          force_unicast: false,
+          multicast_kicked: true,
+        },
+        {
+          ...baseClient,
+          id: "c-queued",
+          state: "queued",
+          queue_position: 3,
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      <PXEQueueTab
+        snapshot={customSnapshot}
+        selectedDisks={{ "c-usb": "/dev/sdb" }}
+        onSelectDisk={noop}
+        onApproveClient={noop}
+        onApproveAll={noop}
+        onClientAction={noop}
+        onInspectHardware={noop}
+        onOpenLogs={noop}
+        onMulticastAction={noop}
+        onProbeAllNetwork={noop}
+      />
+    );
+    const decoded = decodeHTML(html);
+
+    expect(decoded).toContain("Multicast (1 luồng)");
+    expect(decoded).toContain("Đo mạng phòng");
+    expect(decoded).toContain("Tách Unicast");
+    expect(decoded).toContain("Tách đợt");
+    expect(decoded).toContain("Bị tách Multicast");
+    expect(decoded).toContain("May-01-LabA");
+    expect(decoded).toContain("Cho phép bung lên ổ USB");
+    expect(decoded).toContain("#3");
+    expect(decoded).toContain("94.2 MB/s (0.6 ms)");
+    expect(decoded).toContain("Link 100 Mbps");
+    expect(decoded).toContain("Nghẽn: Disk write");
+  });
+
+  test("PXEImagesTab renders WinPE ISO list from custom/winpe/", () => {
+    const html = renderToStaticMarkup(
+      <PXEImagesTab
+        images={snapshot.images}
+        plugins={snapshot.plugins ?? []}
+        winpeISOs={["anhdv-boot-free-27.1.0.iso", "Win11_24H2.iso"]}
+        selectedImageName={snapshot.config.image_name}
+      />
+    );
+    const decoded = decodeHTML(html);
+
+    expect(decoded).toContain("WinPE ISO cứu hộ / cài Windows");
+    expect(decoded).toContain("anhdv-boot-free-27.1.0.iso");
+    expect(decoded).toContain("Win11_24H2.iso");
   });
 });

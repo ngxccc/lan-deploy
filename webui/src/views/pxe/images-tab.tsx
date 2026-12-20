@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ExternalLink, HardDrive, Loader2, Upload } from "lucide-react";
+import { Disc3, ExternalLink, HardDrive, Loader2, Upload } from "lucide-react";
 import {
   Badge,
   Button,
@@ -23,6 +23,7 @@ interface TeraByteDownloadResponse {
 interface PXEImagesTabProps {
   images: ImageFile[];
   plugins: PluginStatus[];
+  winpeISOs?: string[];
   selectedImageName: string;
   onRefresh?: () => Promise<void> | void;
 }
@@ -30,6 +31,7 @@ interface PXEImagesTabProps {
 export function PXEImagesTab({
   images,
   plugins,
+  winpeISOs = [],
   selectedImageName,
   onRefresh,
 }: PXEImagesTabProps) {
@@ -177,6 +179,32 @@ export function PXEImagesTab({
               )}
             </div>
           ))}
+        </CardContent>
+      </Card>
+      <Card className="lg:col-span-2">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Disc3 className="size-4" />
+            WinPE ISO cứu hộ / cài Windows (custom/winpe/)
+          </CardTitle>
+          <CardDescription>
+            Chép file <code>.iso</code> WinPE hoặc bộ cài Windows vào thư mục{" "}
+            <code>custom/winpe/</code> — máy trạm UEFI và Legacy BIOS sẽ tự hiện mục boot trên menu PXE.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="divide-y divide-border">
+          {winpeISOs.length === 0 ? (
+            <div className="py-5 text-center text-sm text-muted-foreground">
+              Chưa có file <code>.iso</code> nào trong thư mục <code>custom/winpe/</code>.
+            </div>
+          ) : (
+            winpeISOs.map((iso) => (
+              <div key={iso} className="flex items-center justify-between py-2.5 text-sm">
+                <span className="font-mono text-xs font-medium">{iso}</span>
+                <Badge variant="outline">Sẵn sàng trên PXE Menu (UEFI + BIOS)</Badge>
+              </div>
+            ))
+          )}
         </CardContent>
       </Card>
     </div>

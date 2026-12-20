@@ -15,7 +15,7 @@ func TestManifestRoundTripAndValidation(t *testing.T) {
 	m := PostInstallManifest{
 		ClientID:     "client-01",
 		ServerURL:    "http://192.168.50.1:8080/",
-		Hook:         HookRunOnce,
+		Hook:         PostInstallHookRunOnce,
 		RunnerSHA256: strings.Repeat("a", 64),
 		DriverPack:   "dell-optiplex.zip",
 		DriverTool:   "SDIO.zip",
@@ -181,7 +181,7 @@ func TestManifestSupportsMSIAndBuiltinTasks(t *testing.T) {
 	m := PostInstallManifest{
 		ClientID:  "client-msi",
 		ServerURL: "http://192.168.1.10:8080",
-		Hook:      HookRunOnce,
+		Hook:      PostInstallHookRunOnce,
 		Scripts:   []string{"01-7zip.msi", "02-custom.ps1"},
 		BuiltinTasks: []string{
 			BuiltinTaskPowerLabNoSleep,
@@ -233,7 +233,7 @@ func TestManifestOnlineDriversWingetAndDirectInstallers(t *testing.T) {
 	m := PostInstallManifest{
 		ClientID:       "client-online",
 		ServerURL:      "http://192.168.1.10:8080",
-		Hook:           HookRunOnce,
+		Hook:           PostInstallHookRunOnce,
 		OnlineDrivers:  true,
 		WingetPackages: []string{"Google.Chrome", "Notepad++.Notepad++"},
 		OnlineInstallers: []OnlineInstaller{

@@ -54,9 +54,6 @@ export function PXEWorkflowView({
     patchDraft,
     patchPostInstall,
     togglePostInstallItem,
-    addCustomPartition,
-    updateCustomPartition,
-    removeCustomPartition,
     resetDraft,
   } = useDraftConfig(snapshot.config);
 
@@ -404,9 +401,6 @@ export function PXEWorkflowView({
             onSmbPasswordChange={setSmbPasswordInput}
             onClearSmbPasswordChange={setClearSmbPassword}
             onPatchDraft={patchDraft}
-            onAddPartition={addCustomPartition}
-            onUpdatePartition={updateCustomPartition}
-            onRemovePartition={removeCustomPartition}
             onAutoShareSMB={handleAutoShareSMB}
             onSave={handleSaveConfig}
           />

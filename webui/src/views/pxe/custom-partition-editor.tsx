@@ -87,7 +87,7 @@ export function CustomPartitionEditor({
             </label>
             <div className="col-span-1 flex justify-end">
               {idx > 0 && (
-                <Button size="icon-sm" variant="ghost" onClick={() => handleRemove(idx)}>
+                <Button size="icon-sm" variant="ghost" aria-label="Xóa phân vùng" onClick={() => handleRemove(idx)}>
                   <Trash2 className="size-3.5 text-destructive" />
                 </Button>
               )}

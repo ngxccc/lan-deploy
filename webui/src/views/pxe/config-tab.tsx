@@ -41,9 +41,6 @@ interface PXEConfigTabProps {
   onSmbPasswordChange: (val: string) => void;
   onClearSmbPasswordChange: (val: boolean) => void;
   onPatchDraft: (patch: Partial<DeployConfig>) => void;
-  onAddPartition: () => void;
-  onUpdatePartition: (idx: number, patch: Partial<CustomPartitionSpec>) => void;
-  onRemovePartition: (idx: number) => void;
   onAutoShareSMB: () => void;
   onSave: () => void;
 }

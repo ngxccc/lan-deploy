@@ -272,7 +272,7 @@ func BuildPostInstallManifest(req PostInstallStageRequest) ([]byte, error) {
 		SchemaVersion:    contract.ManifestSchemaVersion,
 		ClientID:         clientID,
 		ServerURL:        serverURL,
-		Hook:             string(hook),
+		Hook:             hook,
 		RunnerSHA256:     strings.ToLower(strings.TrimSpace(req.RunnerSHA256)),
 		DriverPack:       req.Config.DriverPack,
 		OnlineDrivers:    req.Config.OnlineDrivers,

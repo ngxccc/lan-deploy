@@ -113,9 +113,6 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
         onSmbPasswordChange={noop}
         onClearSmbPasswordChange={noop}
         onPatchDraft={noop}
-        onAddPartition={noop}
-        onUpdatePartition={noop}
-        onRemovePartition={noop}
         onAutoShareSMB={noop}
         onSave={noop}
       />

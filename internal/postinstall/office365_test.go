@@ -38,7 +38,7 @@ func TestOffice365SMBInstallAndCleanup(t *testing.T) {
 		SchemaVersion: contract.ManifestSchemaVersion,
 		ClientID:      "pc-01",
 		ServerURL:     srv.URL,
-		Hook:          contract.HookRunOnce,
+		Hook:          contract.PostInstallHookRunOnce,
 		Office365: &contract.Office365Config{
 			Enabled:       true,
 			ProductID:     "O365ProPlusRetail",
@@ -125,7 +125,7 @@ func TestOffice365HTTPFallbackAndLowDiskNonFatalWithLANFix(t *testing.T) {
 		SchemaVersion: contract.ManifestSchemaVersion,
 		ClientID:      "pc-02",
 		ServerURL:     srv.URL,
-		Hook:          contract.HookRunOnce,
+		Hook:          contract.PostInstallHookRunOnce,
 		BuiltinTasks:  []string{contract.BuiltinTaskLANNetworkFix},
 		Office365: &contract.Office365Config{
 			Enabled:       true,

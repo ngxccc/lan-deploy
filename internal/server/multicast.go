@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -253,5 +252,3 @@ func (s *NativeMulticastService) Launch(ctx context.Context, req MulticastReques
 	return nil
 }
 
-// Ensure bytes package isn't unused if patternReader stays pure slice copy.
-var _ = bytes.NewReader

@@ -376,13 +376,8 @@ func (s *UploadStore) resolveSafePathLocked(relPath string) (string, error) {
 	if s.dir == "" || relPath == "" {
 		return "", errUploadNotFound
 	}
-	cleanRoot := filepath.Clean(s.dir)
-	joined := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(relPath)))
-	rel, err := filepath.Rel(cleanRoot, joined)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", errors.New("đường dẫn tệp không hợp lệ")
-	}
-	return joined, nil
+	full, _, err := resolveSafePath(s.dir, relPath)
+	return full, err
 }
 
 func newUploadID() string {

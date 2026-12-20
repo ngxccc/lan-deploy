@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -237,14 +236,11 @@ func (r *runnerState) mirrorOffice365HTTP(ctx context.Context, serverURL, destDi
 		return err
 	}
 	for _, rel := range listing.Files {
-		cleanRel := path.Clean(strings.ReplaceAll(strings.TrimSpace(rel), `\`, "/"))
-		if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "/") || strings.HasPrefix(cleanRel, "../") || strings.Contains(cleanRel, "/../") {
-			return fmt.Errorf("unsafe office365 relative path %q", rel)
+		cleanRel, err := contract.SanitizeRelPath(rel)
+		if err != nil {
+			return fmt.Errorf("unsafe office365 relative path %q: %w", rel, err)
 		}
 		targetPath := filepath.Join(absDest, filepath.FromSlash(cleanRel))
-		if !strings.HasPrefix(targetPath, absDest+string(os.PathSeparator)) {
-			return fmt.Errorf("office365 path escapes destination: %q", rel)
-		}
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return err
 		}
@@ -253,34 +249,10 @@ func (r *runnerState) mirrorOffice365HTTP(ctx context.Context, serverURL, destDi
 			segs[i] = url.PathEscape(s)
 		}
 		fileURL := fmt.Sprintf("%s%s/%s/%s", base, contract.RoutePostInstallPrefix, contract.Office365Subdir, strings.Join(segs, "/"))
-		if err := r.downloadFileToPath(ctx, fileURL, targetPath); err != nil {
+		if err := r.downloadToFile(ctx, fileURL, targetPath); err != nil {
 			return fmt.Errorf("download %s: %w", cleanRel, err)
 		}
 	}
 	return nil
 }
 
-func (r *runnerState) downloadFileToPath(ctx context.Context, fileURL, targetPath string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := r.deps.DownloadClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(f, resp.Body)
-	closeErr := f.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
-}

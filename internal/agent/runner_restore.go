@@ -203,30 +203,8 @@ func (r *AgentRunner) runEngineWithProgress(
 	}
 
 	if strings.Contains(strings.ToLower(filepath.Base(spec.Name)), "imagel") {
-		if strings.TrimSpace(os.Getenv("TERM")) == "" {
-			prevTERM, hadTERM := os.LookupEnv("TERM")
-			_ = os.Setenv("TERM", "linux")
-			defer func() {
-				if hadTERM {
-					_ = os.Setenv("TERM", prevTERM)
-				} else {
-					_ = os.Unsetenv("TERM")
-				}
-			}()
-		}
-		if strings.TrimSpace(os.Getenv("LD_LIBRARY_PATH")) == "" {
-			if _, err := os.Stat("/lib/x86_64-linux-gnu/libc.so.6"); err == nil {
-				prevLD, hadLD := os.LookupEnv("LD_LIBRARY_PATH")
-				_ = os.Setenv("LD_LIBRARY_PATH", "/lib/x86_64-linux-gnu")
-				defer func() {
-					if hadLD {
-						_ = os.Setenv("LD_LIBRARY_PATH", prevLD)
-					} else {
-						_ = os.Unsetenv("LD_LIBRARY_PATH")
-					}
-				}()
-			}
-		}
+		restoreEnv := applyImagelEnv()
+		defer restoreEnv()
 	}
 
 	err := r.host.RunStream(ctx, spec, func(line string) {

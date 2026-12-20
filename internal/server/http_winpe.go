@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -103,28 +103,14 @@ func (h *HTTPHandler) resolveSafeWinPEISO(relISO string) (fullPath string, clean
 		return "", "", false
 	}
 	rel := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(relISO), "\\", "/"), "/")
-	if rel == "" || strings.Contains(rel, "..") {
+	if rel == "" {
 		return "", "", false
 	}
-	baseDir := h.scanner.WinPEDir()
-	absBase, err := filepath.Abs(baseDir)
+	fullPath, err := resolveSafeFile(h.scanner.WinPEDir(), rel)
 	if err != nil {
 		return "", "", false
 	}
-	target := filepath.Join(absBase, filepath.FromSlash(rel))
-	absTarget, err := filepath.Abs(target)
-	if err != nil {
-		return "", "", false
-	}
-	relCheck, err := filepath.Rel(absBase, absTarget)
-	if err != nil || relCheck == "." || strings.HasPrefix(relCheck, "..") {
-		return "", "", false
-	}
-	st, err := os.Stat(absTarget)
-	if err != nil || st.IsDir() {
-		return "", "", false
-	}
-	return absTarget, filepath.ToSlash(relCheck), true
+	return fullPath, path.Clean(rel), true
 }
 
 func (h *HTTPHandler) inspectWinPEISO(fullPath, isoName string) (*pxe.WinPEISOPlan, error) {

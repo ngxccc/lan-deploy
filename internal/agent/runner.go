@@ -376,21 +376,24 @@ func (r *AgentRunner) RunLoop(ctx context.Context) error {
 }
 
 // RegisterWithRetry posts hardware registration until accepted or ctx is cancelled.
+func (r *AgentRunner) postJSON(ctx context.Context, endpoint string, body any) (*http.Response, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return r.http.Do(req)
+}
+
 func (r *AgentRunner) RegisterWithRetry(ctx context.Context, reg contract.ClientRegistration) (string, error) {
 	endpoint := r.serverURL + contract.RouteClientsRegister
-	payload, err := json.Marshal(reg)
-	if err != nil {
-		return "", fmt.Errorf("marshal registration: %w", err)
-	}
 
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := r.http.Do(req)
+		resp, err := r.postJSON(ctx, endpoint, reg)
 		if err != nil {
 			r.log("[AGENT] Register failed (%v), retrying in %s...", err, r.retryInterval)
 			if err := sleepWithContext(ctx, r.retryInterval); err != nil {
@@ -522,16 +525,7 @@ func (r *AgentRunner) ReportProgress(ctx context.Context, upd contract.ProgressU
 		upd.NIC = deploy.ProbeNICStats(r.bootNICName)
 	}
 	endpoint := fmt.Sprintf("%s%s/%s/progress", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(upd.ClientID))
-	payload, err := json.Marshal(upd)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.http.Do(req)
+	resp, err := r.postJSON(ctx, endpoint, upd)
 	if err != nil {
 		r.log("[AGENT] Progress POST failed: %v", err)
 		return err
@@ -981,16 +975,7 @@ func (r *AgentRunner) probeAndSelectTBIPartition(ctx context.Context, clientID, 
 	}
 	r.log("[DEPLOY] TBI archive has %d partitions; sending list to server for operator selection", len(parts))
 	endpoint := fmt.Sprintf("%s%s/%s/tbi-partitions", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
-	payload, err := json.Marshal(map[string]interface{}{"partitions": parts})
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.http.Do(req)
+	resp, err := r.postJSON(ctx, endpoint, map[string]interface{}{"partitions": parts})
 	if err != nil {
 		return "", fmt.Errorf("report TBI partitions: %w", err)
 	}

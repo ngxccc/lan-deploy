@@ -105,11 +105,10 @@ OUT_ABS="$(cd "${OUT_DIR}" && pwd)"
 
 mkdir -p \
     "${BUNDLE_ABS}/images" \
-    "${BUNDLE_ABS}/plugins/terabyte" \
-    "${BUNDLE_ABS}/bootassets/winpe" \
-    "${BUNDLE_ABS}/postinstall/drivers" \
-    "${BUNDLE_ABS}/postinstall/tools" \
-    "${BUNDLE_ABS}/postinstall/scripts"
+    "${BUNDLE_ABS}/custom/winpe" \
+    "${BUNDLE_ABS}/custom/postinstall/drivers" \
+    "${BUNDLE_ABS}/custom/postinstall/tools" \
+    "${BUNDLE_ABS}/custom/postinstall/scripts"
 
 rm -f "${OUT_ABS}/lan-deploy-bundle.zip"
 (

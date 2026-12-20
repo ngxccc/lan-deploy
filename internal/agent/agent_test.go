@@ -329,7 +329,7 @@ func TestAgentRunnerDryRunUEFIAndLegacyWithRealBCD(t *testing.T) {
 				ImageSizeBytes:   2 * 1024 * 1024 * 1024,
 				Engine:           contract.EngineTeraByte,
 				TBIImagePartID:   "0x1",
-				PluginURL:        "/plugins/terabyte/imagel",
+				PluginURL:        "/plugins/imagel",
 				TargetDisk:       tc.disk.Path,
 				Firmware:         tc.firmware,
 				LayoutMode:       contract.LayoutSplitCD,

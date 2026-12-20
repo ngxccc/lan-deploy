@@ -82,8 +82,8 @@ func TestWindowsPostInstallNativeRunnerSandboxedE2E(t *testing.T) {
 	// Setup local server with real postinstall directory containing a zip driver pack (non-.inf),
 	// a folder driver pack (non-.inf), a passing .ps1 + .cmd, and a failing .cmd.
 	rootDir := t.TempDir()
-	driversDir := filepath.Join(rootDir, "postinstall", "drivers")
-	scriptsDir := filepath.Join(rootDir, "postinstall", "scripts")
+	driversDir := filepath.Join(rootDir, "custom", "postinstall", "drivers")
+	scriptsDir := filepath.Join(rootDir, "custom", "postinstall", "scripts")
 	if err := os.MkdirAll(filepath.Join(driversDir, "mock-folder"), 0o755); err != nil {
 		t.Fatal(err)
 	}

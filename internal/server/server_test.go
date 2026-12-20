@@ -31,8 +31,8 @@ func setupTestDataDir(t *testing.T, withImagel bool) string {
 
 	for _, sub := range []string{
 		"images",
-		filepath.Join("plugins", "terabyte"),
-		filepath.Join("bootassets", "winpe"),
+		filepath.Join("custom", "plugins"),
+		filepath.Join("custom", "winpe"),
 		filepath.Join("bootassets", "bcd"),
 	} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
@@ -53,7 +53,7 @@ func setupTestDataDir(t *testing.T, withImagel bool) string {
 	}
 
 	// Create dummy WinPE ISO and BCD templates.
-	if err := os.WriteFile(filepath.Join(dir, "bootassets", "winpe", "Anhdv_Boot.iso"), []byte("iso"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "custom", "winpe", "Anhdv_Boot.iso"), []byte("iso"), 0o644); err != nil {
 		t.Fatalf("write winpe iso: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "bootassets", "bcd", "bcd_legacy.template"), []byte("LEGACY-BCD"), 0o644); err != nil {
@@ -64,7 +64,7 @@ func setupTestDataDir(t *testing.T, withImagel bool) string {
 	}
 
 	if withImagel {
-		if err := os.WriteFile(filepath.Join(dir, "plugins", "terabyte", "imagel"), []byte("#!/bin/sh\necho imagel\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "custom", "plugins", "imagel"), []byte("#!/bin/sh\necho imagel\n"), 0o755); err != nil {
 			t.Fatalf("write imagel: %v", err)
 		}
 	}
@@ -419,7 +419,7 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	if pollResp.Task.ImageURL != "http://192.168.10.5:8080/images/NVT.TBI" {
 		t.Fatalf("unexpected ImageURL: %s", pollResp.Task.ImageURL)
 	}
-	if pollResp.Task.PluginURL != "http://192.168.10.5:8080/plugins/terabyte/imagel" {
+	if pollResp.Task.PluginURL != "http://192.168.10.5:8080/plugins/imagel" {
 		t.Fatalf("unexpected PluginURL: %s", pollResp.Task.PluginURL)
 	}
 	if pollResp.Task.BCDTemplateURL != "http://192.168.10.5:8080/boot/bcd/uefi" {
@@ -457,7 +457,7 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	}
 
 	// 7. Path traversal protection
-	reqTrav, _ := http.NewRequest(http.MethodGet, ts.URL+"/images/%2e%2e/plugins/terabyte/imagel", nil)
+	reqTrav, _ := http.NewRequest(http.MethodGet, ts.URL+"/images/%2e%2e/custom/plugins/imagel", nil)
 	resp, err = http.DefaultClient.Do(reqTrav)
 	if err != nil {
 		t.Fatalf("traversal request error: %v", err)
@@ -618,7 +618,7 @@ func TestQueueManagerSubscribeRaceAndDeadlockFree(t *testing.T) {
 
 func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 	dir := setupTestDataDir(t, true)
-	piRoot := filepath.Join(dir, "postinstall")
+	piRoot := filepath.Join(dir, "custom", "postinstall")
 	driversDir := filepath.Join(piRoot, "drivers")
 	toolsDir := filepath.Join(piRoot, "tools")
 	scriptsDir := filepath.Join(piRoot, "scripts")
@@ -639,19 +639,19 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("postinstall/drivers/README.md", "# docs")
-	write("postinstall/drivers/.gitkeep", "")
-	write("postinstall/drivers/nic-lan.zip", "PK-fake-zip")
-	write("postinstall/drivers/AllDrivers/GPU/igdlh64.inf", "[Version]")
-	write("postinstall/drivers/AllDrivers/Audio/rtk.inf", "[Version]")
-	write("postinstall/drivers/AllDrivers/.hidden", "skip")
-	write("postinstall/drivers/AllDrivers/bad..name.inf", "skip-double-dot")
-	write("postinstall/tools/README.md", "# tools")
-	write("postinstall/tools/SDIO_R752/SDIO_x64_R752.exe", "MZ")
-	write("postinstall/scripts/README.md", "# scripts")
-	write("postinstall/scripts/01-apps.ps1", "Write-Host ok")
-	write("postinstall/scripts/02-tweaks.cmd", "@echo off")
-	write("postinstall/scripts/ignored.txt", "skip")
+	write("custom/postinstall/drivers/README.md", "# docs")
+	write("custom/postinstall/drivers/.gitkeep", "")
+	write("custom/postinstall/drivers/nic-lan.zip", "PK-fake-zip")
+	write("custom/postinstall/drivers/AllDrivers/GPU/igdlh64.inf", "[Version]")
+	write("custom/postinstall/drivers/AllDrivers/Audio/rtk.inf", "[Version]")
+	write("custom/postinstall/drivers/AllDrivers/.hidden", "skip")
+	write("custom/postinstall/drivers/AllDrivers/bad..name.inf", "skip-double-dot")
+	write("custom/postinstall/tools/README.md", "# tools")
+	write("custom/postinstall/tools/SDIO_R752/SDIO_x64_R752.exe", "MZ")
+	write("custom/postinstall/scripts/README.md", "# scripts")
+	write("custom/postinstall/scripts/01-apps.ps1", "Write-Host ok")
+	write("custom/postinstall/scripts/02-tweaks.cmd", "@echo off")
+	write("custom/postinstall/scripts/ignored.txt", "skip")
 	write("outside-secret.txt", "TOP-SECRET")
 
 	_ = os.Symlink(filepath.Join(dir, "outside-secret.txt"), filepath.Join(driversDir, "AllDrivers", "leak.inf"))

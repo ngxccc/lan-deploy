@@ -356,6 +356,7 @@ export function PXEWorkflowView({
             images={images}
             plugins={plugins}
             selectedImageName={draft.image_name}
+            onRefresh={onRefreshSnapshot}
           />
         </TabsContent>
       </Tabs>

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"lan-deploy/internal/wingetpkg"
 	"net/http"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -64,8 +66,11 @@ type HTTPHandler struct {
 	onRestartRequested func()
 	winRunner          *WindowsRunnerResolver
 	wingetResolver   *wingetpkg.Resolver
-	consoleLogs      *ConsoleLogHub
-	sseMu            sync.Mutex
+	consoleLogs       *ConsoleLogHub
+	terabyteMu        sync.Mutex
+	terabyteDownloadURL string
+	terabyteHTTPClient  *http.Client
+	sseMu             sync.Mutex
 	sseClients       map[chan []byte]struct{}
 	unsubscribeQueue func()
 	closeOnce        sync.Once
@@ -179,6 +184,7 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc(contract.APIPathServerUpdate, h.adminOnly(h.handleServerUpdateStatus))
 	h.mux.HandleFunc(contract.APIPathServerUpdateCheck, h.adminOnly(h.handleServerUpdateCheck))
 	h.mux.HandleFunc(contract.APIPathServerUpdateApply, h.adminOnly(h.handleServerUpdateApply))
+	h.mux.HandleFunc(contract.RoutePluginsDownloadTeraByte, h.adminOnly(h.handleDownloadTeraBytePlugin))
 	h.mux.HandleFunc(contract.RouteClientsPrefix+"/", h.handleClientSubroute)
 
 	// PXE Boot Scripts & Static Assets
@@ -668,4 +674,37 @@ func (h *HTTPHandler) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		"authenticated": isLoopbackRequest(r),
 		"is_loopback":   isLoopbackRequest(r),
 	})
+}
+
+func (h *HTTPHandler) handleDownloadTeraBytePlugin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "chỉ hỗ trợ POST")
+		return
+	}
+	if h.scanner == nil {
+		writeJSONError(w, http.StatusInternalServerError, "chưa cấu hình thư mục dữ liệu")
+		return
+	}
+	if !h.terabyteMu.TryLock() {
+		writeJSONError(w, http.StatusConflict, "đang tải plugin TeraByte imagel, vui lòng chờ hoàn tất")
+		return
+	}
+	defer h.terabyteMu.Unlock()
+
+	downloadURL := strings.TrimSpace(h.terabyteDownloadURL)
+	if downloadURL == "" {
+		downloadURL = contract.TeraByteDownloadURL
+	}
+	destPath := filepath.Join(h.scanner.RootDir(), filepath.FromSlash(contract.TeraBytePluginRelPath))
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+
+	res, err := DownloadTeraByteImagel(ctx, h.terabyteHTTPClient, downloadURL, destPath)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("không thể tải TeraByte imagel: %v", err))
+		return
+	}
+	res.Plugins = h.scanner.ScanPlugins()
+	h.BroadcastSnapshot()
+	writeJSON(w, http.StatusOK, res)
 }

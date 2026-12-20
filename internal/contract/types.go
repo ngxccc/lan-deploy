@@ -25,8 +25,10 @@ const (
 	RouteLANScan           = "/api/lan/scan"
 	RouteLANFixCmd         = "/lan/fix.cmd"
 	RouteRuntimeNetwork    = "/api/runtime/network"
-	TeraBytePluginRelPath  = "plugins/terabyte/imagel"
-	TeraBytePluginRoute    = "/plugins/terabyte/imagel"
+	TeraBytePluginRelPath        = "custom/plugins/imagel"
+	TeraBytePluginRoute          = "/plugins/imagel"
+	RoutePluginsDownloadTeraByte = "/api/plugins/terabyte/download"
+	TeraByteDownloadURL          = "https://www.terabyteunlimited.com/downloads/ifl_en_trial_x64.zip"
 )
 
 // FirmwareMode indicates whether a client booted in Legacy BIOS or UEFI mode.
@@ -419,7 +421,7 @@ type DeployTask struct {
 	ImageName          string              `json:"image_name"`
 	ImageSizeBytes     int64               `json:"image_size_bytes"`
 	Engine             EngineType          `json:"engine"`
-	PluginURL          string              `json:"plugin_url,omitempty"` // e.g. /plugins/terabyte/imagel
+	PluginURL          string              `json:"plugin_url,omitempty"` // e.g. /plugins/imagel
 	TargetDisk         string              `json:"target_disk"`          // e.g. /dev/sda
 	AllowRemovableDisk bool                `json:"allow_removable_disk,omitempty"`
 	Firmware           FirmwareMode        `json:"firmware"`

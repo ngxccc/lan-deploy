@@ -478,7 +478,7 @@ export function WindowsLabView({
                     <>
                       <Separator />
                       <div className="space-y-2">
-                        <Label>Scripts tùy chỉnh trong postinstall/scripts/</Label>
+                        <Label>Scripts tùy chỉnh trong custom/postinstall/scripts/</Label>
                         <div className="flex flex-wrap gap-x-4 gap-y-1">
                           {(catalog?.scripts ?? []).map((s) => (
                             <label
@@ -518,7 +518,7 @@ export function WindowsLabView({
                     <>
                       <Separator />
                       <div className="space-y-1.5">
-                      <Label htmlFor="wa-driver-pack">Hoặc chọn gói Driver Offline (postinstall/drivers/)</Label>
+                      <Label htmlFor="wa-driver-pack">Hoặc chọn gói Driver Offline (custom/postinstall/drivers/)</Label>
                       <Select
                         value={driverPack || "__none__"}
                         onValueChange={(v) => setDriverPack(!v || v === "__none__" ? "" : v)}

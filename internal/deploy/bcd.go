@@ -313,10 +313,10 @@ func InstallBootloader(
 		fallbackEFI := filepath.Join(fallbackDir, "bootx64.efi")
 		bcdDst := filepath.Join(msBootDst, "BCD")
 
-		if err := os.MkdirAll(msFontsDst, 0755); err != nil {
+		if err := os.MkdirAll(msFontsDst, 0o755); err != nil {
 			return fmt.Errorf("create EFI Microsoft Boot dir: %w", err)
 		}
-		if err := os.MkdirAll(fallbackDir, 0755); err != nil {
+		if err := os.MkdirAll(fallbackDir, 0o755); err != nil {
 			return fmt.Errorf("create EFI fallback dir: %w", err)
 		}
 		if err := copyDirContents(efiSrc, msBootDst); err != nil {
@@ -335,7 +335,7 @@ func InstallBootloader(
 				return fmt.Errorf("copy Windows/Boot/Resources: %w", err)
 			}
 		}
-		if err := os.WriteFile(bcdDst, patchedBCD, 0644); err != nil {
+		if err := os.WriteFile(bcdDst, patchedBCD, 0o644); err != nil {
 			return fmt.Errorf("write UEFI BCD: %w", err)
 		}
 
@@ -400,7 +400,7 @@ func InstallBootloader(
 		} else if _, err := r.Run(ctx, CommandSpec{Name: "ms-sys", Args: []string{"-n", plan.WindowsPartPath}}); err != nil {
 			return fmt.Errorf("ms-sys -n %s failed: %w", plan.WindowsPartPath, err)
 		}
-		if err := os.MkdirAll(fontsDst, 0755); err != nil {
+		if err := os.MkdirAll(fontsDst, 0o755); err != nil {
 			return fmt.Errorf("create Legacy Boot/Fonts dir: %w", err)
 		}
 		if err := copyFile(bootmgrSrc, bootmgrDst); err != nil {
@@ -416,7 +416,7 @@ func InstallBootloader(
 				return fmt.Errorf("copy Legacy Boot/Resources: %w", err)
 			}
 		}
-		if err := os.WriteFile(bcdDst, patchedBCD, 0644); err != nil {
+		if err := os.WriteFile(bcdDst, patchedBCD, 0o644); err != nil {
 			return fmt.Errorf("write Legacy BCD: %w", err)
 		}
 		return nil
@@ -433,7 +433,7 @@ func copyFile(src, dst string) error {
 	}
 	defer func() { _ = in.Close() }()
 
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
 	out, err := os.Create(dst)
@@ -453,7 +453,7 @@ func copyDirContents(srcDir, dstDir string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dstDir, 0755); err != nil {
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return err
 	}
 	for _, entry := range entries {

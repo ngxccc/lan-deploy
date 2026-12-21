@@ -418,10 +418,10 @@ func TestGoldenServerSnapshotFixtureValid(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal golden snapshot: %v", err)
 		}
-		if err := os.MkdirAll(filepath.Dir(fixturePath), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(fixturePath), 0o755); err != nil {
 			t.Fatalf("mkdir golden fixture dir: %v", err)
 		}
-		if err := os.WriteFile(fixturePath, append(b, '\n'), 0644); err != nil {
+		if err := os.WriteFile(fixturePath, append(b, '\n'), 0o644); err != nil {
 			t.Fatalf("write golden fixture: %v", err)
 		}
 	}

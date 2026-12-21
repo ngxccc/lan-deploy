@@ -4,13 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"lan-deploy/internal/contract"
 	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
 	"strings"
 	"time"
+
+	"lan-deploy/internal/contract"
 )
 
 func (h *HTTPHandler) handleUploadPage(w http.ResponseWriter, r *http.Request) {

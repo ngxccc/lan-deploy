@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"lan-deploy/internal/contract"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"lan-deploy/internal/contract"
 )
 
 const uploadIndexFileName = "index.json"

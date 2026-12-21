@@ -7,15 +7,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"lan-deploy/internal/contract"
-	"lan-deploy/internal/server/webui"
-	"lan-deploy/internal/wingetpkg"
 	"net/http"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"lan-deploy/internal/contract"
+	"lan-deploy/internal/server/webui"
+	"lan-deploy/internal/wingetpkg"
 )
 
 // HTTPOptions configures callbacks and metadata for the HTTP API & Web UI server.

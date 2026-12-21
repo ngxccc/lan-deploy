@@ -670,7 +670,6 @@ func TestServiceLifecycle(t *testing.T) {
 	if err := svc.Stop(); err != nil {
 		t.Fatalf("second Stop failed: %v", err)
 	}
-
 }
 
 func TestLeasePoolExpiryAndReclaimWithFakeClock(t *testing.T) {

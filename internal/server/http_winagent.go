@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"lan-deploy/internal/contract"
 	"net"
 	"net/http"
 	"strings"
+
+	"lan-deploy/internal/contract"
 )
 
 func (h *HTTPHandler) handleLANScan(w http.ResponseWriter, r *http.Request) {

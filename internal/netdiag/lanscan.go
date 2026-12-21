@@ -46,9 +46,7 @@ type LANScanResult struct {
 	Hosts        []LANHostProbe
 }
 
-var (
-	pingRTTRe = regexp.MustCompile(`(?i)(?:time|temps|zeit)[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms`)
-)
+var pingRTTRe = regexp.MustCompile(`(?i)(?:time|temps|zeit)[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms`)
 
 // EnumerateLocalSubnetIPs returns the /24 CIDR string and up to 254 host IPv4 addresses
 // in the local subnet containing serverIP (clamping masks wider than /24 to the /24 block

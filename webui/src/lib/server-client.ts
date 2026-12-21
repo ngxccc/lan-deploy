@@ -2,23 +2,24 @@ import { toast } from "@/index";
 import { apiRequest } from "@/lib/api";
 import type {
   AutoShareSMBResponse,
-  DeployConfig,
-  RuntimeNetworkUpdateRequest,
   ClientLayoutOverride,
   ClientLogResponse,
+  DeployConfig,
   LANScanReport,
   MulticastProbeReport,
   Office365Status,
   RuntimeNetworkStatus,
+  RuntimeNetworkUpdateRequest,
   ServerUpdateStatus,
   StartCaptureRequest,
+  TeraByteDownloadResponse,
   UploadsListResponse,
   WinAgentAction,
   WinAgentCollectPayload,
   WinAgentCustomSelection,
-  WinAgentScriptPayload,
   WinAgentDispatchRequest,
   WinAgentDispatchResponse,
+  WinAgentScriptPayload,
 } from "@/types/api";
 
 export type PXEClientAction = "cancel" | "reject" | "multicast-kick" | "reboot" | "shutdown";
@@ -150,20 +151,40 @@ export const serverClient = {
   applyServerUpdate() {
     return apiRequest<ServerUpdateStatus>("/api/server/update/apply", { method: "POST" });
   },
+  selectTbiPartition(clientId: string, partId: string) {
+    return apiRequest(`/api/clients/${encodeURIComponent(clientId)}/select-tbi-partition`, {
+      method: "POST",
+      body: JSON.stringify({ part_id: partId }),
+    });
+  },
+  importTerabytePlugin(formData: FormData) {
+    return apiRequest<TeraByteDownloadResponse>("/api/plugins/terabyte/import", {
+      method: "POST",
+      body: formData,
+    });
+  },
+  clearConsoleLogs() {
+    return apiRequest("/api/console/clear", { method: "POST" });
+  },
 };
 
 export async function runServerAction<T>(
   action: () => Promise<T>,
   opts: {
     successMessage?: string | ((result: T) => string);
+    warningMessage?: (result: T) => string | undefined;
     errorMessage: string;
+    rethrow?: boolean;
     onSuccess?: (result: T) => void;
     onFinally?: () => void;
   }
 ): Promise<T | undefined> {
   try {
     const res = await action();
-    if (opts.successMessage) {
+    const warning = opts.warningMessage?.(res);
+    if (warning) {
+      toast.warning(warning);
+    } else if (opts.successMessage) {
       let msg: string;
       if (typeof opts.successMessage === "function") {
         msg = opts.successMessage(res);
@@ -186,6 +207,9 @@ export async function runServerAction<T>(
     return res;
   } catch (err) {
     toast.error(err instanceof Error ? err.message : opts.errorMessage);
+    if (opts.rethrow) {
+      throw err;
+    }
     return undefined;
   } finally {
     opts.onFinally?.();

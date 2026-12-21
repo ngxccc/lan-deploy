@@ -613,10 +613,12 @@ func (h *HTTPHandler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		hasPIN = h.queue.configStore.HasAdminPIN()
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	office365Ready := h.office365 != nil && h.office365.Status("", 0, "").Ready
 	writeJSON(w, http.StatusOK, contract.AuthStatus{
-		Authenticated: authed,
-		IsLoopback:    isLoopback,
-		HasAdminPIN:   hasPIN,
+		Authenticated:  authed,
+		IsLoopback:     isLoopback,
+		HasAdminPIN:    hasPIN,
+		Office365Ready: office365Ready,
 	})
 }
 

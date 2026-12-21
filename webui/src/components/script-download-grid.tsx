@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Download, ShieldCheck, Wrench } from "lucide-react";
+import { Download, FileSpreadsheet, ShieldCheck, Wrench } from "lucide-react";
 import { buttonVariants, Card, CardContent, CardDescription, CardHeader, CardTitle, cn } from "@/index";
 import type { WinAgentServerInfo } from "@/types/api";
 
@@ -10,7 +10,7 @@ interface BootstrapScriptItem {
   title: string;
   description: ReactNode;
   primary?: boolean;
-  icon: "shield" | "wrench" | "download";
+  icon: "shield" | "wrench" | "download" | "office";
 }
 
 const BOOTSTRAP_SCRIPTS: BootstrapScriptItem[] = [
@@ -57,9 +57,20 @@ const BOOTSTRAP_SCRIPTS: BootstrapScriptItem[] = [
   },
 ];
 
+const OFFICE365_SCRIPT: BootstrapScriptItem = {
+  href: "/office365/install.cmd",
+  filename: "install-office365.cmd",
+  shortLabel: "Cài Office 365 qua LAN (.cmd)",
+  title: "Cài Microsoft Office 365 qua LAN (Không cần Agent)",
+  description:
+    "Chạy 1 lần với quyền Administrator trên máy Windows đã cài sẵn. Tự động ưu tiên SMB share trên Server, nếu không truy cập được sẽ tự chuyển sang tải qua HTTP LAN.",
+  icon: "office",
+};
+
 function renderIcon(icon: BootstrapScriptItem["icon"]) {
   if (icon === "shield") return <ShieldCheck className="size-4" />;
   if (icon === "wrench") return <Wrench className="size-4" />;
+  if (icon === "office") return <FileSpreadsheet className="size-4" />;
   return <Download className="size-4" />;
 }
 
@@ -67,14 +78,17 @@ interface ScriptDownloadGridProps {
   variant?: "compact" | "cards";
   winAgentInfo?: WinAgentServerInfo;
   lanFixURL?: string;
+  office365Ready?: boolean;
 }
 
 export function ScriptDownloadGrid({
   variant = "cards",
   winAgentInfo,
   lanFixURL,
+  office365Ready = false,
 }: ScriptDownloadGridProps) {
-  const scripts = BOOTSTRAP_SCRIPTS.map((item) => {
+  const baseScripts = office365Ready ? [OFFICE365_SCRIPT, ...BOOTSTRAP_SCRIPTS] : BOOTSTRAP_SCRIPTS;
+  const scripts = baseScripts.map((item) => {
     if (item.href === "/win/install-agent.cmd" && winAgentInfo?.install_agent_cmd_url) {
       return { ...item, href: winAgentInfo.install_agent_cmd_url };
     }

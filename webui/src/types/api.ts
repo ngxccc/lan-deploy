@@ -698,6 +698,7 @@ export interface AuthStatus {
   authenticated: boolean;
   is_loopback: boolean;
   has_admin_pin: boolean;
+  office365_ready?: boolean;
 }
 
 export interface ConsoleLogEntry {

@@ -249,9 +249,11 @@ func (h *HTTPHandler) handleBootWinPEISO(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		rs := pxe.OpenISOFileReader(f, entry)
-		if r.URL.Query().Get("uefi_bcd") == "1" && entry.Size > 0 && entry.Size <= 4*1024*1024 {
+		uefiBCD := r.URL.Query().Get("uefi_bcd") == "1"
+		wimbootBCD := uefiBCD || r.URL.Query().Get("wimboot_bcd") == "1"
+		if wimbootBCD && entry.Size > 0 && entry.Size <= 4*1024*1024 {
 			if raw, rerr := io.ReadAll(rs); rerr == nil {
-				patched, _ := pxe.PatchBCDForUEFI(raw)
+				patched, _ := pxe.PatchBCDForWimboot(raw, uefiBCD)
 				http.ServeContent(w, r, entry.Name, st.ModTime(), bytes.NewReader(patched))
 				return
 			}

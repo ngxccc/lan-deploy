@@ -253,8 +253,8 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 		fileURL := func(isoPath string) string {
 			return fmt.Sprintf("%s%s%s/file?path=%s", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO, url.QueryEscape(isoPath))
 		}
-		sdiName := sanitizeInitrdName(sdi.Name, "boot.sdi")
-		wimName := sanitizeInitrdName(wim.Name, "boot.wim")
+		sdiName := wimbootInitrdName(sdi, "boot.sdi")
+		wimName := wimbootInitrdName(wim, "boot.wim")
 		platLabel := strings.TrimSpace(platform)
 		if platLabel == "" {
 			platLabel = "efi"
@@ -291,6 +291,8 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 		bcdURL := fileURL(bcd.ISOPath)
 		if !isBIOS {
 			bcdURL += "&uefi_bcd=1"
+		} else {
+			bcdURL += "&wimboot_bcd=1"
 		}
 		b.WriteString(fmt.Sprintf("initrd --name BCD %s BCD || goto failed\n", bcdURL))
 		b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", sdiName, fileURL(sdi.ISOPath), sdiName))

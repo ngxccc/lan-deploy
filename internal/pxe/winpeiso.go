@@ -999,19 +999,112 @@ func findEFIBCDHive(r io.ReaderAt, files map[string]*WinPEISOFile) *WinPEISOFile
 	return fallback
 }
 
-// PatchBCDForUEFI replaces UTF-16LE "winload.exe" / "winresume.exe" paths inside a
-// Windows BCD registry hive with "winload.efi" / "winresume.efi" (identical byte length)
-// so BIOS-only WinPE BCD files boot cleanly on UEFI via wimboot.
-func PatchBCDForUEFI(data []byte) ([]byte, bool) {
+// isStandardWimbootDir reports whether dir is one of the built-in virtual directories
+// exposed by iPXE wimboot (root, \Boot, \Sources, \EFI\Microsoft\Boot).
+func isStandardWimbootDir(dir string) bool {
+	switch strings.ToLower(strings.Trim(strings.ReplaceAll(dir, "\\", "/"), "/")) {
+	case "", ".", "boot", "sources", "efi/microsoft/boot":
+		return true
+	default:
+		return false
+	}
+}
+
+// wimbootInitrdName returns the initrd filename to pass to wimboot for an ISO file.
+// Files in standard wimboot directories keep their basename; files in custom folders
+// (e.g. "wim/w11pe64.wim", "sboot/boot.sdi") are flattened to root ("wim_w11pe64.wim")
+// to match the length-preserving path rewrite performed by PatchBCDForWimboot.
+func wimbootInitrdName(f *WinPEISOFile, fallback string) string {
+	if f == nil {
+		return fallback
+	}
+	dir := path.Dir(f.ISOPath)
+	if isStandardWimbootDir(dir) {
+		return sanitizeInitrdName(f.Name, fallback)
+	}
+	return sanitizeInitrdName(strings.ReplaceAll(f.ISOPath, "/", "_"), fallback)
+}
+
+// PatchBCDForWimboot patches a Windows BCD registry hive in-place (preserving exact byte
+// lengths) so WinPE ISOs boot cleanly via iPXE wimboot:
+//   - When uefi is true, replaces UTF-16LE "winload.exe" / "winresume.exe" with ".efi".
+//   - Flattens non-standard directory paths for .wim/.esd/.sdi entries (e.g.
+//     "\WIM\W11PE64.wim" -> "\WIM_W11PE64.wim") because wimboot only creates virtual
+//     directories for \, \Boot, \Sources, and \EFI\Microsoft\Boot.
+func PatchBCDForWimboot(data []byte, uefi bool) ([]byte, bool) {
 	if len(data) < 4096 || string(data[:4]) != "regf" {
 		return data, false
 	}
 	out := append([]byte(nil), data...)
-	changed := replaceUTF16LEFold(out, "winload.exe", "winload.efi")
-	if replaceUTF16LEFold(out, "winresume.exe", "winresume.efi") {
+	changed := false
+	if uefi {
+		if replaceUTF16LEFold(out, "winload.exe", "winload.efi") {
+			changed = true
+		}
+		if replaceUTF16LEFold(out, "winresume.exe", "winresume.efi") {
+			changed = true
+		}
+	}
+	if flattenBCDWimbootPaths(out) {
 		changed = true
 	}
 	return out, changed
+}
+
+// flattenBCDWimbootPaths rewrites internal backslashes to underscores in UTF-16LE BCD paths
+// pointing to .wim/.esd/.sdi files inside non-standard directories (preserving exact length).
+func flattenBCDWimbootPaths(data []byte) bool {
+	if len(data) < 12 {
+		return false
+	}
+	changed := false
+	for align := 0; align < 2; align++ {
+		var cur []uint16
+		runStart := align
+		flush := func() {
+			if len(cur) >= 5 {
+				s := string(utf16.Decode(cur))
+				lowerS := strings.ToLower(s)
+				if strings.HasSuffix(lowerS, ".wim") || strings.HasSuffix(lowerS, ".esd") || strings.HasSuffix(lowerS, ".sdi") {
+					if slash := strings.IndexByte(s, '\\'); slash >= 0 {
+						relPath := s[slash:]
+						if lastSlash := strings.LastIndexByte(relPath, '\\'); lastSlash > 0 {
+							dir := relPath[1:lastSlash]
+							if !isStandardWimbootDir(dir) {
+								for k := 1; k <= lastSlash; k++ {
+									if relPath[k] == '\\' {
+										byteOff := runStart + (slash+k)*2
+										data[byteOff] = '_'
+										data[byteOff+1] = 0
+										changed = true
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			cur = cur[:0]
+		}
+		for i := align; i+1 < len(data); i += 2 {
+			u := binary.LittleEndian.Uint16(data[i : i+2])
+			if isValidWIMPathChar(u) {
+				if len(cur) == 0 {
+					runStart = i
+				}
+				cur = append(cur, u)
+				if len(cur) > 260 {
+					drop := len(cur) - 260
+					cur = cur[drop:]
+					runStart += drop * 2
+				}
+				continue
+			}
+			flush()
+		}
+		flush()
+	}
+	return changed
 }
 
 func containsUTF16LEFold(data []byte, needle string) bool {

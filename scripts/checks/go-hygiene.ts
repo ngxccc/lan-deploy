@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { type ArchitectureViolation, relPath, walkFiles } from "./shared.ts";
 
-const DIRECT_TOKEN_COMPARE_RE = /\b(expectedToken|agentToken|clusterToken)\s*[!=]=\s*(?!\s*"")\S/;
+const DIRECT_TOKEN_COMPARE_LHS_RE =
+  /\b(expectedToken|agentToken|clusterToken)\s*[!=]=\s*(?!\s*"")\S/;
+const DIRECT_TOKEN_COMPARE_RHS_RE =
+  /(?<!"")\S\s*[!=]=\s*(expectedToken|agentToken|clusterToken)\b/;
+const UNBOUNDED_FIREWALL_RE = /\bhostops\.\w*Firewall\w*\(\s*context\.Background\(\)/;
 const UNLOCK_LINE_RE = /\.Unlock\(\)\s*$/;
 const LOCK_OR_BOUNDARY_RE = /\.Lock\(\)|\.RLock\(\)/;
 const LOCKED_CALL_RE = /\b(\w+Locked)\s*\(/;
@@ -20,7 +24,10 @@ export function evaluateGoHygiene(location: string, source: string): Architectur
       continue;
     }
 
-    if (DIRECT_TOKEN_COMPARE_RE.test(stripped)) {
+    if (
+      DIRECT_TOKEN_COMPARE_LHS_RE.test(stripped) ||
+      (DIRECT_TOKEN_COMPARE_RHS_RE.test(stripped) && !/""\s*[!=]=\s*(expectedToken|agentToken|clusterToken)\b/.test(stripped))
+    ) {
       violations.push({
         rule: "go-constant-time-token",
         location: `${location}:${lineNum}`,
@@ -28,12 +35,12 @@ export function evaluateGoHygiene(location: string, source: string): Architectur
       });
     }
 
-    if (stripped.includes("RemoveWindowsFirewallRules(context.Background()")) {
+    if (UNBOUNDED_FIREWALL_RE.test(stripped)) {
       violations.push({
         rule: "go-bounded-firewall-cleanup",
         location: `${location}:${lineNum}`,
         message:
-          "`RemoveWindowsFirewallRules` called with unbounded `context.Background()`; wrap with `context.WithTimeout`",
+          "hostops firewall call uses unbounded `context.Background()`; wrap with `context.WithTimeout`",
       });
     }
 
@@ -106,14 +113,39 @@ export function evaluateGoHygiene(location: string, source: string): Architectur
 }
 
 export function checkGoHygiene(repoRoot: string): ArchitectureViolation[] {
-  const internalDir = path.join(repoRoot, "internal");
   const violations: ArchitectureViolation[] = [];
-  for (const file of walkFiles(
-    internalDir,
-    (p) => p.endsWith(".go") && !p.endsWith("_test.go"),
-    new Set(["webui"]),
-  )) {
-    violations.push(...evaluateGoHygiene(relPath(repoRoot, file), readFileSync(file, "utf8")));
+  const allGoFiles: string[] = [];
+
+  for (const dirName of ["cmd", "internal"]) {
+    const dir = path.join(repoRoot, dirName);
+    for (const file of walkFiles(dir, (p) => p.endsWith(".go"), new Set(["webui"]))) {
+      allGoFiles.push(file);
+      if (!file.endsWith("_test.go")) {
+        violations.push(...evaluateGoHygiene(relPath(repoRoot, file), readFileSync(file, "utf8")));
+      }
+    }
   }
+
+  if (allGoFiles.length > 0 && Bun.which("gofmt")) {
+    const proc = Bun.spawnSync(["gofmt", "-s", "-l", ...allGoFiles], {
+      cwd: repoRoot,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = new TextDecoder().decode(proc.stdout).trim();
+    if (out.length > 0) {
+      for (const unformatted of out.split(/\r?\n/)) {
+        const trimmed = unformatted.trim();
+        if (trimmed) {
+          violations.push({
+            rule: "go-gofmt",
+            location: relPath(repoRoot, trimmed),
+            message: "Go file is not formatted with `gofmt -s`; run `make fmt`",
+          });
+        }
+      }
+    }
+  }
+
   return violations;
 }

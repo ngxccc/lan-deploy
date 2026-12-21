@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"lan-deploy/internal/contract"
 )
@@ -97,7 +98,6 @@ type PartitionPlan struct {
 // ProbeHardware gathers DMI hardware info, CPU/GPU/NIC specs, firmware/Secure Boot status,
 // memory, network identity, all block devices with existing partitions, and existing Windows ComputerName.
 func ProbeHardware(serverIP string) contract.ClientRegistration {
-	const dmiDir = "/sys/class/dmi/id"
 	cpuModel, cpuCores, cpuThreads := readCPUInfo("/proc/cpuinfo")
 	blkidMap := probeBlkid(context.Background())
 	disks := scanBlockDevicesWithBlkid("/sys/block", "/dev", blkidMap)
@@ -106,13 +106,13 @@ func ProbeHardware(serverIP string) contract.ClientRegistration {
 	reg := contract.ClientRegistration{
 		MAC:              macAddr,
 		IP:               ipAddr,
-		Model:            readCleanDMI(dmiDir, "product_name"),
-		Vendor:           readCleanDMI(dmiDir, "sys_vendor"),
-		Serial:           readCleanDMI(dmiDir, "product_serial"),
-		AssetTag:         readCleanDMI(dmiDir, "chassis_asset_tag"),
-		BoardVendor:      readCleanDMI(dmiDir, "board_vendor"),
-		BoardName:        readCleanDMI(dmiDir, "board_name"),
-		BIOSVersion:      readCleanDMI(dmiDir, "bios_version"),
+		Model:            readCleanDMI("product_name"),
+		Vendor:           readCleanDMI("sys_vendor"),
+		Serial:           readCleanDMI("product_serial"),
+		AssetTag:         readCleanDMI("chassis_asset_tag"),
+		BoardVendor:      readCleanDMI("board_vendor"),
+		BoardName:        readCleanDMI("board_name"),
+		BIOSVersion:      readCleanDMI("bios_version"),
 		CPUModel:         cpuModel,
 		CPUCores:         cpuCores,
 		CPUThreads:       cpuThreads,
@@ -214,7 +214,9 @@ func detectNetworkIdentity(serverIP string) (ipAddr string, macAddr string, ifac
 		if !strings.Contains(host, ":") {
 			host = net.JoinHostPort(host, "80")
 		}
-		if conn, err := net.Dial("udp", host); err == nil {
+		dialCtx, dialCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer dialCancel()
+		if conn, err := (&net.Dialer{}).DialContext(dialCtx, "udp", host); err == nil {
 			if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok && ua.IP != nil {
 				preferredIP = ua.IP.String()
 			}
@@ -273,7 +275,6 @@ func shouldSkipBlockDevice(name string) bool {
 	}
 	return false
 }
-
 
 func scanBlockDevicesWithBlkid(sysBlockDir, devDir string, blkidMap map[string]blkidEntry) []contract.DiskInfo {
 	entries, err := os.ReadDir(sysBlockDir)
@@ -356,7 +357,7 @@ func detectPartitionTable(devPath string) string {
 	if err != nil {
 		return "unknown"
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	buf := make([]byte, 1024)
 	n, err := io.ReadFull(f, buf)

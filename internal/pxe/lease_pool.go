@@ -32,8 +32,8 @@ type leasePool struct {
 	byIP          map[uint32]string
 }
 
-func newLeasePool(startIP, endIP, serverIP net.IP, leaseDuration time.Duration) (*leasePool, error) {
-	return newLeasePoolWithClock(startIP, endIP, serverIP, leaseDuration, time.Now)
+func newLeasePool(startIP, endIP, serverIP net.IP) (*leasePool, error) {
+	return newLeasePoolWithClock(startIP, endIP, serverIP, time.Duration(defaultLeaseSec)*time.Second, time.Now)
 }
 
 func newLeasePoolWithClock(

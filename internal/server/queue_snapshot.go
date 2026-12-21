@@ -80,7 +80,6 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	throttled := q.concurrencyThrottled
 	throttleReason := q.concurrencyThrottleReason
 	activeProbeID := q.probes.activeHTTPClient
-	mcProbeCopy := cloneMulticastProbeReport(q.probes.mcReport)
 	scanner := q.scanner
 	smbDet := q.smbDetector
 	mcAdapter := q.multicast
@@ -90,7 +89,7 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	q.mu.Lock()
 	srvNIC := q.getServerNICLocked(false, serverIP, ifaceName)
 	q.refreshStaticMulticastLocked(srvNIC, cfg)
-	mcProbeCopy = cloneMulticastProbeReport(q.probes.mcReport)
+	mcProbeCopy := cloneMulticastProbeReport(q.probes.mcReport)
 	q.mu.Unlock()
 
 	images := []contract.ImageFile{}

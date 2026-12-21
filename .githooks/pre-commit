@@ -5,7 +5,9 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 make lint
+make fmt-check
 make vet
+GOOS=windows CGO_ENABLED=0 go vet ./...
 
 if git diff --cached --name-only | grep -qE '^(webui/|internal/contract/)'; then
   make test-webui

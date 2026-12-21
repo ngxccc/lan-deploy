@@ -23,11 +23,11 @@ import (
 )
 
 type recordedProgress struct {
-	ClientID        string  `json:"client_id"`
-	State           contract.ClientState  `json:"state"`
-	ProgressPercent float64 `json:"progress_percent"`
-	CurrentStep     string  `json:"current_step"`
-	ErrorMessage    string  `json:"error_message"`
+	ClientID        string               `json:"client_id"`
+	State           contract.ClientState `json:"state"`
+	ProgressPercent float64              `json:"progress_percent"`
+	CurrentStep     string               `json:"current_step"`
+	ErrorMessage    string               `json:"error_message"`
 }
 
 type recordedCommand struct {
@@ -1330,10 +1330,10 @@ func TestExplorerFolderOptionsBuiltinTasks(t *testing.T) {
 	}
 
 	want := map[string]uint32{
-		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\IconsOnly`:             1,
-		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowTypeOverlay`:       1,
-		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\FolderContentsInfoTip`: 1,
-		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState\FullPath`:          1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\IconsOnly`:                     1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowTypeOverlay`:               1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\FolderContentsInfoTip`:         1,
+		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState\FullPath`:                  1,
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideDrivesWithNoMedia`:         0,
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideMergeConflicts`:            0,
 		`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowSyncProviderNotifications`: 0,

@@ -4,6 +4,7 @@ package bcdgen
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
@@ -47,7 +49,9 @@ func generateTemplates(outDir string) error {
 }
 
 func runTool(name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
 	out, err := cmd.CombinedOutput()
 	trimmed := strings.TrimSpace(string(out))
 	if err != nil {
@@ -61,7 +65,7 @@ func copyFileClean(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -276,7 +280,7 @@ func generateUEFITemplate(uefiOut string) error {
 	}
 	bmPath, ok, err := deploy.ReadBCDBootMgrPath(finalBytes)
 	if err != nil || !ok || !strings.EqualFold(bmPath, `\EFI\Microsoft\Boot\bootmgfw.efi`) {
-		return fmt.Errorf("UEFI BCD {bootmgr} path = %q (present=%v, err=%v)", bmPath, ok, err)
+		return fmt.Errorf("UEFI BCD {bootmgr} path = %q (present=%v, err=%w)", bmPath, ok, err)
 	}
 	diskGUID, _ := deploy.EncodeWindowsGUID(deploy.PlaceholderUEFIDiskGUID)
 	partGUID, _ := deploy.EncodeWindowsGUID(deploy.PlaceholderUEFIPartGUID)
@@ -399,4 +403,44 @@ func generateLegacyTemplate(legacyOut string) error {
 	fmt.Printf("    -> Verified physical MBR Legacy BCD: replaced=%d, MBR Signature hits=%d, Start Offset hits=%d\n",
 		replaced, sigHits, offHits)
 	return nil
+}
+
+var vhdMarker = []byte{'.', 0, 'v', 0, 'h', 0, 'd', 0}
+
+// extractPhysicalHostDescriptor reads the exact 72-byte physical BcdDevicePartitionData payload
+// emitted by Microsoft bcdedit.exe for `{bootmgr} device partition=C:` from a live BCD hive.
+func extractPhysicalHostDescriptor(hive []byte) ([]byte, error) {
+	elem, err := deploy.ReadBCDBootMgrDevice(hive)
+	if err != nil {
+		return nil, fmt.Errorf("read host {bootmgr} device descriptor: %w", err)
+	}
+	if bytes.Contains(elem, vhdMarker) {
+		return nil, fmt.Errorf("build host C: descriptor unexpectedly contains a .vhd wrapper")
+	}
+	if len(elem) != 88 {
+		return nil, fmt.Errorf("unexpected host {bootmgr} device descriptor length %d (want 88 for physical partition)", len(elem))
+	}
+	devType := binary.LittleEndian.Uint32(elem[0x10:0x14])
+	dataSize := binary.LittleEndian.Uint32(elem[0x18:0x1C])
+	if devType != 6 || dataSize != 0x48 {
+		return nil, fmt.Errorf("unexpected host {bootmgr} device descriptor header (DeviceType=%d, DataSize=0x%X)", devType, dataSize)
+	}
+	return append([]byte(nil), elem[0x10:0x58]...), nil
+}
+
+func removeBcdTempArtifacts(basePath string) {
+	dir := filepath.Dir(basePath)
+	leaf := filepath.Base(basePath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if isBcdTempArtifactName(leaf, entry.Name()) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }

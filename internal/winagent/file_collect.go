@@ -74,7 +74,7 @@ func collectAndUploadFiles(
 	}
 
 	if logOut != nil {
-		fmt.Fprintf(logOut, "[Collect] Tìm thấy %d tệp (tổng %d bytes)\n", len(entries), totalBytes)
+		_, _ = fmt.Fprintf(logOut, "[Collect] Tìm thấy %d tệp (tổng %d bytes)\n", len(entries), totalBytes)
 	}
 
 	uploadPath := ""
@@ -89,7 +89,7 @@ func collectAndUploadFiles(
 			return 0, 0, fmt.Errorf("không thể tạo thư mục tạm đóng gói: %w", err)
 		}
 		cleanupDir = tmpDir
-		defer os.RemoveAll(cleanupDir)
+		defer func() { _ = os.RemoveAll(cleanupDir) }()
 
 		tag := sanitizeZipTag(payload.Label)
 		if tag == "" {
@@ -117,7 +117,7 @@ func collectAndUploadFiles(
 		return 0, 0, err
 	}
 	if logOut != nil {
-		fmt.Fprintf(logOut, "[Collect] Đã gửi thành công %s lên Server\n", uploadFilename)
+		_, _ = fmt.Fprintf(logOut, "[Collect] Đã gửi thành công %s lên Server\n", uploadFilename)
 	}
 	return len(entries), totalBytes, nil
 }
@@ -161,7 +161,7 @@ func gatherFilesToCollect(patterns []string, maxFiles int, maxBytes int64, logOu
 			m, err := filepath.Glob(pat)
 			if err != nil {
 				if logOut != nil {
-					fmt.Fprintf(logOut, "[Collect] Mẫu không hợp lệ %q: %v\n", rawPattern, err)
+					_, _ = fmt.Fprintf(logOut, "[Collect] Mẫu không hợp lệ %q: %v\n", rawPattern, err)
 				}
 				continue
 			}
@@ -173,7 +173,7 @@ func gatherFilesToCollect(patterns []string, maxFiles int, maxBytes int64, logOu
 		}
 
 		if len(matches) == 0 && logOut != nil {
-			fmt.Fprintf(logOut, "[Collect] Không khớp: %s\n", pat)
+			_, _ = fmt.Fprintf(logOut, "[Collect] Không khớp: %s\n", pat)
 		}
 
 		for _, match := range matches {
@@ -217,7 +217,7 @@ func createCollectZip(destZipPath string, entries []collectedEntry) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	zw := zip.NewWriter(f)
 	used := make(map[string]int, len(entries))
@@ -264,7 +264,7 @@ func streamFileToServer(
 	if err != nil {
 		return fmt.Errorf("không thể mở tệp để gửi: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
@@ -300,7 +300,7 @@ func streamFileToServer(
 	if err != nil {
 		return fmt.Errorf("gửi tệp lên Server thất bại: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))

@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -134,11 +135,11 @@ func (r *WindowsRunnerResolver) validateAndHash(path string, info os.FileInfo) (
 	if err != nil {
 		return "", false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	hdr := make([]byte, 512)
 	n, err := io.ReadFull(f, hdr)
-	if err != nil && err != io.ErrUnexpectedEOF {
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return "", false
 	}
 	if !contract.IsValidPEHeader(hdr[:n]) {

@@ -104,7 +104,7 @@ func mergeOfflineRegHive(ctx context.Context, runner CommandRunner, opLabel, hiv
 		return fmt.Errorf("%s: create temp reg file: %w", opLabel, err)
 	}
 	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
+	defer func() { _ = os.Remove(tmpPath) }()
 
 	if _, err := tmpFile.WriteString(regContent); err != nil {
 		_ = tmpFile.Close()

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -51,7 +52,8 @@ func (s *WinAgentDiscoveryServer) Start(ctx context.Context) error {
 	if s.running {
 		return nil
 	}
-	conn, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", s.opts.Port))
+	var lc net.ListenConfig
+	conn, err := lc.ListenPacket(ctx, "udp4", fmt.Sprintf(":%d", s.opts.Port))
 	if err != nil {
 		return err
 	}
@@ -121,7 +123,8 @@ func (s *WinAgentDiscoveryServer) serveLoop(ctx context.Context, conn net.Packet
 			if ctx.Err() != nil {
 				return
 			}
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
 				continue
 			}
 			return

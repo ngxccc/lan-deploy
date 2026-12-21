@@ -107,7 +107,7 @@ func (r *AgentRunner) runHTTPProbe(ctx context.Context, dir *contract.NetworkPro
 		out.Error = err.Error()
 		return out
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		out.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		return out

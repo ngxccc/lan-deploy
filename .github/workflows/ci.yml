@@ -13,8 +13,10 @@ concurrency:
 
 jobs:
   verify:
-    name: Web UI & Go Tests
+    name: Web UI & Go Tests (Linux)
     runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.changes.outputs.go }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -34,7 +36,7 @@ jobs:
           if echo "$FILES" | grep -Eq '^(webui/|internal/contract/|\.github/actions/setup-environment/)'; then
             WEBUI=true
           fi
-          if echo "$FILES" | grep -Eq '^(\.github/workflows/ci\.yml|Makefile|go\.mod|cmd/|internal/|scripts/)'; then
+          if echo "$FILES" | grep -Eq '^(\.github/workflows/ci\.yml|\.golangci\.yml|Makefile|go\.mod|cmd/|internal/|scripts/)'; then
             GO=true
           fi
           if [ "$WEBUI" = "false" ] && [ "$GO" = "false" ]; then
@@ -63,10 +65,47 @@ jobs:
         if: steps.changes.outputs.webui == 'true' && steps.changes.outputs.go != 'true'
         run: go test -count=1 ./internal/contract/...
 
+      - name: Run golangci-lint (Linux)
+        if: steps.changes.outputs.go == 'true'
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10
+        with:
+          version: v2.16.0
+
+      - name: Run golangci-lint (Windows cross-check)
+        if: steps.changes.outputs.go == 'true'
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10
+        with:
+          version: v2.16.0
+        env:
+          GOOS: windows
+          CGO_ENABLED: "0"
+
       - name: Run full Go tests, race detector & vet
         if: steps.changes.outputs.go == 'true'
         run: |
+          make fmt-check
           make test
           make test-race
           make vet
           GOOS=windows CGO_ENABLED=0 go vet ./...
+
+  windows-go-test:
+    name: Go Tests (Windows)
+    needs: verify
+    if: needs.verify.outputs.go == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          with-webui: "true"
+          force-webui-install: "false"
+
+      - name: Run Go vet & tests on Windows
+        shell: bash
+        run: |
+          go vet ./...
+          go test -count=1 ./...

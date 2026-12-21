@@ -70,10 +70,6 @@ func (w *waveState) assignTask(id string, task *contract.MulticastTask) {
 	w.clientTasks[id] = task
 }
 
-func (w *waveState) clearTask(id string) {
-	delete(w.clientTasks, id)
-}
-
 func (w *waveState) detachClient(id string) {
 	delete(w.clientTasks, id)
 	if w.active != nil {

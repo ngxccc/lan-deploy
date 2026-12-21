@@ -20,17 +20,17 @@ import (
 
 // HTTPOptions configures callbacks and metadata for the HTTP API & Web UI server.
 type HTTPOptions struct {
-	ServerIP          string
-	InterfaceName     string
-	HTTPPort          int
-	Version           string
-	WindowsRunnerPath string
-	WingetResolver    *wingetpkg.Resolver
-	IPXEGenerator     func() string
-	GRUBGenerator     func() string
-	PXEActive         func() bool
-	RuntimeNetwork    RuntimeNetworkController
-	DiscoveryActive   func() bool
+	ServerIP           string
+	InterfaceName      string
+	HTTPPort           int
+	Version            string
+	WindowsRunnerPath  string
+	WingetResolver     *wingetpkg.Resolver
+	IPXEGenerator      func() string
+	GRUBGenerator      func() string
+	PXEActive          func() bool
+	RuntimeNetwork     RuntimeNetworkController
+	DiscoveryActive    func() bool
 	ServerUpdater      *ServerUpdater
 	OnRestartRequested func()
 	ConsoleLogs        *ConsoleLogHub
@@ -55,30 +55,30 @@ type HTTPHandler struct {
 	pxeActive     func() bool
 	runtimeNet    RuntimeNetworkController
 
-	mux              *http.ServeMux
-	auth             *adminAuthManager
-	smbProvisioner   *AutoSMBProvisioner
-	office365        *Office365Manager
-	lanScanner       *LANScanManager
-	winAgents        *WinAgentManager
-	discoveryActive  func() bool
-	serverUpdater      *ServerUpdater
-	onRestartRequested func()
-	winRunner          *WindowsRunnerResolver
-	wingetResolver   *wingetpkg.Resolver
-	wingetCache      *WingetCacheManager
-	uploads          *UploadStore
-	consoleLogs       *ConsoleLogHub
-	terabyteMu        sync.Mutex
+	mux                 *http.ServeMux
+	auth                *adminAuthManager
+	smbProvisioner      *AutoSMBProvisioner
+	office365           *Office365Manager
+	lanScanner          *LANScanManager
+	winAgents           *WinAgentManager
+	discoveryActive     func() bool
+	serverUpdater       *ServerUpdater
+	onRestartRequested  func()
+	winRunner           *WindowsRunnerResolver
+	wingetResolver      *wingetpkg.Resolver
+	wingetCache         *WingetCacheManager
+	uploads             *UploadStore
+	consoleLogs         *ConsoleLogHub
+	terabyteMu          sync.Mutex
 	terabyteDownloadURL string
 	terabyteHTTPClient  *http.Client
-	winpeMu           sync.Mutex
-	pendingWinPE      map[string]pendingWinPEEntry
-	winpeISOCache     map[string]cachedWinPEISO
-	sseMu             sync.Mutex
-	sseClients       map[chan []byte]struct{}
-	unsubscribeQueue func()
-	closeOnce        sync.Once
+	winpeMu             sync.Mutex
+	pendingWinPE        map[string]pendingWinPEEntry
+	winpeISOCache       map[string]cachedWinPEISO
+	sseMu               sync.Mutex
+	sseClients          map[chan []byte]struct{}
+	unsubscribeQueue    func()
+	closeOnce           sync.Once
 }
 
 // NewHTTPHandler constructs an HTTPHandler decoupled from internal/pxe via callbacks.
@@ -92,30 +92,30 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		uploadsDir = scanner.UploadsDir()
 	}
 	h := &HTTPHandler{
-		queue:           queue,
-		scanner:         scanner,
-		serverIP:        strings.TrimSpace(opts.ServerIP),
-		ifaceName:       strings.TrimSpace(opts.InterfaceName),
-		httpPort:        opts.HTTPPort,
-		ipxeGenerator:   opts.IPXEGenerator,
-		grubGenerator:   opts.GRUBGenerator,
-		pxeActive:       opts.PXEActive,
-		runtimeNet:      opts.RuntimeNetwork,
-		mux:             http.NewServeMux(),
-		auth:            newAdminAuthManager(),
-		smbProvisioner:  NewAutoSMBProvisioner(),
-		office365:       NewOffice365Manager(postInstallDir),
-		lanScanner:      NewLANScanManager(queue),
-		winAgents:       NewWinAgentManager(queue),
-		discoveryActive: opts.DiscoveryActive,
+		queue:              queue,
+		scanner:            scanner,
+		serverIP:           strings.TrimSpace(opts.ServerIP),
+		ifaceName:          strings.TrimSpace(opts.InterfaceName),
+		httpPort:           opts.HTTPPort,
+		ipxeGenerator:      opts.IPXEGenerator,
+		grubGenerator:      opts.GRUBGenerator,
+		pxeActive:          opts.PXEActive,
+		runtimeNet:         opts.RuntimeNetwork,
+		mux:                http.NewServeMux(),
+		auth:               newAdminAuthManager(),
+		smbProvisioner:     NewAutoSMBProvisioner(),
+		office365:          NewOffice365Manager(postInstallDir),
+		lanScanner:         NewLANScanManager(queue),
+		winAgents:          NewWinAgentManager(queue),
+		discoveryActive:    opts.DiscoveryActive,
 		serverUpdater:      opts.ServerUpdater,
 		onRestartRequested: opts.OnRestartRequested,
 		winRunner:          NewWindowsRunnerResolver(opts.WindowsRunnerPath, rootDir, opts.Version),
-		wingetResolver:  opts.WingetResolver,
-		wingetCache:     NewWingetCacheManager(postInstallDir, nil),
-		uploads:         NewUploadStore(uploadsDir),
-		consoleLogs:     opts.ConsoleLogs,
-		sseClients:      make(map[chan []byte]struct{}),
+		wingetResolver:     opts.WingetResolver,
+		wingetCache:        NewWingetCacheManager(postInstallDir, nil),
+		uploads:            NewUploadStore(uploadsDir),
+		consoleLogs:        opts.ConsoleLogs,
+		sseClients:         make(map[chan []byte]struct{}),
 	}
 	if h.wingetResolver == nil {
 		h.wingetResolver = wingetpkg.NewResolver(nil)
@@ -544,7 +544,7 @@ func (h *HTTPHandler) resolveBaseURL(r *http.Request) string {
 }
 
 func decodeJSONBody(r *http.Request, dst interface{}) error {
-	defer r.Body.Close()
+	defer func() { _ = r.Body.Close() }()
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024))
 	return dec.Decode(dst)
 }

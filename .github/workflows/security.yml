@@ -26,9 +26,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          # Intentionally newer than .github/actions/setup-environment/action.yml (1.19):
-          # govulncheck@latest (v1.11.0) requires Go 1.26.0 (Go 1.19 cannot install it; Go 1.23+ auto-toolchains).
-          go-version: "1.23"
+          go-version: "1.27"
           cache: false
 
       - name: Run govulncheck

@@ -58,7 +58,8 @@ func TestSMBDetectionParsersAndPathMatching(t *testing.T) {
 	}
 
 	// Exact share match preferred over parent share
-	combined := append(arrShares, LocalSMBShare{Name: "images", Path: `D:\lan-deploy\images`})
+	combined := append([]LocalSMBShare(nil), arrShares...)
+	combined = append(combined, LocalSMBShare{Name: "images", Path: `D:\lan-deploy\images`})
 	urlExact, nameExact := MatchImagesDirToShares(`D:\lan-deploy\images`, "172.168.2.207", combined)
 	if urlExact != "//172.168.2.207/images" || nameExact != "images" {
 		t.Fatalf("exact share match = (%q, %q), want (//172.168.2.207/images, images)", urlExact, nameExact)

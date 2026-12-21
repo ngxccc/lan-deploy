@@ -124,7 +124,7 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 	}
 
 	worker := func(runCtx context.Context) error {
-		return runAgentLoop(runCtx, version, configDir, srvURL, token, *runAsSvc, stdout, stderr)
+		return runAgentLoop(runCtx, version, configDir, srvURL, token, *runAsSvc, stdout)
 	}
 	if *runAsSvc {
 		return runAsWindowsService(ctx, worker)
@@ -181,7 +181,7 @@ func runOneShot(ctx context.Context, version, serverURL, token, groups string, s
 	if err != nil {
 		return fmt.Errorf("không thể tải manifest từ server: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("server từ chối manifest (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
@@ -204,7 +204,7 @@ func runOneShot(ctx context.Context, version, serverURL, token, groups string, s
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(workDir)
+	defer func() { _ = os.RemoveAll(workDir) }()
 
 	rawManifest, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -220,7 +220,7 @@ func runOneShot(ctx context.Context, version, serverURL, token, groups string, s
 
 var errSelfUpdated = errors.New("lan-deploy-agent.exe self-updated; restarting service")
 
-func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, token string, isService bool, stdout, stderr io.Writer) error {
+func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, token string, isService bool, stdout io.Writer) error {
 	logger := log.New(stdout, "[WinAgent] ", log.LstdFlags)
 	client := &http.Client{Timeout: 15 * time.Second}
 	exePath, _ := os.Executable()
@@ -284,7 +284,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 					return errSelfUpdated
 				}
 			}
-			shouldExit, updatedUWF := executeRemoteJob(ctx, client, serverURL, token, info.ID, info.Hostname, info.OSVersion, configDir, *pollResp.Job, stdout, stderr, logger)
+			shouldExit, updatedUWF := executeRemoteJob(ctx, client, serverURL, token, info.ID, info.Hostname, info.OSVersion, configDir, *pollResp.Job, stdout, logger)
 			if updatedUWF != "" {
 				cachedUWFState = updatedUWF
 			}
@@ -317,7 +317,7 @@ func executeRemoteJob(
 	client *http.Client,
 	serverURL, token, agentID, hostname, osVersion, configDir string,
 	job contract.WinAgentJob,
-	stdout, stderr io.Writer,
+	stdout io.Writer,
 	logger *log.Logger,
 ) (exitProcess bool, updatedUWFState string) {
 	reportWithUWF := func(state string, pct float64, step, errMsg, uwfState string) {
@@ -447,7 +447,7 @@ func executeRemoteJob(
 			report("failed", 0, "Không thể tạo thư mục tạm", err.Error())
 			return false, ""
 		}
-		defer os.RemoveAll(workDir)
+		defer func() { _ = os.RemoveAll(workDir) }()
 
 		m := *job.Manifest
 		if m.ServerURL == "" {
@@ -535,7 +535,7 @@ func CheckAndSelfUpdate(ctx context.Context, client *http.Client, serverURL, tok
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("tải binary mới thất bại (HTTP %d)", resp.StatusCode)
 	}
@@ -603,11 +603,12 @@ func DiscoverServerUDP(ctx context.Context, token string, port int, targetHost s
 		timeout = 3 * time.Second
 	}
 
-	conn, err := net.ListenPacket("udp4", ":0")
+	var lc net.ListenConfig
+	conn, err := lc.ListenPacket(ctx, "udp4", ":0")
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	dstIP := net.ParseIP(targetHost).To4()
 	if dstIP == nil {
@@ -708,7 +709,7 @@ func fileSHA256(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
@@ -728,7 +729,7 @@ func getJSON(ctx context.Context, client *http.Client, rawURL, token string, dst
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
@@ -756,7 +757,7 @@ func postJSON(ctx context.Context, client *http.Client, rawURL, token string, pa
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))

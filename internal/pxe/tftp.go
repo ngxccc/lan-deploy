@@ -139,12 +139,13 @@ func parseTFTPRRQ(data []byte) (*tftpRRQ, error) {
 }
 
 func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr) {
-	transferConn, err := net.ListenPacket("udp4", ":0")
+	var transferLC net.ListenConfig
+	transferConn, err := transferLC.ListenPacket(ctx, "udp4", ":0")
 	if err != nil {
 		s.logf("TFTP transfer socket error: %v", err)
 		return
 	}
-	defer transferConn.Close()
+	defer func() { _ = transferConn.Close() }()
 
 	// Cancel transfer cleanly if Service stops.
 	stopCh := make(chan struct{})
@@ -165,7 +166,7 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 		}
 		return
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	blksize := tftpDefaultBlksize
 	timeout := tftpDefaultTimeout

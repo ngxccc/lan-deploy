@@ -1,6 +1,6 @@
 # AGENTS.md — lan-deploy
 
-Go 1.19+ stdlib-only LAN PXE/deployment server & agent (`CGO_ENABLED=0`, zero external Go dependencies) with an embedded Vite + React + TypeScript Web UI (`webui/`, built via Bun into `internal/server/webui/dist/`).
+Go 1.27+ stdlib-only LAN PXE/deployment server & agent (`CGO_ENABLED=0`, zero external Go dependencies) with an embedded Vite + React + TypeScript Web UI (`webui/`, built via Bun into `internal/server/webui/dist/`).
 
 ## Quick Checks
 

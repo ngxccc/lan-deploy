@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -14,7 +15,7 @@ func OpenDefaultBrowser(url string) error {
 	if runtime.GOOS == "darwin" {
 		bin = "open"
 	}
-	cmd := exec.Command(bin, url)
+	cmd := exec.CommandContext(context.Background(), bin, url)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("không thể mở trình duyệt bằng %s: %w", bin, err)
 	}

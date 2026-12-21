@@ -7,7 +7,6 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"lan-deploy/internal/contract"
 )
@@ -104,7 +103,7 @@ func (s *Service) Start(ctx context.Context) error {
 	s.cfg.ServerIP = serverIP
 
 	if s.cfg.Mode == contract.DHCPModeStandalone {
-		pool, err := newLeasePool(s.cfg.PoolStart, s.cfg.PoolEnd, serverIP, time.Duration(defaultLeaseSec)*time.Second)
+		pool, err := newLeasePool(s.cfg.PoolStart, s.cfg.PoolEnd, serverIP)
 		if err != nil {
 			s.mu.Unlock()
 			return fmt.Errorf("standalone dhcp pool: %w", err)
@@ -149,7 +148,8 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 
 	tftpAddr := fmt.Sprintf("%s:%d", s.bindHost, s.tftpPort)
-	tftpConn, err := net.ListenPacket("udp4", tftpAddr)
+	var tftpLC net.ListenConfig
+	tftpConn, err := tftpLC.ListenPacket(ctx, "udp4", tftpAddr)
 	if err != nil {
 		cleanup()
 		s.mu.Unlock()

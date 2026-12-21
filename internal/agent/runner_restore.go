@@ -35,7 +35,7 @@ func (r *AgentRunner) runRestoreStage(
 		if err != nil {
 			return fmt.Errorf("open native multicast stream: %w", err)
 		}
-		defer streamBody.Close()
+		defer func() { _ = streamBody.Close() }()
 
 		counter := &countingReader{r: streamBody, started: r.now(), now: r.now}
 		cmdSpec, err := rp.BuildStreamCommand(counter)
@@ -49,7 +49,7 @@ func (r *AgentRunner) runRestoreStage(
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Multicast streaming %s", rp.ImageFileName),
 		})
-		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, 90, "Multicast streaming", counter.MBps); err != nil {
+		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Multicast streaming", counter.MBps); err != nil {
 			return fmt.Errorf("multicast image restore failed: %w", err)
 		}
 		return nil
@@ -59,7 +59,7 @@ func (r *AgentRunner) runRestoreStage(
 		if err != nil {
 			return fmt.Errorf("open HTTP image stream: %w", err)
 		}
-		defer streamBody.Close()
+		defer func() { _ = streamBody.Close() }()
 
 		counter := &countingReader{r: streamBody, started: r.now(), now: r.now}
 		cmdSpec, err := rp.BuildStreamCommand(counter)
@@ -76,7 +76,7 @@ func (r *AgentRunner) runRestoreStage(
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Streaming %s (zero staging)", rp.ImageFileName),
 		})
-		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, 90, "Streaming & restoring", counter.MBps); err != nil {
+		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Streaming & restoring", counter.MBps); err != nil {
 			return fmt.Errorf("streaming image restore failed: %w", err)
 		}
 		return nil
@@ -137,11 +137,11 @@ func (r *AgentRunner) runRestoreStage(
 		CurrentStep:     fmt.Sprintf("Restoring image (%s)", rp.Engine.Name()),
 	})
 
-	err = r.runEngineWithProgress(ctx, clientID, cmdSpec, 30, 90, "Restoring image", nil)
+	err = r.runEngineWithProgress(ctx, clientID, cmdSpec, 30, "Restoring image", nil)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "source partition not allowed") {
 		if retrySpec, changed := stripTeraByteSourcePartArg(cmdSpec); changed {
 			r.log("[DEPLOY] Retrying TeraByte restore without --sp: %s", retrySpec.String())
-			err = r.runEngineWithProgress(ctx, clientID, retrySpec, 30, 90, "Restoring image", nil)
+			err = r.runEngineWithProgress(ctx, clientID, retrySpec, 30, "Restoring image", nil)
 		}
 	}
 	if err != nil {
@@ -189,7 +189,6 @@ func (r *AgentRunner) runEngineWithProgress(
 	clientID string,
 	spec deploy.CommandSpec,
 	startPct float64,
-	endPct float64,
 	stepLabel string,
 	fallbackSpeed func() float64,
 ) error {
@@ -197,6 +196,7 @@ func (r *AgentRunner) runEngineWithProgress(
 	var tailLines []string
 	lastReport := r.now()
 	lastPct := -1.0
+	const endPct = 90.0
 	span := endPct - startPct
 	if span <= 0 {
 		span = 60.0

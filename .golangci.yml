@@ -1,0 +1,87 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - durationcheck
+    - errcheck
+    - errorlint
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
+    - noctx
+    - staticcheck
+    - unparam
+    - unused
+
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+    gocritic:
+      disabled-checks:
+        # Multi-branch if/else chains are often clearer when conditions vary slightly
+        - ifElseChain
+        - singleCaseSwitch
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    gosec:
+      excludes:
+        # G101 flags HTTP header constant names like HeaderAgentToken
+        - G101
+        # G103 unsafe.Pointer is required for stdlib-only Windows syscall.SyscallN calls
+        - G103
+        # G104 duplicates errcheck
+        - G104
+        # G115 integer conversions are pervasive in binary PXE/DHCP/BCD/multicast codecs
+        - G115
+        # G124 LAN HTTP server does not require HTTPS-only cookies
+        - G124
+        # G204/G304/G703 operator-configured commands and validated paths in system provisioning
+        - G204
+        - G304
+        - G703
+        # G301/G302/G306 file permissions are reviewed per artifact (public bootassets vs private config)
+        - G301
+        - G302
+        - G306
+        # G602 false positive on validated offset++ bounds checks in DHCP option parser
+        - G602
+        # G705 flags non-HTML text/plain and application/xml responses written via io.WriteString
+        - G705
+    staticcheck:
+      checks:
+        - all
+        - -ST1000 # package comments on every package
+        - -ST1003 # Win32 API naming conventions in *_windows.go
+        - -ST1005 # localized Vietnamese/proper-noun error messages
+        - -QF1001 # De Morgan's law style suggestion
+        - -QF1003 # tagged switch style suggestion
+        - -QF1006 # lift into loop condition style suggestion
+        - -QF1012 # fmt.Sprintf vs fmt.Fprintf style suggestion
+
+  exclusions:
+    generated: lax
+    rules:
+      - path: _test\.go$
+        linters:
+          - bodyclose
+          - errcheck
+          - gosec
+          - noctx
+          - unparam
+
+formatters:
+  enable:
+    - gofmt
+  settings:
+    gofmt:
+      simplify: true

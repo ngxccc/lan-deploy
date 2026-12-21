@@ -294,7 +294,6 @@ func discoverManagedBootAssets(sums map[string]string, assetsByLower map[string]
 	return out
 }
 
-
 func expectedServerAssetName(goos string) string {
 	if strings.EqualFold(goos, "windows") {
 		return "lan-deploy.exe"
@@ -730,7 +729,7 @@ func (u *ServerUpdater) fetchLatestRelease(ctx context.Context) (githubReleasePa
 			continue
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if readErr != nil {
 			lastErr = readErr
 			continue
@@ -764,7 +763,7 @@ func (u *ServerUpdater) fetchTextAsset(ctx context.Context, rawURL string, maxBy
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -785,7 +784,7 @@ func (u *ServerUpdater) downloadAndHash(ctx context.Context, rawURL, dstPath str
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -794,7 +793,7 @@ func (u *ServerUpdater) downloadAndHash(ctx context.Context, rawURL, dstPath str
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	h := sha256.New()
 	limited := io.LimitReader(resp.Body, maxReleaseBinaryBytes+1)
@@ -846,7 +845,7 @@ func fileSHA256Hex(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err

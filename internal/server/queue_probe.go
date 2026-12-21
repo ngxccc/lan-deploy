@@ -31,19 +31,6 @@ func (p *probeScheduler) enqueueHTTP(clientID string) {
 	p.queue = append(p.queue, clientID)
 }
 
-func (p *probeScheduler) removeHTTP(clientID string) {
-	out := p.queue[:0]
-	for _, id := range p.queue {
-		if id != clientID {
-			out = append(out, id)
-		}
-	}
-	p.queue = out
-	if p.activeHTTPClient == clientID {
-		p.clearActiveHTTP()
-	}
-}
-
 func (p *probeScheduler) clearActiveHTTP() {
 	p.activeHTTPClient = ""
 	p.activeHTTPID = ""

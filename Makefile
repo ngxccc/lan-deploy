@@ -1,11 +1,11 @@
-# lan-deploy Makefile (Go 1.19, zero external Go dependencies; Vite+React Web UI via Bun)
+# lan-deploy Makefile (Go 1.27, zero external Go dependencies; Vite+React Web UI via Bun)
 
 DIST_DIR := dist
 RUNTIME_DIR ?= .runtime
 MCAST ?= 230.0.0.1:1234
 VM_ARGS ?=
 
-.PHONY: all build build-webui win linux test test-race test-webui test-checks vet lint \
+.PHONY: all build build-webui win linux test test-race test-webui test-checks vet fmt fmt-check lint lint-go \
         bootassets initramfs verify-transports run-dev dry-run-agent-legacy dry-run-agent-uefi \
         vm-lab-legacy vm-lab-uefi vm-vbox clean help
 
@@ -21,7 +21,10 @@ help:
 	@echo "  make test-webui            Run Web UI TypeScript typecheck & Bun unit tests"
 	@echo "  make test-race             Run Go race detector on concurrency-critical packages"
 	@echo "  make vet                   Run go vet across all packages"
+	@echo "  make fmt                   Format all Go files with gofmt -s -w"
+	@echo "  make fmt-check             Verify all Go files are formatted with gofmt -s"
 	@echo "  make lint                  Run architecture guardrails (scripts/check-architecture.ts)"
+	@echo "  make lint-go               Run golangci-lint v2 (Linux + Windows cross-check)"
 	@echo "  make test-checks           Run guardrail unit & integration tests (bun test scripts/)"
 	@echo "  make bootassets            Download/extract PXE boot assets (Debian/Ubuntu)"
 	@echo "  make initramfs             Build minimal Alpine initramfs (auto-trims host /lib/modules on Linux)"
@@ -53,13 +56,23 @@ test-webui:
 	cd webui && ./node_modules/.bin/tsc -p tsconfig.json --noEmit && bun test
 
 test-race:
-	go test -race -p 1 -count=1 ./internal/server ./internal/mcast ./internal/winagent ./internal/app ./internal/contract
+	go test -race -p 1 -count=1 ./internal/server ./internal/mcast ./internal/winagent ./internal/app ./internal/contract ./internal/agent ./internal/deploy ./internal/pxe ./internal/netdiag ./internal/desktop
 
 vet:
 	go vet ./...
 
+fmt:
+	gofmt -s -w cmd internal
+
+fmt-check:
+	@unformatted="$$(gofmt -s -l cmd internal)"; if [ -n "$$unformatted" ]; then echo "Unformatted Go files (run 'make fmt'):"; echo "$$unformatted"; exit 1; fi
+
 lint:
 	bun scripts/check-architecture.ts
+
+lint-go:
+	golangci-lint run ./...
+	GOOS=windows CGO_ENABLED=0 golangci-lint run ./...
 
 test-checks:
 	bun test scripts/

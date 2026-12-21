@@ -7,8 +7,8 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"time"
 	"testing"
+	"time"
 )
 
 // TestTypeScriptWireKeyParity enforces strict BIDIRECTIONAL parity between Go wire

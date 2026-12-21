@@ -431,7 +431,7 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
@@ -440,7 +440,7 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	defer func() { _ = out.Close() }()
 
 	if _, err := io.Copy(out, in); err != nil {
 		return err
@@ -501,9 +501,7 @@ func parseEFIBootEntryIDs(output, targetLabel string) []string {
 			continue
 		}
 		rest := line[8:]
-		if strings.HasPrefix(rest, "*") {
-			rest = rest[1:]
-		}
+		rest = strings.TrimPrefix(rest, "*")
 		if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
 			continue
 		}

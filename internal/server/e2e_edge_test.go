@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -47,8 +48,10 @@ func TestE2EConfigStorePermissionsCorruptionAndProxyDHCP(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat config.json: %v", err)
 		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Fatalf("config.json perm = %#o, want 0600", perm)
+		if runtime.GOOS != "windows" {
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Fatalf("config.json perm = %#o, want 0600", perm)
+			}
 		}
 
 		// Masked snapshot must never leak plaintext password.
@@ -80,8 +83,8 @@ func TestE2EConfigStorePermissionsCorruptionAndProxyDHCP(t *testing.T) {
 	})
 
 	t.Run("unwritable config directory fails closed without mutating state", func(t *testing.T) {
-		if isRunningAsRoot() {
-			t.Skip("DAC directory permission enforcement is bypassed as root")
+		if runtime.GOOS == "windows" || isRunningAsRoot() {
+			t.Skip("POSIX directory chmod 0555 enforcement does not apply on Windows or as root")
 		}
 		dir := t.TempDir()
 		cfgPath := filepath.Join(dir, "config.json")
@@ -258,8 +261,8 @@ func TestE2ESafeFileTraversalSymlinkAndPermission(t *testing.T) {
 	}
 
 	t.Run("unreadable file chmod 0000 fails closed", func(t *testing.T) {
-		if isRunningAsRoot() {
-			t.Skip("DAC file read permission is bypassed as root")
+		if runtime.GOOS == "windows" || isRunningAsRoot() {
+			t.Skip("POSIX file chmod 0000 enforcement does not apply on Windows or as root")
 		}
 		r, err := http.Get(ts.URL + "/images/locked.wim")
 		if err != nil {

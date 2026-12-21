@@ -265,7 +265,7 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 	dataDst := &net.UDPAddr{IP: groupIP, Port: s.cfg.PortBase}
 
 	var localDataAddr *net.UDPAddr
-	var ctrlBindAddr = &net.UDPAddr{IP: net.IPv4zero, Port: s.cfg.PortBase + 1}
+	ctrlBindAddr := &net.UDPAddr{IP: net.IPv4zero, Port: s.cfg.PortBase + 1}
 	if serverIP := net.ParseIP(strings.TrimSpace(s.cfg.ServerIP)).To4(); serverIP != nil {
 		localDataAddr = &net.UDPAddr{IP: serverIP, Port: 0}
 		ctrlBindAddr.IP = serverIP

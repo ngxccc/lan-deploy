@@ -2,10 +2,11 @@ package server
 
 import (
 	"errors"
-	"lan-deploy/internal/contract"
 	"net/http"
 	"strings"
 	"time"
+
+	"lan-deploy/internal/contract"
 )
 
 func (h *HTTPHandler) handleConsoleLogs(w http.ResponseWriter, r *http.Request) {

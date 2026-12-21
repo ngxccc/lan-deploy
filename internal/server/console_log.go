@@ -2,10 +2,11 @@ package server
 
 import (
 	"bytes"
-	"lan-deploy/internal/contract"
 	"strings"
 	"sync"
 	"time"
+
+	"lan-deploy/internal/contract"
 )
 
 const defaultConsoleLogCapacity = 500

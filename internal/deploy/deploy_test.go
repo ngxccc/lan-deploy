@@ -158,6 +158,7 @@ func TestEngineAdaptersBuildCommandAndProgress(t *testing.T) {
 		t.Errorf("expected error for unknown engine")
 	}
 }
+
 func TestPlanPartitionsScenarios(t *testing.T) {
 	// FormatPartitionDevice check
 	if got := FormatPartitionDevice("/dev/sda", 1); got != "/dev/sda1" {
@@ -548,16 +549,16 @@ func TestInstallBootloaderUEFIOnTempDir(t *testing.T) {
 
 	efiSrc := filepath.Join(winMount, "Windows", "Boot", "EFI")
 	fontsSrc := filepath.Join(winMount, "Windows", "Boot", "Fonts")
-	if err := os.MkdirAll(efiSrc, 0755); err != nil {
+	if err := os.MkdirAll(efiSrc, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(fontsSrc, 0755); err != nil {
+	if err := os.MkdirAll(fontsSrc, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(efiSrc, "bootmgfw.efi"), []byte("FAKE_EFI_BIN"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(efiSrc, "bootmgfw.efi"), []byte("FAKE_EFI_BIN"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fontsSrc, "segoe_boot.ttf"), []byte("FAKE_FONT"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(fontsSrc, "segoe_boot.ttf"), []byte("FAKE_FONT"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

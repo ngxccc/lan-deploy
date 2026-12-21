@@ -17,7 +17,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
 	"unicode/utf8"
 
 	"lan-deploy/internal/contract"

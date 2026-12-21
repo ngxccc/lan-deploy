@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"lan-deploy/internal/contract"
-	"lan-deploy/internal/netdiag"
-	"lan-deploy/internal/pxe"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"lan-deploy/internal/contract"
+	"lan-deploy/internal/netdiag"
+	"lan-deploy/internal/pxe"
 )
 
 func (h *HTTPHandler) handleClientRegister(w http.ResponseWriter, r *http.Request) {

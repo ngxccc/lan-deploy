@@ -5,13 +5,14 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"lan-deploy/internal/contract"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"lan-deploy/internal/contract"
 )
 
 func TestCollectAndUploadSingleFile(t *testing.T) {

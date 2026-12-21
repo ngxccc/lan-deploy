@@ -4,10 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"lan-deploy/internal/contract"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"lan-deploy/internal/contract"
 )
 
 func (h *HTTPHandler) handleSMBAutoShare(w http.ResponseWriter, r *http.Request) {

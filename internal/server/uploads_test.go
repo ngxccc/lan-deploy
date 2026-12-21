@@ -5,12 +5,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"lan-deploy/internal/contract"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"lan-deploy/internal/contract"
 )
 
 func TestUploadStoreSaveListGetDeleteClear(t *testing.T) {

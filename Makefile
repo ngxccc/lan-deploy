@@ -21,8 +21,8 @@ help:
 	@echo "  make test-webui            Run Web UI TypeScript typecheck & Bun unit tests"
 	@echo "  make test-race             Run Go race detector on concurrency-critical packages"
 	@echo "  make vet                   Run go vet across all packages"
-	@echo "  make fmt                   Format all Go files with gofmt -s -w"
-	@echo "  make fmt-check             Verify all Go files are formatted with gofmt -s"
+	@echo "  make fmt                   Format all Go files (gofumpt + goimports via golangci-lint, or gofmt -s)"
+	@echo "  make fmt-check             Verify all Go files match gofmt -s and gofumpt/goimports"
 	@echo "  make lint                  Run architecture guardrails (scripts/check-architecture.ts)"
 	@echo "  make lint-go               Run golangci-lint v2 (Linux + Windows cross-check)"
 	@echo "  make test-checks           Run guardrail unit & integration tests (bun test scripts/)"
@@ -62,10 +62,11 @@ vet:
 	go vet ./...
 
 fmt:
-	gofmt -s -w cmd internal
+	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint fmt cmd internal; else gofmt -s -w cmd internal; fi
 
 fmt-check:
 	@unformatted="$$(gofmt -s -l cmd internal)"; if [ -n "$$unformatted" ]; then echo "Unformatted Go files (run 'make fmt'):"; echo "$$unformatted"; exit 1; fi
+	@if command -v golangci-lint >/dev/null 2>&1; then diff_out="$$(golangci-lint fmt --diff cmd internal)"; if [ -n "$$diff_out" ]; then echo "Go files need gofumpt/goimports formatting (run 'make fmt'):"; echo "$$diff_out"; exit 1; fi; fi
 
 lint:
 	bun scripts/check-architecture.ts

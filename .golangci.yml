@@ -81,7 +81,11 @@ linters:
 
 formatters:
   enable:
-    - gofmt
+    - gofumpt
+    - goimports
   settings:
-    gofmt:
-      simplify: true
+    gofumpt:
+      module-path: lan-deploy
+    goimports:
+      local-prefixes:
+        - lan-deploy

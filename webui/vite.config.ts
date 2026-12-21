@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
+import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
+import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
-const outDir = path.resolve(__dirname, "../internal/server/webui/dist");
+const outDir = path.resolve(import.meta.dirname, "../internal/server/webui/dist");
 
 function preserveGitkeep(): Plugin {
   return {
@@ -17,11 +18,19 @@ function preserveGitkeep(): Plugin {
 }
 
 export default defineConfig({
-  root: __dirname,
-  plugins: [react(), tailwindcss(), preserveGitkeep()],
+  root: import.meta.dirname,
+  plugins: [
+    react(),
+    babel({
+      include: [/\.[jt]sx$/, /\/use-[^/]+\.ts$/],
+      presets: [reactCompilerPreset()],
+    }),
+    tailwindcss(),
+    preserveGitkeep(),
+  ],
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
+      "@": path.resolve(import.meta.dirname, "./src"),
     },
   },
   server: {
@@ -36,6 +45,30 @@ export default defineConfig({
     outDir,
     emptyOutDir: true,
     sourcemap: false,
-    chunkSizeWarningLimit: 800,
+    chunkSizeWarningLimit: 600,
+    target: ["es2022", "chrome105", "safari15"],
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              priority: 40,
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+            },
+            {
+              name: "vendor-state",
+              priority: 22,
+              test: /[\\/]node_modules[\\/](sonner|class-variance-authority|clsx|tailwind-merge)[\\/]/,
+            },
+            {
+              name: "vendor-base-ui",
+              priority: 18,
+              test: /[\\/]node_modules[\\/](@base-ui|@floating-ui)[\\/]/,
+            },
+          ],
+        },
+      },
+    },
   },
 });

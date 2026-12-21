@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Download, ShieldCheck, Wrench } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/index";
+import { buttonVariants, Card, CardContent, CardDescription, CardHeader, CardTitle, cn } from "@/index";
 import type { WinAgentServerInfo } from "@/types/api";
 
 interface BootstrapScriptItem {
@@ -98,11 +98,10 @@ export function ScriptDownloadGrid({
             key={item.href}
             href={item.href}
             download
-            className={
-              item.primary
-                ? "inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition hover:bg-primary/90"
-                : "inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition hover:bg-accent"
-            }
+            className={cn(
+              buttonVariants({ variant: item.primary ? "default" : "outline", size: "lg" }),
+              "gap-2"
+            )}
           >
             {renderIcon(item.icon)}
             {item.shortLabel}
@@ -127,11 +126,10 @@ export function ScriptDownloadGrid({
             <a
               href={item.href}
               download
-              className={
-                item.primary
-                  ? "inline-flex h-9 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-                  : "inline-flex h-9 items-center justify-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-accent"
-              }
+              className={cn(
+                buttonVariants({ variant: item.primary ? "default" : "outline" }),
+                "gap-2"
+              )}
             >
               <Download className="size-4" />
               Tải {item.filename}

@@ -13,13 +13,17 @@ import {
   Button,
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Input,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   toast,
 } from "@/index";
 import { EmptyState } from "@/components/empty-state";
+import { SectionCardHeader } from "@/components/section-card-header";
 import { formatBytes } from "@/lib/api";
 import { runServerAction, serverClient } from "@/lib/server-client";
 import type { UploadedFile } from "@/types/api";
@@ -56,17 +60,16 @@ export function UploadsTab({ serverIP, httpPort }: UploadsTabProps) {
 
   const loadUploads = useCallback(async () => {
     setLoading(true);
-    try {
-      const res = await serverClient.listUploads();
-      setItems(res.items ?? []);
-      setTotalBytes(res.total_bytes ?? 0);
-      if (res.upload_url) setUploadURL(res.upload_url);
-      if (res.uploads_dir) setUploadsDir(res.uploads_dir);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể tải danh sách file đã nhận");
-    } finally {
-      setLoading(false);
-    }
+    await runServerAction(() => serverClient.listUploads(), {
+      errorMessage: "Không thể tải danh sách file đã nhận",
+      onSuccess: (res) => {
+        setItems(res.items ?? []);
+        setTotalBytes(res.total_bytes ?? 0);
+        if (res.upload_url) setUploadURL(res.upload_url);
+        if (res.uploads_dir) setUploadsDir(res.uploads_dir);
+      },
+      onFinally: () => setLoading(false),
+    });
   }, []);
 
   useEffect(() => {
@@ -120,31 +123,33 @@ export function UploadsTab({ serverIP, httpPort }: UploadsTabProps) {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle className="text-base">Trang nộp file từ máy trạm (không cần đăng nhập)</CardTitle>
-            <CardDescription>
+        <SectionCardHeader
+          title="Trang nộp file từ máy trạm (không cần đăng nhập)"
+          description={
+            <>
               Mở địa chỉ dưới đây trên bất kỳ máy nào trong phòng LAN để kéo thả gửi file về Server, hoặc dùng lệnh <code>curl</code> từ CMD / PowerShell / WinPE.
-            </CardDescription>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => copyText(fallbackURL, "đường dẫn /upload")}
-            >
-              <Copy className="mr-1.5 size-3.5" />
-              Sao chép link
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => window.open(fallbackURL, "_blank", "noopener,noreferrer")}
-            >
-              <ExternalLink className="mr-1.5 size-3.5" />
-              Mở trang gửi file
-            </Button>
-          </div>
-        </CardHeader>
+            </>
+          }
+          actions={
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => copyText(fallbackURL, "đường dẫn /upload")}
+              >
+                <Copy className="mr-1.5 size-3.5" />
+                Sao chép link
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => window.open(fallbackURL, "_blank", "noopener,noreferrer")}
+              >
+                <ExternalLink className="mr-1.5 size-3.5" />
+                Mở trang gửi file
+              </Button>
+            </>
+          }
+        />
         <CardContent className="space-y-2 text-xs">
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 font-mono">
             <Upload className="size-3.5 text-muted-foreground" />
@@ -171,42 +176,38 @@ export function UploadsTab({ serverIP, httpPort }: UploadsTabProps) {
       </Card>
 
       <Card>
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle className="text-base">
-              File đã nhận từ máy trạm ({items.length} tệp · {formatBytes(totalBytes)})
-            </CardTitle>
-            <CardDescription>
-              Bao gồm cả file do Server chủ động thu qua Windows Agent lẫn file máy trạm tự gửi lên.
-            </CardDescription>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" disabled={loading} onClick={() => void loadUploads()}>
-              <RefreshCw className={`mr-1.5 size-3.5 ${loading ? "animate-spin" : ""}`} />
-              Làm mới
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={filtered.length === 0}
-              onClick={() => {
-                window.location.href = archiveHref;
-              }}
-            >
-              <Archive className="mr-1.5 size-3.5" />
-              Tải tất cả (.zip)
-            </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={items.length === 0}
-              onClick={handleClearAll}
-            >
-              <Trash2 className="mr-1.5 size-3.5" />
-              Xóa tất cả
-            </Button>
-          </div>
-        </CardHeader>
+        <SectionCardHeader
+          title={`File đã nhận từ máy trạm (${items.length} tệp · ${formatBytes(totalBytes)})`}
+          description="Bao gồm cả file do Server chủ động thu qua Windows Agent lẫn file máy trạm tự gửi lên."
+          actions={
+            <>
+              <Button size="sm" variant="outline" disabled={loading} onClick={() => void loadUploads()}>
+                <RefreshCw className={`mr-1.5 size-3.5 ${loading ? "animate-spin" : ""}`} />
+                Làm mới
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={filtered.length === 0}
+                onClick={() => {
+                  window.location.href = archiveHref;
+                }}
+              >
+                <Archive className="mr-1.5 size-3.5" />
+                Tải tất cả (.zip)
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={items.length === 0}
+                onClick={handleClearAll}
+              >
+                <Trash2 className="mr-1.5 size-3.5" />
+                Xóa tất cả
+              </Button>
+            </>
+          }
+        />
         <CardContent className="space-y-3">
           {items.length > 0 && (
             <Input
@@ -224,20 +225,19 @@ export function UploadsTab({ serverIP, httpPort }: UploadsTabProps) {
                 : "Không tìm thấy tệp nào khớp với từ khóa lọc."}
             </EmptyState>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border text-xs text-muted-foreground">
-                    <th className="py-2 pr-3">Tên tệp</th>
-                    <th className="py-2 pr-3">Nguồn</th>
-                    <th className="py-2 pr-3">Máy / Người gửi</th>
-                    <th className="py-2 pr-3">Ghi chú</th>
-                    <th className="py-2 pr-3">Dung lượng</th>
-                    <th className="py-2 pr-3">Thời gian</th>
-                    <th className="py-2 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
+            <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Tên tệp</TableHead>
+                    <TableHead>Nguồn</TableHead>
+                    <TableHead>Máy / Người gửi</TableHead>
+                    <TableHead>Ghi chú</TableHead>
+                    <TableHead>Dung lượng</TableHead>
+                    <TableHead>Thời gian</TableHead>
+                    <TableHead className="pr-0 text-right">Thao tác</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {filtered.map((it) => {
                     const srcMeta = SOURCE_LABELS[it.source || ""] ?? {
                       label: it.source || "Client",
@@ -247,8 +247,8 @@ export function UploadsTab({ serverIP, httpPort }: UploadsTabProps) {
                       ? new Date(it.uploaded_at).toLocaleString("vi-VN")
                       : "--";
                     return (
-                      <tr key={it.id} className="hover:bg-muted/30">
-                        <td className="py-2.5 pr-3">
+                      <TableRow key={it.id}>
+                        <TableCell>
                           <div className="max-w-xs truncate font-mono text-xs font-medium" title={it.filename}>
                             {it.filename}
                           </div>
@@ -257,13 +257,13 @@ export function UploadsTab({ serverIP, httpPort }: UploadsTabProps) {
                               sha256: {it.sha256.slice(0, 12)}…
                             </div>
                           )}
-                        </td>
-                        <td className="py-2.5 pr-3">
+                        </TableCell>
+                        <TableCell>
                           <Badge variant={srcMeta.variant} className="text-[11px]">
                             {srcMeta.label}
                           </Badge>
-                        </td>
-                        <td className="py-2.5 pr-3">
+                        </TableCell>
+                        <TableCell>
                           <div className="text-xs font-medium">
                             {it.sender || it.hostname || it.client_ip || "--"}
                           </div>
@@ -272,17 +272,17 @@ export function UploadsTab({ serverIP, httpPort }: UploadsTabProps) {
                               {[it.hostname, it.client_ip].filter(Boolean).join(" · ")}
                             </div>
                           )}
-                        </td>
-                        <td className="max-w-xs py-2.5 pr-3 text-xs text-muted-foreground break-words">
+                        </TableCell>
+                        <TableCell className="max-w-xs text-xs text-muted-foreground break-words">
                           {it.note || "--"}
-                        </td>
-                        <td className="py-2.5 pr-3 font-mono text-xs whitespace-nowrap">
+                        </TableCell>
+                        <TableCell className="font-mono text-xs whitespace-nowrap">
                           {formatBytes(it.size_bytes)}
-                        </td>
-                        <td className="py-2.5 pr-3 text-xs text-muted-foreground whitespace-nowrap">
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                           {timeStr}
-                        </td>
-                        <td className="py-2.5 text-right whitespace-nowrap">
+                        </TableCell>
+                        <TableCell className="pr-0 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             <Button
                               size="sm"
@@ -297,18 +297,19 @@ export function UploadsTab({ serverIP, httpPort }: UploadsTabProps) {
                             <Button
                               size="sm"
                               variant="ghost"
+                              aria-label={`Xóa tệp ${it.filename}`}
+                              title="Xóa tệp"
                               onClick={() => handleDelete(it)}
                             >
                               <Trash2 className="size-3.5 text-destructive" />
                             </Button>
                           </div>
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
+                </TableBody>
+            </Table>
           )}
         </CardContent>
       </Card>

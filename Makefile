@@ -62,11 +62,11 @@ vet:
 	go vet ./...
 
 fmt:
-	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint fmt cmd internal; else gofmt -s -w cmd internal; fi
+	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint fmt cmd internal scripts/checks/goast; else gofmt -s -w cmd internal scripts/checks/goast; fi
 
 fmt-check:
-	@unformatted="$$(gofmt -s -l cmd internal)"; if [ -n "$$unformatted" ]; then echo "Unformatted Go files (run 'make fmt'):"; echo "$$unformatted"; exit 1; fi
-	@if command -v golangci-lint >/dev/null 2>&1; then diff_out="$$(golangci-lint fmt --diff cmd internal)"; if [ -n "$$diff_out" ]; then echo "Go files need gofumpt/goimports formatting (run 'make fmt'):"; echo "$$diff_out"; exit 1; fi; fi
+	@unformatted="$$(gofmt -s -l cmd internal scripts/checks/goast)"; if [ -n "$$unformatted" ]; then echo "Unformatted Go files (run 'make fmt'):"; echo "$$unformatted"; exit 1; fi
+	@if command -v golangci-lint >/dev/null 2>&1; then diff_out="$$(golangci-lint fmt --diff cmd internal scripts/checks/goast)"; if [ -n "$$diff_out" ]; then echo "Go files need gofumpt/goimports formatting (run 'make fmt'):"; echo "$$diff_out"; exit 1; fi; fi
 
 lint:
 	bun scripts/check-architecture.ts

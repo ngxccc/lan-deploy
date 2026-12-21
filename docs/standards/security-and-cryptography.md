@@ -1,15 +1,14 @@
-# Security & Cryptography Standard
+# Security, Persistence & Cryptography Standard
 
-## Rules
+Rules enforced mechanically (`subtle.ConstantTimeCompare`, `SanitizeRelPath`, bounded firewall cleanup, stdlib-only `go.mod`, `mktemp` temp paths, `bun audit`, icon-only button `aria-label`) are tracked in `docs/standards/code-review.md`.
+
+## Security & Safe File Persistence
 
 | Area | Requirement |
 |---|---|
-| Token & secret comparison | Always use `crypto/subtle.ConstantTimeCompare` (enforced by `scripts/checks/go-hygiene.ts`) |
-| Path traversal | Validate every user/client-supplied relative path with `SanitizeRelPath` including non-empty guard (enforced by `scripts/checks/go-hygiene.ts`) |
-| Zero external Go deps | Keep `go.mod` stdlib-only (`CGO_ENABLED=0`, enforced by `go-mod-stdlib-only`) |
-| WebUI dependencies | Run `cd webui && bun audit --audit-level=high`; CI fails on high-severity findings (never append `|| true`) |
-| Shell scripts | Use `mktemp` / private temp workdirs; never write predictable `/tmp/*.log` paths (enforced by `shell-temp-path-hygiene`) |
-| Windows firewall cleanup | Keep firewall rule cleanup bounded and scoped to rules created by `lan-deploy` (enforced by `scripts/checks/go-hygiene.ts`) |
+| Atomic file writes | Write JSON/config/state files to a temp file in the same directory, `Sync()`, close, then `os.Rename()` over the target to prevent torn writes |
+| File permissions | Restrict config and credential files to owner-readable modes (`0600`/`0700` where applicable) |
+| Corrupt state | Fail loudly with explicit error context; never silently overwrite unreadable config with defaults |
+| Backward-compatible config | Default new optional fields cleanly on decode; tolerate legacy JSON keys for at least one release before removal |
 | Secrets in git/issues | Never commit `.env`, credentials, host keys, SMB passwords, or unredacted LAN inventories |
 | External command exec | Pass arguments via slice (`exec.CommandContext(ctx, bin, args...)`); avoid shell string interpolation |
-| Accessibility | Icon-only `<Button>` elements must carry `aria-label`, `title`, or `sr-only` text (enforced by `scripts/checks/frontend-hygiene.ts`) |

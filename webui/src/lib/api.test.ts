@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   formatBytes,
+  formatDhcpMode,
   formatRAM,
+  getOnlineWinCount,
   getUWFBadge,
   groupBuiltinTasks,
   ipToNumber,
@@ -44,5 +46,29 @@ describe("webui/lib/api helpers", () => {
     ]);
     expect(groups.map((g) => g.key)).toEqual(["system", "explorer", "ui_input"]);
     expect(groups[2]?.label).toBe("Giao diện, Bàn phím, Trải nghiệm");
+  });
+});
+
+describe("formatDhcpMode & getOnlineWinCount", () => {
+  test("formats DHCP mode consistently", () => {
+    expect(formatDhcpMode("standalone")).toBe("Standalone DHCP");
+    expect(formatDhcpMode("proxy")).toBe("ProxyDHCP");
+    expect(formatDhcpMode(undefined)).toBe("ProxyDHCP");
+  });
+
+  test("prefers win_agent.online_count and falls back to non-offline filter", () => {
+    expect(
+      getOnlineWinCount({ win_agent: { online_count: 3 } as never, win_agents: [] })
+    ).toBe(3);
+    expect(
+      getOnlineWinCount({
+        win_agents: [
+          { state: "online" } as never,
+          { state: "offline" } as never,
+          { state: "busy" } as never,
+        ],
+      })
+    ).toBe(2);
+    expect(getOnlineWinCount(null)).toBe(0);
   });
 });

@@ -29,6 +29,8 @@
   --color-status-warning-foreground: var(--status-warning-foreground);
   --color-status-danger: var(--status-danger);
   --color-status-danger-foreground: var(--status-danger-foreground);
+  --color-status-info: var(--status-info);
+  --color-status-info-foreground: var(--status-info-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -71,6 +73,8 @@
   --status-warning-foreground: #ffffff;
   --status-danger: #b91c1c;
   --status-danger-foreground: #ffffff;
+  --status-info: #0284c7;
+  --status-info-foreground: #ffffff;
   --border: #e4e4e7;
   --input: #d4d4d8;
   --ring: #18181b;
@@ -112,6 +116,8 @@
   --status-warning-foreground: #451a03;
   --status-danger: #f87171;
   --status-danger-foreground: #450a0a;
+  --status-info: #38bdf8;
+  --status-info-foreground: #082f49;
   --border: #262626;
   --input: #2e2e32;
   --ring: #d4d4d8;

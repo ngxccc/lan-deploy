@@ -1,4 +1,4 @@
-import type { BuiltinTaskSpec } from "@/types/api";
+import type { BuiltinTaskSpec, ServerSnapshot } from "@/types/api";
 
 export async function apiRequest<T = unknown>(
   url: string,
@@ -151,3 +151,17 @@ export const CLIENT_STATE_LABELS: Record<
   failed: { label: "Lỗi", variant: "destructive" },
   rejected: { label: "Đã từ chối", variant: "outline" },
 };
+
+export function formatDhcpMode(mode?: string): string {
+  return mode === "standalone" ? "Standalone DHCP" : "ProxyDHCP";
+}
+
+export function getOnlineWinCount(
+  snapshot?: Pick<ServerSnapshot, "win_agent" | "win_agents"> | null
+): number {
+  if (!snapshot) return 0;
+  return (
+    snapshot.win_agent?.online_count ??
+    (snapshot.win_agents ?? []).filter((a) => a.state !== "offline").length
+  );
+}

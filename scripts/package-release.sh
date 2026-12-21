@@ -27,6 +27,30 @@ NOTES_FILE="/tmp/release-notes.md"
 PUBLISH=0
 REPO="${GITHUB_REPOSITORY:-}"
 TAG="latest"
+UPLOAD_MAX_ATTEMPTS="${UPLOAD_MAX_ATTEMPTS:-5}"
+UPLOAD_RETRY_DELAY="${UPLOAD_RETRY_DELAY:-3}"
+
+retry_gh() {
+    local desc="$1"
+    shift
+    local attempt=1
+    local delay="${UPLOAD_RETRY_DELAY}"
+    while true; do
+        if "$@"; then
+            return 0
+        fi
+        if [[ "${attempt}" -ge "${UPLOAD_MAX_ATTEMPTS}" ]]; then
+            echo "ERROR: ${desc} failed after ${attempt} attempts." >&2
+            return 1
+        fi
+        echo "WARN: ${desc} failed (attempt ${attempt}/${UPLOAD_MAX_ATTEMPTS}); retrying in ${delay}s..." >&2
+        if [[ "${delay}" -gt 0 ]]; then
+            sleep "${delay}"
+            delay=$((delay * 2))
+        fi
+        attempt=$((attempt + 1))
+    done
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -215,22 +239,39 @@ if [[ "${PUBLISH}" -eq 1 ]]; then
     RELEASE_TITLE="${SHORT_SHA}"
     (
         cd "${OUT_ABS}"
+        if [[ "${RELEASE_EXISTS}" -eq 0 ]]; then
+            retry_gh "create release '${TAG}'" \
+                gh release create "${TAG}" \
+                    --repo "${REPO}" \
+                    --title "${RELEASE_TITLE}" \
+                    --notes-file "${NOTES_FILE}"
+        fi
+
+        for asset in "${ASSETS[@]}" SHA256SUMS.txt; do
+            retry_gh "upload asset '${asset}'" \
+                gh release upload "${TAG}" "${asset}" \
+                    --repo "${REPO}" --clobber
+        done
+
+        REMOTE_ASSETS="$(retry_gh "verify release '${TAG}' assets" \
+            gh release view "${TAG}" --repo "${REPO}" --json assets --jq '.assets[].name')"
+        MISSING_ASSETS=()
+        for asset in "${ASSETS[@]}" SHA256SUMS.txt; do
+            if ! printf '%s\n' "${REMOTE_ASSETS}" | grep -Fxq "${asset}"; then
+                MISSING_ASSETS+=("${asset}")
+            fi
+        done
+        if [[ "${#MISSING_ASSETS[@]}" -gt 0 ]]; then
+            echo "ERROR: Release '${TAG}' is missing expected asset(s) after upload: ${MISSING_ASSETS[*]}" >&2
+            exit 1
+        fi
+
         if [[ "${RELEASE_EXISTS}" -eq 1 ]]; then
-            gh release upload "${TAG}" \
-                "${ASSETS[@]}" \
-                SHA256SUMS.txt \
-                --repo "${REPO}" --clobber
-            gh release edit "${TAG}" \
-                --repo "${REPO}" \
-                --title "${RELEASE_TITLE}" \
-                --notes-file "${NOTES_FILE}"
-        else
-            gh release create "${TAG}" \
-                "${ASSETS[@]}" \
-                SHA256SUMS.txt \
-                --repo "${REPO}" \
-                --title "${RELEASE_TITLE}" \
-                --notes-file "${NOTES_FILE}"
+            retry_gh "update release '${TAG}' metadata" \
+                gh release edit "${TAG}" \
+                    --repo "${REPO}" \
+                    --title "${RELEASE_TITLE}" \
+                    --notes-file "${NOTES_FILE}"
         fi
     )
     echo "==> Published release '${TAG}' to ${REPO}"

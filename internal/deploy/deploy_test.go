@@ -1510,15 +1510,16 @@ func TestInstallBootloaderUEFIDeduplicatesWindowsBootManager(t *testing.T) {
 	efiListOutput := strings.Join([]string{
 		"BootCurrent: 0003",
 		"Timeout: 1 seconds",
-		"BootOrder: 0001,0002,0003",
+		"BootOrder: 0001,0002,0004,0003",
 		"Boot0001* Windows Boot Manager\tHD(1,GPT,1111)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)",
-		"Boot0002  Windows Boot Manager",
+		"Boot0002* Windows Boot Manager HD(1,GPT,2222,0x800,0x64000)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)",
+		"Boot0004* Old Win10 PciRoot(0x0)/Pci(0x1f,0x2)/HD(1,GPT,3333)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)",
 		"Boot0003* UEFI PXEv4 (MAC:525400123457)",
 	}, "\n")
 
 	runner := &stubCommandRunner{
 		runFunc: func(_ context.Context, spec CommandSpec) ([]byte, error) {
-			if spec.Name == "efibootmgr" && len(spec.Args) == 0 {
+			if spec.Name == "efibootmgr" && len(spec.Args) == 1 && spec.Args[0] == "-v" {
 				return []byte(efiListOutput), nil
 			}
 			return nil, nil
@@ -1530,9 +1531,10 @@ func TestInstallBootloaderUEFIDeduplicatesWindowsBootManager(t *testing.T) {
 	}
 
 	wantCmds := []string{
-		"efibootmgr",
+		"efibootmgr -v",
 		"efibootmgr -b 0001 -B",
 		"efibootmgr -b 0002 -B",
+		"efibootmgr -b 0004 -B",
 		`efibootmgr -c -d /dev/sda -p 1 -L Windows Boot Manager -l \EFI\Microsoft\Boot\bootmgfw.efi`,
 	}
 	if len(runner.runs) != len(wantCmds) {

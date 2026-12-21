@@ -15,10 +15,11 @@ import {
 import { ScriptDownloadGrid } from "@/components/script-download-grid";
 
 interface ClientPortalProps {
+  office365Ready?: boolean;
   onLoginSuccess: (isLoopback: boolean) => void;
 }
 
-export function ClientPortal({ onLoginSuccess }: ClientPortalProps) {
+export function ClientPortal({ office365Ready = false, onLoginSuccess }: ClientPortalProps) {
   const [pin, setPin] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -71,7 +72,7 @@ export function ClientPortal({ onLoginSuccess }: ClientPortalProps) {
               <Download className="size-3.5" />
               Tải script cho máy Windows
             </div>
-            <ScriptDownloadGrid variant="compact" />
+            <ScriptDownloadGrid variant="compact" office365Ready={office365Ready} />
           </div>
 
           <Separator />

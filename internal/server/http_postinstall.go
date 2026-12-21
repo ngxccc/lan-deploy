@@ -284,7 +284,7 @@ func (h *HTTPHandler) handleOffice365InstallCmd(w http.ResponseWriter, r *http.R
 	}
 	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
 	if mode == "" {
-		mode = "http"
+		mode = "auto"
 	}
 	var cfg *contract.Office365Config
 	smbUser := ""
@@ -308,9 +308,12 @@ func (h *HTTPHandler) handleOffice365InstallCmd(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	filename := "install-office365-http.cmd"
-	if mode == "smb" {
+	filename := "install-office365.cmd"
+	switch mode {
+	case "smb":
 		filename = "install-office365-smb.cmd"
+	case "http":
+		filename = "install-office365-http.cmd"
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))

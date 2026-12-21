@@ -285,6 +285,7 @@ export function WindowsLabView({
             variant="cards"
             winAgentInfo={snapshot.win_agent}
             lanFixURL={snapshot.lan_scan?.fix_cmd_url}
+            office365Ready={Boolean(snapshot.office365?.ready)}
           />
         </TabsContent>
       </Tabs>

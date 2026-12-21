@@ -786,9 +786,10 @@ const (
 
 // AuthStatus reports the caller's admin session and PIN configuration state.
 type AuthStatus struct {
-	Authenticated bool `json:"authenticated"`
-	IsLoopback    bool `json:"is_loopback"`
-	HasAdminPIN   bool `json:"has_admin_pin"`
+	Authenticated  bool `json:"authenticated"`
+	IsLoopback     bool `json:"is_loopback"`
+	HasAdminPIN    bool `json:"has_admin_pin"`
+	Office365Ready bool `json:"office365_ready,omitempty"`
 }
 
 // AutoShareSMBResponse reports the provisioned SMB share details and optional updated config.

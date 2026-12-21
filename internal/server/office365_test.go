@@ -73,3 +73,33 @@ func TestOffice365ManagerScanStatusAndInstallCmd(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderOffice365InstallCmdAutoFallback(t *testing.T) {
+	cfg := contract.DefaultOffice365Config()
+
+	autoWithSMB, err := RenderOffice365InstallCmd("auto", "http://192.168.1.10:8080", "//192.168.1.10/postinstall", "lan-deploy-smb", "Pass@123", &cfg)
+	if err != nil {
+		t.Fatalf("RenderOffice365InstallCmd(auto+smb): %v", err)
+	}
+	for _, want := range []string{
+		`\\192.168.1.10\postinstall\office365`,
+		"goto FALLBACK_HTTP",
+		":FALLBACK_HTTP",
+		"/api/postinstall/files?kind=office365",
+	} {
+		if !strings.Contains(autoWithSMB, want) {
+			t.Errorf("auto+SMB .cmd missing %q", want)
+		}
+	}
+
+	autoHTTPOnly, err := RenderOffice365InstallCmd("", "http://192.168.1.10:8080", "", "", "", &cfg)
+	if err != nil {
+		t.Fatalf("RenderOffice365InstallCmd(auto without smb): %v", err)
+	}
+	if strings.Contains(autoHTTPOnly, "goto FALLBACK_HTTP") {
+		t.Errorf("auto without SMB should go directly to HTTP without SMB block")
+	}
+	if !strings.Contains(autoHTTPOnly, "/api/postinstall/files?kind=office365") {
+		t.Errorf("auto without SMB missing HTTP download flow")
+	}
+}

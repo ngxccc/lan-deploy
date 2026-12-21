@@ -383,14 +383,14 @@ func (m *Office365Manager) resolveODTDownloadURL(ctx context.Context, client *ht
 
 // RenderOffice365InstallCmd generates a self-contained Windows .cmd script for installing Office
 // on existing Windows PCs over LAN without PXE re-imaging.
-// mode must be "http" (default, zero SMB password required) or "smb" (zero temp disk usage on C:).
+// mode must be "auto" (default: try SMB first, automatically fall back to HTTP), "http", or "smb".
 func RenderOffice365InstallCmd(mode, serverURL, smbShareURL, smbUser, smbPass string, cfg *contract.Office365Config) (string, error) {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {
-		mode = "http"
+		mode = "auto"
 	}
-	if mode != "http" && mode != "smb" {
-		return "", fmt.Errorf("chế độ script không hợp lệ: %q (chỉ hỗ trợ http hoặc smb)", mode)
+	if mode != "auto" && mode != "http" && mode != "smb" {
+		return "", fmt.Errorf("chế độ script không hợp lệ: %q (chỉ hỗ trợ auto, http hoặc smb)", mode)
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(serverURL), "/")
 	if baseURL == "" {
@@ -414,11 +414,12 @@ func RenderOffice365InstallCmd(mode, serverURL, smbShareURL, smbUser, smbPass st
 	w("netsh advfirewall firewall add rule name=\"LanDeploy-LAN-SMB-In\" dir=in action=allow protocol=TCP localport=445 remoteip=localsubnet profile=any >nul 2>&1")
 	w("")
 
-	if mode == "smb" {
-		uncShare := smbURLToUNC(smbShareURL)
-		if uncShare == "" {
-			return "", errors.New("chưa bật chia sẻ SMB cho thư mục postinstall/")
-		}
+	uncShare := smbURLToUNC(smbShareURL)
+	if mode == "smb" && uncShare == "" {
+		return "", errors.New("chưa bật chia sẻ SMB cho thư mục postinstall/")
+	}
+	if (mode == "smb" || mode == "auto") && uncShare != "" {
+		allowFallback := mode == "auto"
 		uncOffice := strings.TrimRight(uncShare, `\`) + `\` + contract.Office365Subdir
 		w("echo === Kiem tra dung luong trong o C: (can toi thieu 6 GB cho che do SMB) ===")
 		w("powershell -NoProfile -NonInteractive -Command \"$f=(Get-PSDrive C).Free; if($f -lt 6442450944){ Write-Host ('[LOI] O C: chi con ' + [math]::Round($f/1GB,1) + ' GB (can >= 6 GB)'); exit 1 }\"")
@@ -431,9 +432,23 @@ func RenderOffice365InstallCmd(mode, serverURL, smbShareURL, smbUser, smbPass st
 			w("echo === Ket noi SMB chi doc toi may chu LAN ===")
 			w(fmt.Sprintf("net use \"%%SMB_SHARE%%\" \"%s\" /user:\"%s\" /persistent:no", smbPass, smbUser))
 			w("if not %errorlevel%==0 (")
-			w("    echo [LOI] Khong ket noi duoc SMB toi %SMB_SHARE%. Hay thu ban HTTP (.cmd) khong can mat khau SMB.")
-			w("    pause")
-			w("    exit /b 1")
+			if allowFallback {
+				w("    echo [THONG BAO] Khong ket noi duoc SMB toi %SMB_SHARE%. Tu dong chuyen sang tai qua HTTP LAN...")
+				w("    goto FALLBACK_HTTP")
+			} else {
+				w("    echo [LOI] Khong ket noi duoc SMB toi %SMB_SHARE%. Hay thu ban HTTP (.cmd) khong can mat khau SMB.")
+				w("    pause")
+				w("    exit /b 1")
+			}
+			w(")")
+		}
+		if allowFallback {
+			w("if not exist \"%OFFICE_SRC%\\setup.exe\" (")
+			w("    echo [THONG BAO] Khong truy cap duoc %OFFICE_SRC%\\setup.exe qua SMB. Tu dong chuyen sang tai qua HTTP LAN...")
+			if strings.TrimSpace(smbUser) != "" {
+				w("    net use \"%SMB_SHARE%\" /delete /y >nul 2>&1")
+			}
+			w("    goto FALLBACK_HTTP")
 			w(")")
 		}
 		w("")
@@ -441,10 +456,16 @@ func RenderOffice365InstallCmd(mode, serverURL, smbShareURL, smbUser, smbPass st
 		w(fmt.Sprintf("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"Invoke-WebRequest -UseBasicParsing -Uri '%s%s?source=%s' -OutFile $env:XML_PATH\"",
 			baseURL, contract.RouteOffice365ConfigXML, url.QueryEscape(uncOffice)))
 		w("if not %errorlevel%==0 (")
-		w("    echo [LOI] Khong tai duoc configuration.xml tu may chu.")
-		w("    net use \"%SMB_SHARE%\" /delete /y >nul 2>&1")
-		w("    pause")
-		w("    exit /b 1")
+		if allowFallback {
+			w("    echo [THONG BAO] Khong tai duoc configuration.xml cho SMB. Tu dong chuyen sang tai qua HTTP LAN...")
+			w("    net use \"%SMB_SHARE%\" /delete /y >nul 2>&1")
+			w("    goto FALLBACK_HTTP")
+		} else {
+			w("    echo [LOI] Khong tai duoc configuration.xml tu may chu.")
+			w("    net use \"%SMB_SHARE%\" /delete /y >nul 2>&1")
+			w("    pause")
+			w("    exit /b 1")
+		}
 		w(")")
 		w("")
 		w(fmt.Sprintf("echo === Dang cai dat %s (%s-bit) qua SMB (khong ton dung luong tam)... ===", norm.ProductID, norm.Arch))
@@ -457,10 +478,14 @@ func RenderOffice365InstallCmd(mode, serverURL, smbShareURL, smbUser, smbPass st
 		w("if %ODT_RC%==0 ( echo [THANH CONG] Da cai dat Microsoft Office thanh cong! ) else if %ODT_RC%==3010 ( echo [THANH CONG] Da cai dat xong, nen khoi dong lai may. ) else ( echo [CANH BAO] ODT tra ve ma loi %ODT_RC%. )")
 		w("pause")
 		w("exit /b %ODT_RC%")
-		return b.String(), nil
+		if !allowFallback {
+			return b.String(), nil
+		}
+		w("")
+		w(":FALLBACK_HTTP")
 	}
 
-	// Default mode: HTTP LAN (zero SMB password needed, works cleanly on Windows 11 24H2)
+	// HTTP LAN mode (fallback when SMB is unavailable or disabled)
 	w("echo === Kiem tra dung luong trong o C: (can toi thieu 10 GB cho che do HTTP) ===")
 	w("powershell -NoProfile -NonInteractive -Command \"$f=(Get-PSDrive C).Free; if($f -lt 10737418240){ Write-Host ('[LOI] O C: chi con ' + [math]::Round($f/1GB,1) + ' GB (can >= 10 GB)'); exit 1 }\"")
 	w("if not %errorlevel%==0 ( pause & exit /b 1 )")

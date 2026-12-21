@@ -284,6 +284,7 @@ export function App() {
     return (
       <>
         <ClientPortal
+          office365Ready={Boolean(auth.office365_ready)}
           onLoginSuccess={(isLoopback) =>
             setAuth({ authenticated: true, is_loopback: isLoopback, has_admin_pin: true })
           }

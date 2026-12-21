@@ -1,5 +1,5 @@
 import { Download } from "lucide-react";
-import { Button, Input, Label } from "@/index";
+import { Button, buttonVariants, cn, Input, Label } from "@/index";
 import { CheckboxField, CheckboxGroup } from "@/components/checkbox-field";
 import { SelectField, type SelectOption } from "@/components/select-field";
 import { SwitchField } from "@/components/switch-field";
@@ -109,22 +109,35 @@ export function Office365Section({
         checked={Boolean(config?.enabled)}
         onCheckedChange={(v) => patchOffice({ enabled: v })}
         actions={
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onDownload}
-            disabled={Boolean(status?.downloading) || status?.can_auto_download === false}
-            title={
-              status?.can_auto_download === false
-                ? "Tự tải ODT chỉ hỗ trợ khi Server chạy trên Windows"
-                : undefined
-            }
-          >
-            <Download className="mr-1.5 size-3.5" />
-            {status?.downloading
-              ? `Đang tải (${formatBytes(status.total_bytes || 0)})...`
-              : "Tải bộ cài Office"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {status?.ready && (
+              <a
+                href="/office365/install.cmd"
+                download
+                className={cn(buttonVariants({ size: "sm", variant: "default" }), "gap-1.5")}
+                title="Chạy trên máy Windows đã cài sẵn (không cần Agent): ưu tiên SMB share, tự fallback HTTP"
+              >
+                <Download className="size-3.5" />
+                Tải script cài (.cmd)
+              </a>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={onDownload}
+              disabled={Boolean(status?.downloading) || status?.can_auto_download === false}
+              title={
+                status?.can_auto_download === false
+                  ? "Tự tải ODT chỉ hỗ trợ khi Server chạy trên Windows"
+                  : undefined
+              }
+            >
+              <Download className="mr-1.5 size-3.5" />
+              {status?.downloading
+                ? `Đang tải (${formatBytes(status.total_bytes || 0)})...`
+                : "Tải bộ cài Office"}
+            </Button>
+          </div>
         }
       />
 

@@ -19,7 +19,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/index";
+import { PxeStatusBadge } from "@/components/pxe-status-badge";
+import { SectionCardHeader } from "@/components/section-card-header";
 import { StatCard } from "@/components/stat-card";
+import { formatDhcpMode, getOnlineWinCount } from "@/lib/api";
+import { isClientCancellable } from "@/lib/pxe-utils";
 import type { ServerSnapshot } from "@/types/api";
 
 export type NavSection = "overview" | "pxe" | "windows" | "system";
@@ -34,10 +38,8 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
   const winAgents = snapshot.win_agents ?? [];
   const images = snapshot.images ?? [];
   const pendingPXE = clients.filter((c) => c.state === "pending_approval").length;
-  const activePXE = clients.filter((c) =>
-    ["deploying", "post_deploy", "post_install", "queued"].includes(c.state)
-  ).length;
-  const onlineWin = snapshot.win_agent?.online_count ?? winAgents.filter((a) => a.state !== "offline").length;
+  const activePXE = clients.filter(isClientCancellable).length;
+  const onlineWin = getOnlineWinCount(snapshot);
   const frozenWin = winAgents.filter((a) => a.registration?.uwf_state === "enabled").length;
   const rtNet = snapshot.runtime_network;
   const pxeRunning = Boolean(snapshot.pxe_active);
@@ -48,7 +50,7 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
       label: "Mạng PXE",
       ok: pxeRunning,
       detail: pxeRunning
-        ? `${snapshot.interface_name || "NIC"} · ${snapshot.server_ip}:${snapshot.http_port} (${snapshot.dhcp_mode === "standalone" ? "Standalone DHCP" : "ProxyDHCP"})`
+        ? `${snapshot.interface_name || "NIC"} · ${snapshot.server_ip}:${snapshot.http_port} (${formatDhcpMode(snapshot.dhcp_mode)})`
         : rtNet?.pxe_error || rtNet?.standby_reason || "PXE chưa hoạt động",
       actionLabel: "Cấu hình mạng",
       onClick: () => onNavigate("system", "network"),
@@ -106,29 +108,16 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
           icon={<Network className="size-4" />}
           value={
             <div className="flex items-center gap-2 text-base font-normal">
-              <Badge
-                variant={
-                  snapshot.runtime_network?.pxe_state === "error"
-                    ? "destructive"
-                    : pxeRunning
-                      ? "default"
-                      : "secondary"
-                }
-              >
-                {snapshot.runtime_network?.pxe_state === "error"
-                  ? "Lỗi PXE"
-                  : snapshot.runtime_network?.pxe_state === "disabled"
-                    ? "Đang tắt"
-                    : pxeRunning
-                      ? "Đang chạy"
-                      : "Tạm dừng"}
-              </Badge>
+              <PxeStatusBadge
+                pxeState={snapshot.runtime_network?.pxe_state}
+                pxeActive={pxeRunning}
+              />
               <span className="font-mono text-xs text-muted-foreground">
                 {snapshot.server_ip}:{snapshot.http_port}
               </span>
             </div>
           }
-          footer={`${snapshot.dhcp_mode === "standalone" ? "Standalone DHCP" : "ProxyDHCP"} · ${snapshot.interface_name || "--"}`}
+          footer={`${formatDhcpMode(snapshot.dhcp_mode)} · ${snapshot.interface_name || "--"}`}
         />
 
         <StatCard
@@ -206,18 +195,16 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
       </div>
 
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div>
-            <CardTitle className="text-base">Checklist sẵn sàng trước khi triển khai</CardTitle>
-            <CardDescription>
-              Kiểm tra nhanh 4 hạng mục cốt lõi của máy chủ LAN Deploy.
-            </CardDescription>
-          </div>
-          <Button variant="outline" size="sm" onClick={() => onNavigate("system", "logs")}>
-            <RefreshCw className="mr-1.5 size-3.5" />
-            Xem Console Server
-          </Button>
-        </CardHeader>
+        <SectionCardHeader
+          title="Checklist sẵn sàng trước khi triển khai"
+          description="Kiểm tra nhanh 4 hạng mục cốt lõi của máy chủ LAN Deploy."
+          actions={
+            <Button variant="outline" size="sm" onClick={() => onNavigate("system", "logs")}>
+              <RefreshCw className="mr-1.5 size-3.5" />
+              Xem Console Server
+            </Button>
+          }
+        />
         <CardContent className="divide-y divide-border">
           {checklist.map((item) => (
             <div

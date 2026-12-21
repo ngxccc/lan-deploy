@@ -31,7 +31,9 @@ import {
   useSidebar,
 } from "@/index";
 import { ClientPortal } from "@/components/client-portal";
-import { apiRequest } from "@/lib/api";
+import { PxeStatusBadge } from "@/components/pxe-status-badge";
+import { apiRequest, formatDhcpMode, getOnlineWinCount } from "@/lib/api";
+import { runServerAction, serverClient } from "@/lib/server-client";
 import { useAppRoute } from "@/lib/router";
 import type { AuthStatus, ConsoleLogEntry, ServerSnapshot } from "@/types/api";
 import { OverviewView, type NavSection } from "@/views/overview-view";
@@ -121,32 +123,16 @@ function AppSidebar({
           <span className="truncate font-mono group-data-[collapsible=icon]/sidebar:hidden">
             {snapshot?.server_ip || "--"}
           </span>
-          <Badge
-            variant={
-              snapshot?.runtime_network?.pxe_state === "error"
-                ? "destructive"
-                : snapshot?.pxe_active
-                  ? "default"
-                  : "secondary"
-            }
-            className="shrink-0 text-[10px] group-data-[collapsible=icon]/sidebar:px-1"
+          <PxeStatusBadge
+            pxeState={snapshot?.runtime_network?.pxe_state}
+            pxeActive={snapshot?.pxe_active}
+            mode="sidebar"
             title={
               snapshot?.runtime_network?.pxe_error ||
               snapshot?.runtime_network?.standby_reason ||
               (snapshot?.pxe_active ? "PXE đang hoạt động" : "PXE đang dừng")
             }
-          >
-            <span className="group-data-[collapsible=icon]/sidebar:hidden">
-              {snapshot?.runtime_network?.pxe_state
-                ? `PXE ${snapshot.runtime_network.pxe_state.toUpperCase()}`
-                : snapshot?.pxe_active
-                  ? "PXE ON"
-                  : "PXE OFF"}
-            </span>
-            <span className="hidden group-data-[collapsible=icon]/sidebar:inline">
-              {snapshot?.pxe_active ? "ON" : "OFF"}
-            </span>
-          </Badge>
+          />
         </div>
       </SidebarFooter>
     </Sidebar>
@@ -205,13 +191,11 @@ export function App() {
   }, []);
 
   const clearConsoleLogs = useCallback(async () => {
-    try {
-      await apiRequest("/api/console/clear", { method: "POST" });
-      setConsoleLogs([]);
-      toast.success("Đã xóa màn hình Console Server");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lỗi xóa Console");
-    }
+    await runServerAction(() => serverClient.clearConsoleLogs(), {
+      successMessage: "Đã xóa màn hình Console Server",
+      errorMessage: "Lỗi xóa Console",
+      onSuccess: () => setConsoleLogs([]),
+    });
   }, []);
 
   const checkAuthStatus = useCallback(async () => {
@@ -310,7 +294,7 @@ export function App() {
   }
 
   const pendingPXE = (snapshot?.clients ?? []).filter((c) => c.state === "pending_approval").length;
-  const onlineWin = snapshot?.win_agent?.online_count ?? (snapshot?.win_agents ?? []).filter((a) => a.state !== "offline").length;
+  const onlineWin = getOnlineWinCount(snapshot);
   const activeNav = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
 
   return (
@@ -331,7 +315,7 @@ export function App() {
             <h1 className="text-sm font-semibold">{activeNav?.label}</h1>
             {snapshot && (
               <Badge variant="outline" className="hidden font-mono text-xs sm:inline-flex">
-                {snapshot.dhcp_mode === "standalone" ? "Standalone DHCP" : "ProxyDHCP"} ·{" "}
+                {formatDhcpMode(snapshot.dhcp_mode)} ·{" "}
                 {snapshot.server_ip}:{snapshot.http_port}
               </Badge>
             )}

@@ -5,23 +5,33 @@ import {
   AlertDescription,
   Badge,
   Button,
+  buttonVariants,
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  cn,
   Input,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   toast,
 } from "@/index";
 import { EmptyState } from "@/components/empty-state";
+import { SectionCardHeader } from "@/components/section-card-header";
+import { SelectField } from "@/components/select-field";
+
 import { ipToNumber, naturalCompare } from "@/lib/api";
 import { runServerAction, serverClient } from "@/lib/server-client";
 import type { LANScanHost, LANScanReport } from "@/types/api";
+
+const LAN_FILTER_OPTIONS = [
+  { value: "all", label: "Tất cả trạng thái" },
+  { value: "online", label: "Đang Online" },
+  { value: "firewall", label: "Nghi chặn Firewall" },
+  { value: "smb", label: "Mở SMB 445" },
+];
 
 type SortKey = "ip" | "name" | "ping" | "smb" | "status";
 
@@ -113,30 +123,30 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
 
   return (
     <Card>
-      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <CardTitle className="text-base">Quét toàn mạng LAN, chẩn đoán Firewall</CardTitle>
-          <CardDescription>
-            {lanScan?.subnet
-              ? `Subnet ${lanScan.subnet} · ${lanScan.online_count}/${lanScan.scanned_hosts || lanScan.online_count} online · ${lanScan.known_count} máy đã biết · ${lanScan.firewall_suspected_count} nghi chặn Firewall`
-              : "Quét toàn bộ dải mạng LAN để phát hiện máy đang bật, máy chặn Ping/SMB hoặc chưa cài Agent."}
-          </CardDescription>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={triggerLANScan} disabled={scanning || Boolean(lanScan?.scanning)}>
-            <Radar className={`mr-1.5 size-4 ${lanScan?.scanning ? "animate-spin" : ""}`} />
-            {lanScan?.scanning ? "Đang quét LAN..." : "Quét toàn mạng LAN"}
-          </Button>
-          <a
-            href={lanScan?.fix_cmd_url || "/lan/fix.cmd"}
-            download
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border px-3 text-sm font-medium hover:bg-accent"
-          >
-            <Wrench className="size-4" />
-            Tải Fix LAN (.cmd)
-          </a>
-        </div>
-      </CardHeader>
+      <SectionCardHeader
+        title="Quét toàn mạng LAN, chẩn đoán Firewall"
+        description={
+          lanScan?.subnet
+            ? `Subnet ${lanScan.subnet} · ${lanScan.online_count}/${lanScan.scanned_hosts || lanScan.online_count} online · ${lanScan.known_count} máy đã biết · ${lanScan.firewall_suspected_count} nghi chặn Firewall`
+            : "Quét toàn bộ dải mạng LAN để phát hiện máy đang bật, máy chặn Ping/SMB hoặc chưa cài Agent."
+        }
+        actions={
+          <>
+            <Button onClick={triggerLANScan} disabled={scanning || Boolean(lanScan?.scanning)}>
+              <Radar className={`mr-1.5 size-4 ${lanScan?.scanning ? "animate-spin" : ""}`} />
+              {lanScan?.scanning ? "Đang quét LAN..." : "Quét toàn mạng LAN"}
+            </Button>
+            <a
+              href={lanScan?.fix_cmd_url || "/lan/fix.cmd"}
+              download
+              className={cn(buttonVariants({ variant: "outline" }), "gap-1.5")}
+            >
+              <Wrench className="size-4" />
+              Tải Fix LAN (.cmd)
+            </a>
+          </>
+        }
+      />
       <CardContent className="space-y-3">
         {lanScan?.error && (
           <Alert variant="destructive">
@@ -151,30 +161,12 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
             onChange={(e) => setLanSearch(e.target.value)}
             className="max-w-xs"
           />
-          <Select
+          <SelectField
             value={lanFilter}
-            onValueChange={(v) => {
-              if (v) setLanFilter(v);
-            }}
-          >
-            <SelectTrigger className="w-[190px]">
-              <SelectValue>
-                {lanFilter === "online"
-                  ? "Đang Online"
-                  : lanFilter === "firewall"
-                    ? "Nghi chặn Firewall"
-                    : lanFilter === "smb"
-                      ? "Mở SMB 445"
-                      : "Tất cả trạng thái"}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Tất cả trạng thái</SelectItem>
-              <SelectItem value="online">Đang Online</SelectItem>
-              <SelectItem value="firewall">Nghi chặn Firewall</SelectItem>
-              <SelectItem value="smb">Mở SMB 445</SelectItem>
-            </SelectContent>
-          </Select>
+            onValueChange={setLanFilter}
+            options={LAN_FILTER_OPTIONS}
+            triggerClassName="w-[190px]"
+          />
         </div>
 
         {filteredHosts.length === 0 ? (
@@ -182,10 +174,9 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
             Chưa có dữ liệu quét — bấm <strong>Quét toàn mạng LAN</strong> để bắt đầu.
           </EmptyState>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-border text-xs text-muted-foreground">
+          <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
                   {(
                     [
                       ["ip", "Địa chỉ IP"],
@@ -195,7 +186,7 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
                       ["status", "Trạng thái"],
                     ] as Array<[SortKey, string]>
                   ).map(([k, lbl]) => (
-                    <th key={k} className="py-2 pr-3">
+                    <TableHead key={k}>
                       <button
                         type="button"
                         onClick={() => handleSort(k)}
@@ -204,31 +195,31 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
                         {lbl}
                         <ArrowUpDown className="size-3" />
                       </button>
-                    </th>
+                    </TableHead>
                   ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {filteredHosts.map((h) => (
-                  <tr key={h.ip} className="hover:bg-muted/30">
-                    <td className="py-2 pr-3 font-mono text-xs">{h.ip}</td>
-                    <td className="py-2 pr-3">
+                  <TableRow key={h.ip}>
+                    <TableCell className="py-2 font-mono text-xs">{h.ip}</TableCell>
+                    <TableCell className="py-2">
                       <div className="text-xs font-medium">
                         {h.known_name || h.hostname || "--"}
                       </div>
                       <div className="font-mono text-[11px] text-muted-foreground">
                         {h.mac || "--"}
                       </div>
-                    </td>
-                    <td className="py-2 pr-3 font-mono text-xs">
+                    </TableCell>
+                    <TableCell className="py-2 font-mono text-xs">
                       {h.ping_ok ? `${h.ping_rtt_ms} ms` : "--"}
-                    </td>
-                    <td className="py-2 pr-3">
+                    </TableCell>
+                    <TableCell className="py-2">
                       <Badge variant={h.smb_open ? "default" : "outline"} className="text-[11px]">
                         {h.smb_open ? "Mở" : "Đóng"}
                       </Badge>
-                    </td>
-                    <td className="py-2 pr-3">
+                    </TableCell>
+                    <TableCell className="py-2">
                       <div className="flex flex-wrap gap-1">
                         {h.is_server && <Badge>Server</Badge>}
                         {h.rdp_open && <Badge variant="outline">RDP 3389</Badge>}
@@ -241,12 +232,11 @@ export function LANScanTab({ lanScan, onRefreshSnapshot }: LANScanTabProps) {
                           </Badge>
                         )}
                       </div>
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </TableBody>
+          </Table>
         )}
       </CardContent>
     </Card>

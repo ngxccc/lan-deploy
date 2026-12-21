@@ -251,6 +251,7 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
 
   test("PXEQueueTab renders restored Multicast/Unicast mode badge, network probe, USB checkbox, and kick/split actions", () => {
     const baseClient = snapshot.clients[0];
+    if (!baseClient) throw new Error("missing fixture client");
     const customSnapshot: ServerSnapshot = {
       ...snapshot,
       config: { ...snapshot.config, multicast_enabled: true },

@@ -328,7 +328,7 @@ export function App() {
           <div className="flex items-center gap-2.5">
             <SidebarTrigger />
             <Separator orientation="vertical" className="h-4" />
-            <h1 className="text-sm font-semibold">{activeNav.label}</h1>
+            <h1 className="text-sm font-semibold">{activeNav?.label}</h1>
             {snapshot && (
               <Badge variant="outline" className="hidden font-mono text-xs sm:inline-flex">
                 {snapshot.dhcp_mode === "standalone" ? "Standalone DHCP" : "ProxyDHCP"} ·{" "}

@@ -21,7 +21,6 @@ import {
 import { formatBytes } from "@/lib/api";
 import { CustomPartitionEditor } from "./custom-partition-editor";
 import type {
-  CustomPartitionSpec,
   DeployConfig,
   ImageFile,
   LayoutMode,

@@ -68,13 +68,18 @@ export function ipToNumber(ip: string): number {
   const parts = String(ip || "")
     .split(".")
     .map((n) => parseInt(n, 10));
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return 0;
-  return (
-    ((parts[0] << 24) >>> 0) +
-    ((parts[1] << 16) >>> 0) +
-    ((parts[2] << 8) >>> 0) +
-    (parts[3] >>> 0)
-  );
+  const [a, b, c, d] = parts;
+  if (
+    parts.length !== 4 ||
+    a === undefined ||
+    b === undefined ||
+    c === undefined ||
+    d === undefined ||
+    parts.some((n) => Number.isNaN(n))
+  ) {
+    return 0;
+  }
+  return ((a << 24) >>> 0) + ((b << 16) >>> 0) + ((c << 8) >>> 0) + (d >>> 0);
 }
 
 export function naturalCompare(a: string, b: string): number {
@@ -89,6 +94,8 @@ export interface UWFBadgeMeta {
   tone: "positive" | "warning" | "danger" | "muted";
 }
 
+const UNKNOWN_UWF_BADGE: UWFBadgeMeta = { label: "UWF: Chưa rõ", tone: "muted" };
+
 export const WINAGENT_UWF_BADGES: Record<string, UWFBadgeMeta> = {
   enabled: { label: "UWF: Đang đóng băng", tone: "positive" },
   disabled: { label: "UWF: Đang mở băng", tone: "muted" },
@@ -96,11 +103,11 @@ export const WINAGENT_UWF_BADGES: Record<string, UWFBadgeMeta> = {
   pending_disable: { label: "UWF: Chờ reboot (mở băng)", tone: "warning" },
   not_installed: { label: "UWF: Chưa cài feature", tone: "muted" },
   unsupported: { label: "UWF: Không hỗ trợ (Home/Pro)", tone: "danger" },
-  unknown: { label: "UWF: Chưa rõ", tone: "muted" },
+  unknown: UNKNOWN_UWF_BADGE,
 };
 
 export function getUWFBadge(state?: string): UWFBadgeMeta {
-  return WINAGENT_UWF_BADGES[state || ""] ?? WINAGENT_UWF_BADGES.unknown;
+  return WINAGENT_UWF_BADGES[state || ""] ?? UNKNOWN_UWF_BADGE;
 }
 
 export const UTILITY_GROUP_LABELS: Record<string, string> = {
@@ -127,7 +134,7 @@ export function groupBuiltinTasks(
   return keys.map((k) => ({
     key: k,
     label: UTILITY_GROUP_LABELS[k] || k,
-    items: buckets[k],
+    items: buckets[k] ?? [],
   }));
 }
 

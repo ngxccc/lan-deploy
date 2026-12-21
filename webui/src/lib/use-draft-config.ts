@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { CustomPartitionSpec, DeployConfig } from "@/types/api";
+import type { DeployConfig } from "@/types/api";
 
 function stableStringify(value: unknown): string {
   if (value === null || value === undefined) return "null";

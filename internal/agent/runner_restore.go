@@ -196,6 +196,8 @@ func (r *AgentRunner) runEngineWithProgress(
 	var tailLines []string
 	lastReport := r.now()
 	lastPct := -1.0
+	lastPhase := ""
+	lastOverall := startPct
 	const endPct = 90.0
 	span := endPct - startPct
 	if span <= 0 {
@@ -223,21 +225,28 @@ func (r *AgentRunner) runEngineWithProgress(
 		if speed <= 0 && fallbackSpeed != nil {
 			speed = fallbackSpeed()
 		}
+		phase, phaseLabel, pStart, pSpan := resolveRestoreProgressPhase(line, stepLabel, startPct, span)
+		overall := pStart + (pct/100.0)*pSpan
 		mu.Lock()
-		shouldSend := pct >= 100 || pct-lastPct >= 2.0 || r.now().Sub(lastReport) >= time.Second
+		phaseChanged := phase != "" && phase != lastPhase
+		shouldSend := phaseChanged || pct >= 100 || pct-lastPct >= 2.0 || r.now().Sub(lastReport) >= time.Second
 		if shouldSend {
+			if overall < lastOverall {
+				overall = lastOverall
+			}
+			lastOverall = overall
 			lastPct = pct
+			lastPhase = phase
 			lastReport = r.now()
 		}
 		mu.Unlock()
 		if shouldSend {
-			overall := startPct + (pct/100.0)*span
 			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
 				ClientID:        clientID,
 				State:           contract.StateDeploying,
 				ProgressPercent: overall,
 				SpeedMBps:       speed,
-				CurrentStep:     fmt.Sprintf("%s (%.1f%%)", stepLabel, pct),
+				CurrentStep:     fmt.Sprintf("%s (%.1f%%)", phaseLabel, pct),
 			})
 		}
 	})
@@ -250,4 +259,20 @@ func (r *AgentRunner) runEngineWithProgress(
 		}
 	}
 	return err
+}
+
+// resolveRestoreProgressPhase splits wimlib-imagex apply's two 0..100% passes into
+// monotonic sub-ranges (Creating files: first 1/6 of span, Extracting file data:
+// remaining 5/6) so overall progress never jumps backward from 90% to 30%.
+func resolveRestoreProgressPhase(line, defaultLabel string, startPct, span float64) (phase, label string, pStart, pSpan float64) {
+	lower := strings.ToLower(line)
+	createSpan := span / 6.0
+	switch {
+	case strings.Contains(lower, "creating files"):
+		return "creating", "Creating files", startPct, createSpan
+	case strings.Contains(lower, "extracting file data"):
+		return "extracting", "Extracting file data", startPct + createSpan, span - createSpan
+	default:
+		return "", defaultLabel, startPct, span
+	}
 }

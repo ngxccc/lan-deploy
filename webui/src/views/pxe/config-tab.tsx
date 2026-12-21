@@ -7,19 +7,16 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-  Checkbox,
   Input,
   Label,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
   Separator,
   Switch,
 } from "@/index";
+import { CheckboxField } from "@/components/checkbox-field";
+import { SelectField, type SelectOption } from "@/components/select-field";
+import { SwitchField } from "@/components/switch-field";
 import { formatBytes } from "@/lib/api";
-import { CustomPartitionEditor } from "./custom-partition-editor";
+import { POST_ACTION_LABELS } from "@/lib/pxe-utils";
 import type {
   DeployConfig,
   ImageFile,
@@ -27,6 +24,7 @@ import type {
   PostAction,
   SMBDetectionInfo,
 } from "@/types/api";
+import { PartitionLayoutFields } from "./partition-layout-fields";
 
 interface PXEConfigTabProps {
   draft: DeployConfig;
@@ -43,6 +41,13 @@ interface PXEConfigTabProps {
   onAutoShareSMB: () => void;
   onSave: () => void;
 }
+
+const POST_ACTION_OPTIONS: SelectOption[] = (
+  ["reboot", "shutdown", "idle"] as const
+).map((action) => ({
+  value: action,
+  label: POST_ACTION_LABELS[action],
+}));
 
 export function PXEConfigTab({
   draft,
@@ -61,6 +66,14 @@ export function PXEConfigTab({
 }: PXEConfigTabProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
 
+  const imageOptions: SelectOption[] = [
+    { value: "__none__", label: "-- Chọn file ảnh trong images/ --" },
+    ...images.map((img) => ({
+      value: img.name,
+      label: `${img.name} (${formatBytes(img.size_bytes)} · ${img.engine})`,
+    })),
+  ];
+
   return (
     <Card>
       <CardHeader>
@@ -70,101 +83,38 @@ export function PXEConfigTab({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label htmlFor="pxe-image">File ảnh hệ điều hành</Label>
-            {(() => {
-              const selectedImg = images.find((i) => i.name === draft.image_name);
-              const imgLabel = selectedImg
-                ? `${selectedImg.name} (${formatBytes(selectedImg.size_bytes)} · ${selectedImg.engine})`
-                : draft.image_name || "-- Chọn file ảnh trong images/ --";
-              return (
-                <Select
-                  value={draft.image_name || "__none__"}
-                  onValueChange={(v) => {
-                    const nextName = !v || v === "__none__" ? "" : v;
-                    const img = images.find((i) => i.name === nextName);
-                    onPatchDraft({
-                      image_name: nextName,
-                      ...(img ? { engine: img.engine } : {}),
-                    });
-                  }}
-                >
-                  <SelectTrigger id="pxe-image">
-                    <SelectValue>{imgLabel}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__none__">-- Chọn file ảnh trong images/ --</SelectItem>
-                    {images.map((img) => (
-                      <SelectItem key={img.name} value={img.name}>
-                        {img.name} ({formatBytes(img.size_bytes)} · {img.engine})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              );
-            })()}
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="pxe-layout">Kiểu chia phân vùng</Label>
-            <Select
-              value={draft.layout_mode}
-              onValueChange={(v) => {
-                if (v) onPatchDraft({ layout_mode: v as LayoutMode });
-              }}
-            >
-              <SelectTrigger id="pxe-layout">
-                <SelectValue>
-                  {draft.layout_mode === "split_cd"
-                    ? "Chia 2 ổ C: (Windows) + D: (Data)"
-                    : draft.layout_mode === "full_c"
-                      ? "Gộp 1 ổ C: duy nhất (toàn bộ đĩa)"
-                      : "Tùy chỉnh nhiều phân vùng (1–4 ổ)"}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="split_cd">Chia 2 ổ C: (Windows) + D: (Data)</SelectItem>
-                <SelectItem value="full_c">Gộp 1 ổ C: duy nhất (toàn bộ đĩa)</SelectItem>
-                <SelectItem value="custom">Tùy chỉnh nhiều phân vùng (1–4 ổ)</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="pxe-image">File ảnh hệ điều hành</Label>
+          <SelectField
+            id="pxe-image"
+            value={draft.image_name || "__none__"}
+            options={imageOptions}
+            placeholder={draft.image_name || "-- Chọn file ảnh trong images/ --"}
+            onValueChange={(v) => {
+              const nextName = v === "__none__" ? "" : v;
+              const img = images.find((i) => i.name === nextName);
+              onPatchDraft({
+                image_name: nextName,
+                ...(img ? { engine: img.engine } : {}),
+              });
+            }}
+          />
         </div>
 
-        {draft.layout_mode === "split_cd" && (
-          <div className="space-y-2.5">
-            <div className="max-w-xs space-y-1.5">
-              <Label htmlFor="pxe-c-size">Dung lượng ổ C: (GB)</Label>
-              <Input
-                id="pxe-c-size"
-                type="number"
-                min={20}
-                max={4000}
-                value={draft.c_size_gb}
-                onChange={(e) =>
-                  onPatchDraft({ c_size_gb: parseInt(e.target.value, 10) || 100 })
-                }
-              />
-            </div>
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Checkbox
-                checked={draft.allow_scale_down}
-                onCheckedChange={(v) => onPatchDraft({ allow_scale_down: Boolean(v) })}
-              />
-              <span>
-                Cho phép tự co giãn dung lượng ổ C: (tự chuyển sang Full C: khi ổ đĩa máy trạm nhỏ hơn cấu hình)
-              </span>
-            </label>
-          </div>
-        )}
-
-        {draft.layout_mode === "custom" && (
-          <CustomPartitionEditor
-            partitions={draft.custom_partitions ?? []}
-            onChange={(next) => onPatchDraft({ custom_partitions: next })}
-          />
-        )}
+        <PartitionLayoutFields
+          mode={draft.layout_mode}
+          cSizeGb={draft.c_size_gb}
+          customPartitions={draft.custom_partitions ?? []}
+          allowScaleDown={draft.allow_scale_down}
+          selectId="pxe-layout"
+          cSizeInputId="pxe-c-size"
+          onModeChange={(mode) => {
+            if (mode !== "default") onPatchDraft({ layout_mode: mode as LayoutMode });
+          }}
+          onCSizeChange={(gb) => onPatchDraft({ c_size_gb: gb })}
+          onCustomPartitionsChange={(next) => onPatchDraft({ custom_partitions: next })}
+          onAllowScaleDownChange={(checked) => onPatchDraft({ allow_scale_down: checked })}
+        />
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="space-y-1.5">
@@ -182,27 +132,12 @@ export function PXEConfigTab({
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="pxe-post-act">Sau khi bung xong</Label>
-            <Select
+            <SelectField
+              id="pxe-post-act"
               value={draft.post_action}
-              onValueChange={(v) => {
-                if (v) onPatchDraft({ post_action: v as PostAction });
-              }}
-            >
-              <SelectTrigger id="pxe-post-act">
-                <SelectValue>
-                  {draft.post_action === "reboot"
-                    ? "Khởi động lại vào Windows"
-                    : draft.post_action === "shutdown"
-                      ? "Tắt máy"
-                      : "Giữ nguyên màn hình chờ"}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="reboot">Khởi động lại vào Windows</SelectItem>
-                <SelectItem value="shutdown">Tắt máy</SelectItem>
-                <SelectItem value="idle">Giữ nguyên màn hình chờ</SelectItem>
-              </SelectContent>
-            </Select>
+              options={POST_ACTION_OPTIONS}
+              onValueChange={(v) => onPatchDraft({ post_action: v as PostAction })}
+            />
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
@@ -244,7 +179,7 @@ export function PXEConfigTab({
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold">Truyền ảnh nhanh qua SMB</span>
               {smbDetection?.detected_url ? (
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--status-positive)]">
                   <CheckCircle2 className="size-3.5" />
                   Đã share: {smbDetection.detected_url}
                 </span>
@@ -256,7 +191,7 @@ export function PXEConfigTab({
               )}
             </div>
             {!smbDetection?.detected_url && !draft.smb_share_url?.trim() && (
-              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+              <div className="flex items-start gap-2 rounded-md border border-[var(--status-warning)]/40 bg-[var(--status-warning)]/10 px-3 py-2 text-xs text-[var(--status-warning)]">
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                 <span>
                   Chưa tạo SMB share cho <code>images/</code>. Nếu bỏ qua, máy trạm sẽ fallback về HTTP (chậm hơn đáng kể khi bung ảnh lớn).
@@ -264,7 +199,11 @@ export function PXEConfigTab({
               </div>
             )}
             <Input
-              placeholder={smbDetection?.suggested_url || smbDetection?.detected_url || (serverIP ? `//${serverIP}/images` : "//<server-ip>/images")}
+              placeholder={
+                smbDetection?.suggested_url ||
+                smbDetection?.detected_url ||
+                (serverIP ? `//${serverIP}/images` : "//<server-ip>/images")
+              }
               value={draft.smb_share_url || ""}
               onChange={(e) => onPatchDraft({ smb_share_url: e.target.value })}
             />
@@ -286,44 +225,33 @@ export function PXEConfigTab({
               />
             </div>
             {draft.has_smb_password && (
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Checkbox
-                  checked={clearSmbPassword}
-                  onCheckedChange={(v) => onClearSmbPasswordChange(Boolean(v))}
-                />
-                Xóa mật khẩu SMB đã lưu
-              </label>
+              <CheckboxField
+                checked={clearSmbPassword}
+                onCheckedChange={onClearSmbPasswordChange}
+                className="text-muted-foreground"
+                label="Xóa mật khẩu SMB đã lưu"
+              />
             )}
           </div>
 
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-sm font-semibold">Phát sóng Multicast (1 luồng cho cả phòng)</div>
-                <div className="text-xs text-muted-foreground">
-                  Phù hợp khi bung đồng loạt 5–50 máy cùng lúc.
-                </div>
-              </div>
-              <Switch
-                checked={draft.multicast_enabled}
-                onCheckedChange={(v) => onPatchDraft({ multicast_enabled: Boolean(v) })}
-              />
-            </div>
-            <div className="flex items-center justify-between border-t border-border pt-3">
-              <div>
-                <div className="text-sm font-medium">Auto-Approve (tự duyệt máy PXE)</div>
-                <div className="text-xs text-muted-foreground">
-                  {isProxy
-                    ? "Bị khóa ở chế độ ProxyDHCP để tránh bung nhầm máy ngoài."
-                    : "Đang ở Standalone DHCP — có thể bật tự duyệt."}
-                </div>
-              </div>
-              <Switch
-                disabled={isProxy}
-                checked={!isProxy && draft.auto_approve}
-                onCheckedChange={(v) => onPatchDraft({ auto_approve: Boolean(v) })}
-              />
-            </div>
+          <div className="divide-y divide-border">
+            <SwitchField
+              title="Phát sóng Multicast (1 luồng cho cả phòng)"
+              description="Phù hợp khi bung đồng loạt 5–50 máy cùng lúc."
+              checked={draft.multicast_enabled}
+              onCheckedChange={(v) => onPatchDraft({ multicast_enabled: v })}
+            />
+            <SwitchField
+              title="Auto-Approve (tự duyệt máy PXE)"
+              description={
+                isProxy
+                  ? "Bị khóa ở chế độ ProxyDHCP để tránh bung nhầm máy ngoài."
+                  : "Đang ở Standalone DHCP — có thể bật tự duyệt."
+              }
+              disabled={isProxy}
+              checked={!isProxy && draft.auto_approve}
+              onCheckedChange={(v) => onPatchDraft({ auto_approve: v })}
+            />
           </div>
         </div>
 
@@ -388,20 +316,18 @@ export function PXEConfigTab({
                   onChange={(e) => onPatchDraft({ multicast_max_bitrate: e.target.value })}
                 />
               </div>
-              <label className="flex items-center gap-2 text-xs sm:col-span-2">
-                <Checkbox
-                  checked={draft.network_auto_tune}
-                  onCheckedChange={(v) => onPatchDraft({ network_auto_tune: Boolean(v) })}
-                />
-                Bật Network Auto-Tune (tự điều tiết tốc độ Multicast/Unicast theo nghẽn mạng)
-              </label>
-              <label className="flex items-center gap-2 text-xs sm:col-span-2">
-                <Checkbox
-                  checked={draft.sync_rtc}
-                  onCheckedChange={(v) => onPatchDraft({ sync_rtc: Boolean(v) })}
-                />
-                Đồng bộ giờ phần cứng RTC từ máy chủ trước khi khởi động Windows
-              </label>
+              <CheckboxField
+                checked={draft.network_auto_tune}
+                onCheckedChange={(v) => onPatchDraft({ network_auto_tune: v })}
+                className="sm:col-span-2"
+                label="Bật Network Auto-Tune (tự điều tiết tốc độ Multicast/Unicast theo nghẽn mạng)"
+              />
+              <CheckboxField
+                checked={draft.sync_rtc}
+                onCheckedChange={(v) => onPatchDraft({ sync_rtc: v })}
+                className="sm:col-span-2"
+                label="Đồng bộ giờ phần cứng RTC từ máy chủ trước khi khởi động Windows"
+              />
               {(draft.engine === "terabyte" ||
                 draft.image_name.toLowerCase().endsWith(".tbi")) && (
                 <div className="space-y-1.5 sm:col-span-2">

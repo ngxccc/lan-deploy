@@ -1,5 +1,16 @@
 import { Loader2, Radio } from "lucide-react";
-import { Alert, AlertDescription, Badge, Button } from "@/index";
+import {
+  Alert,
+  AlertDescription,
+  Badge,
+  Button,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/index";
 import type { MulticastProbeReport, MulticastProbeStatus, ServerSnapshot } from "@/types/api";
 
 const PROBE_STATUS_META: Record<
@@ -139,47 +150,47 @@ export function MulticastPanels({
             )}
 
             {mcProbe.clients && mcProbe.clients.length > 0 && (
-              <div className="overflow-x-auto border-t border-border pt-2">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="text-muted-foreground">
-                      <th className="py-1 pr-3 font-medium">Máy trạm</th>
-                      <th className="py-1 pr-3 font-medium">Link</th>
-                      <th className="py-1 pr-3 font-medium">Gói nhận</th>
-                      <th className="py-1 pr-3 font-medium">Mất gói</th>
-                      <th className="py-1 pr-3 font-medium">Tốc độ</th>
-                      <th className="py-1 pr-3 font-medium">RTT</th>
-                      <th className="py-1 font-medium">Kết quả</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/60">
+              <div className="border-t border-border pt-2">
+                <Table className="text-xs">
+                  <TableHeader className="border-0">
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="py-1">Máy trạm</TableHead>
+                      <TableHead className="py-1">Link</TableHead>
+                      <TableHead className="py-1">Gói nhận</TableHead>
+                      <TableHead className="py-1">Mất gói</TableHead>
+                      <TableHead className="py-1">Tốc độ</TableHead>
+                      <TableHead className="py-1">RTT</TableHead>
+                      <TableHead className="py-1 pr-0">Kết quả</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody className="divide-border/60">
                     {mcProbe.clients.map((pc) => {
                       const cMeta = pc.status
                         ? PROBE_STATUS_META[pc.status]
                         : { label: "Chờ", variant: "outline" as const };
                       return (
-                        <tr key={pc.client_id}>
-                          <td className="py-1.5 pr-3 font-medium text-foreground">
+                        <TableRow key={pc.client_id} className="hover:bg-transparent">
+                          <TableCell className="py-1.5 font-medium text-foreground">
                             {pc.display_name || pc.client_id}
-                          </td>
-                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                          </TableCell>
+                          <TableCell className="py-1.5 font-mono text-muted-foreground">
                             {pc.link_speed_mbps ? `${pc.link_speed_mbps} Mbps` : "--"}
-                          </td>
-                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                          </TableCell>
+                          <TableCell className="py-1.5 font-mono text-muted-foreground">
                             {pc.packets_sent
                               ? `${pc.packets_received ?? 0}/${pc.packets_sent}`
                               : "--"}
-                          </td>
-                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                          </TableCell>
+                          <TableCell className="py-1.5 font-mono text-muted-foreground">
                             {pc.loss_percent.toFixed(1)}%
-                          </td>
-                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                          </TableCell>
+                          <TableCell className="py-1.5 font-mono text-muted-foreground">
                             {pc.throughput_mbps ? `${pc.throughput_mbps.toFixed(1)} MB/s` : "--"}
-                          </td>
-                          <td className="py-1.5 pr-3 font-mono text-muted-foreground">
+                          </TableCell>
+                          <TableCell className="py-1.5 font-mono text-muted-foreground">
                             {pc.rtt_ms ? `${pc.rtt_ms.toFixed(1)} ms` : "--"}
-                          </td>
-                          <td className="py-1.5">
+                          </TableCell>
+                          <TableCell className="py-1.5 pr-0">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge variant={cMeta.variant} className="text-[10px]">
                                 {cMeta.label}
@@ -188,18 +199,17 @@ export function MulticastPanels({
                                 <span className="text-destructive break-words">{pc.error}</span>
                               )}
                             </div>
-                          </td>
-                        </tr>
+                          </TableCell>
+                        </TableRow>
                       );
                     })}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
               </div>
             )}
           </AlertDescription>
         </Alert>
       )}
-
     </>
   );
 }

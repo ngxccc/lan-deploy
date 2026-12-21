@@ -1,5 +1,6 @@
 import { Plus, Trash2 } from "lucide-react";
-import { Button, Checkbox, Input } from "@/index";
+import { Button, Input } from "@/index";
+import { CheckboxField } from "@/components/checkbox-field";
 import type { CustomPartitionSpec } from "@/types/api";
 
 const DRIVE_LETTERS = ["C", "D", "E", "F"] as const;
@@ -78,16 +79,20 @@ export function CustomPartitionEditor({
               placeholder={part.fill_remaining ? "Phần còn lại" : "GB"}
               onChange={(e) => handleUpdate(idx, { size_gb: parseInt(e.target.value, 10) || 0 })}
             />
-            <label className="col-span-3 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Checkbox
-                checked={Boolean(part.fill_remaining)}
-                onCheckedChange={(v) => handleToggleFillRemaining(idx, Boolean(v))}
-              />
-              Còn lại
-            </label>
+            <CheckboxField
+              checked={Boolean(part.fill_remaining)}
+              onCheckedChange={(v) => handleToggleFillRemaining(idx, v)}
+              className="col-span-3 gap-1.5 text-[11px] text-muted-foreground"
+              label="Còn lại"
+            />
             <div className="col-span-1 flex justify-end">
               {idx > 0 && (
-                <Button size="icon-sm" variant="ghost" aria-label="Xóa phân vùng" onClick={() => handleRemove(idx)}>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="Xóa phân vùng"
+                  onClick={() => handleRemove(idx)}
+                >
                   <Trash2 className="size-3.5 text-destructive" />
                 </Button>
               )}

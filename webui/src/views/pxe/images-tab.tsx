@@ -9,8 +9,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/index";
-import { apiRequest, formatBytes } from "@/lib/api";
-import type { ImageFile, PluginStatus, TeraByteDownloadResponse } from "@/types/api";
+import { EmptyState } from "@/components/empty-state";
+import { formatBytes } from "@/lib/api";
+import { serverClient } from "@/lib/server-client";
+import type { ImageFile, PluginStatus } from "@/types/api";
 
 interface PXEImagesTabProps {
   images: ImageFile[];
@@ -37,10 +39,7 @@ export function PXEImagesTab({
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await apiRequest<TeraByteDownloadResponse>("/api/plugins/terabyte/import", {
-        method: "POST",
-        body: form,
-      });
+      const res = await serverClient.importTerabytePlugin(form);
       setTbMessage({
         kind: "ok",
         text: `Đã import ${res.binary_path} (${formatBytes(res.size_bytes)}) từ ${res.source_entry}.`,
@@ -72,9 +71,9 @@ export function PXEImagesTab({
         </CardHeader>
         <CardContent className="divide-y divide-border">
           {images.length === 0 ? (
-            <div className="py-6 text-center text-sm text-muted-foreground">
+            <EmptyState className="py-6">
               Chưa có file ảnh nào trong thư mục <code>images/</code>.
-            </div>
+            </EmptyState>
           ) : (
             images.map((img) => (
               <div key={img.name} className="flex items-center justify-between py-2.5 text-sm">
@@ -162,7 +161,7 @@ export function PXEImagesTab({
                 <p
                   className={
                     tbMessage.kind === "ok"
-                      ? "text-xs text-emerald-600 dark:text-emerald-400"
+                      ? "text-xs text-[var(--status-positive)]"
                       : "text-xs text-destructive"
                   }
                 >
@@ -186,9 +185,9 @@ export function PXEImagesTab({
         </CardHeader>
         <CardContent className="divide-y divide-border">
           {winpeISOs.length === 0 ? (
-            <div className="py-5 text-center text-sm text-muted-foreground">
+            <EmptyState className="py-5">
               Chưa có file <code>.iso</code> nào trong thư mục <code>custom/winpe/</code>.
-            </div>
+            </EmptyState>
           ) : (
             winpeISOs.map((iso) => (
               <div key={iso} className="flex items-center justify-between py-2.5 text-sm">

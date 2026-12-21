@@ -339,24 +339,35 @@ func InstallBootloader(
 			return fmt.Errorf("write UEFI BCD: %w", err)
 		}
 
-		const windowsBootLabel = "Windows Boot Manager"
-		listOut, listErr := r.Run(ctx, CommandSpec{Name: "efibootmgr"})
+		const (
+			windowsBootLabel  = "Windows Boot Manager"
+			windowsBootLoader = `\EFI\Microsoft\Boot\bootmgfw.efi`
+		)
+		listOut, listErr := r.Run(ctx, CommandSpec{Name: "efibootmgr", Args: []string{"-v"}})
 		if listErr != nil {
 			if errors.Is(listErr, exec.ErrNotFound) {
 				log("[WARN] efibootmgr not found in PATH; relying on EFI/Boot/bootx64.efi fallback")
 				return nil
 			}
-			log("[WARN] efibootmgr list failed (continuing to register entry): %v", listErr)
+			log("[WARN] efibootmgr -v list failed (continuing to register entry): %v", listErr)
 		} else {
-			for _, bootID := range parseEFIBootEntryIDs(string(listOut), windowsBootLabel) {
+			removed := 0
+			for _, entry := range parseEFIBootEntries(string(listOut)) {
+				if !isStaleWindowsBootEntry(entry, windowsBootLabel, windowsBootLoader) {
+					continue
+				}
 				if _, delErr := r.Run(ctx, CommandSpec{
 					Name: "efibootmgr",
-					Args: []string{"-b", bootID, "-B"},
+					Args: []string{"-b", entry.ID, "-B"},
 				}); delErr != nil {
-					log("[WARN] Failed to remove stale UEFI entry Boot%s: %v", bootID, delErr)
+					log("[WARN] Failed to remove stale UEFI entry Boot%s (%s): %v", entry.ID, entry.Label, delErr)
 				} else {
-					log("[BOOT] Removed stale UEFI entry Boot%s: %s", bootID, windowsBootLabel)
+					removed++
+					log("[BOOT] Removed stale UEFI entry Boot%s: %s", entry.ID, entry.Label)
 				}
+			}
+			if removed == 0 {
+				log("[BOOT] No stale UEFI Windows Boot Manager entries found")
 			}
 		}
 
@@ -367,10 +378,10 @@ func InstallBootloader(
 				"-d", plan.DiskPath,
 				"-p", "1",
 				"-L", windowsBootLabel,
-				"-l", `\EFI\Microsoft\Boot\bootmgfw.efi`,
+				"-l", windowsBootLoader,
 			},
 		}
-		if _, err := r.Run(ctx, efiSpec); err != nil {
+		if createOut, err := r.Run(ctx, efiSpec); err != nil {
 			if errors.Is(err, exec.ErrNotFound) {
 				log("[WARN] efibootmgr not found in PATH; relying on EFI/Boot/bootx64.efi fallback")
 			} else {
@@ -378,6 +389,7 @@ func InstallBootloader(
 			}
 		} else {
 			log("[BOOT] Registered UEFI entry: %s", windowsBootLabel)
+			logEFIBootSummary(log, string(createOut), windowsBootLabel, windowsBootLoader)
 		}
 		return nil
 
@@ -483,14 +495,30 @@ func copyDirContents(srcDir, dstDir string) error {
 	return nil
 }
 
-// parseEFIBootEntryIDs parses standard `efibootmgr` output and returns the 4-hex-digit
-// boot numbers (e.g. "0001", "0004") whose label matches targetLabel (case-insensitive).
-func parseEFIBootEntryIDs(output, targetLabel string) []string {
-	want := strings.TrimSpace(targetLabel)
-	if want == "" {
-		return nil
-	}
-	var ids []string
+type efiBootEntry struct {
+	ID         string
+	Active     bool
+	Label      string
+	DevicePath string
+}
+
+var efiDevicePathPrefixes = []string{
+	"hd(",
+	"pciroot(",
+	"venhw(",
+	"fv(",
+	"usb(",
+	"scsi(",
+	"sata(",
+	"acpi(",
+	"memorymapped(",
+	"file(",
+}
+
+// parseEFIBootEntries parses `efibootmgr` / `efibootmgr -v` output into structured entries,
+// handling both tab-delimited and space-delimited labels before UEFI device path tokens.
+func parseEFIBootEntries(output string) []efiBootEntry {
+	var entries []efiBootEntry
 	for _, rawLine := range strings.Split(output, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if len(line) < 9 || !strings.HasPrefix(line, "Boot") {
@@ -501,19 +529,81 @@ func parseEFIBootEntryIDs(output, targetLabel string) []string {
 			continue
 		}
 		rest := line[8:]
-		rest = strings.TrimPrefix(rest, "*")
+		active := false
+		if strings.HasPrefix(rest, "*") {
+			active = true
+			rest = rest[1:]
+		}
 		if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
 			continue
 		}
 		rest = strings.TrimLeft(rest, " \t")
-		if tab := strings.IndexByte(rest, '\t'); tab >= 0 {
-			rest = rest[:tab]
-		}
-		if strings.EqualFold(strings.TrimSpace(rest), want) {
-			ids = append(ids, strings.ToUpper(id))
+		label, devPath := splitEFILabelAndPath(rest)
+		entries = append(entries, efiBootEntry{
+			ID:         strings.ToUpper(id),
+			Active:     active,
+			Label:      label,
+			DevicePath: devPath,
+		})
+	}
+	return entries
+}
+
+func splitEFILabelAndPath(rest string) (label, devPath string) {
+	splitIdx := -1
+	if tab := strings.IndexByte(rest, '\t'); tab >= 0 {
+		splitIdx = tab
+	}
+	lower := strings.ToLower(rest)
+	for _, prefix := range efiDevicePathPrefixes {
+		if idx := indexWordPrefixed(lower, prefix); idx >= 0 && (splitIdx < 0 || idx < splitIdx) {
+			splitIdx = idx
 		}
 	}
-	return ids
+	if splitIdx < 0 {
+		return strings.TrimSpace(rest), ""
+	}
+	return strings.TrimSpace(rest[:splitIdx]), strings.TrimSpace(rest[splitIdx:])
+}
+
+func indexWordPrefixed(lower, prefix string) int {
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], prefix)
+		if idx < 0 {
+			return -1
+		}
+		pos := offset + idx
+		if pos > 0 && (lower[pos-1] == ' ' || lower[pos-1] == '\t') {
+			return pos
+		}
+		offset = pos + len(prefix)
+	}
+}
+
+func isStaleWindowsBootEntry(entry efiBootEntry, targetLabel, targetLoader string) bool {
+	if targetLabel != "" && strings.EqualFold(entry.Label, targetLabel) {
+		return true
+	}
+	if targetLoader != "" && entry.DevicePath != "" {
+		return strings.Contains(strings.ToLower(entry.DevicePath), strings.ToLower(targetLoader))
+	}
+	return false
+}
+
+func logEFIBootSummary(log func(string, ...any), output, targetLabel, targetLoader string) {
+	if strings.TrimSpace(output) == "" {
+		return
+	}
+	matches := make([]string, 0, 2)
+	for _, entry := range parseEFIBootEntries(output) {
+		if isStaleWindowsBootEntry(entry, targetLabel, targetLoader) {
+			matches = append(matches, fmt.Sprintf("Boot%s", entry.ID))
+		}
+	}
+	if len(matches) > 0 {
+		log("[BOOT] UEFI Windows entries after registration (%d): %s", len(matches), strings.Join(matches, ", "))
+	}
 }
 
 func isHex4(s string) bool {

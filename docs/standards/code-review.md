@@ -32,16 +32,18 @@ Recurring invariants are enforced mechanically via `scripts/checks/` (`scripts/c
 
 | Rule / Invariant | Enforcer | Local Command |
 |---|---|---|
-| Go 1.19+ stdlib-only (zero external `require` deps) | `scripts/checks/repo-hygiene.ts` (`go-mod-stdlib-only`) | `make lint` |
+| Go 1.27+ stdlib-only (zero external `require` deps) | `scripts/checks/repo-hygiene.ts` (`go-mod-stdlib-only`) | `make lint` |
 | Flat `internal/server` package (ADR-0001) | `scripts/checks/repo-hygiene.ts` (`adr-0001-flat-server`) | `make lint` |
 | Valid workflow YAML, no `\|\| true` on security audits, `bash -n`/`sh -n`, no predictable `/tmp/*.log` | `scripts/checks/repo-hygiene.ts` (`github-yaml-hygiene`, `ci-security-audit-strict`, `shell-syntax`, `shell-temp-path-hygiene`) | `make lint` |
 | No bare `TODO`/`FIXME` without `(<context>)`; no inline suppressions (`//nolint`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`) | `scripts/checks/repo-hygiene.ts` (`bare-todo-fixme`, `no-inline-suppression`) | `make lint` |
-| Constant-time token comparison (`subtle.ConstantTimeCompare`), bounded Windows firewall cleanup, no `*Locked()` after `Unlock()`, `SanitizeRelPath` non-empty guard, no duplicate `HookRunOnce`/`HookSetupComplete` | `scripts/checks/go-hygiene.ts` | `make lint` |
+| Constant-time token comparison (`subtle.ConstantTimeCompare`), bounded `hostops` firewall calls, no `*Locked()` after `Unlock()`, `SanitizeRelPath` non-empty & `filepath.ToSlash` guards, no duplicate `HookRunOnce`/`HookSetupComplete`, `gofmt -s` formatting across `cmd/` & `internal/` | `scripts/checks/go-hygiene.ts` | `make lint` / `make fmt-check` |
 | No `Record<string, unknown>` in `webui/src/types/api.ts`, no dead SSE `snapshot` listener, `aria-label`/`title`/`sr-only` on icon-only `<Button>`, no dead props in `webui/src/views/pxe/*.tsx` | `scripts/checks/frontend-hygiene.ts` (TypeScript AST via `ts-ast.ts`) | `make lint` |
 | Self-test of all guardrail rules (red/green unit tests + live repo pass) | `scripts/checks/*.test.ts`, `scripts/check-architecture.test.ts` | `make test-checks` |
 | Local pre-commit gate (`make lint`, `make vet`, `make test-webui` on webui/contract edits) | `.githooks/pre-commit` (`git config core.hooksPath .githooks`) | `git commit` |
-| Linux + Windows Go static analysis | `go vet ./...` & `GOOS=windows CGO_ENABLED=0 go vet ./...` | `make vet` |
-| Data-race safety on server, multicast, winagent, app, contract | `go test -race -p 1 -count=1 ...` in CI (`ci.yml`) | `make test-race` |
+| Linux + Windows Go static analysis (`golangci-lint` v2 + `go vet`) | `.golangci.yml` (`golangci-lint run ./...` Linux & Windows) + `go vet` in `ci.yml` | `make lint-go` / `make vet` |
+| Data-race safety across all concurrency-bearing packages (`server`, `mcast`, `winagent`, `app`, `contract`, `agent`, `deploy`, `pxe`, `netdiag`, `desktop`) | `go test -race -p 1 -count=1 ...` in CI (`ci.yml`) | `make test-race` |
+| Native Windows Go test suite on PRs | `windows-go-test` job in `.github/workflows/ci.yml` | `go test -count=1 ./...` |
+| Go stdlib & binary vulnerability scanning | `.github/workflows/security.yml` (`govulncheck ./...`) & `build-bundle.yml` (`govulncheck -mode binary`) | `govulncheck ./...` |
 | Bidirectional Go ↔ TypeScript wire-key & enum parity | `internal/contract/ts_parity_test.go` | `go test -count=1 ./internal/contract/...` |
 | WebUI TypeScript strictness & golden snapshot render smoke tests | `tsc --noEmit` & `bun test` | `make test-webui` |
 | High-severity WebUI dependency vulnerabilities fail CI | `.github/workflows/security.yml` (`bun audit --audit-level=high`) | `cd webui && bun audit --audit-level=high` |

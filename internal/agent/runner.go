@@ -913,11 +913,11 @@ func computeFileSHA256AndCheckPE(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	hdr := make([]byte, 512)
 	n, err := io.ReadFull(f, hdr)
-	if err != nil && err != io.ErrUnexpectedEOF {
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return "", err
 	}
 	if n < 2 || !contract.IsValidPEHeader(hdr[:n]) {
@@ -941,7 +941,7 @@ func (r *AgentRunner) fetchWindowsRunnerMeta(ctx context.Context, baseURL string
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, &HTTPStatusError{URL: metaURL, StatusCode: resp.StatusCode}
 	}

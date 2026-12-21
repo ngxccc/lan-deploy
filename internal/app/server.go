@@ -145,19 +145,23 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	firewallApplied := false
 	smbFirewallApplied := false
 	if !*noFirewallFlag {
-		if err := hostops.EnsurePXEFirewallRules(context.Background(), *httpPortFlag); err != nil {
+		fwCtx, fwCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := hostops.EnsurePXEFirewallRules(fwCtx, *httpPortFlag); err != nil {
 			log.Printf("[Cảnh báo] Không thể tự động cấu hình firewall (cần quyền root/Administrator): %v", err)
 		} else {
 			firewallApplied = true
 			log.Printf("[Firewall] Đã mở các cổng PXE/TFTP/HTTP (%d).", *httpPortFlag)
 		}
+		fwCancel()
 		if strings.TrimSpace(queueMgr.Config().SMBShareURL) != "" {
-			if err := hostops.EnsureSMBFirewallRule(context.Background()); err != nil {
+			smbCtx, smbCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			if err := hostops.EnsureSMBFirewallRule(smbCtx); err != nil {
 				log.Printf("[Cảnh báo] Không thể tự động mở Firewall TCP 445 cho SMB: %v", err)
 			} else {
 				smbFirewallApplied = true
 				log.Printf("[Firewall] Đã mở cổng SMB (TCP 445).")
 			}
+			smbCancel()
 		}
 	}
 
@@ -232,7 +236,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		PXEActive:       rtNet.IsPXEActive,
 		RuntimeNetwork:  rtNet,
 		DiscoveryActive: discSvc.IsRunning,
-		ServerUpdater: srvUpdater,
+		ServerUpdater:   srvUpdater,
 		OnRestartRequested: func() {
 			if startupExePath == "" {
 				return
@@ -266,11 +270,14 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	ln, err := net.Listen("tcp", httpSrv.Addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", httpSrv.Addr)
 	if err != nil {
 		_ = rtNet.Stop()
 		if firewallApplied {
-			_ = hostops.RemoveAllFirewallRules(context.Background(), *httpPortFlag)
+			fwCtx, fwCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_ = hostops.RemoveAllFirewallRules(fwCtx, *httpPortFlag)
+			fwCancel()
 		}
 		return fmt.Errorf("không thể mở cổng HTTP :%d: %w", *httpPortFlag, err)
 	}
@@ -335,14 +342,14 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	}
 
 	if firewallApplied {
+		fwCtx, fwCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		var fwErr error
 		if smbFirewallApplied || runtime.GOOS != "windows" {
-			fwErr = hostops.RemoveAllFirewallRules(context.Background(), *httpPortFlag)
+			fwErr = hostops.RemoveAllFirewallRules(fwCtx, *httpPortFlag)
 		} else {
-			fwCtx, fwCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			fwErr = hostops.RemoveWindowsFirewallRules(fwCtx, nil, hostops.StandardFirewallRules(*httpPortFlag, false))
-			fwCancel()
 		}
+		fwCancel()
 		if fwErr != nil {
 			log.Printf("Cảnh báo dọn dẹp firewall: %v", fwErr)
 		} else {

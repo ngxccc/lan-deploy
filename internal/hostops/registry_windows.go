@@ -62,7 +62,7 @@ func GetRegistryDWORD(rootKey, subKey, valueName string) (uint32, bool, error) {
 		}
 		return 0, false, fmt.Errorf("RegOpenKeyEx(%s\\%s): %w", rootKey, subKey, err)
 	}
-	defer syscall.RegCloseKey(hKey)
+	defer func() { _ = syscall.RegCloseKey(hKey) }()
 
 	valPtr, err := syscall.UTF16PtrFromString(valueName)
 	if err != nil {
@@ -119,7 +119,7 @@ func SetRegistryDWORD(rootKey, subKey, valueName string, value uint32) error {
 	if r0 != 0 {
 		return fmt.Errorf("RegCreateKeyExW(%s\\%s): %w", rootKey, subKey, syscall.Errno(r0))
 	}
-	defer syscall.RegCloseKey(hKey)
+	defer func() { _ = syscall.RegCloseKey(hKey) }()
 
 	v := value
 	r0, _, _ = procRegSetValueExW.Call(
@@ -176,7 +176,7 @@ func SetRegistryString(rootKey, subKey, valueName, value string) error {
 	if r0 != 0 {
 		return fmt.Errorf("RegCreateKeyExW(%s\\%s): %w", rootKey, subKey, syscall.Errno(r0))
 	}
-	defer syscall.RegCloseKey(hKey)
+	defer func() { _ = syscall.RegCloseKey(hKey) }()
 
 	r0, _, _ = procRegSetValueExW.Call(
 		uintptr(hKey),

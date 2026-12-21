@@ -1,6 +1,7 @@
 package hostops
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -186,10 +187,10 @@ func hasValidPE(path string) bool {
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	hdr := make([]byte, 512)
 	n, err := io.ReadFull(f, hdr)
-	if err != nil && err != io.ErrUnexpectedEOF {
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return false
 	}
 	return contract.IsValidPEHeader(hdr[:n])

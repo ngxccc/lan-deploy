@@ -2,26 +2,47 @@ import { describe, expect, it } from "bun:test";
 import { evaluateGoHygiene } from "./go-hygiene.ts";
 
 describe("go hygiene guardrails", () => {
-  it("rejects direct token comparison and accepts subtle.ConstantTimeCompare", () => {
-    const bad = 'if expectedToken == gotToken { return true }\n';
-    const hits = evaluateGoHygiene("internal/server/http_winagent.go", bad);
-    expect(hits.some((h) => h.rule === "go-constant-time-token")).toBe(true);
+  it("rejects direct token comparison on either side and accepts subtle.ConstantTimeCompare", () => {
+    const badLHS = 'if expectedToken == gotToken { return true }\n';
+    expect(
+      evaluateGoHygiene("internal/server/http_winagent.go", badLHS).some(
+        (h) => h.rule === "go-constant-time-token",
+      ),
+    ).toBe(true);
+
+    const badRHS = 'if gotToken == expectedToken { return true }\n';
+    expect(
+      evaluateGoHygiene("internal/server/http_winagent.go", badRHS).some(
+        (h) => h.rule === "go-constant-time-token",
+      ),
+    ).toBe(true);
 
     const good = [
-      'if expectedToken == "" { return false }',
+      'if expectedToken == "" || "" == agentToken { return false }',
       'return subtle.ConstantTimeCompare([]byte(got), []byte(expectedToken)) == 1',
     ].join("\n");
     expect(evaluateGoHygiene("internal/server/http_winagent.go", good)).toEqual([]);
   });
 
-  it("rejects unbounded RemoveWindowsFirewallRules(context.Background())", () => {
-    const bad = 'fwErr = hostops.RemoveWindowsFirewallRules(context.Background(), nil, rules)\n';
-    const hits = evaluateGoHygiene("internal/app/server.go", bad);
-    expect(hits.some((h) => h.rule === "go-bounded-firewall-cleanup")).toBe(true);
+  it("rejects unbounded hostops firewall calls with context.Background()", () => {
+    const badRemove = 'fwErr = hostops.RemoveWindowsFirewallRules(context.Background(), nil, rules)\n';
+    expect(
+      evaluateGoHygiene("internal/app/server.go", badRemove).some(
+        (h) => h.rule === "go-bounded-firewall-cleanup",
+      ),
+    ).toBe(true);
+
+    const badEnsure = 'fwErr = hostops.EnsureSMBFirewallRule(context.Background())\n';
+    expect(
+      evaluateGoHygiene("internal/server/queue.go", badEnsure).some(
+        (h) => h.rule === "go-bounded-firewall-cleanup",
+      ),
+    ).toBe(true);
 
     const good = [
       "fwCtx, fwCancel := context.WithTimeout(context.Background(), 10*time.Second)",
       "fwErr = hostops.RemoveWindowsFirewallRules(fwCtx, nil, rules)",
+      "fwErr = hostops.EnsureSMBFirewallRule(fwCtx)",
       "fwCancel()",
     ].join("\n");
     expect(evaluateGoHygiene("internal/app/server.go", good)).toEqual([]);

@@ -8,12 +8,12 @@ import {
 
 describe("repo hygiene guardrails", () => {
   it("rejects external require directives in go.mod and accepts stdlib-only go.mod", () => {
-    const bad = "module lan-deploy\n\ngo 1.19\n\nrequire github.com/pkg/errors v0.9.1\n";
+    const bad = "module lan-deploy\n\ngo 1.27\n\nrequire github.com/pkg/errors v0.9.1\n";
     const hits = evaluateGoModStdlibOnly("go.mod", bad);
     expect(hits).toHaveLength(1);
     expect(hits[0]?.rule).toBe("go-mod-stdlib-only");
 
-    const good = "module lan-deploy\n\ngo 1.19\n";
+    const good = "module lan-deploy\n\ngo 1.27\n";
     expect(evaluateGoModStdlibOnly("go.mod", good)).toEqual([]);
   });
 

@@ -28,10 +28,10 @@ const (
 // ResolvedInstaller describes an official vendor installer resolved from a Winget manifest
 // so stripped Windows Lite images (missing winget.exe / Microsoft Store) can download and install silently.
 type ResolvedInstaller struct {
-	PackageID     string `json:"package_id"`
-	Version       string `json:"version"`
-	URL           string `json:"url"`
-	SHA256        string `json:"sha256,omitempty"`
+	PackageID      string `json:"package_id"`
+	Version        string `json:"version"`
+	URL            string `json:"url"`
+	SHA256         string `json:"sha256,omitempty"`
 	InstallerType  string `json:"installer_type"`
 	SilentArgs     string `json:"silent_args,omitempty"`
 	LANDownloadURL string `json:"lan_download_url,omitempty"`
@@ -229,7 +229,7 @@ func fetchGitHubDir(ctx context.Context, client *http.Client, rawURL string) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes))
 	if err != nil {
 		return nil, err
@@ -262,7 +262,7 @@ func fetchRawText(ctx context.Context, client *http.Client, rawURL string) (stri
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes))
 	if err != nil {
 		return "", err

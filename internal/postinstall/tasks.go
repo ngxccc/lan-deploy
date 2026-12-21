@@ -745,7 +745,6 @@ func (r *runnerState) taskExplorerShowProtectedOSFiles() error {
 	return nil
 }
 
-
 func (r *runnerState) taskExplorerRestorePreviousFolders() error {
 	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
 	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "PersistBrowsers", 1); err != nil {

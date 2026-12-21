@@ -519,7 +519,7 @@ func TestLiveHostFreeBytesAtMissingSubdirAndDryRunNilCtx(t *testing.T) {
 	}
 
 	dry := &DryRunHost{StepDelay: time.Millisecond}
-	if err := dry.RunStream(nil, deploy.CommandSpec{Name: "wimapply"}, nil); err != nil {
+	if err := dry.RunStream(context.TODO(), deploy.CommandSpec{Name: "wimapply"}, nil); err != nil {
 		t.Fatalf("DryRunHost.RunStream(nil ctx, StepDelay>0) failed: %v", err)
 	}
 }

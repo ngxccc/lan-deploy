@@ -145,12 +145,12 @@ type runnerState struct {
 }
 
 type progressPayload struct {
-	ClientID        string  `json:"client_id"`
-	State           contract.ClientState  `json:"state"`
-	ProgressPercent float64 `json:"progress_percent"`
-	SpeedMBps       float64 `json:"speed_mbps"`
-	CurrentStep     string  `json:"current_step"`
-	ErrorMessage    string  `json:"error_message"`
+	ClientID        string               `json:"client_id"`
+	State           contract.ClientState `json:"state"`
+	ProgressPercent float64              `json:"progress_percent"`
+	SpeedMBps       float64              `json:"speed_mbps"`
+	CurrentStep     string               `json:"current_step"`
+	ErrorMessage    string               `json:"error_message"`
 }
 
 // RunWithDeps executes the native Windows post-install lifecycle in baseDir.
@@ -621,7 +621,7 @@ func (r *runnerState) fetchAsset(ctx context.Context, serverURL, kind, name, des
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("list folder pack HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))

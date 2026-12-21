@@ -204,7 +204,7 @@ func (s *Sender) SendFile(ctx context.Context, path string) error {
 	if err != nil {
 		return fmt.Errorf("mở file ảnh Multicast %q: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
@@ -223,7 +223,6 @@ type receiverPeer struct {
 	addr         *net.UDPAddr
 	silentRounds int
 	nackCount    int64
-	done         bool
 }
 
 // SendReader streams src (of expected size totalBytes, or 0 if unknown) over reliable UDP multicast.
@@ -276,14 +275,14 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 	if err != nil {
 		return fmt.Errorf("mở socket phát Multicast (%s:%d): %w", s.cfg.GroupAddr, s.cfg.PortBase, err)
 	}
-	defer dataConn.Close()
+	defer func() { _ = dataConn.Close() }()
 	_ = dataConn.SetWriteBuffer(4 << 20)
 
 	ctrlConn, err := net.ListenUDP("udp4", ctrlBindAddr)
 	if err != nil {
 		return fmt.Errorf("mở cổng điều khiển Multicast UDP :%d: %w", s.cfg.PortBase+1, err)
 	}
-	defer ctrlConn.Close()
+	defer func() { _ = ctrlConn.Close() }()
 	_ = ctrlConn.SetReadBuffer(4 << 20)
 
 	sessHash := SessionHash(s.cfg.SessionID)

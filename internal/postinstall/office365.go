@@ -218,7 +218,7 @@ func (r *runnerState) mirrorOffice365HTTP(ctx context.Context, serverURL, destDi
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("HTTP %d from %s: %s", resp.StatusCode, listURL, strings.TrimSpace(string(body)))
@@ -262,4 +262,3 @@ func (r *runnerState) mirrorOffice365HTTP(ctx context.Context, serverURL, destDi
 	}
 	return nil
 }
-

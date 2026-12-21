@@ -185,9 +185,11 @@ func (q *QueueManager) UpdateConfig(cfg contract.DeployConfig) error {
 	}
 
 	if committed.SMBShareURL != "" {
-		if fwErr := hostops.EnsureSMBFirewallRule(context.Background()); fwErr != nil {
+		fwCtx, fwCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if fwErr := hostops.EnsureSMBFirewallRule(fwCtx); fwErr != nil {
 			log.Printf("[SMB] Không mở được Firewall TCP 445 cho SMB: %v", fwErr)
 		}
+		fwCancel()
 	}
 
 	imgSize := q.resolveImageSize(committed.ImageName)

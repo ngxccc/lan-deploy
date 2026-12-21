@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"io"
 	"lan-deploy/internal/contract"
-	"lan-deploy/internal/pxe"
 	"lan-deploy/internal/netdiag"
+	"lan-deploy/internal/pxe"
 	"net"
 	"net/http"
 	"strconv"
@@ -461,7 +461,7 @@ func (h *HTTPHandler) handleClientLogs(w http.ResponseWriter, r *http.Request, c
 		writeJSON(w, http.StatusOK, entry)
 
 	case http.MethodPost:
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		raw, err := io.ReadAll(io.LimitReader(r.Body, maxClientLogUploadBytes+1))
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "không thể đọc nhật ký gửi lên: "+err.Error())

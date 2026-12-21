@@ -18,7 +18,7 @@ func readJSONFileBounded(path string, maxBytes int64, label string, dst any) (ex
 		}
 		return false, fmt.Errorf("mở file %s %q: %w", label, path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {

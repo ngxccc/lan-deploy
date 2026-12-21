@@ -306,7 +306,7 @@ func (m *Office365Manager) fetchAndExtractODT(ctx context.Context, destSetupExe 
 	if err != nil {
 		return fmt.Errorf("tạo thư mục tạm ODT thất bại: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	odtExe := filepath.Join(tmpDir, "odt.exe")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, exeURL, nil)
@@ -317,7 +317,7 @@ func (m *Office365Manager) fetchAndExtractODT(ctx context.Context, destSetupExe 
 	if err != nil {
 		return fmt.Errorf("tải ODT từ %s thất bại: %w", exeURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("tải ODT trả về HTTP %d", resp.StatusCode)
 	}
@@ -343,7 +343,7 @@ func (m *Office365Manager) fetchAndExtractODT(ctx context.Context, destSetupExe 
 		run = runCommandInDir
 	}
 	if out, err := run(ctx, tmpDir, odtExe, "/quiet", "/extract:"+extractDir); err != nil {
-		return fmt.Errorf("giải nén ODT thất bại: %v (%s)", err, out)
+		return fmt.Errorf("giải nén ODT thất bại: %w (%s)", err, out)
 	}
 
 	srcSetup := filepath.Join(extractDir, "setup.exe")
@@ -367,7 +367,7 @@ func (m *Office365Manager) resolveODTDownloadURL(ctx context.Context, client *ht
 	if err != nil {
 		return fallbackODTExeURL
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fallbackODTExeURL
 	}

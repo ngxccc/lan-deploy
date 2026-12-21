@@ -380,8 +380,8 @@ func TestInspectWinPEISODetectsBootMgrAndEmitsInitrd(t *testing.T) {
 	copy(winBootMgr[256:], "bootmgfw.pdb")
 
 	isoData := buildSyntheticJolietISO(t, map[string][]byte{
-		"EFI/Boot/bootx64.efi": grubFake,
-		"EFI/Boot/winmgr.efi":  winBootMgr,
+		"EFI/Boot/bootx64.efi":   grubFake,
+		"EFI/Boot/winmgr.efi":    winBootMgr,
 		"EFI/Microsoft/Boot/BCD": []byte("BCD"),
 		"Boot/boot.sdi":          []byte("SDI"),
 		"Boot/bootmgr":           []byte("BOOTMGR"),

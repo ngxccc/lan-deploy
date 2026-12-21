@@ -50,11 +50,11 @@ type TeraByteDownloadResult struct {
 }
 
 type zipCDEntry struct {
-	Name            string
-	Method          uint16
-	CompressedSize  uint32
-	UncompressedSz  uint32
-	LocalHeaderOff  uint32
+	Name           string
+	Method         uint16
+	CompressedSize uint32
+	UncompressedSz uint32
+	LocalHeaderOff uint32
 }
 
 // DownloadTeraByteImagel downloads TeraByte Image for Linux (ifl_en_trial_x64.zip),

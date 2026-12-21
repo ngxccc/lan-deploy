@@ -17,7 +17,7 @@ export function evaluateGoModStdlibOnly(location: string, source: string): Archi
         rule: "go-mod-stdlib-only",
         location: `${location}:${i + 1}`,
         message:
-          "external Go dependency detected in go.mod; lan-deploy must stay Go 1.19+ stdlib-only (CGO_ENABLED=0)",
+          "external Go dependency detected in go.mod; lan-deploy must stay Go 1.27+ stdlib-only (CGO_ENABLED=0)",
       });
     }
   }
@@ -111,9 +111,10 @@ export function checkShellAndCiHygiene(repoRoot: string): ArchitectureViolation[
 
   const workflowDir = path.join(repoRoot, ".github", "workflows");
   for (const file of walkFiles(workflowDir, (p) => p.endsWith(".yml") || p.endsWith(".yaml"))) {
-    violations.push(
-      ...evaluateWorkflowSecurityHygiene(relPath(repoRoot, file), readFileSync(file, "utf8")),
-    );
+    const rel = relPath(repoRoot, file);
+    const src = readFileSync(file, "utf8");
+    violations.push(...evaluateWorkflowSecurityHygiene(rel, src));
+    violations.push(...evaluateShellHygiene(rel, src));
   }
 
   const scriptsDir = path.join(repoRoot, "scripts");

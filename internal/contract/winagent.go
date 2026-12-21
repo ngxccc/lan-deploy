@@ -37,12 +37,12 @@ const (
 
 // WinAgentAction defines the type of remote operation dispatched to a Windows agent.
 const (
-	WinAgentActionRunManifest = "run_manifest"
-	WinAgentActionReboot      = "reboot"
-	WinAgentActionShutdown    = "shutdown"
-	WinAgentActionUninstall   = "uninstall"
-	WinAgentActionUWFFreeze   = "uwf_freeze"
-	WinAgentActionUWFUnfreeze = "uwf_unfreeze"
+	WinAgentActionRunManifest  = "run_manifest"
+	WinAgentActionReboot       = "reboot"
+	WinAgentActionShutdown     = "shutdown"
+	WinAgentActionUninstall    = "uninstall"
+	WinAgentActionUWFFreeze    = "uwf_freeze"
+	WinAgentActionUWFUnfreeze  = "uwf_unfreeze"
 	WinAgentActionRunScript    = "run_script"
 	WinAgentActionCollectFiles = "collect_files"
 
@@ -140,13 +140,13 @@ type WinAgentRegistration struct {
 
 // WinAgentJob represents one remote task queued for a Windows agent.
 type WinAgentJob struct {
-	JobID     string               `json:"job_id"`
-	Action    string               `json:"action"` // run_manifest, reboot, shutdown, uninstall
-	Groups    []string             `json:"groups,omitempty"`
-	Manifest  *PostInstallManifest   `json:"manifest,omitempty"`
+	JobID     string                  `json:"job_id"`
+	Action    string                  `json:"action"` // run_manifest, reboot, shutdown, uninstall
+	Groups    []string                `json:"groups,omitempty"`
+	Manifest  *PostInstallManifest    `json:"manifest,omitempty"`
 	Script    *WinAgentScriptPayload  `json:"script,omitempty"`
 	Collect   *WinAgentCollectPayload `json:"collect,omitempty"`
-	CreatedAt time.Time              `json:"created_at"`
+	CreatedAt time.Time               `json:"created_at"`
 }
 
 // WinAgentPollResponse is returned by GET /api/win-agents/{id}/poll.
@@ -227,9 +227,9 @@ func (s *WinAgentCustomSelection) HasItems() bool {
 // WinAgentDispatchRequest dispatches a batch action or post-install groups/custom items to selected Windows agents.
 type WinAgentDispatchRequest struct {
 	AgentIDs []string                 `json:"agent_ids"`
-	Action   string                   `json:"action"`           // run_manifest (default), reboot, shutdown, uninstall
-	Groups   []string                 `json:"groups,omitempty"` // drivers, apps, utilities, lan_fix
-	Custom   *WinAgentCustomSelection `json:"custom,omitempty"` // explicit per-item selection from Web UI
+	Action   string                   `json:"action"`            // run_manifest (default), reboot, shutdown, uninstall
+	Groups   []string                 `json:"groups,omitempty"`  // drivers, apps, utilities, lan_fix
+	Custom   *WinAgentCustomSelection `json:"custom,omitempty"`  // explicit per-item selection from Web UI
 	Script   *WinAgentScriptPayload   `json:"script,omitempty"`  // inline PowerShell/CMD script for run_script
 	Collect  *WinAgentCollectPayload  `json:"collect,omitempty"` // paths/globs to pull back to server for collect_files
 }

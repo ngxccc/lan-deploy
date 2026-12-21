@@ -15,15 +15,15 @@ import (
 )
 
 var (
-	imagerKernel32                = syscall.NewLazyDLL("kernel32.dll")
-	procGetLogicalDriveStringsW   = imagerKernel32.NewProc("GetLogicalDriveStringsW")
-	procGetDriveTypeW             = imagerKernel32.NewProc("GetDriveTypeW")
-	procGetVolumeInformationW     = imagerKernel32.NewProc("GetVolumeInformationW")
-	procGetDiskFreeSpaceExW       = imagerKernel32.NewProc("GetDiskFreeSpaceExW")
-	imagerAdvapi32                = syscall.NewLazyDLL("advapi32.dll")
-	procImagerRegOpenKeyExW       = imagerAdvapi32.NewProc("RegOpenKeyExW")
-	procImagerRegQueryValueExW    = imagerAdvapi32.NewProc("RegQueryValueExW")
-	procImagerRegCloseKey         = imagerAdvapi32.NewProc("RegCloseKey")
+	imagerKernel32              = syscall.NewLazyDLL("kernel32.dll")
+	procGetLogicalDriveStringsW = imagerKernel32.NewProc("GetLogicalDriveStringsW")
+	procGetDriveTypeW           = imagerKernel32.NewProc("GetDriveTypeW")
+	procGetVolumeInformationW   = imagerKernel32.NewProc("GetVolumeInformationW")
+	procGetDiskFreeSpaceExW     = imagerKernel32.NewProc("GetDiskFreeSpaceExW")
+	imagerAdvapi32              = syscall.NewLazyDLL("advapi32.dll")
+	procImagerRegOpenKeyExW     = imagerAdvapi32.NewProc("RegOpenKeyExW")
+	procImagerRegQueryValueExW  = imagerAdvapi32.NewProc("RegQueryValueExW")
+	procImagerRegCloseKey       = imagerAdvapi32.NewProc("RegCloseKey")
 )
 
 const (
@@ -140,7 +140,7 @@ func (w *windowsHostDeps) ReadRegDWORD(root, subKey, name string) (uint32, bool)
 	if r1 != 0 {
 		return 0, false
 	}
-	defer procImagerRegCloseKey.Call(handle)
+	defer func() { _, _, _ = procImagerRegCloseKey.Call(handle) }()
 
 	valPtr, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
@@ -183,7 +183,7 @@ func (w *windowsHostDeps) ReadRegString(root, subKey, name string) (string, bool
 	if r1 != 0 {
 		return "", false
 	}
-	defer procImagerRegCloseKey.Call(handle)
+	defer func() { _, _, _ = procImagerRegCloseKey.Call(handle) }()
 
 	valPtr, err := syscall.UTF16PtrFromString(name)
 	if err != nil {

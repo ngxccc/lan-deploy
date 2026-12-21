@@ -109,4 +109,3 @@ func defaultSystemRoot() string {
 	}
 	return `C:\Windows`
 }
-

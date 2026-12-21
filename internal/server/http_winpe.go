@@ -174,7 +174,7 @@ func (h *HTTPHandler) handleBootWinPEUEFI(w http.ResponseWriter, r *http.Request
 	}
 
 	if _, err := resolveSafeFile(h.scanner.BootAssetsDir(), "ipxe.efi"); err != nil {
-		log.Printf("WARN: WinPE UEFI requested %s/ipxe.efi but bootassets/ipxe.efi is missing (%v) — run Update in WebUI to download ipxe.efi", cleanRel, err)
+		log.Printf("WARN: WinPE UEFI requested ipxe.efi but bootassets/ipxe.efi is missing (%v) — run Update in WebUI to download ipxe.efi", err)
 	}
 	h.setPendingWinPE(clientIPFromRequest(r), cleanRel)
 	h.serveSafeFile(w, r, h.scanner.BootAssetsDir(), "ipxe.efi")
@@ -241,7 +241,7 @@ func (h *HTTPHandler) handleBootWinPEISO(w http.ResponseWriter, r *http.Request)
 			writeJSONError(w, http.StatusInternalServerError, "không thể mở file WinPE ISO")
 			return
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 
 		st, err := f.Stat()
 		if err != nil {

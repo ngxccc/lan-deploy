@@ -45,7 +45,7 @@ func detectUWFState(osVersion string) string {
 }
 
 func runUWFStep(ctx context.Context, out io.Writer, name string, args ...string) error {
-	fmt.Fprintf(out, "> %s %s\n", name, strings.Join(args, " "))
+	_, _ = fmt.Fprintf(out, "> %s %s\n", name, strings.Join(args, " "))
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -58,12 +58,12 @@ func applyUWFFreeze(ctx context.Context, osVersion string, out io.Writer) (strin
 	}
 	exe := uwfmgrPath()
 	if _, err := os.Stat(exe); err != nil {
-		fmt.Fprintln(out, "[UWF] Tính năng Client-UnifiedWriteFilter chưa cài — đang bật qua DISM...")
+		_, _ = fmt.Fprintln(out, "[UWF] Tính năng Client-UnifiedWriteFilter chưa cài — đang bật qua DISM...")
 		if err := runUWFStep(ctx, out, "dism.exe", "/Online", "/Enable-Feature", "/FeatureName:Client-UnifiedWriteFilter", "/All", "/NoRestart"); err != nil {
 			return contract.UWFStateNotInstalled, false, fmt.Errorf("không thể bật tính năng Client-UnifiedWriteFilter qua DISM: %w", err)
 		}
 		if _, statErr := os.Stat(exe); statErr != nil {
-			fmt.Fprintln(out, "[UWF] Đã bật tính năng UWF. Cần khởi động lại máy rồi bấm 'Bật đóng băng (UWF)' thêm 1 lần để khóa ổ C:.")
+			_, _ = fmt.Fprintln(out, "[UWF] Đã bật tính năng UWF. Cần khởi động lại máy rồi bấm 'Bật đóng băng (UWF)' thêm 1 lần để khóa ổ C:.")
 			return contract.UWFStatePendingEnable, true, nil
 		}
 	}
@@ -82,7 +82,7 @@ func applyUWFFreeze(ctx context.Context, osVersion string, out io.Writer) (strin
 	if err := runUWFStep(ctx, out, exe, "filter", "enable"); err != nil {
 		return contract.UWFStateDisabled, false, fmt.Errorf("không thể bật bộ lọc UWF: %w", err)
 	}
-	fmt.Fprintln(out, "[UWF] Đã cấu hình đóng băng ổ C: (Disk Overlay 4096 MB, loại trừ C:\\ProgramData\\LanDeploy). Đang khởi động lại để kích hoạt...")
+	_, _ = fmt.Fprintln(out, "[UWF] Đã cấu hình đóng băng ổ C: (Disk Overlay 4096 MB, loại trừ C:\\ProgramData\\LanDeploy). Đang khởi động lại để kích hoạt...")
 	return contract.UWFStatePendingEnable, true, nil
 }
 
@@ -97,6 +97,6 @@ func applyUWFUnfreeze(ctx context.Context, osVersion string, out io.Writer) (str
 	if err := runUWFStep(ctx, out, exe, "filter", "disable"); err != nil {
 		return contract.UWFStateEnabled, false, fmt.Errorf("không thể tắt bộ lọc UWF: %w", err)
 	}
-	fmt.Fprintln(out, "[UWF] Đã tắt đóng băng UWF. Đang khởi động lại máy để mở băng...")
+	_, _ = fmt.Fprintln(out, "[UWF] Đã tắt đóng băng UWF. Đang khởi động lại máy để mở băng...")
 	return contract.UWFStatePendingDisable, true, nil
 }

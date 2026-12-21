@@ -381,9 +381,9 @@ func (m *RuntimeNetworkManager) Apply(req contract.RuntimeNetworkUpdateRequest) 
 	m.pxeError = ""
 
 	var (
-		pxeCfg  pxe.Config
-		runCtx  context.Context
-		cfgErr  error
+		pxeCfg pxe.Config
+		runCtx context.Context
+		cfgErr error
 	)
 	if m.pxeEnabled {
 		pxeCfg, runCtx, cfgErr = m.buildPXEConfigLocked()

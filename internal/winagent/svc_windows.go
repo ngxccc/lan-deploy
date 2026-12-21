@@ -149,12 +149,12 @@ func installWindowsService(exePath, configDir string, stdout io.Writer) error {
 		"start=", "auto",
 		"DisplayName=", contract.WinAgentServiceDisplayName,
 	).CombinedOutput(); err != nil {
-		return fmt.Errorf("sc create thất bại: %v (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("sc create thất bại: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	// Configure auto-restart on failure so self-update exits cleanly and SCM restarts on the new binary.
 	_ = exec.CommandContext(ctx, "sc.exe", "failure", contract.WinAgentServiceName, "reset=", "60", "actions=", "restart/3000/restart/5000/restart/10000").Run()
 	if out, err := exec.CommandContext(ctx, "sc.exe", "start", contract.WinAgentServiceName).CombinedOutput(); err != nil {
-		return fmt.Errorf("sc start thất bại: %v (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("sc start thất bại: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	_, _ = fmt.Fprintf(stdout, "[OK] Đã cài đặt và khởi chạy Windows Service %s.\n", contract.WinAgentServiceName)
 	return nil
@@ -175,7 +175,7 @@ const (
 )
 
 func scheduleDetachedUninstall(configDir string) error {
-	cmd := exec.Command("cmd.exe")
+	cmd := exec.CommandContext(context.Background(), "cmd.exe")
 	cmd.Dir = os.TempDir()
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
@@ -188,9 +188,9 @@ func scheduleDetachedUninstall(configDir string) error {
 func triggerWindowsPowerAction(action string) error {
 	switch action {
 	case "reboot":
-		return exec.Command("shutdown.exe", "/r", "/t", "5", "/f").Start()
+		return exec.CommandContext(context.Background(), "shutdown.exe", "/r", "/t", "5", "/f").Start()
 	case "shutdown":
-		return exec.Command("shutdown.exe", "/s", "/t", "5", "/f").Start()
+		return exec.CommandContext(context.Background(), "shutdown.exe", "/s", "/t", "5", "/f").Start()
 	default:
 		return fmt.Errorf("hành động nguồn không hợp lệ: %s", action)
 	}

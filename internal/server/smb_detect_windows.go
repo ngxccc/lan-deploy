@@ -61,7 +61,7 @@ func readWindowsLanmanSharesRegistry() ([]LocalSMBShare, error) {
 	if err := syscall.RegOpenKeyEx(syscall.HKEY_LOCAL_MACHINE, subkey, 0, syscall.KEY_READ, &handle); err != nil {
 		return nil, err
 	}
-	defer syscall.RegCloseKey(handle)
+	defer func() { _ = syscall.RegCloseKey(handle) }()
 
 	var shares []LocalSMBShare
 	nameBuf := make([]uint16, 256)

@@ -93,7 +93,7 @@ func IsAdministrator() (bool, error) {
 	if r1 == 0 {
 		return false, fmt.Errorf("AllocateAndInitializeSid: %w", err)
 	}
-	defer procFreeSid.Call(adminSID)
+	defer func() { _, _, _ = procFreeSid.Call(adminSID) }()
 
 	var isMember int32
 	r1, _, err = procCheckTokenMembership.Call(
@@ -125,7 +125,7 @@ func EnumWindowsDiskShares() ([]LocalSMBShare, error) {
 		0,
 	)
 	if buf != nil {
-		defer procNetApiBufferFree.Call(uintptr(unsafe.Pointer(buf)))
+		defer func() { _, _, _ = procNetApiBufferFree.Call(uintptr(unsafe.Pointer(buf))) }()
 	}
 	if r0 != 0 {
 		return nil, fmt.Errorf("NetShareEnum(level 2): %w", syscall.Errno(r0))

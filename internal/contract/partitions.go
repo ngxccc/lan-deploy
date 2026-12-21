@@ -105,10 +105,8 @@ func ValidateCustomPartitions(parts []PartitionSpec) error {
 			if i != len(parts)-1 {
 				return fmt.Errorf("chế độ \"Phần còn lại\" chỉ áp dụng cho phân vùng cuối cùng (%s:)", PartitionLetter(len(parts)-1))
 			}
-		} else {
-			if p.SizeGB < MinCustomPartitionSizeGiB {
-				return fmt.Errorf("dung lượng phân vùng %s: phải từ %d GiB trở lên", letter, MinCustomPartitionSizeGiB)
-			}
+		} else if p.SizeGB < MinCustomPartitionSizeGiB {
+			return fmt.Errorf("dung lượng phân vùng %s: phải từ %d GiB trở lên", letter, MinCustomPartitionSizeGiB)
 		}
 	}
 	return nil

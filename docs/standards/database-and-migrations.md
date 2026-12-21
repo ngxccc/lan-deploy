@@ -1,6 +1,6 @@
 # Persistence & Schema Evolution (No SQL DB)
 
-**Status:** SQL databases, ORMs, and migration runners are **N/A** for `lan-deploy` (Go 1.19+ stdlib-only, zero external dependencies).
+**Status:** SQL databases, ORMs, and migration runners are **N/A** for `lan-deploy` (Go 1.27+ stdlib-only, zero external dependencies).
 
 ## File-Backed State & Config Rules
 

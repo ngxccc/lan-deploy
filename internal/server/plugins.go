@@ -375,7 +375,7 @@ func (s *Scanner) listPostInstallPackFilesWithLimits(kind, name string, maxFiles
 		return nil, fmt.Errorf("loại gói không hợp lệ: %q (chỉ hỗ trợ drivers, tools hoặc office365)", kind)
 	}
 	if err := deploy.ValidateSafeAssetName(name); err != nil {
-		return nil, fmt.Errorf("%w: %v", errPathForbidden, err)
+		return nil, fmt.Errorf("%w: %w", errPathForbidden, err)
 	}
 
 	resolvedPack, info, err = resolveSafePath(baseDir, name)

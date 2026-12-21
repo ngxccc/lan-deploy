@@ -40,27 +40,21 @@ func buildDispatcher(goos string) *cli.Dispatcher {
 		Name:      "agent",
 		Summary:   "Run Linux PXE imaging & post-deploy agent",
 		AllowedOS: []string{"linux"},
-		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return app.RunAgent(ctx, args, stdout, stderr)
-		},
+		Run:       app.RunAgent,
 	})
 
 	mustRegister(cli.CommandSpec{
 		Name:      "prep-image",
 		Summary:   "Clean Windows junk, strip safe OEM drivers, pre-flight Sysprep, and shut down for WIM capture (Windows Admin)",
 		AllowedOS: []string{"windows"},
-		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return imager.RunPrepImageCLI(ctx, args, stdout, stderr)
-		},
+		Run:       imager.RunPrepImageCLI,
 	})
 
 	mustRegister(cli.CommandSpec{
 		Name:      "capture-wim",
 		Summary:   "Auto-detect Windows partition and capture a clean .wim/.esd image via DISM (WinPE/Windows Admin)",
 		AllowedOS: []string{"windows"},
-		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return imager.RunCaptureWIMCLI(ctx, args, stdout, stderr)
-		},
+		Run:       imager.RunCaptureWIMCLI,
 	})
 
 	mustRegister(cli.CommandSpec{

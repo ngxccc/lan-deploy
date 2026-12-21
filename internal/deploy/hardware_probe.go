@@ -71,8 +71,8 @@ func cleanDMIString(raw string) string {
 	return s
 }
 
-func readCleanDMI(dmiDir, field string) string {
-	return cleanDMIString(readTrimmedFile(filepath.Join(dmiDir, field)))
+func readCleanDMI(field string) string {
+	return cleanDMIString(readTrimmedFile(filepath.Join("/sys/class/dmi/id", field)))
 }
 
 // parseCPUInfo extracts CPU model name, physical core count, and logical thread count from /proc/cpuinfo content.
@@ -423,7 +423,7 @@ func probeSingleNTFSHostname(parentCtx context.Context, ntfsBin, hivexBin, partP
 	if err != nil {
 		return ""
 	}
-	defer os.RemoveAll(mntDir)
+	defer func() { _ = os.RemoveAll(mntDir) }()
 
 	mountCmd := exec.CommandContext(partCtx, ntfsBin, "-o", "ro,norecover", partPath, mntDir)
 	if err := mountCmd.Run(); err != nil {

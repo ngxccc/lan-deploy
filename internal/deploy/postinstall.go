@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -402,11 +403,11 @@ func copyAndVerifyWindowsRunner(srcPath, dstPath, expectedSHA256 string) (string
 	if err != nil {
 		return "", fmt.Errorf("open windows runner binary %q: %w", srcPath, err)
 	}
-	defer src.Close()
+	defer func() { _ = src.Close() }()
 
 	hdr := make([]byte, 512)
 	n, err := io.ReadFull(src, hdr)
-	if err != nil && err != io.ErrUnexpectedEOF {
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return "", fmt.Errorf("read windows runner header %q: %w", srcPath, err)
 	}
 	if n < 2 || !contract.IsValidPEHeader(hdr[:n]) {

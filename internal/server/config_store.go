@@ -174,7 +174,7 @@ func (s *ConfigStore) SetRuntimeNetwork(netCfg *contract.RuntimeNetworkConfig, p
 	if persist && s.persistFn != nil {
 		if err := s.persistFn(cloneConfig(next)); err != nil {
 			s.mode = prevMode
-			return fmt.Errorf("%w: %v", ErrConfigPersist, err)
+			return fmt.Errorf("%w: %w", ErrConfigPersist, err)
 		}
 	}
 	s.config = next
@@ -210,13 +210,11 @@ func (s *ConfigStore) InitImageFromScanner(scanner *Scanner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	needAuto := strings.TrimSpace(s.config.ImageName) == ""
-	if !needAuto {
+	if strings.TrimSpace(s.config.ImageName) != "" {
 		if img, ok := scanner.FindImage(s.config.ImageName); ok {
 			s.config.Engine = img.Engine
 			return
 		}
-		needAuto = true
 	}
 
 	images := scanner.ScanImages()
@@ -282,7 +280,7 @@ func (s *ConfigStore) Update(next contract.DeployConfig, scanner *Scanner) (prev
 	// Persist before committing in-memory state so disk failures never leave mutated config.
 	if s.persistFn != nil {
 		if err := s.persistFn(cloneConfig(next)); err != nil {
-			return contract.DeployConfig{}, contract.DeployConfig{}, fmt.Errorf("%w: %v", ErrConfigPersist, err)
+			return contract.DeployConfig{}, contract.DeployConfig{}, fmt.Errorf("%w: %w", ErrConfigPersist, err)
 		}
 	}
 

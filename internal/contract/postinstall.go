@@ -18,14 +18,14 @@ import (
 const (
 	ManifestSchemaVersion = 2
 
-	RouteSnapshot          = "/api/snapshot"
-	RouteWingetResolve     = "/api/winget/resolve"
-	RouteWingetDownload    = "/api/winget/download"
-	WingetCacheSubdir      = "winget-cache"
-	RouteWinRunnerMeta     = "/api/runner/windows/meta"
-	RouteWinRunnerBinary   = "/runner/windows/lan-deploy-agent.exe"
-	HeaderRunnerSHA256     = "X-LanDeploy-SHA256"
-	HeaderRunnerVersion    = "X-LanDeploy-Version"
+	RouteSnapshot        = "/api/snapshot"
+	RouteWingetResolve   = "/api/winget/resolve"
+	RouteWingetDownload  = "/api/winget/download"
+	WingetCacheSubdir    = "winget-cache"
+	RouteWinRunnerMeta   = "/api/runner/windows/meta"
+	RouteWinRunnerBinary = "/runner/windows/lan-deploy-agent.exe"
+	HeaderRunnerSHA256   = "X-LanDeploy-SHA256"
+	HeaderRunnerVersion  = "X-LanDeploy-Version"
 
 	PostInstallDirName               = "LanDeploy"
 	PostInstallRunOnceValueName      = "LanDeployPostInstall"
@@ -48,8 +48,6 @@ const (
 	MaxOnlineInstallerURLLen             = 2048
 	MaxOnlineInstallerArgsLen            = 256
 
-
-
 	// Group 1: system (Hệ thống, Hiệu năng & Phòng máy)
 	BuiltinTaskPowerLabNoSleep      = "power_lab_no_sleep"
 	BuiltinTaskPowerHighPerformance = "power_high_performance"
@@ -63,18 +61,18 @@ const (
 	BuiltinTaskLANNetworkFix        = "lan_network_fix"
 
 	// Group 2: explorer (File Explorer & Desktop)
-	BuiltinTaskExplorerShowFileExt        = "explorer_show_file_ext"
-	BuiltinTaskExplorerDisableGroupByDate = "explorer_disable_group_by_date"
-	BuiltinTaskExplorerShowHiddenFiles    = "explorer_show_hidden_files"
-	BuiltinTaskExplorerOpenThisPC         = "explorer_open_this_pc"
-	BuiltinTaskExplorerClassicContextMenu = "explorer_classic_context_menu"
-	BuiltinTaskExplorerShowDesktopIcons   = "explorer_show_desktop_icons"
-	BuiltinTaskExplorerCompactView        = "explorer_compact_view"
-	BuiltinTaskExplorerDisableRecentFiles = "explorer_disable_recent_files"
-	BuiltinTaskExplorerIconsOnly          = "explorer_icons_only"
-	BuiltinTaskExplorerShowTypeOverlay    = "explorer_show_type_overlay"
-	BuiltinTaskExplorerFolderSizeTips     = "explorer_folder_size_tips"
-	BuiltinTaskExplorerShowFullPath       = "explorer_show_full_path"
+	BuiltinTaskExplorerShowFileExt              = "explorer_show_file_ext"
+	BuiltinTaskExplorerDisableGroupByDate       = "explorer_disable_group_by_date"
+	BuiltinTaskExplorerShowHiddenFiles          = "explorer_show_hidden_files"
+	BuiltinTaskExplorerOpenThisPC               = "explorer_open_this_pc"
+	BuiltinTaskExplorerClassicContextMenu       = "explorer_classic_context_menu"
+	BuiltinTaskExplorerShowDesktopIcons         = "explorer_show_desktop_icons"
+	BuiltinTaskExplorerCompactView              = "explorer_compact_view"
+	BuiltinTaskExplorerDisableRecentFiles       = "explorer_disable_recent_files"
+	BuiltinTaskExplorerIconsOnly                = "explorer_icons_only"
+	BuiltinTaskExplorerShowTypeOverlay          = "explorer_show_type_overlay"
+	BuiltinTaskExplorerFolderSizeTips           = "explorer_folder_size_tips"
+	BuiltinTaskExplorerShowFullPath             = "explorer_show_full_path"
 	BuiltinTaskExplorerShowEmptyDrives          = "explorer_show_empty_drives"
 	BuiltinTaskExplorerShowMergeConflicts       = "explorer_show_merge_conflicts"
 	BuiltinTaskExplorerDisableSyncNotifications = "explorer_disable_sync_notifications"
@@ -857,7 +855,7 @@ func ExtractZipSafely(zipPath, destDir string, maxFiles int, maxBytes int64) (in
 	if err != nil {
 		return 0, 0, fmt.Errorf("extract zip: open archive: %w", err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	fileCount := 0
 	var totalBytes int64
@@ -917,13 +915,13 @@ func extractOne(f *zip.File, targetPath string, remaining int64) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 
 	out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return 0, err
 	}
-	defer out.Close()
+	defer func() { _ = out.Close() }()
 
 	n, err := io.Copy(out, io.LimitReader(rc, remaining+1))
 	if err != nil {

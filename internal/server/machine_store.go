@@ -126,7 +126,7 @@ func (s *MachineStore) Set(mac string, input contract.MachineIdentity) (contract
 
 	if s.persistFn != nil {
 		if err := s.persistFn(next); err != nil {
-			return contract.MachineIdentity{}, fmt.Errorf("%w: %v", ErrMachinePersist, err)
+			return contract.MachineIdentity{}, fmt.Errorf("%w: %w", ErrMachinePersist, err)
 		}
 	}
 

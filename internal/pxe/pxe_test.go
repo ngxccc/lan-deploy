@@ -272,7 +272,7 @@ func TestStandaloneDHCPLeaseAllocation(t *testing.T) {
 		DNS:        dns,
 	}, nil)
 
-	pool, err := newLeasePool(poolStart, poolEnd, srvIP, time.Hour)
+	pool, err := newLeasePool(poolStart, poolEnd, srvIP)
 	if err != nil {
 		t.Fatalf("newLeasePool: %v", err)
 	}
@@ -730,7 +730,7 @@ func TestLeasePoolExpiryAndReclaimWithFakeClock(t *testing.T) {
 
 func TestStandaloneDHCPInformReply(t *testing.T) {
 	srvIP := net.IPv4(192, 168, 50, 1).To4()
-	pool, err := newLeasePool(net.IPv4(192, 168, 50, 100), net.IPv4(192, 168, 50, 110), srvIP, time.Hour)
+	pool, err := newLeasePool(net.IPv4(192, 168, 50, 100), net.IPv4(192, 168, 50, 110), srvIP)
 	if err != nil {
 		t.Fatalf("newLeasePool: %v", err)
 	}
@@ -924,7 +924,7 @@ func TestStandaloneDHCPUEFIPXEAndHTTPClient(t *testing.T) {
 		Gateway:    srvIP,
 		DNS:        srvIP,
 	}, nil)
-	pool, err := newLeasePool(poolStart, poolEnd, srvIP, time.Hour)
+	pool, err := newLeasePool(poolStart, poolEnd, srvIP)
 	if err != nil {
 		t.Fatalf("newLeasePool: %v", err)
 	}

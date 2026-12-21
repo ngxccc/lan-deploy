@@ -221,7 +221,6 @@ func (m *WinAgentManager) SaveLog(id, content string) bool {
 	return true
 }
 
-// GetLog retrieves the latest execution log for a Windows agent.
 // GetStatus returns the latest tracked WinAgentStatus for one agent ID.
 func (m *WinAgentManager) GetStatus(id string) (contract.WinAgentStatus, bool) {
 	normID := normalizeClientID(id)

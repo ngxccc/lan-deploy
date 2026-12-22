@@ -696,6 +696,8 @@ func (r *AgentRunner) runCaptureStream(
 	lastOverall := 25.0
 	lastScanNotice := time.Time{}
 
+	progressEmit := r.startAsyncProgressEmitter(ctx)
+	defer progressEmit.Close()
 	err := r.host.RunStream(ctx, spec, func(line string) {
 		trimmed := strings.TrimSpace(line)
 		if trimmed != "" {
@@ -722,7 +724,7 @@ func (r *AgentRunner) runCaptureStream(
 			}
 			mu.Unlock()
 			if shouldSend {
-				_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+				progressEmit.Emit(contract.ProgressUpdate{
 					ClientID:        clientID,
 					State:           contract.StateDeploying,
 					ProgressPercent: overall,
@@ -741,7 +743,7 @@ func (r *AgentRunner) runCaptureStream(
 			}
 			mu.Unlock()
 			if shouldNotify {
-				_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+				progressEmit.Emit(contract.ProgressUpdate{
 					ClientID:        clientID,
 					State:           contract.StateDeploying,
 					ProgressPercent: 25,

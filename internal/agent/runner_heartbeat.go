@@ -13,7 +13,7 @@ import (
 const defaultDeployHeartbeatInterval = 10 * time.Second
 
 // startDeployHeartbeat sends lightweight periodic keepalive POSTs to /progress while an active
-// deploy or capture is running, preventing false stale-disconnect detection during silent stages
+// deploy or capture is running so silent stages do not trip stale-disconnect detection
 // such as disk sync, ntfsfix, or wimlib finalization.
 func (r *AgentRunner) startDeployHeartbeat(ctx context.Context, clientID string) func() {
 	if strings.TrimSpace(clientID) == "" {

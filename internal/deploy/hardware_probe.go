@@ -423,17 +423,29 @@ func probeSingleNTFSHostname(parentCtx context.Context, ntfsBin, hivexBin, partP
 	if err != nil {
 		return ""
 	}
-	defer func() { _ = os.RemoveAll(mntDir) }()
+	mounted := false
+	defer func() {
+		if mounted {
+			uCtx, uCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			uErr := exec.CommandContext(uCtx, "umount", mntDir).Run()
+			uCancel()
+			if uErr != nil {
+				lCtx, lCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				uErr = exec.CommandContext(lCtx, "umount", "-l", mntDir).Run()
+				lCancel()
+			}
+			if uErr != nil {
+				return
+			}
+		}
+		_ = os.RemoveAll(mntDir)
+	}()
 
 	mountCmd := exec.CommandContext(partCtx, ntfsBin, "-o", "ro,norecover", partPath, mntDir)
 	if err := mountCmd.Run(); err != nil {
 		return ""
 	}
-	defer func() {
-		uCtx, uCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer uCancel()
-		_ = exec.CommandContext(uCtx, "umount", mntDir).Run()
-	}()
+	mounted = true
 
 	hivePath := findCaseInsensitivePath(mntDir, []string{"Windows", "System32", "config", "SYSTEM"})
 	if hivePath == "" {

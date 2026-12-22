@@ -124,7 +124,7 @@ func NewConsoleLogger(opts ConsoleLoggerOptions) *ConsoleLogger {
 	}
 
 	if strings.TrimSpace(opts.InitLogPath) != "" {
-		if raw, err := os.ReadFile(opts.InitLogPath); err == nil && len(raw) > 0 {
+		if raw, err := readFileTail(opts.InitLogPath, l.maxBufBytes); err == nil && len(raw) > 0 {
 			l.appendBufferLocked(raw)
 		}
 	}
@@ -292,4 +292,27 @@ func (l *ConsoleLogger) appendBufferLocked(data []byte) {
 	trimmed = append(trimmed, tail...)
 	l.buf.Reset()
 	_, _ = l.buf.Write(trimmed)
+}
+
+func readFileTail(path string, maxBytes int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes <= 0 {
+		return nil, nil
+	}
+	readCap := int64(maxBytes)
+	if info.Size() > readCap {
+		if _, err := f.Seek(info.Size()-readCap, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(io.LimitReader(f, readCap))
 }

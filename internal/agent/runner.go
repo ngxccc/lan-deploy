@@ -23,6 +23,8 @@ import (
 	"lan-deploy/internal/deploy"
 )
 
+const maxControlResponseBytes = 1 << 20 // 1 MiB cap for control-plane HTTP responses
+
 // RunnerConfig configures an AgentRunner.
 type RunnerConfig struct {
 	ServerURL         string
@@ -39,10 +41,7 @@ type RunnerConfig struct {
 	Console           *ConsoleLogger
 }
 
-// AgentRunner orchestrates registration, polling, disk partitioning, image restore,
-// BCD patching, bootloader installation, offline hostname & Post-Install staging,
-// RTC sync, and post-deploy power actions through a single shared implementation
-// above the narrow HostAdapter and ArtifactTransport seams.
+// AgentRunner runs the client deploy and capture lifecycle over HostAdapter and ArtifactTransport.
 type AgentRunner struct {
 	serverURL         string
 	serverHost        string
@@ -401,7 +400,7 @@ func (r *AgentRunner) RegisterWithRetry(ctx context.Context, reg contract.Client
 			}
 			continue
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes))
 		_ = resp.Body.Close()
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 && readErr == nil {
@@ -456,7 +455,7 @@ func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFa
 			}
 			continue
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes))
 		_ = resp.Body.Close()
 
 		if resp.StatusCode == http.StatusNotFound && waitOnFailed {
@@ -1001,7 +1000,7 @@ func (r *AgentRunner) probeAndSelectTBIPartition(ctx context.Context, clientID, 
 				r.log("[DEPLOY] WARN: poll while waiting for TBI selection failed: %v", derr)
 			} else {
 				var poll contract.PollResponse
-				decErr := json.NewDecoder(pollResp.Body).Decode(&poll)
+				decErr := json.NewDecoder(io.LimitReader(pollResp.Body, maxControlResponseBytes)).Decode(&poll)
 				_ = pollResp.Body.Close()
 				if decErr == nil {
 					if poll.PowerAction != "" {

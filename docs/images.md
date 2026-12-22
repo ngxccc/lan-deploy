@@ -17,5 +17,5 @@
   - `Win10_Pro_LabA_C100G.tbi`
   - `Win11_24H2_Office.wim`
   - `Ubuntu24_Lab.img.zst`
-- **Lưu ý với SSD 120 GB:** Một ổ SSD 120 GB thực tế chỉ có dung lượng khả dụng khoảng **111.79 GiB**. Nếu tạo file `.tbi` của ổ `C:`, nên giữ dung lượng phân vùng nguồn ở mức **≤ 100 GB** (hoặc dùng chế độ scale/fit của `imagel`) để đảm bảo còn đủ khoảng trống cho phân vùng EFI (ESP ~100–260 MB) và MSR (16 MB) khi bung sang máy UEFI/GPT.
+- Với SSD 120 GB (thực tế ~111.79 GiB khả dụng), nên giữ phân vùng nguồn ở mức ≤ 100 GB (hoặc bật chế độ scale/fit của `imagel`) để chừa chỗ cho phân vùng EFI (ESP ~100-260 MB) và MSR (16 MB) khi bung sang máy UEFI/GPT.
 - Kiểm tra toàn vẹn file `.tbi` trước khi triển khai hàng loạt (ví dụ `sha256sum images/NVT.TBI` hoặc lệnh verify của TeraByte) để tránh lỗi `2233` do file ảnh lỗi.

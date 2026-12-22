@@ -17,7 +17,7 @@ Keep `internal/server` as a **single flat Go package** and decompose large modul
 ## Rationale
 
 - `QueueManager`, `ConfigStore`, `Scanner`, `PostInstallLogStore`, and domain HTTP handlers share direct in-process state under `QueueManager.mu`.
-- Splitting into sub-packages would introduce shallow adapter interfaces or risk circular imports purely to relocate files — failing the deletion test.
+- Splitting into sub-packages would introduce shallow adapter interfaces or risk circular imports purely to relocate files, failing the deletion test.
 - Keeping a single package preserves fast internal white-box tests (`package server`) and zero-overhead refactoring while still reducing individual file sizes to ~300–500 LOC.
 
 ## Consequences

@@ -195,6 +195,7 @@ func ScanLocalSubnet(ctx context.Context, opts LANScanOptions) (LANScanResult, e
 		ipSet[ip] = struct{}{}
 	}
 
+	normARP := make(map[string]string, len(arpTable))
 	mergedIPs := make(map[string]struct{}, len(outcomes)+len(arpTable)+1)
 	mergedIPs[serverIP] = struct{}{}
 	for ip := range outcomes {
@@ -204,16 +205,18 @@ func ScanLocalSubnet(ctx context.Context, opts LANScanOptions) (LANScanResult, e
 		if _, inSubnet := ipSet[ip]; !inSubnet {
 			continue
 		}
-		if normalizeMAC(mac) == "" {
+		cleaned := normalizeMAC(mac)
+		if cleaned == "" {
 			continue
 		}
+		normARP[ip] = cleaned
 		mergedIPs[ip] = struct{}{}
 	}
 
 	hosts := make([]LANHostProbe, 0, len(mergedIPs))
 	for ip := range mergedIPs {
 		out := outcomes[ip]
-		mac := normalizeMAC(arpTable[ip])
+		mac := normARP[ip]
 		isSrv := ip == serverIP
 		if isSrv {
 			out.pingOK = true
@@ -291,7 +294,15 @@ func probeTCPPort(ctx context.Context, ip string, port int, timeout time.Duratio
 	return true
 }
 
+var pingSem = make(chan struct{}, 16)
+
 func pingHostOnce(ctx context.Context, ip string, timeout time.Duration) (bool, float64) {
+	select {
+	case pingSem <- struct{}{}:
+		defer func() { <-pingSem }()
+	case <-ctx.Done():
+		return false, 0
+	}
 	ms := int(timeout / time.Millisecond)
 	if ms < 200 {
 		ms = 200

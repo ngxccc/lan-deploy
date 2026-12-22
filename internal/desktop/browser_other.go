@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"time"
 )
+
+const browserLaunchTimeout = 10 * time.Second
 
 // OpenDefaultBrowser opens url using xdg-open (Linux) or open (macOS).
 func OpenDefaultBrowser(url string) error {
@@ -15,10 +18,18 @@ func OpenDefaultBrowser(url string) error {
 	if runtime.GOOS == "darwin" {
 		bin = "open"
 	}
-	cmd := exec.CommandContext(context.Background(), bin, url)
+	ctx, cancel := context.WithTimeout(context.Background(), browserLaunchTimeout)
+	cmd := exec.CommandContext(ctx, bin, url)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
 	if err := cmd.Start(); err != nil {
+		cancel()
 		return fmt.Errorf("không thể mở trình duyệt bằng %s: %w", bin, err)
 	}
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		defer cancel()
+		_ = cmd.Wait()
+	}()
 	return nil
 }

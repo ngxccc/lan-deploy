@@ -37,7 +37,7 @@ Build trước binary `dist/lan-deploy` rồi chạy:
 ./scripts/build-initramfs.sh
 ```
 
-### 3. Tạo mẫu Windows BCD (`bootassets/bcd/`) — chỉ cần làm 1 lần
+### 3. Tạo mẫu Windows BCD (`bootassets/bcd/`) (chỉ cần làm 1 lần)
 
 Mở **PowerShell (Run as Administrator)** trên máy Windows 10/11 và chạy:
 
@@ -45,7 +45,7 @@ Mở **PowerShell (Run as Administrator)** trên máy Windows 10/11 và chạy:
 go run ./cmd/lan-deploy bcdgen
 ```
 
-Script tạo 2 đĩa ảo VHD tạm và dùng `bcdedit.exe` chính chủ của Microsoft để sinh ra 2 hive BCD hợp lệ 100% chứa đúng các giá trị giữ chỗ (placeholder) mà `internal/deploy/bcd.go` sẽ vá tự động khi bung máy:
+Lệnh này sao chép `System32\Config\BCD-Template` và dùng `bcdedit.exe` của Microsoft để sinh 2 hive BCD hợp lệ (không dùng VHD tạm) chứa các giá trị giữ chỗ mà `internal/deploy/bcd.go` tự động vá khi bung máy:
 
 | Mẫu BCD | Tham số giữ chỗ (Placeholder) | Giá trị cố định |
 | :--- | :--- | :--- |

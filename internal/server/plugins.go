@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -200,7 +201,8 @@ func (s *Scanner) FindImage(name string) (contract.ImageFile, bool) {
 		return contract.ImageFile{}, false
 	}
 	// Fast-path: direct os.Stat for an exact, clean filename before falling back to a full directory scan.
-	if !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, "/\\") && name != ".." {
+	// Skip direct os.Stat on Windows where NTFS is case-insensitive and Stat does not return canonical casing.
+	if runtime.GOOS != "windows" && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, "/\\") && name != ".." {
 		if engine, ok := classifyImageFile(name); ok {
 			if info, err := os.Stat(filepath.Join(s.ImagesDir(), name)); err == nil && !info.IsDir() {
 				engineReady := true

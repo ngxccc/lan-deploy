@@ -165,10 +165,9 @@ func EncodePacket(dst []byte, pkt Packet) ([]byte, error) {
 	binary.BigEndian.PutUint16(dst[18:20], uint16(len(pkt.Payload)))
 	copy(dst[HeaderSize:], pkt.Payload)
 
-	h := crc32.NewIEEE()
-	_, _ = h.Write(dst[0:20])
-	_, _ = h.Write(dst[HeaderSize:])
-	binary.BigEndian.PutUint32(dst[20:24], h.Sum32())
+	crc := crc32.Update(0, crc32.IEEETable, dst[0:20])
+	crc = crc32.Update(crc, crc32.IEEETable, dst[HeaderSize:])
+	binary.BigEndian.PutUint32(dst[20:24], crc)
 	return dst, nil
 }
 
@@ -191,10 +190,9 @@ func DecodePacket(raw []byte) (Packet, error) {
 	payload := raw[HeaderSize : HeaderSize+payloadLen]
 
 	wantCRC := binary.BigEndian.Uint32(raw[20:24])
-	h := crc32.NewIEEE()
-	_, _ = h.Write(raw[0:20])
-	_, _ = h.Write(payload)
-	if h.Sum32() != wantCRC {
+	crc := crc32.Update(0, crc32.IEEETable, raw[0:20])
+	crc = crc32.Update(crc, crc32.IEEETable, payload)
+	if crc != wantCRC {
 		return Packet{}, errors.New("crc32 mismatch")
 	}
 

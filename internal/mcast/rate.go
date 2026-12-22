@@ -17,15 +17,20 @@ type RateLimiter struct {
 	last        time.Time
 }
 
+const (
+	minPacingBurstBytes = 8 * DefaultChunkSize  // ~11 KiB
+	maxPacingBurstBytes = 16 * DefaultChunkSize // ~22 KiB; keeps bursts well below a single 175 KiB block for legacy NIC RX rings
+)
+
 func computeBurst(bytesPerSec float64) float64 {
-	// Burst of ~32 KiB (or 20ms worth, whichever is larger, capped at 256 KiB)
-	// keeps packet spacing smooth without excessive timer syscalls.
-	burst := bytesPerSec * 0.02
-	if burst < 32*1024 {
-		burst = 32 * 1024
+	// Burst of ~1ms worth of traffic, clamped to [11 KiB, 22 KiB], so Gigabit pacing
+	// never dumps an entire 128-packet block back-to-back into legacy NICs.
+	burst := bytesPerSec * 0.001
+	if burst < minPacingBurstBytes {
+		burst = minPacingBurstBytes
 	}
-	if burst > 256*1024 {
-		burst = 256 * 1024
+	if burst > maxPacingBurstBytes {
+		burst = maxPacingBurstBytes
 	}
 	return burst
 }

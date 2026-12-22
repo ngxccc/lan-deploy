@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -158,6 +159,25 @@ func OpenStream(ctx context.Context, cfg ReceiverConfig) (io.ReadCloser, error) 
 
 // ReceiveToWriter joins a multicast wave and writes verified in-order bytes into dst,
 // validating every block CRC32 and the final full-stream SHA-256 digest before returning nil.
+
+type pooledPacket struct {
+	pkt Packet
+	buf *[]byte
+}
+
+var rxPayloadPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, MaxChunkSize+64)
+		return &b
+	},
+}
+
+func releasePooledPacket(pp pooledPacket) {
+	if pp.buf != nil {
+		rxPayloadPool.Put(pp.buf)
+	}
+}
+
 func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -216,7 +236,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	}
 
 	readerCtx, cancelReaders := context.WithCancel(ctx)
-	pktCh := make(chan Packet, 512)
+	pktCh := make(chan pooledPacket, 512)
 	abortCh := make(chan string, 4)
 	readerDone := make(chan struct{})
 	startReader := func(conn *net.UDPConn, doneCh chan struct{}) {
@@ -231,21 +251,29 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			if derr != nil || pkt.SessionHash != sessHash {
 				continue
 			}
-			var payloadCopy []byte
+			var bp *[]byte
 			if len(pkt.Payload) > 0 {
-				payloadCopy = append([]byte(nil), pkt.Payload...)
+				if len(pkt.Payload) <= MaxChunkSize+64 {
+					bp = rxPayloadPool.Get().(*[]byte)
+					dst := (*bp)[:len(pkt.Payload)]
+					copy(dst, pkt.Payload)
+					pkt.Payload = dst
+				} else {
+					pkt.Payload = append([]byte(nil), pkt.Payload...)
+				}
 			}
-			pkt.Payload = payloadCopy
 			if pkt.Type == PacketAbort {
-				reason := strings.TrimSpace(string(payloadCopy))
+				reason := strings.TrimSpace(string(pkt.Payload))
 				select {
 				case abortCh <- reason:
 				default:
 				}
 			}
+			pp := pooledPacket{pkt: pkt, buf: bp}
 			select {
-			case pktCh <- pkt:
+			case pktCh <- pp:
 			case <-readerCtx.Done():
+				releasePooledPacket(pp)
 				return
 			}
 		}
@@ -279,7 +307,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	joinTicker := time.NewTicker(250 * time.Millisecond)
 	defer joinTicker.Stop()
 
-	var bufferedFirst []Packet
+	var bufferedFirst []pooledPacket
 
 	for !started {
 		select {
@@ -293,7 +321,9 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			if !joined {
 				sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
 			}
-		case pkt := <-pktCh:
+		case pp := <-pktCh:
+			pkt := pp.pkt
+			keepBuf := false
 			switch pkt.Type {
 			case PacketAbort:
 				return fmt.Errorf("đợt Multicast %s bị hủy: %s", cfg.SessionID, strings.TrimSpace(string(pkt.Payload)))
@@ -348,8 +378,12 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 				if !joined {
 					sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
 				}
-				bufferedFirst = append(bufferedFirst, pkt)
+				bufferedFirst = append(bufferedFirst, pp)
+				keepBuf = true
 				started = true
+			}
+			if !keepBuf {
+				releasePooledPacket(pp)
 			}
 		}
 	}
@@ -360,6 +394,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	blockData := make([]byte, blockChunks*chunkSize)
 	chunkReceived := make([]bool, blockChunks)
 	chunkLens := make([]int, blockChunks)
+	nackMaskBuf := make([]byte, bitmaskLen(blockChunks))
 	var (
 		expectedBlock       uint32
 		bytesWritten        int64
@@ -438,7 +473,10 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 				return false, nil
 			}
 
-			nackMask := make([]byte, bitmaskLen(numChunks))
+			nackMask := nackMaskBuf[:bitmaskLen(numChunks)]
+			for i := range nackMask {
+				nackMask[i] = 0
+			}
 			missing := false
 			blockByteLen := 0
 			for ci := 0; ci < numChunks; ci++ {
@@ -525,8 +563,9 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 		return false, nil
 	}
 
-	for _, pkt := range bufferedFirst {
-		done, herr := handlePacket(pkt)
+	for _, pp := range bufferedFirst {
+		done, herr := handlePacket(pp.pkt)
+		releasePooledPacket(pp)
 		if herr != nil {
 			return herr
 		}
@@ -551,9 +590,10 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			return ctx.Err()
 		case <-idleTimer.C:
 			return fmt.Errorf("hết thời gian chờ gói dữ liệu Multicast (%v) tại block %d", cfg.ReceiveTimeout, expectedBlock)
-		case pkt := <-pktCh:
+		case pp := <-pktCh:
 			select {
 			case reason := <-abortCh:
+				releasePooledPacket(pp)
 				return fmt.Errorf("đợt Multicast %s bị hủy: %s", cfg.SessionID, reason)
 			default:
 			}
@@ -565,7 +605,8 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			}
 			idleTimer.Reset(cfg.ReceiveTimeout)
 
-			done, herr := handlePacket(pkt)
+			done, herr := handlePacket(pp.pkt)
+			releasePooledPacket(pp)
 			if herr != nil {
 				return herr
 			}

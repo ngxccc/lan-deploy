@@ -167,12 +167,7 @@ func InspectWinPEISOReader(r io.ReaderAt, totalSize int64, isoName string) (*Win
 	}
 
 	plan.UEFIBootMgr = findUEFIBootMgr(r, files)
-	plan.LegacyBootMgr = findFirstFile(files,
-		"bootmgr.exe",
-		"boot/bootmgr.exe",
-		"bootmgr",
-		"boot/bootmgr",
-	)
+	plan.LegacyBootMgr = findLegacyBootMgr(r, files)
 
 	plan.InstallImage = findFirstFile(files,
 		"sources/install.wim",
@@ -1280,4 +1275,67 @@ func sdiCandidatePriority(isoPath string) int {
 	default:
 		return 3
 	}
+}
+
+// findLegacyBootMgr locates a Microsoft Legacy BIOS Windows Boot Manager (bootmgr or bootmgr.exe)
+// inside the ISO, falling back to binary signature inspection for renamed bootmgr files.
+func findLegacyBootMgr(r io.ReaderAt, files map[string]*WinPEISOFile) *WinPEISOFile {
+	if f := findFirstFile(files,
+		"bootmgr.exe",
+		"boot/bootmgr.exe",
+		"bootmgr",
+		"boot/bootmgr",
+	); f != nil {
+		return f
+	}
+	if r == nil {
+		return nil
+	}
+
+	var cands []*WinPEISOFile
+	for p, f := range files {
+		if f == nil || f.Size < 64*1024 || f.Size > 4*1024*1024 {
+			continue
+		}
+		if isBootImagePath(p) || strings.HasSuffix(p, ".efi") || strings.HasSuffix(p, ".sdi") || strings.HasSuffix(p, ".ttf") {
+			continue
+		}
+		cands = append(cands, f)
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		pi := sdiCandidatePriority(cands[i].ISOPath)
+		pj := sdiCandidatePriority(cands[j].ISOPath)
+		if pi != pj {
+			return pi < pj
+		}
+		return cands[i].ISOPath < cands[j].ISOPath
+	})
+	for _, f := range cands {
+		if isWindowsLegacyBootMgr(r, f) {
+			return f
+		}
+	}
+	return nil
+}
+
+func isWindowsLegacyBootMgr(r io.ReaderAt, f *WinPEISOFile) bool {
+	if r == nil || f == nil || f.Size < 64*1024 || f.Size > 4*1024*1024 {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(OpenISOFileReader(r, f), 4*1024*1024))
+	if err != nil || len(raw) < 64*1024 {
+		return false
+	}
+	if bytes.Contains(raw, []byte("BMXH")) && bytes.Contains(bytes.ToUpper(raw), []byte("BOOTMGR")) {
+		return true
+	}
+	if raw[0] == 'M' && raw[1] == 'Z' {
+		lower := bytes.ToLower(raw)
+		if bytes.Contains(lower, []byte("bootmgr.pdb")) ||
+			bytes.Contains(lower, []byte("bootmgr.exe")) ||
+			containsUTF16LEFold(raw, "bootmgr.exe") {
+			return true
+		}
+	}
+	return false
 }

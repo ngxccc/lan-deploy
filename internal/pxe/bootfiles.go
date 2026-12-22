@@ -239,7 +239,7 @@ func GenerateWinPEAutoBootIPXE(serverIP string, httpPort int, isoName string) st
 // GenerateWinPEWimbootIPXE generates an iPXE script that boots a WinPE ISO via wimboot
 // by streaming BCD, boot.sdi, and the resolved WIM file directly from inside the ISO.
 // If the ISO does not contain WinPE boot files, it falls back to HTTP sanboot.
-func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform string, plan *WinPEISOPlan) string {
+func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform string, plan *WinPEISOPlan, fallbackBootMgrName string) string {
 	baseURL := fmt.Sprintf("http://%s:%d", serverIP, httpPort)
 	cleanName := strings.TrimSpace(isoName)
 	escapedISO := escapeURLPath(cleanName)
@@ -264,8 +264,11 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 		bootMgr := plan.SelectBootMgrForPlatform(platform)
 
 		b.WriteString(fmt.Sprintf("echo Loading WinPE from %s (%s)...\n", cleanName, platLabel))
+		fallbackBM := strings.TrimSpace(fallbackBootMgrName)
 		if bootMgr != nil {
 			b.WriteString(fmt.Sprintf("echo   BootMgr  : %s\n", bootMgr.ISOPath))
+		} else if fallbackBM != "" {
+			b.WriteString(fmt.Sprintf("echo   BootMgr  : host fallback (%s)\n", fallbackBM))
 		}
 		b.WriteString(fmt.Sprintf("echo   BCD      : %s\n", bcd.ISOPath))
 		b.WriteString(fmt.Sprintf("echo   boot.sdi : %s\n", sdi.ISOPath))
@@ -282,6 +285,9 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 				}
 			}
 			b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", bmName, fileURL(bootMgr.ISOPath), bmName))
+		} else if fallbackBM != "" {
+			hostBMURL := fmt.Sprintf("%s%s%s/host-bootmgr?platform=%s", baseURL, contract.RouteBootWinPEISOPrefix, escapedISO, url.QueryEscape(platLabel))
+			b.WriteString(fmt.Sprintf("initrd --name %s %s %s || goto failed\n", fallbackBM, hostBMURL, fallbackBM))
 		}
 		if plan != nil && plan.IsWindowsSetup {
 			b.WriteString(fmt.Sprintf("echo   Mode     : Windows Setup ISO (%s)\n", plan.InstallImage.ISOPath))

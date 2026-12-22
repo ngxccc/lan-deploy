@@ -155,14 +155,7 @@ func InspectWinPEISOReader(r io.ReaderAt, totalSize int64, isoName string) (*Win
 		plan.LegacyBCD = findFileBySuffix(files, "/bcd", false)
 	}
 
-	plan.BootSDI = findFirstFile(files,
-		"boot/boot.sdi",
-		"sboot/boot.sdi",
-		"efi/microsoft/boot/boot.sdi",
-	)
-	if plan.BootSDI == nil {
-		plan.BootSDI = findFileBySuffix(files, "/boot.sdi", false)
-	}
+	plan.BootSDI = findBootSDI(r, files)
 
 	plan.UEFIWIM = resolveWIMForBCD(r, files, plan.UEFIBCD, true)
 	plan.LegacyWIM = resolveWIMForBCD(r, files, plan.LegacyBCD, false)
@@ -1218,4 +1211,73 @@ func isWindowsBootMgrEFI(r io.ReaderAt, f *WinPEISOFile) bool {
 		return true
 	}
 	return false
+}
+
+const (
+	isoMinSDIBytes = 4 * 1024
+	isoMaxSDIBytes = 16 * 1024 * 1024
+	sdiMagicHeader = "$SDI0001"
+)
+
+// findBootSDI locates the Windows System Deployment Image (boot.sdi) inside an ISO.
+// Rescue ISOs such as NHV-BOOT rename boot.sdi without a ".sdi" extension (e.g. Boot/nhvboot),
+// so after standard path/suffix lookups we scan candidate files for the "$SDI0001" magic header.
+func findBootSDI(r io.ReaderAt, files map[string]*WinPEISOFile) *WinPEISOFile {
+	if f := findFirstFile(files,
+		"boot/boot.sdi",
+		"sboot/boot.sdi",
+		"efi/microsoft/boot/boot.sdi",
+	); f != nil {
+		return f
+	}
+	if f := findFileBySuffix(files, "/boot.sdi", false); f != nil {
+		return f
+	}
+	if f := findFileBySuffix(files, ".sdi", false); f != nil {
+		return f
+	}
+	if r == nil {
+		return nil
+	}
+
+	var cands []*WinPEISOFile
+	for _, f := range files {
+		if f == nil || f.Size < isoMinSDIBytes || f.Size > isoMaxSDIBytes {
+			continue
+		}
+		if isBootImagePath(f.ISOPath) {
+			continue
+		}
+		cands = append(cands, f)
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		pi := sdiCandidatePriority(cands[i].ISOPath)
+		pj := sdiCandidatePriority(cands[j].ISOPath)
+		if pi != pj {
+			return pi < pj
+		}
+		return cands[i].ISOPath < cands[j].ISOPath
+	})
+
+	var hdr [8]byte
+	for _, f := range cands {
+		rs := OpenISOFileReader(r, f)
+		if _, err := io.ReadFull(rs, hdr[:]); err == nil && string(hdr[:]) == sdiMagicHeader {
+			return f
+		}
+	}
+	return nil
+}
+
+func sdiCandidatePriority(isoPath string) int {
+	switch {
+	case strings.HasPrefix(isoPath, "boot/"):
+		return 0
+	case strings.HasPrefix(isoPath, "sboot/"):
+		return 1
+	case strings.HasPrefix(isoPath, "efi/"):
+		return 2
+	default:
+		return 3
+	}
 }

@@ -300,7 +300,17 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 		b.WriteString("boot || goto failed\n")
 	} else {
 		isoURL := fmt.Sprintf("%s%s%s", baseURL, contract.RouteWinPEPrefix, escapedISO)
-		b.WriteString(fmt.Sprintf("echo No WinPE BCD/boot.sdi/WIM found in %s; trying HTTP sanboot...\n", cleanName))
+		missing := make([]string, 0, 3)
+		if bcd == nil {
+			missing = append(missing, "BCD")
+		}
+		if sdi == nil {
+			missing = append(missing, "boot.sdi")
+		}
+		if wim == nil {
+			missing = append(missing, "WIM")
+		}
+		b.WriteString(fmt.Sprintf("echo No WinPE BCD/boot.sdi/WIM found in %s (missing: %s); trying HTTP sanboot...\n", cleanName, strings.Join(missing, ", ")))
 		b.WriteString(fmt.Sprintf("sanboot --no-describe %s || goto failed\n", isoURL))
 	}
 

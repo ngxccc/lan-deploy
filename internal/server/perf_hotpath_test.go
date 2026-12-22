@@ -146,7 +146,7 @@ func TestQueueSnapshotAndPollClientConcurrentRaceSafety(t *testing.T) {
 
 	client := q.RegisterClient(contract.ClientRegistration{
 		MAC:      "aa:bb:cc:dd:ee:01",
-		IP: "127.0.0.2",
+		IP:       "127.0.0.2",
 		Firmware: contract.FirmwareUEFI,
 	})
 

@@ -60,7 +60,10 @@ var (
 )
 
 func setWinServiceStatus(state uint32) {
-	if svcStatusH == 0 {
+	svcMu.Lock()
+	h := svcStatusH
+	svcMu.Unlock()
+	if h == 0 {
 		return
 	}
 	st := serviceStatus{
@@ -70,7 +73,7 @@ func setWinServiceStatus(state uint32) {
 	if state == serviceRunning {
 		st.ControlsAccepted = serviceAcceptStop | serviceAcceptShutdown
 	}
-	_, _, _ = procSetServiceStatus.Call(svcStatusH, uintptr(unsafe.Pointer(&st)))
+	_, _, _ = procSetServiceStatus.Call(h, uintptr(unsafe.Pointer(&st)))
 }
 
 func svcCtrlHandler(control, eventType, eventData, context uintptr) uintptr {
@@ -94,7 +97,9 @@ func svcMain(argc uint32, argv **uint16) uintptr {
 	if h == 0 {
 		return 0
 	}
+	svcMu.Lock()
 	svcStatusH = h
+	svcMu.Unlock()
 	setWinServiceStatus(serviceStartPending)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -108,6 +113,7 @@ func svcMain(argc uint32, argv **uint16) uintptr {
 	if fn != nil {
 		runErr = fn(ctx)
 	}
+	cancel()
 	// Windows SCM only executes `sc failure` restart actions on a crash/non-zero exit,
 	// NOT when SERVICE_STOPPED is reported with exit code 0.
 	if errors.Is(runErr, errSelfUpdated) {
@@ -151,7 +157,7 @@ func installWindowsService(exePath, configDir string, stdout io.Writer) error {
 	).CombinedOutput(); err != nil {
 		return fmt.Errorf("sc create thất bại: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	// Configure auto-restart on failure so self-update exits cleanly and SCM restarts on the new binary.
+	// Configure SCM auto-restart on non-zero exit so self-update (os.Exit(1)) restarts on the new binary.
 	_ = exec.CommandContext(ctx, "sc.exe", "failure", contract.WinAgentServiceName, "reset=", "60", "actions=", "restart/3000/restart/5000/restart/10000").Run()
 	if out, err := exec.CommandContext(ctx, "sc.exe", "start", contract.WinAgentServiceName).CombinedOutput(); err != nil {
 		return fmt.Errorf("sc start thất bại: %w (%s)", err, strings.TrimSpace(string(out)))
@@ -186,14 +192,23 @@ func scheduleDetachedUninstall(configDir string) error {
 }
 
 func triggerWindowsPowerAction(action string) error {
+	var flag string
 	switch action {
 	case "reboot":
-		return exec.CommandContext(context.Background(), "shutdown.exe", "/r", "/t", "5", "/f").Start()
+		flag = "/r"
 	case "shutdown":
-		return exec.CommandContext(context.Background(), "shutdown.exe", "/s", "/t", "5", "/f").Start()
+		flag = "/s"
 	default:
 		return fmt.Errorf("hành động nguồn không hợp lệ: %s", action)
 	}
+	cmd := exec.CommandContext(context.Background(), "shutdown.exe", flag, "/t", "5", "/f")
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if cmd.Process != nil {
+		_ = cmd.Process.Release()
+	}
+	return nil
 }
 
 func collectPlatformModelAndOS() (string, string) {

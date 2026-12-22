@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"lan-deploy/internal/contract"
@@ -88,20 +89,68 @@ func DefaultDeps(stdout, stderr io.Writer) RunnerDeps {
 	}
 }
 
+const (
+	defaultCommandTimeout = 20 * time.Minute
+	maxCommandOutputBytes = 4 << 20 // 4 MiB cap per subprocess output
+)
+
+type tailCaptureBuffer struct {
+	mu  sync.Mutex
+	cap int
+	buf []byte
+}
+
+func (b *tailCaptureBuffer) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.cap <= 0 {
+		b.buf = append(b.buf, p...)
+		return len(p), nil
+	}
+	if len(p) >= b.cap {
+		b.buf = append(b.buf[:0], p[len(p)-b.cap:]...)
+		return len(p), nil
+	}
+	if overflow := len(b.buf) + len(p) - b.cap; overflow > 0 {
+		copy(b.buf, b.buf[overflow:])
+		b.buf = b.buf[:len(b.buf)-overflow]
+	}
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *tailCaptureBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
 func defaultRunCommand(ctx context.Context, workDir, name string, args ...string) CommandResult {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultCommandTimeout)
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	if strings.TrimSpace(workDir) != "" {
 		cmd.Dir = workDir
 	}
-	out, err := cmd.CombinedOutput()
+	outBuf := &tailCaptureBuffer{cap: maxCommandOutputBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
+	err := cmd.Run()
+	out := outBuf.String()
 	if err == nil {
-		return CommandResult{Output: string(out), ExitCode: 0}
+		return CommandResult{Output: out, ExitCode: 0}
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return CommandResult{Output: string(out), ExitCode: exitErr.ExitCode()}
+		return CommandResult{Output: out, ExitCode: exitErr.ExitCode()}
 	}
-	return CommandResult{Output: string(out), ExitCode: -1, Err: err}
+	return CommandResult{Output: out, ExitCode: -1, Err: err}
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {
@@ -137,6 +186,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 type runnerState struct {
 	baseDir      string
 	logFile      string
+	logFD        *os.File
 	manifestPath string
 	deps         RunnerDeps
 	rebootNeeded bool
@@ -177,6 +227,13 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		logFile:      filepath.Join(absBase, "postinstall.log"),
 		manifestPath: filepath.Join(absBase, "manifest.json"),
 		deps:         deps,
+	}
+	if f, openErr := os.OpenFile(r.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); openErr == nil {
+		r.logFD = f
+		defer func() {
+			_ = r.logFD.Close()
+			r.logFD = nil
+		}()
 	}
 
 	r.writeLog("=== LAN Deploy Windows Post-Install started ===")
@@ -404,8 +461,9 @@ func (r *runnerState) resolveOfflineNICDir(manifestDir string) string {
 func (r *runnerState) writeLog(msg string) {
 	ts := r.deps.Now().Format("2006-01-02 15:04:05")
 	line := fmt.Sprintf("[%s] %s\r\n", ts, msg)
-	f, err := os.OpenFile(r.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err == nil {
+	if r.logFD != nil {
+		_, _ = r.logFD.WriteString(line)
+	} else if f, err := os.OpenFile(r.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 		_, _ = f.WriteString(line)
 		_ = f.Close()
 	}
@@ -467,7 +525,7 @@ func (r *runnerState) sendLog(ctx context.Context, m contract.PostInstallManifes
 	if m.SkipPXEReporting || strings.TrimSpace(m.ServerURL) == "" || strings.TrimSpace(m.ClientID) == "" {
 		return
 	}
-	raw, err := os.ReadFile(r.logFile)
+	raw, err := readLogFileTail(r.logFile, contract.MaxPostInstallLogBytes+4)
 	if err != nil || len(raw) == 0 {
 		return
 	}
@@ -816,4 +874,27 @@ func (r *runnerState) runInstallWinAgent(ctx context.Context, manifest contract.
 		return
 	}
 	r.writeLog("LanDeployAgent Windows Service installed and started successfully")
+}
+
+func readLogFileTail(path string, maxBytes int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes <= 0 {
+		return nil, nil
+	}
+	readCap := int64(maxBytes)
+	if info.Size() > readCap {
+		if _, err := f.Seek(info.Size()-readCap, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(io.LimitReader(f, readCap))
 }

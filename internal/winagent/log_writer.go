@@ -1,23 +1,28 @@
 package winagent
 
 import (
-	"bytes"
 	"io"
 	"sync"
 )
 
-// safeCaptureWriter captures job output in a thread-safe buffer and mirrors it to an
+const defaultMaxCaptureLogBytes = 2 << 20 // 2 MiB tail cap per job log
+
+// safeCaptureWriter captures job output in a bounded thread-safe tail buffer and mirrors it to an
 // optional writer on a best-effort basis. Under Windows Session 0 Services, os.Stdout
 // and os.Stderr have invalid handles ("write /dev/stdout: The handle is invalid."), so
 // mirror write errors must never abort os/exec output piping or drop captured logs.
 type safeCaptureWriter struct {
-	mu     sync.Mutex
-	buf    bytes.Buffer
-	mirror io.Writer
+	mu       sync.Mutex
+	maxBytes int
+	buf      []byte
+	mirror   io.Writer
 }
 
 func newSafeCaptureWriter(mirror io.Writer) *safeCaptureWriter {
-	return &safeCaptureWriter{mirror: mirror}
+	return &safeCaptureWriter{
+		maxBytes: defaultMaxCaptureLogBytes,
+		mirror:   mirror,
+	}
 }
 
 func (w *safeCaptureWriter) Write(p []byte) (int, error) {
@@ -26,7 +31,17 @@ func (w *safeCaptureWriter) Write(p []byte) (int, error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	_, _ = w.buf.Write(p)
+	if w.maxBytes <= 0 {
+		w.buf = append(w.buf, p...)
+	} else if len(p) >= w.maxBytes {
+		w.buf = append(w.buf[:0], p[len(p)-w.maxBytes:]...)
+	} else {
+		if overflow := len(w.buf) + len(p) - w.maxBytes; overflow > 0 {
+			copy(w.buf, w.buf[overflow:])
+			w.buf = w.buf[:len(w.buf)-overflow]
+		}
+		w.buf = append(w.buf, p...)
+	}
 	if w.mirror != nil && w.mirror != io.Discard {
 		_, _ = w.mirror.Write(p)
 	}
@@ -36,7 +51,7 @@ func (w *safeCaptureWriter) Write(p []byte) (int, error) {
 func (w *safeCaptureWriter) Bytes() []byte {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	out := make([]byte, w.buf.Len())
-	copy(out, w.buf.Bytes())
+	out := make([]byte, len(w.buf))
+	copy(out, w.buf)
 	return out
 }

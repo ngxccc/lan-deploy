@@ -108,8 +108,7 @@ func IsAdministrator() (bool, error) {
 }
 
 // EnumWindowsDiskShares enumerates non-special local disk SMB shares via netapi32.dll!NetShareEnum
-// (level 2). Works natively on Windows 7/8/10/11 in <1ms with full UTF-16 Unicode paths and zero
-// PowerShell subprocesses (replacing PowerShell Get-SmbShare fallback).
+// (level 2) on Windows 7-11 without spawning PowerShell.
 func EnumWindowsDiskShares() ([]LocalSMBShare, error) {
 	var buf *shareInfo2
 	var entriesRead uint32

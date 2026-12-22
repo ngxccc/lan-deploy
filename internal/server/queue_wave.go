@@ -346,7 +346,7 @@ func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced
 
 	ctx, cancel := context.WithCancel(context.Background())
 	groupAddr := mcast.GroupAddrForPort(portBase)
-	srvNIC := q.getServerNICLocked(false, "", "")
+	srvNIC := q.cachedServerNICLocked()
 	clientSpeeds := make([]int, 0, len(batch))
 	for _, c := range batch {
 		if c.Registration.NIC != nil && c.Registration.NIC.SpeedMbps > 0 {

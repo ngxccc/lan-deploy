@@ -61,6 +61,7 @@ type QueueManager struct {
 
 	serverNICCache            contract.ServerNetworkInfo
 	serverNICCacheAt          time.Time
+	serverNICRefreshing       bool
 	serverNICOverride         *contract.ServerNetworkInfo
 	probes                    probeScheduler
 	concurrencyThrottled      bool
@@ -999,7 +1000,7 @@ func (q *QueueManager) shouldThrottleUnicastLocked(cfg contract.DeployConfig, ac
 	if !cfg.NetworkAutoTune || active < 1 {
 		return false, ""
 	}
-	srvNIC := q.getServerNICLocked(false, "", "")
+	srvNIC := q.cachedServerNICLocked()
 	if srvNIC.SpeedMbps <= 0 {
 		return false, ""
 	}

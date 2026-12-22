@@ -78,9 +78,15 @@ type HTTPHandler struct {
 	winpeISOCache       map[string]cachedWinPEISO
 	sseMu               sync.Mutex
 	sseClients          map[chan []byte]struct{}
+	sseLastBroadcast    time.Time
+	sseBroadcastTimer   *time.Timer
+	sseClosed           bool
+	sseMinInterval      time.Duration
 	unsubscribeQueue    func()
 	closeOnce           sync.Once
 }
+
+const defaultSnapshotBroadcastMinInterval = 150 * time.Millisecond
 
 // NewHTTPHandler constructs an HTTPHandler decoupled from internal/pxe via callbacks.
 func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HTTPHandler {
@@ -117,6 +123,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		uploads:            NewUploadStore(uploadsDir),
 		consoleLogs:        opts.ConsoleLogs,
 		sseClients:         make(map[chan []byte]struct{}),
+		sseMinInterval:     defaultSnapshotBroadcastMinInterval,
 	}
 	if h.wingetResolver == nil {
 		h.wingetResolver = wingetpkg.NewResolver(nil)
@@ -142,12 +149,19 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 	return h
 }
 
-// Close detaches the HTTP handler's QueueManager subscription cleanly.
+// Close detaches the HTTP handler's QueueManager subscription and stops any pending SSE broadcast timer.
 func (h *HTTPHandler) Close() {
 	h.closeOnce.Do(func() {
 		if h.unsubscribeQueue != nil {
 			h.unsubscribeQueue()
 		}
+		h.sseMu.Lock()
+		h.sseClosed = true
+		if h.sseBroadcastTimer != nil {
+			h.sseBroadcastTimer.Stop()
+			h.sseBroadcastTimer = nil
+		}
+		h.sseMu.Unlock()
 	})
 }
 
@@ -408,7 +422,52 @@ func (h *HTTPHandler) buildSnapshot() contract.ServerSnapshot {
 }
 
 // BroadcastSnapshot pushes the latest ServerSnapshot to all connected SSE clients.
+// It skips snapshot construction entirely when no SSE listeners are connected and
+// coalesces rapid bursts (leading + trailing edge) to avoid saturating disk/CPU on
+// multi-client progress updates.
 func (h *HTTPHandler) BroadcastSnapshot() {
+	h.sseMu.Lock()
+	if h.sseClosed || len(h.sseClients) == 0 {
+		h.sseMu.Unlock()
+		return
+	}
+	minInterval := h.sseMinInterval
+	if minInterval <= 0 {
+		minInterval = defaultSnapshotBroadcastMinInterval
+	}
+	if !h.sseLastBroadcast.IsZero() {
+		if wait := minInterval - time.Since(h.sseLastBroadcast); wait > 0 {
+			if h.sseBroadcastTimer == nil {
+				h.sseBroadcastTimer = time.AfterFunc(wait, h.flushCoalescedSnapshot)
+			}
+			h.sseMu.Unlock()
+			return
+		}
+	}
+	h.sseLastBroadcast = time.Now()
+	if h.sseBroadcastTimer != nil {
+		h.sseBroadcastTimer.Stop()
+		h.sseBroadcastTimer = nil
+	}
+	h.sseMu.Unlock()
+
+	h.pushSnapshotNow()
+}
+
+func (h *HTTPHandler) flushCoalescedSnapshot() {
+	h.sseMu.Lock()
+	h.sseBroadcastTimer = nil
+	if h.sseClosed || len(h.sseClients) == 0 {
+		h.sseMu.Unlock()
+		return
+	}
+	h.sseLastBroadcast = time.Now()
+	h.sseMu.Unlock()
+
+	h.pushSnapshotNow()
+}
+
+func (h *HTTPHandler) pushSnapshotNow() {
 	snap := h.buildSnapshot()
 	payload, err := json.Marshal(snap)
 	if err != nil {
@@ -416,6 +475,10 @@ func (h *HTTPHandler) BroadcastSnapshot() {
 	}
 
 	h.sseMu.Lock()
+	if h.sseClosed || len(h.sseClients) == 0 {
+		h.sseMu.Unlock()
+		return
+	}
 	for ch := range h.sseClients {
 		select {
 		case ch <- payload:

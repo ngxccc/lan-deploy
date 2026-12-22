@@ -254,7 +254,12 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			var bp *[]byte
 			if len(pkt.Payload) > 0 {
 				if len(pkt.Payload) <= MaxChunkSize+64 {
-					bp = rxPayloadPool.Get().(*[]byte)
+					if pooled, ok := rxPayloadPool.Get().(*[]byte); ok && pooled != nil && cap(*pooled) >= len(pkt.Payload) {
+						bp = pooled
+					} else {
+						b := make([]byte, MaxChunkSize+64)
+						bp = &b
+					}
 					dst := (*bp)[:len(pkt.Payload)]
 					copy(dst, pkt.Payload)
 					pkt.Payload = dst

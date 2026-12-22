@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"lan-deploy/internal/contract"
+	"lan-deploy/internal/deploy"
 )
 
 func TestSplitPartitionDeviceAndBuildTeraByteCaptureCommand(t *testing.T) {
@@ -199,7 +201,7 @@ func TestAgentCaptureDryRunEndToEnd(t *testing.T) {
 }
 
 func TestBuildPartcloneCaptureCommand(t *testing.T) {
-	specZst, err := BuildPartcloneCaptureCommand("/dev/sda3", "/mnt/captures/win11.img.zst", "xpress")
+	specZst, err := BuildPartcloneCaptureCommand("/dev/sda3", "/mnt/captures/win11.img.zst", "xpress", false)
 	if err != nil {
 		t.Fatalf("BuildPartcloneCaptureCommand(.img.zst): %v", err)
 	}
@@ -213,7 +215,7 @@ func TestBuildPartcloneCaptureCommand(t *testing.T) {
 		t.Fatalf("unexpected zstd args: %v", specZst.Args)
 	}
 
-	specRaw, err := BuildPartcloneCaptureCommand("/dev/nvme0n1p3", "/mnt/captures/win11.partclone", "")
+	specRaw, err := BuildPartcloneCaptureCommand("/dev/nvme0n1p3", "/mnt/captures/win11.partclone", "", false)
 	if err != nil {
 		t.Fatalf("BuildPartcloneCaptureCommand(.partclone): %v", err)
 	}
@@ -222,5 +224,109 @@ func TestBuildPartcloneCaptureCommand(t *testing.T) {
 	}
 	if strings.Join(specRaw.Args, " ") != "-c -s /dev/nvme0n1p3 -o /mnt/captures/win11.partclone" {
 		t.Fatalf("unexpected raw partclone args: %v", specRaw.Args)
+	}
+}
+
+func TestCaptureLowRAMThreadCapAndStreamProgress(t *testing.T) {
+	if !isLowRAMHost(2 * 1024 * 1024 * 1024) {
+		t.Fatal("expected 2 GiB host to be flagged low-RAM")
+	}
+	if !isLowRAMHost(4 * 1024 * 1024 * 1024) {
+		t.Fatal("expected 4 GiB host to be flagged low-RAM")
+	}
+	if isLowRAMHost(8 * 1024 * 1024 * 1024) {
+		t.Fatal("did not expect 8 GiB host to be flagged low-RAM")
+	}
+	if isLowRAMHost(0) {
+		t.Fatal("did not expect unknown RAM (0) to be flagged low-RAM")
+	}
+
+	specLow, err := BuildPartcloneCaptureCommand("/dev/sda1", "/mnt/captures/nec.img.zst", "lzx", true)
+	if err != nil {
+		t.Fatalf("BuildPartcloneCaptureCommand(lowRAM): %v", err)
+	}
+	if got := strings.Join(specLow.Args, " "); got != "-T1 -3 -f -o /mnt/captures/nec.img.zst" {
+		t.Fatalf("expected -T1 on low-RAM partclone zstd, got %q", got)
+	}
+
+	wimLow := BuildWimlibCaptureArgs("/dev/sda1", "/mnt/captures/nec.wim", "Win10", "/tmp/w.cfg", "lzx", true)
+	if !strings.Contains(strings.Join(wimLow, " "), "--threads=1") {
+		t.Fatalf("expected --threads=1 on low-RAM wimlib capture, got %v", wimLow)
+	}
+	wimHigh := BuildWimlibCaptureArgs("/dev/sda1", "/mnt/captures/pc.wim", "Win10", "/tmp/w.cfg", "lzx", false)
+	if strings.Contains(strings.Join(wimHigh, " "), "--threads=1") {
+		t.Fatalf("did not expect --threads=1 on high-RAM wimlib capture, got %v", wimHigh)
+	}
+}
+
+type mockCaptureStreamHost struct {
+	DryRunHost
+	lines []string
+	err   error
+}
+
+func (m *mockCaptureStreamHost) RunStream(ctx context.Context, spec deploy.CommandSpec, onLine func(string)) error {
+	for _, l := range m.lines {
+		if onLine != nil {
+			onLine(l)
+		}
+	}
+	return m.err
+}
+
+func TestRunCaptureStreamProgressAndErrorTail(t *testing.T) {
+	var updates []contract.ProgressUpdate
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/progress") {
+			var upd contract.ProgressUpdate
+			_ = json.NewDecoder(r.Body).Decode(&upd)
+			updates = append(updates, upd)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	// 1. Wimlib Scanning + Archiving progress streams monotonically past 25%.
+	hostOK := &mockCaptureStreamHost{
+		lines: []string{
+			`Scanning "/dev/sda1"`,
+			`Archiving file data: 2048 MiB of 4096 MiB (50%) done`,
+			`Archiving file data: 4096 MiB of 4096 MiB (100%) done`,
+		},
+	}
+	runner, err := NewRunner(RunnerConfig{ServerURL: ts.URL, WorkDir: t.TempDir(), Mode: contract.AgentModeCapture}, hostOK, nil)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if err := runner.runCaptureStream(context.Background(), "cid-1", deploy.CommandSpec{Name: "wimlib-imagex"}, "WIMLIB", "Đang capture /dev/sda1 -> win.wim"); err != nil {
+		t.Fatalf("runCaptureStream(wimlib) unexpected error: %v", err)
+	}
+	if len(updates) < 3 {
+		t.Fatalf("expected >= 3 progress updates (scanning, 50%%, 100%%), got %d: %+v", len(updates), updates)
+	}
+	if !strings.Contains(updates[0].CurrentStep, "đang quét file nguồn") {
+		t.Fatalf("expected scanning notice first, got %q", updates[0].CurrentStep)
+	}
+	if updates[1].ProgressPercent <= 25.0 || updates[2].ProgressPercent < updates[1].ProgressPercent {
+		t.Fatalf("expected monotonic progress > 25%%, got %+v", updates)
+	}
+
+	// 2. Failure appends last lines as [output: ...] so WebUI displays the root cause.
+	hostFail := &mockCaptureStreamHost{
+		lines: []string{
+			"Elapsed: 00:01:00, Completed: 12.00%, Rate: 1.20GB/min,",
+			"ERROR: Input/output error reading sector 123456",
+		},
+		err: errors.New("exit status 1"),
+	}
+	runnerFail, err := NewRunner(RunnerConfig{ServerURL: ts.URL, WorkDir: t.TempDir(), Mode: contract.AgentModeCapture}, hostFail, nil)
+	if err != nil {
+		t.Fatalf("NewRunner fail: %v", err)
+	}
+	gotErr := runnerFail.runCaptureStream(context.Background(), "cid-1", deploy.CommandSpec{Name: "partclone.ntfs"}, "PARTCLONE", "Đang capture /dev/sda1 -> win.img.zst")
+	if gotErr == nil || !strings.Contains(gotErr.Error(), "Input/output error reading sector 123456") {
+		t.Fatalf("expected error to include output tail, got %v", gotErr)
 	}
 }

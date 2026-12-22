@@ -154,10 +154,23 @@ func (l *LiveHost) mountSMBMode(ctx context.Context, shareURL, username, passwor
 		baseOpt = "credentials=" + credPath + "," + accessMode
 	}
 
-	optionAttempts := []string{
-		baseOpt + ",vers=3.0",
-		baseOpt + ",vers=2.0",
-		baseOpt,
+	var optionAttempts []string
+	if writable {
+		// Prefer cache=none on writable capture mounts so multi-GB writes do not exhaust RAM
+		// in diskless PXE initramfs environments (2-4GB legacy clients), with fallback if unsupported.
+		optionAttempts = []string{
+			baseOpt + ",vers=3.0,cache=none",
+			baseOpt + ",vers=2.0,cache=none",
+			baseOpt + ",vers=3.0",
+			baseOpt + ",vers=2.0",
+			baseOpt,
+		}
+	} else {
+		optionAttempts = []string{
+			baseOpt + ",vers=3.0",
+			baseOpt + ",vers=2.0",
+			baseOpt,
+		}
 	}
 	var errs []string
 	for _, opt := range optionAttempts {

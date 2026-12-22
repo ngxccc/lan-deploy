@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lan-deploy/internal/contract"
@@ -460,9 +461,16 @@ func BuildTeraByteCaptureCommand(binaryPath, sourcePartPath, outputFile string, 
 	}, nil
 }
 
+const lowRAMThresholdBytes uint64 = 4 * 1024 * 1024 * 1024
+
+func isLowRAMHost(ramBytes uint64) bool {
+	return ramBytes > 0 && ramBytes <= lowRAMThresholdBytes
+}
+
 // BuildPartcloneCaptureCommand builds the block-level NTFS capture command via partclone.ntfs.
 // Outputs ending in .img.zst are streamed through zstd without creating an intermediate file.
-func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string) (deploy.CommandSpec, error) {
+// When lowRAM is true (<= 4 GiB), zstd is capped to -T1 to avoid OOM in diskless PXE initramfs.
+func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string, lowRAM bool) (deploy.CommandSpec, error) {
 	src := strings.TrimSpace(sourcePartPath)
 	out := strings.TrimSpace(outputFile)
 	if src == "" {
@@ -479,9 +487,13 @@ func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string
 		case "max", "lzms":
 			zstdLevel = "-9"
 		}
+		threadsFlag := "-T0"
+		if lowRAM {
+			threadsFlag = "-T1"
+		}
 		return deploy.CommandSpec{
 			Name: "zstd",
-			Args: []string{"-T0", zstdLevel, "-f", "-o", out},
+			Args: []string{threadsFlag, zstdLevel, "-f", "-o", out},
 			PipeFrom: &deploy.CommandSpec{
 				Name: "partclone.ntfs",
 				Args: []string{"-c", "-s", src, "-o", "-"},
@@ -492,6 +504,40 @@ func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string
 		Name: "partclone.ntfs",
 		Args: []string{"-c", "-s", src, "-o", out},
 	}, nil
+}
+
+// BuildWimlibCaptureArgs builds wimlib-imagex capture arguments, capping compression
+// worker threads to 1 on low-RAM (<= 4 GiB) clients to prevent OOM kills in initramfs.
+func BuildWimlibCaptureArgs(sourcePartPath, outputFile, imageName, cfgPath, compression string, lowRAM bool) []string {
+	imgName := strings.TrimSpace(imageName)
+	if imgName == "" {
+		imgName = "Windows"
+	}
+	compFlag := "--compress=LZX"
+	extraArgs := []string{}
+	switch strings.ToLower(strings.TrimSpace(compression)) {
+	case "xpress":
+		compFlag = "--compress=XPRESS"
+	case "lzms":
+		compFlag = "--compress=LZMS"
+		extraArgs = append(extraArgs, "--solid")
+	case "none":
+		compFlag = "--compress=NONE"
+	}
+	args := []string{
+		"capture",
+		sourcePartPath,
+		outputFile,
+		imgName,
+		compFlag,
+		"--config=" + cfgPath,
+		"--check",
+	}
+	if lowRAM {
+		args = append(args, "--threads=1")
+	}
+	args = append(args, extraArgs...)
+	return args
 }
 
 // ExecuteCapture mounts the writable captures/ SMB share and captures the discovered Windows NTFS
@@ -559,6 +605,11 @@ func (r *AgentRunner) ExecuteCapture(
 	}
 	defer unmountSMB()
 
+	lowRAM := isLowRAMHost(reg.RAMBytes)
+	if lowRAM {
+		r.log("[CAPTURE] Low-RAM host detected (%d MiB <= 4096 MiB): capping capture compression to 1 thread", reg.RAMBytes/(1024*1024))
+	}
+
 	outFile := filepath.Join(smbMount, task.OutputName)
 	if task.Engine == contract.EngineTeraByte {
 		binaryPath := "imagel"
@@ -585,21 +636,7 @@ func (r *AgentRunner) ExecuteCapture(
 		return r.finishCapture(ctx, clientID, outFile, task.OutputName, "imagel", "DRYRUN-TBI", func() error {
 			restoreEnv := applyImagelEnv()
 			defer restoreEnv()
-			if err := r.host.RunStream(ctx, spec, func(line string) {
-				if trimmed := strings.TrimSpace(line); trimmed != "" {
-					r.log("[IMAGEL] %s", trimmed)
-				}
-				if pct, speed, ok := deploy.ParseProgress(line); ok {
-					mapped := 25 + pct*0.74
-					_ = r.ReportProgress(ctx, contract.ProgressUpdate{
-						ClientID:        clientID,
-						State:           contract.StateDeploying,
-						ProgressPercent: mapped,
-						SpeedMBps:       speed,
-						CurrentStep:     fmt.Sprintf("Đang capture %s -> %s (%.0f%%)...", part.Path, task.OutputName, pct),
-					})
-				}
-			}); err != nil {
+			if err := r.runCaptureStream(ctx, clientID, spec, "IMAGEL", fmt.Sprintf("Đang capture %s -> %s", part.Path, task.OutputName)); err != nil {
 				return fmt.Errorf("imagel capture failed: %w", err)
 			}
 			return nil
@@ -607,7 +644,7 @@ func (r *AgentRunner) ExecuteCapture(
 	}
 
 	if task.Engine == contract.EnginePartclone {
-		spec, err := BuildPartcloneCaptureCommand(part.Path, outFile, task.Compression)
+		spec, err := BuildPartcloneCaptureCommand(part.Path, outFile, task.Compression, lowRAM)
 		if err != nil {
 			return err
 		}
@@ -618,11 +655,7 @@ func (r *AgentRunner) ExecuteCapture(
 			r.log("[CAPTURE] Running %s %s", spec.Name, strings.Join(spec.Args, " "))
 		}
 		return r.finishCapture(ctx, clientID, outFile, task.OutputName, "partclone", "DRYRUN-PARTCLONE", func() error {
-			if err := r.host.RunStream(ctx, spec, func(line string) {
-				if trimmed := strings.TrimSpace(line); trimmed != "" {
-					r.log("[PARTCLONE] %s", trimmed)
-				}
-			}); err != nil {
+			if err := r.runCaptureStream(ctx, clientID, spec, "PARTCLONE", fmt.Sprintf("Đang capture %s -> %s", part.Path, task.OutputName)); err != nil {
 				return fmt.Errorf("partclone capture failed: %w", err)
 			}
 			return nil
@@ -635,43 +668,97 @@ func (r *AgentRunner) ExecuteCapture(
 	}
 	defer func() { _ = os.Remove(cfgPath) }()
 
-	imgName := strings.TrimSpace(task.ImageName)
-	if imgName == "" {
-		imgName = "Windows"
-	}
-
-	compFlag := "--compress=LZX"
-	extraArgs := []string{}
-	switch strings.ToLower(strings.TrimSpace(task.Compression)) {
-	case "xpress":
-		compFlag = "--compress=XPRESS"
-	case "lzms":
-		compFlag = "--compress=LZMS"
-		extraArgs = append(extraArgs, "--solid")
-	case "none":
-		compFlag = "--compress=NONE"
-	}
-
-	args := []string{
-		"capture",
-		part.Path,
-		outFile,
-		imgName,
-		compFlag,
-		"--config=" + cfgPath,
-		"--check",
-	}
-	args = append(args, extraArgs...)
+	args := BuildWimlibCaptureArgs(part.Path, outFile, task.ImageName, cfgPath, task.Compression, lowRAM)
+	spec := deploy.CommandSpec{Name: "wimlib-imagex", Args: args}
 
 	report(25, fmt.Sprintf("Đang capture %s -> %s (%s)...", part.Path, task.OutputName, strings.ToUpper(task.Compression)))
 	r.log("[CAPTURE] Running wimlib-imagex %s", strings.Join(args, " "))
 
 	return r.finishCapture(ctx, clientID, outFile, task.OutputName, "WIM", "DRYRUN-WIM", func() error {
-		if out, err := r.host.Run(ctx, deploy.CommandSpec{Name: "wimlib-imagex", Args: args}); err != nil {
-			return fmt.Errorf("wimlib-imagex capture failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		if err := r.runCaptureStream(ctx, clientID, spec, "WIMLIB", fmt.Sprintf("Đang capture %s -> %s", part.Path, task.OutputName)); err != nil {
+			return fmt.Errorf("wimlib-imagex capture failed: %w", err)
 		}
 		return nil
 	})
+}
+
+func (r *AgentRunner) runCaptureStream(
+	ctx context.Context,
+	clientID string,
+	spec deploy.CommandSpec,
+	logTag string,
+	stepPrefix string,
+) error {
+	var mu sync.Mutex
+	var tailLines []string
+	lastReport := r.now()
+	lastPct := -1.0
+	lastOverall := 25.0
+	lastScanNotice := time.Time{}
+
+	err := r.host.RunStream(ctx, spec, func(line string) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			r.log("[%s] %s", logTag, trimmed)
+			mu.Lock()
+			tailLines = append(tailLines, trimmed)
+			if len(tailLines) > 10 {
+				tailLines = tailLines[len(tailLines)-10:]
+			}
+			mu.Unlock()
+		}
+		if pct, speed, ok := deploy.ParseProgress(trimmed); ok {
+			overall := 25.0 + pct*0.74
+			now := r.now()
+			mu.Lock()
+			shouldSend := pct >= 100 || lastPct < 0 || pct-lastPct >= 2.0 || now.Sub(lastReport) >= time.Second
+			if shouldSend {
+				if overall < lastOverall {
+					overall = lastOverall
+				}
+				lastOverall = overall
+				lastPct = pct
+				lastReport = now
+			}
+			mu.Unlock()
+			if shouldSend {
+				_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+					ClientID:        clientID,
+					State:           contract.StateDeploying,
+					ProgressPercent: overall,
+					SpeedMBps:       speed,
+					CurrentStep:     fmt.Sprintf("%s (%.1f%%)...", stepPrefix, pct),
+				})
+			}
+			return
+		}
+		if logTag == "WIMLIB" && strings.Contains(strings.ToLower(trimmed), "scanning") {
+			now := r.now()
+			mu.Lock()
+			shouldNotify := lastPct < 0 && (lastScanNotice.IsZero() || now.Sub(lastScanNotice) >= 2*time.Second)
+			if shouldNotify {
+				lastScanNotice = now
+			}
+			mu.Unlock()
+			if shouldNotify {
+				_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+					ClientID:        clientID,
+					State:           contract.StateDeploying,
+					ProgressPercent: 25,
+					CurrentStep:     fmt.Sprintf("%s (đang quét file nguồn)...", stepPrefix),
+				})
+			}
+		}
+	})
+	if err != nil {
+		mu.Lock()
+		tail := strings.Join(tailLines, " | ")
+		mu.Unlock()
+		if tail != "" {
+			return fmt.Errorf("%w [output: %s]", err, tail)
+		}
+	}
+	return err
 }
 
 func (r *AgentRunner) finishCapture(

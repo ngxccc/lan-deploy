@@ -1546,3 +1546,29 @@ func TestInstallBootloaderUEFIDeduplicatesWindowsBootManager(t *testing.T) {
 		}
 	}
 }
+
+func TestRunCommandStreamEmitsUpstreamStderrLines(t *testing.T) {
+	spec := CommandSpec{
+		Name: "cat",
+		PipeFrom: &CommandSpec{
+			Name: "sh",
+			Args: []string{"-c", "printf 'Elapsed: 00:00:10, Completed: 42.50%%, Rate: 1.80GB/min,\r' >&2; echo payload"},
+		},
+	}
+	var lines []string
+	if err := RunCommandStream(context.Background(), spec, func(line string) {
+		lines = append(lines, line)
+	}); err != nil {
+		t.Fatalf("RunCommandStream pipeline failed: %v", err)
+	}
+	foundProgress := false
+	for _, l := range lines {
+		if pct, spd, ok := ParseProgress(l); ok && pct == 42.5 && spd > 0 {
+			foundProgress = true
+			break
+		}
+	}
+	if !foundProgress {
+		t.Fatalf("expected upstream stderr progress line to be streamed, got lines=%q", lines)
+	}
+}

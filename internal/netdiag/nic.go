@@ -93,7 +93,7 @@ func resolveServerInterface(ifaceName, serverIP string) *net.Interface {
 // ComputeAutoMulticastCeilingBps computes the multicast ceiling bitrate in bytes/sec.
 // When userMaxBitrate is non-empty, it is strictly respected as the hard ceiling.
 // Otherwise, 80% of the lowest known link speed among server and participating clients is used
-// (e.g. 100 Mbps -> ~10 MB/s, 1 Gbps -> ~100 MB/s, 2.5 Gbps -> ~250 MB/s), falling back to
+// (e.g. 100 Mbps -> ~10 MB/s, 1 Gbps -> ~100 MB/s, 2.5 Gbps -> ~250 MB/s). Falls back to
 // mcast.DefaultMaxBitrateBytesPerSec when link speeds are unknown.
 func ComputeAutoMulticastCeilingBps(serverSpeedMbps int, clientSpeedsMbps []int, userMaxBitrate string) (int64, string) {
 	if trimmed := strings.TrimSpace(userMaxBitrate); trimmed != "" {

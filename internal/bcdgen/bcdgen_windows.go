@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"lan-deploy/internal/contract"
@@ -20,7 +21,12 @@ import (
 
 const tempMountKey = `HKLM\LANDEPLOY_BCD_TMP`
 
+var bcdMountMu sync.Mutex
+
 func generateTemplates(outDir string) error {
+	bcdMountMu.Lock()
+	defer bcdMountMu.Unlock()
+
 	absOut, err := filepath.Abs(strings.TrimSpace(outDir))
 	if err != nil {
 		return fmt.Errorf("resolve output dir %q: %w", outDir, err)
@@ -31,12 +37,24 @@ func generateTemplates(outDir string) error {
 
 	uefiOut := filepath.Join(absOut, "bcd_uefi.template")
 	legacyOut := filepath.Join(absOut, "bcd_legacy.template")
+	uefiTmp := uefiOut + ".tmp"
+	legacyTmp := legacyOut + ".tmp"
+	defer func() {
+		_ = os.Remove(uefiTmp)
+		_ = os.Remove(legacyTmp)
+	}()
 
-	if err := generateUEFITemplate(uefiOut); err != nil {
+	if err := generateUEFITemplate(uefiTmp); err != nil {
 		return fmt.Errorf("generate UEFI BCD template: %w", err)
 	}
-	if err := generateLegacyTemplate(legacyOut); err != nil {
+	if err := generateLegacyTemplate(legacyTmp); err != nil {
 		return fmt.Errorf("generate Legacy BCD template: %w", err)
+	}
+	if err := os.Rename(uefiTmp, uefiOut); err != nil {
+		return fmt.Errorf("commit UEFI BCD template: %w", err)
+	}
+	if err := os.Rename(legacyTmp, legacyOut); err != nil {
+		return fmt.Errorf("commit Legacy BCD template: %w", err)
 	}
 
 	fmt.Printf("==> SUCCESS! Generated verified BCD templates in %s:\n", absOut)

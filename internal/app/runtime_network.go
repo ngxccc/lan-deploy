@@ -363,7 +363,6 @@ func (m *RuntimeNetworkManager) Apply(req contract.RuntimeNetworkUpdateRequest) 
 	}
 
 	m.opMu.Lock()
-	defer m.opMu.Unlock()
 
 	if err := m.stopPXE(); err != nil {
 		m.opts.Logf("[PXE] Cảnh báo dừng dịch vụ PXE cũ: %v", err)
@@ -422,6 +421,9 @@ func (m *RuntimeNetworkManager) Apply(req contract.RuntimeNetworkUpdateRequest) 
 			m.opts.Logf("[PXE] Lỗi khởi chạy lại PXE sau khi đổi cấu hình: %v", startErr)
 		}
 	}
+
+	// Release opMu before disk persistence and QueueManager callbacks to avoid lock-order inversions.
+	m.opMu.Unlock()
 
 	if m.opts.ConfigStore != nil {
 		pxeOn := req.PXEEnabled

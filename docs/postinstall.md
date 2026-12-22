@@ -26,8 +26,8 @@ Thư mục `<runtime-dir>/custom/postinstall/` chứa tài nguyên để máy tr
 
 ### 1. Driver Packs (`custom/postinstall/drivers/`)
 
-- **Driver mạng offline (`NICDriverPack`, bắt buộc `.zip`):** dùng cho dòng máy chưa có sẵn driver LAN trong ảnh Windows. Agent giải nén vào `C:\ProgramData\LanDeploy\nic-drivers\` ngay trong pha Linux PXE.
-- **Gói driver đầy đủ (`DriverPack`, thư mục hoặc `.zip`):** export nhanh từ máy mẫu bằng PowerShell (Admin):
+- Driver mạng offline (`NICDriverPack`, bắt buộc `.zip`): dùng cho dòng máy chưa có sẵn driver LAN trong ảnh Windows; agent giải nén vào `C:\ProgramData\LanDeploy\nic-drivers\` trong pha Linux PXE.
+- Gói driver đầy đủ (`DriverPack`, thư mục hoặc `.zip`): export từ máy mẫu bằng PowerShell (Admin):
   ```powershell
   Export-WindowsDriver -Online -Destination D:\ExportedDrivers
   ```
@@ -41,5 +41,5 @@ Thư mục `<runtime-dir>/custom/postinstall/` chứa tài nguyên để máy tr
 ### 3. Installers & Scripts (`custom/postinstall/scripts/`)
 
 - **Built-in Tasks** (không cần viết script, tick trực tiếp trên Web UI): tắt Sleep/Hibernate, tắt Fast Startup, múi giờ UTC+7 + NTP, bật RDP + mở port 3389, dọn `%TEMP%`.
-- **File `.msi` (Zero-Script Silent Install):** chép trực tiếp vào `custom/postinstall/scripts/`, runner tự chạy `msiexec.exe /i "<file.msi>" /qn /norestart`.
-- **Script tùy chỉnh (`.ps1`, `.cmd`, `.bat`):** đặt tiền tố số (`01-7zip.msi`, `02-custom.ps1`) để kiểm soát thứ tự chạy.
+- File `.msi`: chép vào `custom/postinstall/scripts/`; runner tự chạy `msiexec.exe /i "<file.msi>" /qn /norestart`.
+- Script tùy chỉnh (`.ps1`, `.cmd`, `.bat`): đặt tiền tố số (`01-7zip.msi`, `02-custom.ps1`) để kiểm soát thứ tự chạy.

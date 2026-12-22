@@ -797,3 +797,31 @@ func TestCheckMulticastSocket(t *testing.T) {
 		t.Fatalf("expected non-multicast IP to fail CheckMulticastSocket")
 	}
 }
+
+func TestEncodeDecodePacketZeroAllocAndBurstCap(t *testing.T) {
+	pkt := Packet{
+		Type:        PacketData,
+		SessionHash: 0x11223344,
+		BlockID:     7,
+		ChunkIdx:    3,
+		Payload:     bytes.Repeat([]byte("A"), DefaultChunkSize),
+	}
+	dst := make([]byte, HeaderSize+DefaultChunkSize)
+	encAllocs := testing.AllocsPerRun(100, func() {
+		raw, err := EncodePacket(dst, pkt)
+		if err != nil {
+			t.Fatalf("EncodePacket: %v", err)
+		}
+		if _, err := DecodePacket(raw); err != nil {
+			t.Fatalf("DecodePacket: %v", err)
+		}
+	})
+	if encAllocs != 0 {
+		t.Fatalf("expected 0 allocs/op for EncodePacket+DecodePacket, got %.1f", encAllocs)
+	}
+
+	rl := NewRateLimiter(DefaultMaxBitrateBytesPerSec)
+	if rl.burst > maxPacingBurstBytes {
+		t.Fatalf("expected RateLimiter burst <= %d, got %.0f", maxPacingBurstBytes, rl.burst)
+	}
+}

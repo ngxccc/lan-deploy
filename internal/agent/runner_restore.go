@@ -209,6 +209,8 @@ func (r *AgentRunner) runEngineWithProgress(
 		defer restoreEnv()
 	}
 
+	progressEmit := r.startAsyncProgressEmitter(ctx)
+	defer progressEmit.Close()
 	err := r.host.RunStream(ctx, spec, func(line string) {
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
 			mu.Lock()
@@ -241,7 +243,7 @@ func (r *AgentRunner) runEngineWithProgress(
 		}
 		mu.Unlock()
 		if shouldSend {
-			_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+			progressEmit.Emit(contract.ProgressUpdate{
 				ClientID:        clientID,
 				State:           contract.StateDeploying,
 				ProgressPercent: overall,
@@ -275,4 +277,48 @@ func resolveRestoreProgressPhase(line, defaultLabel string, startPct, span float
 	default:
 		return "", defaultLabel, startPct, span
 	}
+}
+
+const asyncProgressReportTimeout = 3 * time.Second
+
+type asyncProgressEmitter struct {
+	ch   chan contract.ProgressUpdate
+	done chan struct{}
+}
+
+func (r *AgentRunner) startAsyncProgressEmitter(ctx context.Context) *asyncProgressEmitter {
+	e := &asyncProgressEmitter{
+		ch:   make(chan contract.ProgressUpdate, 4),
+		done: make(chan struct{}),
+	}
+	go func() {
+		defer close(e.done)
+		for upd := range e.ch {
+			reqCtx, cancel := context.WithTimeout(ctx, asyncProgressReportTimeout)
+			_ = r.ReportProgress(reqCtx, upd)
+			cancel()
+		}
+	}()
+	return e
+}
+
+func (e *asyncProgressEmitter) Emit(upd contract.ProgressUpdate) {
+	select {
+	case e.ch <- upd:
+	default:
+		// Replace any stale unsent update with the latest progress frame.
+		select {
+		case <-e.ch:
+		default:
+		}
+		select {
+		case e.ch <- upd:
+		default:
+		}
+	}
+}
+
+func (e *asyncProgressEmitter) Close() {
+	close(e.ch)
+	<-e.done
 }

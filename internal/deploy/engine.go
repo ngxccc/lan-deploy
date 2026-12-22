@@ -58,6 +58,7 @@ var (
 	reNVMeDisk  = regexp.MustCompile(`^nvme(\d+)n(\d+)$`)
 	reMMCDisk   = regexp.MustCompile(`^mmcblk(\d+)$`)
 	reLetterDsk = regexp.MustCompile(`^(sd|hd|vd|xvd)([a-z])$`)
+	reTBIHexID  = regexp.MustCompile(`(?i)\b0x([0-9a-f]{1,2})\b`)
 )
 
 type parsedBlockDev struct {
@@ -249,7 +250,6 @@ func (a *TeraByteAdapter) BuildCommand(binaryPath string, req RestoreRequest) (C
 func ParseTeraByteImagePartitions(output string) []contract.TBIImagePartition {
 	seen := make(map[string]bool)
 	var parts []contract.TBIImagePartition
-	hexIDRe := regexp.MustCompile(`(?i)\b0x([0-9a-f]{1,2})\b`)
 	for _, rawLine := range strings.Split(output, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
@@ -265,7 +265,7 @@ func ParseTeraByteImagePartitions(output string) []contract.TBIImagePartition {
 			strings.Contains(lower, "terabyteinc.com") {
 			continue
 		}
-		m := hexIDRe.FindStringSubmatch(line)
+		m := reTBIHexID.FindStringSubmatch(line)
 		if len(m) < 2 {
 			continue
 		}

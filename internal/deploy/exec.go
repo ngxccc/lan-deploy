@@ -126,27 +126,33 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+const maxRunCommandOutputBytes = 8 << 20 // 8 MiB cap for buffered RunCommand output
+
 func (b *limitedBuffer) String() string {
 	return strings.TrimSpace(b.buf.String())
 }
 
-// RunCommand executes spec (including any PipeFrom pipeline) and returns the final stage's combined output.
-// Fails if any stage in the pipeline exits non-zero, preserving the underlying error chain.
+func (b *limitedBuffer) Bytes() []byte {
+	return b.buf.Bytes()
+}
+
+// RunCommand executes spec (including any PipeFrom pipeline) and returns the final stage's combined output
+// capped at 8 MiB. Fails if any stage in the pipeline exits non-zero.
 func RunCommand(ctx context.Context, spec CommandSpec) ([]byte, error) {
 	stages, err := spec.flattenStages()
 	if err != nil {
 		return nil, err
 	}
 
-	var finalOut bytes.Buffer
+	finalOut := &limitedBuffer{limit: maxRunCommandOutputBytes}
 	var outMu sync.Mutex
 	err = runPipeline(ctx, stages, nil, func(finalCmd *exec.Cmd) (func(), error) {
-		finalCmd.Stdout = &lockedWriter{mu: &outMu, w: &finalOut}
-		finalCmd.Stderr = &lockedWriter{mu: &outMu, w: &finalOut}
+		finalCmd.Stdout = &lockedWriter{mu: &outMu, w: finalOut}
+		finalCmd.Stderr = &lockedWriter{mu: &outMu, w: finalOut}
 		return func() {}, nil
 	})
 	if err != nil {
-		outStr := strings.TrimSpace(finalOut.String())
+		outStr := finalOut.String()
 		if outStr != "" {
 			return finalOut.Bytes(), fmt.Errorf("command %q failed: %w (output: %s)", spec.String(), err, outStr)
 		}
@@ -156,7 +162,7 @@ func RunCommand(ctx context.Context, spec CommandSpec) ([]byte, error) {
 }
 
 // RunCommandStream executes spec, streaming final-stage stdout/stderr and upstream-stage
-// stderr lines (split on '\n' or '\r') to onLine while ensuring every upstream stage exits cleanly.
+// stderr lines (split on '\n' or '\r') to onLine and checking that every upstream stage exits 0.
 func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)) error {
 	stages, err := spec.flattenStages()
 	if err != nil {

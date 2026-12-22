@@ -53,7 +53,7 @@ func PostInstallWindowsDirectCommand() string {
 	return contract.BuildDirectRunOnceCommand(PostInstallWindowsExePath, PostInstallWindowsBaseDir)
 }
 
-// ValidateSafeAssetName ensures a single-segment filename/folder name is safe across Linux, Windows, and HTTP.
+// ValidateSafeAssetName checks that name is a single path segment valid on Linux, Windows, and HTTP URLs.
 func ValidateSafeAssetName(name string) error {
 	return contract.ValidateSafeAssetName(name)
 }

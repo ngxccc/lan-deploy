@@ -215,7 +215,7 @@ func fetchHTTPBytes(ctx context.Context, client *http.Client, rawURL string) ([]
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, readErr := io.ReadAll(resp.Body)
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := strings.TrimSpace(string(body))
 		if len(snippet) > 256 {

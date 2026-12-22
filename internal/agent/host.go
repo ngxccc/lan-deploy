@@ -246,7 +246,7 @@ func (l *LiveHost) PowerAction(_ context.Context, action contract.PostAction) er
 }
 
 // DryRunHost simulates destructive Linux host calls (disk commands, mounts, power actions)
-// while providing real temporary mount directories with a minimal Windows tree skeleton so
+// backed by real temporary mount directories with a minimal Windows tree so
 // deploy.InstallBootloader, deploy.PatchOfflineHostname, and deploy.StagePostInstallOnWindows
 // execute their real staging and validation paths end-to-end.
 type DryRunHost struct {

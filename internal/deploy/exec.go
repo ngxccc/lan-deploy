@@ -140,7 +140,7 @@ func RunCommand(ctx context.Context, spec CommandSpec) ([]byte, error) {
 
 	var finalOut bytes.Buffer
 	var outMu sync.Mutex
-	err = runPipeline(ctx, stages, func(finalCmd *exec.Cmd) (func(), error) {
+	err = runPipeline(ctx, stages, nil, func(finalCmd *exec.Cmd) (func(), error) {
 		finalCmd.Stdout = &lockedWriter{mu: &outMu, w: &finalOut}
 		finalCmd.Stderr = &lockedWriter{mu: &outMu, w: &finalOut}
 		return func() {}, nil
@@ -155,15 +155,34 @@ func RunCommand(ctx context.Context, spec CommandSpec) ([]byte, error) {
 	return finalOut.Bytes(), nil
 }
 
-// RunCommandStream executes spec, streaming final-stage stdout and stderr lines (split on '\n' or '\r')
-// to onLine while ensuring every upstream stage exits cleanly.
+// RunCommandStream executes spec, streaming final-stage stdout/stderr and upstream-stage
+// stderr lines (split on '\n' or '\r') to onLine while ensuring every upstream stage exits cleanly.
 func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)) error {
 	stages, err := spec.flattenStages()
 	if err != nil {
 		return err
 	}
 
-	return runPipeline(ctx, stages, func(finalCmd *exec.Cmd) (func(), error) {
+	var lineMu sync.Mutex
+	emitLine := func(raw string) {
+		if onLine == nil {
+			return
+		}
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			return
+		}
+		lineMu.Lock()
+		onLine(line)
+		lineMu.Unlock()
+	}
+
+	var upstreamEmit func(string)
+	if onLine != nil {
+		upstreamEmit = emitLine
+	}
+
+	return runPipeline(ctx, stages, upstreamEmit, func(finalCmd *exec.Cmd) (func(), error) {
 		stdoutPipe, err := finalCmd.StdoutPipe()
 		if err != nil {
 			return nil, err
@@ -173,7 +192,6 @@ func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)
 			return nil, err
 		}
 
-		var lineMu sync.Mutex
 		var wg sync.WaitGroup
 		wg.Add(2)
 		scanStream := func(r io.Reader) {
@@ -182,15 +200,7 @@ func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)
 			scanner.Buffer(make([]byte, 4096), maxStreamLineBytes)
 			scanner.Split(scanLinesOrCR)
 			for scanner.Scan() {
-				if onLine == nil {
-					continue
-				}
-				line := strings.TrimSpace(scanner.Text())
-				if line != "" {
-					lineMu.Lock()
-					onLine(line)
-					lineMu.Unlock()
-				}
+				emitLine(scanner.Text())
 			}
 			// Always drain remaining bytes so a child writing an oversized line never deadlocks on a full pipe.
 			_, _ = io.Copy(io.Discard, r)
@@ -201,6 +211,39 @@ func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)
 			wg.Wait()
 		}, nil
 	})
+}
+
+type lineStreamWriter struct {
+	buf     *limitedBuffer
+	pending bytes.Buffer
+	onLine  func(string)
+}
+
+func (w *lineStreamWriter) Write(p []byte) (int, error) {
+	_, _ = w.buf.Write(p)
+	if w.onLine == nil {
+		return len(p), nil
+	}
+	for _, b := range p {
+		if b == '\n' || b == '\r' {
+			if w.pending.Len() > 0 {
+				w.onLine(w.pending.String())
+				w.pending.Reset()
+			}
+			continue
+		}
+		if w.pending.Len() < maxStreamLineBytes {
+			w.pending.WriteByte(b)
+		}
+	}
+	return len(p), nil
+}
+
+func (w *lineStreamWriter) Flush() {
+	if w.onLine != nil && w.pending.Len() > 0 {
+		w.onLine(w.pending.String())
+		w.pending.Reset()
+	}
 }
 
 type lockedWriter struct {
@@ -217,6 +260,7 @@ func (lw *lockedWriter) Write(p []byte) (int, error) {
 func runPipeline(
 	ctx context.Context,
 	stages []*CommandSpec,
+	onUpstreamStderrLine func(string),
 	attachFinal func(finalCmd *exec.Cmd) (waitIO func(), err error),
 ) error {
 	if ctx == nil {
@@ -228,6 +272,7 @@ func runPipeline(
 	n := len(stages)
 	cmds := make([]*exec.Cmd, n)
 	stderrBufs := make([]*limitedBuffer, n)
+	var streamWriters []*lineStreamWriter
 	var openFDs []*os.File
 	closeAllFDs := func() {
 		for _, f := range openFDs {
@@ -245,7 +290,13 @@ func runPipeline(
 		}
 		if i < n-1 {
 			buf := &limitedBuffer{limit: maxUpstreamStderrBytes}
-			cmd.Stderr = buf
+			if onUpstreamStderrLine != nil {
+				sw := &lineStreamWriter{buf: buf, onLine: onUpstreamStderrLine}
+				cmd.Stderr = sw
+				streamWriters = append(streamWriters, sw)
+			} else {
+				cmd.Stderr = buf
+			}
 			stderrBufs[i] = buf
 		}
 		cmds[i] = cmd
@@ -304,6 +355,9 @@ func runPipeline(
 	}
 	for i := n - 2; i >= 0; i-- {
 		waitErrs[i] = cmds[i].Wait()
+	}
+	for _, sw := range streamWriters {
+		sw.Flush()
 	}
 
 	var primaryErr error

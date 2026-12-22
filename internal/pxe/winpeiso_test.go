@@ -434,3 +434,45 @@ func TestInspectWinPEISODetectsBootMgrAndEmitsInitrd(t *testing.T) {
 		t.Fatalf("expected bootmgr initrd in BIOS script, got:\n%s", biosScript)
 	}
 }
+
+func TestInspectWinPEISO_NHVBootRenamedSDIByMagic(t *testing.T) {
+	bcdHive := make([]byte, 4096)
+	copy(bcdHive[0:4], "regf")
+	copy(bcdHive[512:], encodeUTF16LE(`\Boot\nhvboot`))
+	copy(bcdHive[600:], encodeUTF16LE(`\NHV\NHV-WPE.wim`))
+
+	sdiPayload := make([]byte, 8192)
+	copy(sdiPayload[0:8], "$SDI0001")
+
+	isoData := buildSyntheticJolietISO(t, map[string][]byte{
+		"Boot/BCD":               bcdHive,
+		"EFI/Microsoft/Boot/BCD": bcdHive,
+		"Boot/nhvboot":           sdiPayload,
+		"NHV/NHV-WPE.wim":        []byte("NHV-WINPE-DATA"),
+		"NHV/NHV-APPS.wim":       []byte("NHV-APPS-DATA"),
+	})
+
+	plan, err := InspectWinPEISOReader(bytes.NewReader(isoData), int64(len(isoData)), "NHV-BOOT-2026-V2600-EXTREME.iso")
+	if err != nil {
+		t.Fatalf("InspectWinPEISOReader failed: %v", err)
+	}
+	if plan.BootSDI == nil || plan.BootSDI.ISOPath != "boot/nhvboot" {
+		t.Fatalf("expected BootSDI boot/nhvboot via $SDI0001 magic, got %+v", plan.BootSDI)
+	}
+
+	for _, plat := range []string{"pcbios", "efi"} {
+		script := GenerateWinPEWimbootIPXE("192.168.1.200", 8080, "NHV-BOOT-2026-V2600-EXTREME.iso", plat, plan)
+		for _, want := range []string{
+			"kernel http://192.168.1.200:8080/boot/assets/wimboot",
+			"initrd --name nhvboot http://192.168.1.200:8080/boot/winpe-iso/NHV-BOOT-2026-V2600-EXTREME.iso/file?path=boot%2Fnhvboot nhvboot || goto failed",
+			"initrd --name nhv_nhv-wpe.wim http://192.168.1.200:8080/boot/winpe-iso/NHV-BOOT-2026-V2600-EXTREME.iso/file?path=nhv%2Fnhv-wpe.wim nhv_nhv-wpe.wim || goto failed",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("[%s] script missing %q\nfull script:\n%s", plat, want, script)
+			}
+		}
+		if strings.Contains(script, "sanboot") {
+			t.Errorf("[%s] unexpected sanboot fallback:\n%s", plat, script)
+		}
+	}
+}

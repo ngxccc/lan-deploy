@@ -42,9 +42,39 @@ func (q *QueueManager) SetServerNICOverride(info *contract.ServerNetworkInfo) {
 	q.mu.Unlock()
 }
 
-func (q *QueueManager) getServerNICLocked(forceRefresh bool, fallbackIP, fallbackIface string) contract.ServerNetworkInfo {
+// cachedServerNICLocked returns the active NIC override or cached NIC telemetry without performing I/O.
+// If the cache is empty or expired, it kicks off a single-flight asynchronous refresh outside q.mu.
+func (q *QueueManager) cachedServerNICLocked() contract.ServerNetworkInfo {
 	if q.serverNICOverride != nil {
 		return *q.serverNICOverride
+	}
+	if (q.serverNICCacheAt.IsZero() || time.Since(q.serverNICCacheAt) >= serverNICCacheTTL) && !q.serverNICRefreshing {
+		q.serverNICRefreshing = true
+		ip := strings.TrimSpace(q.serverIP)
+		iface := strings.TrimSpace(q.ifaceName)
+		go q.refreshServerNICAsync(iface, ip)
+	}
+	return q.serverNICCache
+}
+
+func (q *QueueManager) refreshServerNICAsync(iface, ip string) {
+	info := netdiag.ProbeServerNIC(iface, ip)
+	q.mu.Lock()
+	q.serverNICRefreshing = false
+	if q.serverNICOverride == nil {
+		q.serverNICCache = info
+		q.serverNICCacheAt = time.Now()
+	}
+	q.mu.Unlock()
+}
+
+// getServerNIC returns server NIC telemetry, probing the OS outside q.mu when the cache is expired.
+func (q *QueueManager) getServerNIC(forceRefresh bool, fallbackIP, fallbackIface string) contract.ServerNetworkInfo {
+	q.mu.RLock()
+	if q.serverNICOverride != nil {
+		info := *q.serverNICOverride
+		q.mu.RUnlock()
+		return info
 	}
 	ip := strings.TrimSpace(q.serverIP)
 	if ip == "" {
@@ -55,11 +85,23 @@ func (q *QueueManager) getServerNICLocked(forceRefresh bool, fallbackIP, fallbac
 		iface = strings.TrimSpace(fallbackIface)
 	}
 	if !forceRefresh && !q.serverNICCacheAt.IsZero() && time.Since(q.serverNICCacheAt) < serverNICCacheTTL {
-		return q.serverNICCache
+		info := q.serverNICCache
+		q.mu.RUnlock()
+		return info
 	}
+	q.mu.RUnlock()
+
 	info := netdiag.ProbeServerNIC(iface, ip)
+
+	q.mu.Lock()
+	if q.serverNICOverride != nil {
+		override := *q.serverNICOverride
+		q.mu.Unlock()
+		return override
+	}
 	q.serverNICCache = info
 	q.serverNICCacheAt = time.Now()
+	q.mu.Unlock()
 	return info
 }
 
@@ -209,8 +251,9 @@ func (q *QueueManager) TriggerClientNetProbe(clientID string) error {
 
 // TriggerAllNetProbes queues all pending clients for sequential HTTP probing and refreshes server NIC info.
 func (q *QueueManager) TriggerAllNetProbes() int {
+	q.getServerNIC(true, "", "")
+
 	q.mu.Lock()
-	q.getServerNICLocked(true, "", "")
 	queued := 0
 	for _, id := range q.clientOrder {
 		c, ok := q.clients[id]
@@ -227,11 +270,19 @@ func (q *QueueManager) TriggerAllNetProbes() int {
 	return queued
 }
 
-// RefreshStaticMulticastReadiness updates server NIC and socket readiness when no mini-burst has run yet.
-func (q *QueueManager) refreshStaticMulticastLocked(srv contract.ServerNetworkInfo, cfg contract.DeployConfig) {
+// refreshStaticMulticast checks multicast socket readiness outside q.mu and commits the result
+// if no active mini-burst probe is running, returning a safe snapshot copy.
+func (q *QueueManager) refreshStaticMulticast(srv contract.ServerNetworkInfo, cfg contract.DeployConfig) contract.MulticastProbeReport {
+	q.mu.RLock()
 	if q.probes.activeMC != nil {
-		return
+		rep := cloneMulticastProbeReport(q.probes.mcReport)
+		q.mu.RUnlock()
+		return rep
 	}
+	mcSvc := q.multicast
+	serverIP := q.serverIP
+	q.mu.RUnlock()
+
 	portBase := cfg.MulticastPortBase
 	if portBase <= 0 {
 		portBase = mcast.DefaultPortBase
@@ -239,23 +290,62 @@ func (q *QueueManager) refreshStaticMulticastLocked(srv contract.ServerNetworkIn
 	groupAddr := mcast.GroupAddrForPort(portBase)
 	socketOK := true
 	socketErr := ""
-	if q.multicast != nil {
-		if err := q.multicast.CheckSocket(groupAddr, q.serverIP, portBase); err != nil {
+	if mcSvc != nil {
+		if err := mcSvc.CheckSocket(groupAddr, serverIP, portBase); err != nil {
 			socketOK = false
 			socketErr = err.Error()
 		}
 	}
-	if q.probes.mcReport.CheckedAt == nil {
-		q.probes.mcReport = netdiag.ClassifyMulticastProbe(srv, socketOK, socketErr, nil)
-	} else {
-		q.probes.mcReport.SocketOK = socketOK
-		q.probes.mcReport.SocketError = socketErr
+
+	q.mu.Lock()
+	if q.probes.activeMC == nil {
+		if q.probes.mcReport.CheckedAt == nil {
+			q.probes.mcReport = netdiag.ClassifyMulticastProbe(srv, socketOK, socketErr, nil)
+		} else {
+			q.probes.mcReport.SocketOK = socketOK
+			q.probes.mcReport.SocketError = socketErr
+		}
 	}
+	rep := cloneMulticastProbeReport(q.probes.mcReport)
+	q.mu.Unlock()
+	return rep
 }
 
 // StartMulticastProbe checks server socket/NIC readiness and, when pending clients exist,
 // runs an in-memory ~1.5 MiB LDMC mini-burst test across all pending clients without touching client disks.
 func (q *QueueManager) StartMulticastProbe() (contract.MulticastProbeReport, error) {
+	q.mu.RLock()
+	if q.waves.active != nil {
+		q.mu.RUnlock()
+		return contract.MulticastProbeReport{}, errors.New("đang có đợt phát Multicast chạy — chờ hoàn tất trước khi kiểm tra Multicast")
+	}
+	if q.probes.activeMC != nil {
+		rep := cloneMulticastProbeReport(q.probes.mcReport)
+		q.mu.RUnlock()
+		return rep, nil
+	}
+	mcSvcCheck := q.multicast
+	serverIPCheck := q.serverIP
+	q.mu.RUnlock()
+
+	cfg := q.configStore.Get()
+	srv := q.getServerNIC(true, "", "")
+	portBase := cfg.MulticastPortBase
+	if portBase <= 0 {
+		portBase = mcast.DefaultPortBase
+	}
+	groupAddr := mcast.GroupAddrForPort(portBase)
+
+	socketOK := true
+	socketErr := ""
+	if mcSvcCheck == nil {
+		socketOK = false
+		socketErr = "dịch vụ Multicast chưa được khởi tạo"
+	} else if err := mcSvcCheck.CheckSocket(groupAddr, serverIPCheck, portBase); err != nil {
+		socketOK = false
+		socketErr = err.Error()
+	}
+
 	q.mu.Lock()
 	if q.waves.active != nil {
 		q.mu.Unlock()
@@ -265,24 +355,6 @@ func (q *QueueManager) StartMulticastProbe() (contract.MulticastProbeReport, err
 		rep := cloneMulticastProbeReport(q.probes.mcReport)
 		q.mu.Unlock()
 		return rep, nil
-	}
-
-	cfg := q.configStore.Get()
-	srv := q.getServerNICLocked(true, "", "")
-	portBase := cfg.MulticastPortBase
-	if portBase <= 0 {
-		portBase = mcast.DefaultPortBase
-	}
-	groupAddr := mcast.GroupAddrForPort(portBase)
-
-	socketOK := true
-	socketErr := ""
-	if q.multicast == nil {
-		socketOK = false
-		socketErr = "dịch vụ Multicast chưa được khởi tạo"
-	} else if err := q.multicast.CheckSocket(groupAddr, q.serverIP, portBase); err != nil {
-		socketOK = false
-		socketErr = err.Error()
 	}
 
 	now := time.Now()

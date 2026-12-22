@@ -144,7 +144,11 @@ func (s *Scanner) ScanPlugins() []contract.PluginStatus {
 
 // ScanImages lists supported deployable image files inside images/.
 func (s *Scanner) ScanImages() []contract.ImageFile {
-	plugins := s.ScanPlugins()
+	return s.ScanImagesWithPlugins(s.ScanPlugins())
+}
+
+// ScanImagesWithPlugins lists supported deployable image files using an already-scanned plugin table.
+func (s *Scanner) ScanImagesWithPlugins(plugins []contract.PluginStatus) []contract.ImageFile {
 	readyByEngine := make(map[contract.EngineType]bool, len(plugins))
 	for _, p := range plugins {
 		readyByEngine[p.Engine] = p.Available
@@ -194,6 +198,26 @@ func (s *Scanner) ScanImages() []contract.ImageFile {
 func (s *Scanner) FindImage(name string) (contract.ImageFile, bool) {
 	if s == nil || strings.TrimSpace(name) == "" {
 		return contract.ImageFile{}, false
+	}
+	// Fast-path: direct os.Stat for an exact, clean filename before falling back to a full directory scan.
+	if !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, "/\\") && name != ".." {
+		if engine, ok := classifyImageFile(name); ok {
+			if info, err := os.Stat(filepath.Join(s.ImagesDir(), name)); err == nil && !info.IsDir() {
+				engineReady := true
+				if engine == contract.EngineTeraByte {
+					imagelAbs := filepath.Join(s.rootDir, filepath.FromSlash(contract.TeraBytePluginRelPath))
+					pInfo, pErr := os.Stat(imagelAbs)
+					engineReady = pErr == nil && !pInfo.IsDir() && pInfo.Size() > 0
+				}
+				return contract.ImageFile{
+					Name:        name,
+					SizeBytes:   info.Size(),
+					Engine:      engine,
+					EngineReady: engineReady,
+					ModTime:     info.ModTime(),
+				}, true
+			}
+		}
 	}
 	images := s.ScanImages()
 	for _, img := range images {

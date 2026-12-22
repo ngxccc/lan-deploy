@@ -13,12 +13,6 @@ import (
 // Image metadata is resolved internally from Scanner under the same config snapshot.
 func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contract.PollResponse, error) {
 	cfg := q.configStore.Get()
-	var img contract.ImageFile
-	if q.scanner != nil && strings.TrimSpace(cfg.ImageName) != "" {
-		if found, foundOK := q.scanner.FindImage(cfg.ImageName); foundOK {
-			img = found
-		}
-	}
 
 	q.mu.Lock()
 	c, ok := q.findClientLocked(clientID)
@@ -69,14 +63,6 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 
 	if c.State == contract.StateDeploying {
 		base := strings.TrimRight(strings.TrimSpace(serverBaseURL), "/")
-		imgName := img.Name
-		if imgName == "" {
-			imgName = cfg.ImageName
-		}
-		engine := img.Engine
-		if engine == "" {
-			engine = cfg.Engine
-		}
 
 		taskID := q.clientTasks[c.ID]
 		if taskID == "" {
@@ -85,19 +71,9 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 			q.clientTasks[c.ID] = taskID
 		}
 
-		pluginURL := ""
-		if engine == contract.EngineTeraByte {
-			pluginURL = base + contract.TeraBytePluginRoute
-		}
-
 		bcdRoute := contract.RouteBootBCDLegacy
 		if c.Registration.Firmware == contract.FirmwareUEFI {
 			bcdRoute = contract.RouteBootBCDUEFI
-		}
-
-		imageURL := ""
-		if imgName != "" {
-			imageURL = base + contract.RouteImagesPrefix + url.PathEscape(imgName)
 		}
 
 		var mcTask *contract.MulticastTask
@@ -110,11 +86,6 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 
 		resp.Task = &contract.DeployTask{
 			TaskID:             taskID,
-			ImageURL:           imageURL,
-			ImageName:          imgName,
-			ImageSizeBytes:     img.SizeBytes,
-			Engine:             engine,
-			PluginURL:          pluginURL,
 			TargetDisk:         c.TargetDisk,
 			AllowRemovableDisk: c.AllowRemovableDisk,
 			Firmware:           c.Registration.Firmware,
@@ -140,6 +111,29 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 	q.mu.Unlock()
 
 	if needPostInstall && resp.Task != nil {
+		var img contract.ImageFile
+		if q.scanner != nil && strings.TrimSpace(cfg.ImageName) != "" {
+			if found, foundOK := q.scanner.FindImage(cfg.ImageName); foundOK {
+				img = found
+			}
+		}
+		imgName := img.Name
+		if imgName == "" {
+			imgName = cfg.ImageName
+		}
+		engine := img.Engine
+		if engine == "" {
+			engine = cfg.Engine
+		}
+		resp.Task.ImageName = imgName
+		resp.Task.ImageSizeBytes = img.SizeBytes
+		resp.Task.Engine = engine
+		if engine == contract.EngineTeraByte {
+			resp.Task.PluginURL = postInstallBase + contract.TeraBytePluginRoute
+		}
+		if imgName != "" {
+			resp.Task.ImageURL = postInstallBase + contract.RouteImagesPrefix + url.PathEscape(imgName)
+		}
 		resp.Task.PostInstall = q.resolveClientPostInstall(postInstallModel, postInstallBase, cfg)
 	}
 

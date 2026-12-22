@@ -85,12 +85,9 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	mcAdapter := q.multicast
 	q.mu.RUnlock()
 
-	// Refresh server NIC & static multicast check under write lock if cache expired.
-	q.mu.Lock()
-	srvNIC := q.getServerNICLocked(false, serverIP, ifaceName)
-	q.refreshStaticMulticastLocked(srvNIC, cfg)
-	mcProbeCopy := cloneMulticastProbeReport(q.probes.mcReport)
-	q.mu.Unlock()
+	// Refresh server NIC & static multicast readiness without holding q.mu across OS/socket I/O.
+	srvNIC := q.getServerNIC(false, serverIP, ifaceName)
+	mcProbeCopy := q.refreshStaticMulticast(srvNIC, cfg)
 
 	images := []contract.ImageFile{}
 	winpeISOs := []string{}
@@ -104,9 +101,9 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	}
 	imagesDir := ""
 	if scanner != nil {
-		images = scanner.ScanImages()
-		winpeISOs = scanner.ScanWinPEISOs()
 		plugins = scanner.ScanPlugins()
+		images = scanner.ScanImagesWithPlugins(plugins)
+		winpeISOs = scanner.ScanWinPEISOs()
 		postInstall = scanner.ScanPostInstall()
 		imagesDir = scanner.ImagesDir()
 	}

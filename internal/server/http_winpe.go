@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -204,7 +206,11 @@ func (h *HTTPHandler) handleBootWinPEISO(w http.ResponseWriter, r *http.Request)
 		plan, _ := h.inspectWinPEISO(fullPath, cleanRel)
 		serverIP, httpPort := h.resolveBootServerAddr(r)
 		platform := strings.TrimSpace(r.URL.Query().Get("platform"))
-		script := pxe.GenerateWinPEWimbootIPXE(serverIP, httpPort, cleanRel, platform, plan)
+		fallbackBMName := ""
+		if plan.SelectBootMgrForPlatform(platform) == nil {
+			_, fallbackBMName = h.resolveHostFallbackBootMgr(platform)
+		}
+		script := pxe.GenerateWinPEWimbootIPXE(serverIP, httpPort, cleanRel, platform, plan, fallbackBMName)
 
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -298,7 +304,72 @@ func (h *HTTPHandler) handleBootWinPEISO(w http.ResponseWriter, r *http.Request)
 			_, _ = io.WriteString(w, content)
 		}
 
+	case strings.HasSuffix(rest, "/host-bootmgr"):
+		relISO := strings.TrimSuffix(rest, "/host-bootmgr")
+		if _, _, ok := h.resolveSafeWinPEISO(relISO); !ok {
+			writeJSONError(w, http.StatusNotFound, "không tìm thấy file WinPE ISO")
+			return
+		}
+		platform := strings.TrimSpace(r.URL.Query().Get("platform"))
+		bmPath, _ := h.resolveHostFallbackBootMgr(platform)
+		if bmPath == "" {
+			writeJSONError(w, http.StatusNotFound, "không tìm thấy bootmgr dự phòng trên máy chủ")
+			return
+		}
+		http.ServeFile(w, r, bmPath)
+
 	default:
 		writeJSONError(w, http.StatusNotFound, "đường dẫn WinPE ISO không hợp lệ")
 	}
+}
+
+// resolveHostFallbackBootMgr locates a host-provided Windows Boot Manager binary
+// (bootmgr.exe / bootmgr on Legacy BIOS, bootmgfw.efi on UEFI) when a stripped WinPE ISO
+// omits both ISO-level and WIM-level bootmgr files.
+func (h *HTTPHandler) resolveHostFallbackBootMgr(platform string) (filePath, initrdName string) {
+	isBIOS := strings.EqualFold(strings.TrimSpace(platform), "pcbios") || strings.EqualFold(strings.TrimSpace(platform), "bios")
+	type candidate struct {
+		path string
+		name string
+	}
+	var cands []candidate
+	bootDir := ""
+	if h.scanner != nil {
+		bootDir = h.scanner.BootAssetsDir()
+	}
+	if isBIOS {
+		if bootDir != "" {
+			cands = append(cands,
+				candidate{filepath.Join(bootDir, "bootmgr.exe"), "bootmgr.exe"},
+				candidate{filepath.Join(bootDir, "bootmgr"), "bootmgr"},
+			)
+		}
+		if runtime.GOOS == "windows" {
+			sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+			if sysRoot == "" {
+				sysRoot = `C:\Windows`
+			}
+			cands = append(cands,
+				candidate{filepath.Join(sysRoot, "Boot", "PXE", "bootmgr.exe"), "bootmgr.exe"},
+				candidate{filepath.Join(sysRoot, "Boot", "PCAT", "bootmgr"), "bootmgr"},
+			)
+		}
+	} else {
+		if bootDir != "" {
+			cands = append(cands, candidate{filepath.Join(bootDir, "bootmgfw.efi"), "bootmgfw.efi"})
+		}
+		if runtime.GOOS == "windows" {
+			sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+			if sysRoot == "" {
+				sysRoot = `C:\Windows`
+			}
+			cands = append(cands, candidate{filepath.Join(sysRoot, "Boot", "EFI", "bootmgfw.efi"), "bootmgfw.efi"})
+		}
+	}
+	for _, c := range cands {
+		if st, err := os.Stat(c.path); err == nil && !st.IsDir() && st.Size() > 0 {
+			return c.path, c.name
+		}
+	}
+	return "", ""
 }

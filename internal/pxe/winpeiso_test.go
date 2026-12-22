@@ -521,3 +521,19 @@ func TestGenerateWinPEWimbootIPXE_HostFallbackBootMgrAndRenamedLegacy(t *testing
 		t.Fatalf("expected boot/nhvmgr detected as LegacyBootMgr, got %+v", plan2.LegacyBootMgr)
 	}
 }
+
+func TestContainsASCIIFoldZeroAlloc(t *testing.T) {
+	haystack := append(bytes.Repeat([]byte("x"), 4096), []byte("...BoOtMgFw.PdB...")...)
+	if !containsASCIIFold(haystack, "bootmgfw.pdb") {
+		t.Fatal("expected containsASCIIFold to match mixed-case signature")
+	}
+	if containsASCIIFold(haystack, "notpresent") {
+		t.Fatal("unexpected match for absent needle")
+	}
+	allocs := testing.AllocsPerRun(50, func() {
+		_ = containsASCIIFold(haystack, "bootmgfw.pdb")
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs/op for containsASCIIFold, got %.1f", allocs)
+	}
+}

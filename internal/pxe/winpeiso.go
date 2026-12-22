@@ -1189,18 +1189,62 @@ func findUEFIBootMgr(r io.ReaderAt, files map[string]*WinPEISOFile) *WinPEISOFil
 
 // isWindowsBootMgrEFI checks whether an EFI binary inside the ISO is Microsoft's Windows Boot Manager
 // (bootmgfw.efi) rather than GRUB2, rEFInd, shim, or another third-party bootloader.
+func containsASCIIFold(data []byte, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(data) < n {
+		return false
+	}
+	firstLo := needle[0]
+	if firstLo >= 'A' && firstLo <= 'Z' {
+		firstLo += 'a' - 'A'
+	}
+	firstHi := firstLo
+	if firstHi >= 'a' && firstHi <= 'z' {
+		firstHi -= 'a' - 'A'
+	}
+	limit := len(data) - n
+	for i := 0; i <= limit; i++ {
+		b0 := data[i]
+		if b0 != firstLo && b0 != firstHi {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			c := data[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			nc := needle[j]
+			if nc >= 'A' && nc <= 'Z' {
+				nc += 'a' - 'A'
+			}
+			if c != nc {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 func isWindowsBootMgrEFI(r io.ReaderAt, f *WinPEISOFile) bool {
 	if r == nil || f == nil || f.Size < 2 || f.Size > isoMaxBootMgrBytes {
 		return false
 	}
-	raw, err := io.ReadAll(io.LimitReader(OpenISOFileReader(r, f), isoMaxBootMgrBytes))
-	if err != nil || len(raw) < 2 || raw[0] != 'M' || raw[1] != 'Z' {
+	var hdr [2]byte
+	if _, err := io.ReadFull(OpenISOFileReader(r, f), hdr[:]); err != nil || hdr[0] != 'M' || hdr[1] != 'Z' {
 		return false
 	}
-	lower := bytes.ToLower(raw)
-	if bytes.Contains(lower, []byte("bootmgfw.pdb")) ||
-		bytes.Contains(lower, []byte("bootmgfw.efi")) ||
-		bytes.Contains(lower, []byte("windows boot manager")) ||
+	raw, err := io.ReadAll(io.LimitReader(OpenISOFileReader(r, f), isoMaxBootMgrBytes))
+	if err != nil || len(raw) < 2 {
+		return false
+	}
+	if containsASCIIFold(raw, "bootmgfw.pdb") ||
+		containsASCIIFold(raw, "bootmgfw.efi") ||
+		containsASCIIFold(raw, "windows boot manager") ||
 		containsUTF16LEFold(raw, "Windows Boot Manager") ||
 		containsUTF16LEFold(raw, "bootmgfw.efi") {
 		return true
@@ -1297,7 +1341,11 @@ func findLegacyBootMgr(r io.ReaderAt, files map[string]*WinPEISOFile) *WinPEISOF
 		if f == nil || f.Size < 64*1024 || f.Size > 4*1024*1024 {
 			continue
 		}
-		if isBootImagePath(p) || strings.HasSuffix(p, ".efi") || strings.HasSuffix(p, ".sdi") || strings.HasSuffix(p, ".ttf") {
+		// Only inspect root, boot/, or sboot/ files to avoid scanning hundreds of unrelated app/driver binaries.
+		if strings.Contains(p, "/") && !strings.HasPrefix(p, "boot/") && !strings.HasPrefix(p, "sboot/") {
+			continue
+		}
+		if isBootImagePath(p) || strings.HasSuffix(p, ".efi") || strings.HasSuffix(p, ".sdi") || strings.HasSuffix(p, ".ttf") || strings.HasSuffix(p, ".dll") || strings.HasSuffix(p, ".sys") {
 			continue
 		}
 		cands = append(cands, f)
@@ -1326,13 +1374,12 @@ func isWindowsLegacyBootMgr(r io.ReaderAt, f *WinPEISOFile) bool {
 	if err != nil || len(raw) < 64*1024 {
 		return false
 	}
-	if bytes.Contains(raw, []byte("BMXH")) && bytes.Contains(bytes.ToUpper(raw), []byte("BOOTMGR")) {
+	if bytes.Contains(raw, []byte("BMXH")) && containsASCIIFold(raw, "BOOTMGR") {
 		return true
 	}
 	if raw[0] == 'M' && raw[1] == 'Z' {
-		lower := bytes.ToLower(raw)
-		if bytes.Contains(lower, []byte("bootmgr.pdb")) ||
-			bytes.Contains(lower, []byte("bootmgr.exe")) ||
+		if containsASCIIFold(raw, "bootmgr.pdb") ||
+			containsASCIIFold(raw, "bootmgr.exe") ||
 			containsUTF16LEFold(raw, "bootmgr.exe") {
 			return true
 		}

@@ -37,11 +37,13 @@ const (
 )
 
 const (
-	tftpDefaultBlksize = 512
-	tftpMinBlksize     = 8
-	tftpMaxBlksize     = 65464
-	tftpDefaultTimeout = 2 * time.Second
-	tftpMaxRetries     = 5
+	tftpDefaultBlksize          = 512
+	tftpMinBlksize              = 8
+	tftpMaxBlksize              = 65464
+	tftpDefaultTimeout          = 2 * time.Second
+	tftpMaxRetries              = 5
+	tftpMaxConcurrentTransfers  = 128
+	tftpMaxNegotiatedTimeoutSec = 10
 )
 
 type tftpRRQ struct {
@@ -53,6 +55,7 @@ type tftpRRQ struct {
 
 func (s *Service) serveTFTPConn(ctx context.Context, conn net.PacketConn) {
 	defer s.wg.Done()
+	sem := make(chan struct{}, tftpMaxConcurrentTransfers)
 	buf := make([]byte, 2048)
 
 	for {
@@ -84,9 +87,19 @@ func (s *Service) serveTFTPConn(ctx context.Context, conn net.PacketConn) {
 
 		atomic.AddUint64(&s.tftpRequests, 1)
 
+		select {
+		case sem <- struct{}{}:
+		default:
+			_, _ = conn.WriteTo(buildTFTPError(tftpErrUndefined, "tftp server busy"), remoteAddr)
+			continue
+		}
+
 		s.wg.Add(1)
 		go func(req *tftpRRQ, peer net.Addr) {
-			defer s.wg.Done()
+			defer func() {
+				<-sem
+				s.wg.Done()
+			}()
 			s.handleTFTPRRQ(ctx, req, peer)
 		}(rrq, remoteAddr)
 	}
@@ -192,6 +205,9 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 			if err != nil || n < 1 || n > 255 {
 				continue
 			}
+			if n > tftpMaxNegotiatedTimeoutSec {
+				n = tftpMaxNegotiatedTimeoutSec
+			}
 			timeout = time.Duration(n) * time.Second
 			oackPairs = append(oackPairs, [2]string{"timeout", strconv.Itoa(n)})
 		}
@@ -199,10 +215,12 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 
 	s.logf("TFTP RRQ %q from %s (size=%d, blksize=%d)", req.Filename, peer.String(), totalSize, blksize)
 
+	var ackBuf [516]byte
+
 	// RFC 2347: Send OACK and await ACK(0) before transmitting DATA block 1.
 	if len(oackPairs) > 0 {
 		oackPkt := buildTFTPOACK(oackPairs)
-		if err := sendAndAwaitACK(ctx, transferConn, peer, oackPkt, 0, timeout); err != nil {
+		if err := sendAndAwaitACK(ctx, transferConn, peer, oackPkt, 0, timeout, ackBuf[:]); err != nil {
 			// PXE ROMs frequently send RRQ with tsize=0 and abort with ERROR after OACK.
 			if !errors.Is(err, errTFTPClientAborted) {
 				s.logf("TFTP OACK failed for %q to %s: %v", req.Filename, peer.String(), err)
@@ -211,12 +229,11 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 		}
 	}
 
-	payloadBuf := make([]byte, blksize)
 	dataPkt := make([]byte, 4+blksize)
 	var blockNum uint16 = 1
 
 	for {
-		n, readErr := readFullBlock(reader, payloadBuf)
+		n, readErr := readFullBlock(reader, dataPkt[4:4+blksize])
 		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 			_, _ = transferConn.WriteTo(buildTFTPError(tftpErrUndefined, "read error"), peer)
 			s.logf("TFTP read error for %q: %v", req.Filename, readErr)
@@ -225,9 +242,8 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 
 		binary.BigEndian.PutUint16(dataPkt[0:2], tftpOpDATA)
 		binary.BigEndian.PutUint16(dataPkt[2:4], blockNum)
-		copy(dataPkt[4:4+n], payloadBuf[:n])
 
-		if err := sendAndAwaitACK(ctx, transferConn, peer, dataPkt[:4+n], blockNum, timeout); err != nil {
+		if err := sendAndAwaitACK(ctx, transferConn, peer, dataPkt[:4+n], blockNum, timeout, ackBuf[:]); err != nil {
 			if !errors.Is(err, errTFTPClientAborted) && ctx.Err() == nil {
 				s.logf("TFTP transfer %q to %s failed at block %d: %v", req.Filename, peer.String(), blockNum, err)
 			}
@@ -266,6 +282,15 @@ func isOptionalBootProbe(rawName string) bool {
 	return ok
 }
 
+func sameTFTPPeer(a, b net.Addr) bool {
+	if ua, ok := a.(*net.UDPAddr); ok {
+		if ub, ok := b.(*net.UDPAddr); ok {
+			return ua.Port == ub.Port && ua.IP.Equal(ub.IP)
+		}
+	}
+	return a.String() == b.String()
+}
+
 func sendAndAwaitACK(
 	ctx context.Context,
 	conn net.PacketConn,
@@ -273,10 +298,8 @@ func sendAndAwaitACK(
 	packet []byte,
 	expectedBlock uint16,
 	timeout time.Duration,
+	ackBuf []byte,
 ) error {
-	ackBuf := make([]byte, 516)
-	peerKey := peer.String()
-
 	for attempt := 0; attempt < tftpMaxRetries; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -285,11 +308,10 @@ func sendAndAwaitACK(
 			return err
 		}
 
-		deadline := time.Now().Add(timeout)
+		if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			return err
+		}
 		for {
-			if err := conn.SetReadDeadline(deadline); err != nil {
-				return err
-			}
 			n, from, err := conn.ReadFrom(ackBuf)
 			if err != nil {
 				var netErr net.Error
@@ -299,7 +321,7 @@ func sendAndAwaitACK(
 				return err
 			}
 
-			if from.String() != peerKey {
+			if !sameTFTPPeer(from, peer) {
 				_, _ = conn.WriteTo(buildTFTPError(tftpErrUnknownTID, "unknown transfer ID"), from)
 				continue
 			}

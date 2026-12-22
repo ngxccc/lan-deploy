@@ -25,8 +25,7 @@ const (
 	resolverUserAgent         = "lan-deploy-winget-lite/1.0"
 )
 
-// ResolvedInstaller describes an official vendor installer resolved from a Winget manifest
-// so stripped Windows Lite images (missing winget.exe / Microsoft Store) can download and install silently.
+// ResolvedInstaller holds direct installer metadata parsed from a winget-pkgs manifest.
 type ResolvedInstaller struct {
 	PackageID      string `json:"package_id"`
 	Version        string `json:"version"`
@@ -42,6 +41,12 @@ type cachedEntry struct {
 	expiresAt time.Time
 }
 
+type inflightResolve struct {
+	done chan struct{}
+	item ResolvedInstaller
+	err  error
+}
+
 // Resolver resolves Winget Package IDs to official direct HTTPS installer metadata with TTL caching.
 type Resolver struct {
 	APIBaseURL string
@@ -49,11 +54,12 @@ type Resolver struct {
 	CacheTTL   time.Duration
 	Now        func() time.Time
 
-	mu    sync.Mutex
-	cache map[string]cachedEntry
+	mu       sync.Mutex
+	cache    map[string]cachedEntry
+	inflight map[string]*inflightResolve
 }
 
-// NewResolver creates a zero-dependency Winget-Lite manifest resolver with a 6-hour cache.
+// NewResolver creates a Resolver with a 6-hour TTL cache.
 func NewResolver(client *http.Client) *Resolver {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
@@ -64,6 +70,7 @@ func NewResolver(client *http.Client) *Resolver {
 		CacheTTL:   defaultCacheTTL,
 		Now:        time.Now,
 		cache:      make(map[string]cachedEntry),
+		inflight:   make(map[string]*inflightResolve),
 	}
 }
 
@@ -90,30 +97,60 @@ func (r *Resolver) Resolve(ctx context.Context, pkgID string) (ResolvedInstaller
 	}
 	cacheKey := strings.ToLower(pkgID)
 
+	now := nowFn()
 	r.mu.Lock()
 	if r.cache != nil {
-		if entry, ok := r.cache[cacheKey]; ok && nowFn().Before(entry.expiresAt) {
-			r.mu.Unlock()
-			return entry.item, nil
+		if entry, ok := r.cache[cacheKey]; ok {
+			if now.Before(entry.expiresAt) {
+				r.mu.Unlock()
+				return entry.item, nil
+			}
+			delete(r.cache, cacheKey)
 		}
 	}
+	if r.inflight == nil {
+		r.inflight = make(map[string]*inflightResolve)
+	}
+	if call, inProgress := r.inflight[cacheKey]; inProgress {
+		r.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.item, call.err
+		case <-ctx.Done():
+			return ResolvedInstaller{}, ctx.Err()
+		}
+	}
+	call := &inflightResolve{done: make(chan struct{})}
+	r.inflight[cacheKey] = call
 	r.mu.Unlock()
 
 	resolved, err := r.resolveUncached(ctx, pkgID)
+
+	r.mu.Lock()
+	call.item = resolved
+	call.err = err
+	delete(r.inflight, cacheKey)
+	if err == nil {
+		if r.cache == nil {
+			r.cache = make(map[string]cachedEntry)
+		}
+		commitNow := nowFn()
+		for k, v := range r.cache {
+			if !commitNow.Before(v.expiresAt) {
+				delete(r.cache, k)
+			}
+		}
+		r.cache[cacheKey] = cachedEntry{
+			item:      resolved,
+			expiresAt: commitNow.Add(ttl),
+		}
+	}
+	close(call.done)
+	r.mu.Unlock()
+
 	if err != nil {
 		return ResolvedInstaller{}, err
 	}
-
-	r.mu.Lock()
-	if r.cache == nil {
-		r.cache = make(map[string]cachedEntry)
-	}
-	r.cache[cacheKey] = cachedEntry{
-		item:      resolved,
-		expiresAt: nowFn().Add(ttl),
-	}
-	r.mu.Unlock()
-
 	return resolved, nil
 }
 

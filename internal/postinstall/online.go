@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/wingetpkg"
@@ -296,7 +297,8 @@ func defaultResolveWingetLite(ctx context.Context, lanClient, directClient *http
 			}
 		}
 	}
-	resolved, err := wingetpkg.NewResolver(directClient).Resolve(ctx, pkgID)
+	resolver := sharedWingetLiteResolver(directClient)
+	resolved, err := resolver.Resolve(ctx, pkgID)
 	if err != nil && lanErr != "" {
 		return wingetpkg.ResolvedInstaller{}, fmt.Errorf("%s; direct fallback failed: %w", lanErr, err)
 	}
@@ -423,7 +425,7 @@ func sanitizeWingetInstallerName(pkgID string) string {
 }
 
 // runOnlineInstallers downloads direct HTTP/HTTPS .msi or .exe installers (with optional SHA-256 check)
-// and executes them silently — works on 100% of stripped Windows Lite images without Windows Update or winget.
+// and runs them silently. Does not require Windows Update or winget.
 func (r *runnerState) runOnlineInstallers(ctx context.Context, manifest contract.PostInstallManifest, reachable bool) {
 	installersDir := filepath.Join(r.baseDir, "online-installers")
 	if err := os.MkdirAll(installersDir, 0o755); err != nil {
@@ -567,4 +569,20 @@ func (r *runnerState) downloadToFileWithSHA256(ctx context.Context, rawURL, dest
 	}
 	cleanup = false
 	return nil
+}
+
+var (
+	wingetLiteResolverMu     sync.Mutex
+	wingetLiteResolverClient *http.Client
+	wingetLiteResolverCached *wingetpkg.Resolver
+)
+
+func sharedWingetLiteResolver(directClient *http.Client) *wingetpkg.Resolver {
+	wingetLiteResolverMu.Lock()
+	defer wingetLiteResolverMu.Unlock()
+	if wingetLiteResolverCached == nil || wingetLiteResolverClient != directClient {
+		wingetLiteResolverClient = directClient
+		wingetLiteResolverCached = wingetpkg.NewResolver(directClient)
+	}
+	return wingetLiteResolverCached
 }

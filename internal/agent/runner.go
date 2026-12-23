@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -440,41 +438,51 @@ func (r *AgentRunner) PollForTask(ctx context.Context, clientID string) (*contra
 	return poll.Task, poll.ServerUnixTime, recvAt, nil
 }
 
-func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFailed bool) (contract.PollResponse, time.Time, error) {
+func (r *AgentRunner) pollOnce(ctx context.Context, clientID string) (contract.PollResponse, int, string, error) {
 	endpoint := fmt.Sprintf("%s%s/%s/poll", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return contract.PollResponse{}, 0, "", err
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return contract.PollResponse{}, 0, "", err
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes))
+	_ = resp.Body.Close()
+	snippet := strings.TrimSpace(string(body))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return contract.PollResponse{}, resp.StatusCode, snippet, &HTTPStatusError{
+			URL:        endpoint,
+			StatusCode: resp.StatusCode,
+			Body:       snippet,
+		}
+	}
+	if readErr != nil {
+		return contract.PollResponse{}, resp.StatusCode, snippet, readErr
+	}
+	var poll contract.PollResponse
+	if err := json.Unmarshal(body, &poll); err != nil {
+		return contract.PollResponse{}, resp.StatusCode, snippet, fmt.Errorf("invalid poll JSON: %w", err)
+	}
+	return poll, resp.StatusCode, snippet, nil
+}
+
+func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFailed bool) (contract.PollResponse, time.Time, error) {
 	var lastState contract.ClientState
 	var lastQueuePos int
 
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		poll, statusCode, bodySnippet, err := r.pollOnce(ctx, clientID)
 		if err != nil {
-			return contract.PollResponse{}, time.Time{}, err
-		}
-		resp, err := r.http.Do(req)
-		if err != nil {
-			r.log("[AGENT] Poll error (%v), retrying in %s...", err, r.pollInterval)
-			if err := sleepWithContext(ctx, jitterDuration(r.pollInterval)); err != nil {
-				return contract.PollResponse{}, time.Time{}, err
+			if statusCode == http.StatusNotFound && waitOnFailed {
+				return contract.PollResponse{}, time.Time{}, errClientNotRegistered
 			}
-			continue
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes))
-		_ = resp.Body.Close()
-
-		if resp.StatusCode == http.StatusNotFound && waitOnFailed {
-			return contract.PollResponse{}, time.Time{}, errClientNotRegistered
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 || readErr != nil {
-			r.log("[AGENT] Poll HTTP %d: %s, retrying...", resp.StatusCode, strings.TrimSpace(string(body)))
-			if err := sleepWithContext(ctx, jitterDuration(r.pollInterval)); err != nil {
-				return contract.PollResponse{}, time.Time{}, err
+			if statusCode != 0 && (statusCode < 200 || statusCode >= 300) {
+				r.log("[AGENT] Poll HTTP %d: %s, retrying...", statusCode, bodySnippet)
+			} else {
+				r.log("[AGENT] Poll error (%v), retrying in %s...", err, r.pollInterval)
 			}
-			continue
-		}
-
-		var poll contract.PollResponse
-		if err := json.Unmarshal(body, &poll); err != nil {
-			r.log("[AGENT] Invalid poll JSON (%v), retrying...", err)
 			if err := sleepWithContext(ctx, jitterDuration(r.pollInterval)); err != nil {
 				return contract.PollResponse{}, time.Time{}, err
 			}
@@ -936,45 +944,14 @@ func writeDryRunPEStub(destPath string) error {
 	return os.WriteFile(destPath, pe, 0o755)
 }
 
-func computeFileSHA256AndCheckPE(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-
-	hdr := make([]byte, 512)
-	n, err := io.ReadFull(f, hdr)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return "", err
-	}
-	if n < 2 || !contract.IsValidPEHeader(hdr[:n]) {
-		return "", fmt.Errorf("downloaded file %q is not a valid Windows PE binary", path)
-	}
-	h := sha256.New()
-	_, _ = h.Write(hdr[:n])
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
 func (r *AgentRunner) fetchWindowsRunnerMeta(ctx context.Context, baseURL string) (*contract.RunnerArtifactMeta, error) {
 	metaURL := strings.TrimRight(strings.TrimSpace(baseURL), "/") + contract.RouteWinRunnerMeta
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+	body, err := r.transport.FetchBytes(ctx, metaURL)
 	if err != nil {
 		return nil, err
-	}
-	resp, err := r.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, &HTTPStatusError{URL: metaURL, StatusCode: resp.StatusCode}
 	}
 	var meta contract.RunnerArtifactMeta
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
+	if err := json.Unmarshal(body, &meta); err != nil {
 		return nil, fmt.Errorf("decode windows runner meta: %w", err)
 	}
 	return &meta, nil
@@ -1018,38 +995,26 @@ func (r *AgentRunner) probeAndSelectTBIPartition(ctx context.Context, clientID, 
 		CurrentStep:     fmt.Sprintf("Chờ chọn phân vùng .tbi (%d phân vùng)...", len(parts)),
 	})
 
-	pollEndpoint := fmt.Sprintf("%s%s/%s/poll", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
-	ticker := time.NewTicker(r.pollInterval)
-	defer ticker.Stop()
 	for {
-		pollReq, perr := http.NewRequestWithContext(ctx, http.MethodGet, pollEndpoint, nil)
-		if perr == nil {
-			pollResp, derr := r.http.Do(pollReq)
-			if derr != nil {
-				r.log("[DEPLOY] WARN: poll while waiting for TBI selection failed: %v", derr)
-			} else {
-				var poll contract.PollResponse
-				decErr := json.NewDecoder(io.LimitReader(pollResp.Body, maxControlResponseBytes)).Decode(&poll)
-				_ = pollResp.Body.Close()
-				if decErr == nil {
-					if poll.PowerAction != "" {
-						_ = r.host.PowerAction(ctx, poll.PowerAction)
-						return "", fmt.Errorf("power action %s requested while waiting for TBI selection", poll.PowerAction)
-					}
-					if sel := strings.TrimSpace(poll.TBISelectedPartID); sel != "" {
-						r.log("[DEPLOY] Operator selected TBI partition: %s", sel)
-						return sel, nil
-					}
-					if poll.State == contract.StateRejected || poll.State == contract.StateFailed {
-						return "", fmt.Errorf("deployment cancelled (%s) while waiting for TBI selection", poll.State)
-					}
-				}
+		poll, _, _, perr := r.pollOnce(ctx, clientID)
+		if perr != nil {
+			r.log("[DEPLOY] WARN: poll while waiting for TBI selection failed: %v", perr)
+		} else {
+			if poll.PowerAction != "" {
+				_ = r.UploadLogs(ctx, clientID)
+				_ = r.host.PowerAction(ctx, poll.PowerAction)
+				return "", fmt.Errorf("power action %s requested while waiting for TBI selection", poll.PowerAction)
+			}
+			if sel := strings.TrimSpace(poll.TBISelectedPartID); sel != "" {
+				r.log("[DEPLOY] Operator selected TBI partition: %s", sel)
+				return sel, nil
+			}
+			if poll.State == contract.StateRejected || poll.State == contract.StateFailed {
+				return "", fmt.Errorf("deployment cancelled (%s) while waiting for TBI selection", poll.State)
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-ticker.C:
+		if err := sleepWithContext(ctx, jitterDuration(r.pollInterval)); err != nil {
+			return "", err
 		}
 	}
 }

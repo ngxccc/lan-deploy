@@ -233,12 +233,12 @@ func (s *Scanner) ScanPlugins() []contract.PluginStatus {
 	has64, has32 := s.HasTeraByteBinaries()
 	terabyteAvailable := has64 || has32
 	activeBinaryPath := filepath.ToSlash(imagelRel)
-	terabyteNotes := "Thiếu binary imagel — tải ifl_en_trial_x64.zip và/hoặc ifl_en_trial.zip (686 cho CPU cũ) rồi bấm \"Import .zip / imagel\" để bung file .TBI."
+	terabyteNotes := "Thiếu binary imagel — tải ifl_en_trial_x64.zip rồi bấm \"Import .zip / imagel\" (tự trích cả bản 64-bit và 32-bit cho CPU cũ) để bung file .TBI."
 	switch {
 	case has64 && has32:
 		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI (64-bit + 32-bit tự động fallback cho CPU cũ không có AVX)."
 	case has64:
-		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI (64-bit — import thêm ifl_en_trial.zip bản 686 nếu cần hỗ trợ CPU cũ không có AVX)."
+		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI (64-bit — import lại ifl_en_trial_x64.zip nếu cần trích thêm bản 32-bit cho CPU cũ không có AVX)."
 	case has32:
 		activeBinaryPath = contract.TeraBytePlugin32RelPath
 		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI (32-bit 686 — tương thích cả CPU cũ không có AVX lẫn CPU mới)."

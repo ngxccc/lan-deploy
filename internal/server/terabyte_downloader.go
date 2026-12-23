@@ -153,7 +153,7 @@ func DownloadTeraByteImagelDual(ctx context.Context, client *http.Client, url64,
 
 	res32, err32 := DownloadTeraByteImagel(ctx, client, url32, dest32)
 	if err64 != nil && err32 != nil {
-		return TeraByteDownloadResult{}, fmt.Errorf("64-bit: %v; 32-bit: %v", err64, err32)
+		return TeraByteDownloadResult{}, fmt.Errorf("64-bit: %w; 32-bit: %w", err64, err32)
 	}
 	if err64 != nil {
 		res32.FallbackWarning = fmt.Sprintf("không tải được bản 64-bit (%v); đã cài bản 32-bit tương thích mọi CPU", err64)
@@ -364,7 +364,7 @@ func extractDualImagelFromZipReader(r io.ReaderAt, size int64) (bin64 *extracted
 		if f.FileInfo().IsDir() || !isImagelEntryName(f.Name) {
 			continue
 		}
-		if data, rErr := readZipFileLimited(f, maxTeraByteBinaryBytes); rErr == nil {
+		if data, rErr := readZipFileLimited(f); rErr == nil {
 			record(data, f.Name)
 		}
 	}
@@ -377,7 +377,7 @@ func extractDualImagelFromZipReader(r io.ReaderAt, size int64) (bin64 *extracted
 		if f.FileInfo().IsDir() || !strings.EqualFold(path.Base(f.Name), "x64-bin.zip") {
 			continue
 		}
-		if innerZip, rErr := readZipFileLimited(f, maxTeraByteBinaryBytes); rErr == nil {
+		if innerZip, rErr := readZipFileLimited(f); rErr == nil {
 			if b64, b32, subErr := extractDualImagelFromZipReader(bytes.NewReader(innerZip), int64(len(innerZip))); subErr == nil {
 				if b64 != nil && bin64 == nil {
 					b64.SourceEntry = f.Name + " -> " + b64.SourceEntry
@@ -645,7 +645,7 @@ func extractImagelFromZipReader(r io.ReaderAt, size int64) ([]byte, string, erro
 			continue
 		}
 		if isImagelEntryName(f.Name) {
-			data, err := readZipFileLimited(f, maxTeraByteBinaryBytes)
+			data, err := readZipFileLimited(f)
 			if err != nil {
 				return nil, "", err
 			}
@@ -659,7 +659,7 @@ func extractImagelFromZipReader(r io.ReaderAt, size int64) ([]byte, string, erro
 			continue
 		}
 		if strings.EqualFold(path.Base(f.Name), "x64-bin.zip") {
-			innerZip, err := readZipFileLimited(f, maxTeraByteBinaryBytes)
+			innerZip, err := readZipFileLimited(f)
 			if err != nil {
 				return nil, "", err
 			}
@@ -889,8 +889,11 @@ func extractImagelFromNewcCPIO(r io.Reader) ([]byte, string, []byte, error) {
 			return nil, "", nil, fmt.Errorf("parse CPIO filesize: %w", err)
 		}
 		nameSize, err := strconv.ParseUint(string(hdr[94:102]), 16, 64)
-		if err != nil || nameSize == 0 || nameSize > 4096 {
-			return nil, "", nil, fmt.Errorf("parse CPIO namesize: %v", err)
+		if err != nil {
+			return nil, "", nil, fmt.Errorf("parse CPIO namesize: %w", err)
+		}
+		if nameSize == 0 || nameSize > 4096 {
+			return nil, "", nil, fmt.Errorf("CPIO namesize không hợp lệ (%d)", nameSize)
 		}
 
 		nameBuf := make([]byte, nameSize)
@@ -992,17 +995,17 @@ func isImagelEntryName(name string) bool {
 	return base == "imagel64" || base == "imagel"
 }
 
-func readZipFileLimited(f *zip.File, limit int64) ([]byte, error) {
+func readZipFileLimited(f *zip.File) ([]byte, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return nil, fmt.Errorf("open zip entry %s: %w", f.Name, err)
 	}
 	defer func() { _ = rc.Close() }()
-	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	data, err := io.ReadAll(io.LimitReader(rc, maxTeraByteBinaryBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read zip entry %s: %w", f.Name, err)
 	}
-	if int64(len(data)) > limit {
+	if int64(len(data)) > maxTeraByteBinaryBytes {
 		return nil, fmt.Errorf("zip entry %s exceeds size limit", f.Name)
 	}
 	return data, nil

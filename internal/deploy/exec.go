@@ -45,11 +45,12 @@ func commandRunnerOrDefault(r CommandRunner) CommandRunner {
 
 // CommandSpec describes a structured process invocation or os/exec pipeline without invoking a shell.
 type CommandSpec struct {
-	Name        string
-	Args        []string
-	Stdin       string
-	StdinReader io.Reader
-	PipeFrom    *CommandSpec
+	Name         string
+	Args         []string
+	Stdin        string
+	StdinReader  io.Reader
+	StdoutWriter io.Writer
+	PipeFrom     *CommandSpec
 }
 
 // Validate checks that every stage in the pipeline is well-formed and acyclic.
@@ -97,6 +98,9 @@ func (c CommandSpec) flattenStages() ([]*CommandSpec, error) {
 		}
 		if cur.StdinReader != nil && (cur.Stdin != "" || cur.PipeFrom != nil) {
 			return nil, fmt.Errorf("command %q cannot combine StdinReader with Stdin or PipeFrom", cur.Name)
+		}
+		if depth > 0 && cur.StdoutWriter != nil {
+			return nil, fmt.Errorf("command %q cannot set StdoutWriter on an upstream pipeline stage", cur.Name)
 		}
 		rev = append(rev, cur)
 		cur = cur.PipeFrom
@@ -147,8 +151,13 @@ func RunCommand(ctx context.Context, spec CommandSpec) ([]byte, error) {
 	finalOut := &limitedBuffer{limit: maxRunCommandOutputBytes}
 	var outMu sync.Mutex
 	err = runPipeline(ctx, stages, nil, func(finalCmd *exec.Cmd) (func(), error) {
-		finalCmd.Stdout = &lockedWriter{mu: &outMu, w: finalOut}
-		finalCmd.Stderr = &lockedWriter{mu: &outMu, w: finalOut}
+		if spec.StdoutWriter != nil {
+			finalCmd.Stdout = spec.StdoutWriter
+			finalCmd.Stderr = &lockedWriter{mu: &outMu, w: finalOut}
+		} else {
+			finalCmd.Stdout = &lockedWriter{mu: &outMu, w: finalOut}
+			finalCmd.Stderr = &lockedWriter{mu: &outMu, w: finalOut}
+		}
 		return func() {}, nil
 	})
 	if err != nil {
@@ -163,6 +172,8 @@ func RunCommand(ctx context.Context, spec CommandSpec) ([]byte, error) {
 
 // RunCommandStream executes spec, streaming final-stage stdout/stderr and upstream-stage
 // stderr lines (split on '\n' or '\r') to onLine and checking that every upstream stage exits 0.
+// When spec.StdoutWriter is set, final-stage stdout is routed directly to StdoutWriter without
+// line splitting while stderr is still streamed to onLine.
 func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)) error {
 	stages, err := spec.flattenStages()
 	if err != nil {
@@ -189,6 +200,30 @@ func RunCommandStream(ctx context.Context, spec CommandSpec, onLine func(string)
 	}
 
 	return runPipeline(ctx, stages, upstreamEmit, func(finalCmd *exec.Cmd) (func(), error) {
+		if spec.StdoutWriter != nil {
+			finalCmd.Stdout = spec.StdoutWriter
+			stderrPipe, err := finalCmd.StderrPipe()
+			if err != nil {
+				return nil, err
+			}
+			var wg sync.WaitGroup
+			wg.Add(1)
+			scanStderr := func(r io.Reader) {
+				defer wg.Done()
+				scanner := bufio.NewScanner(r)
+				scanner.Buffer(make([]byte, 4096), maxStreamLineBytes)
+				scanner.Split(scanLinesOrCR)
+				for scanner.Scan() {
+					emitLine(scanner.Text())
+				}
+				_, _ = io.Copy(io.Discard, r)
+			}
+			return func() {
+				go scanStderr(stderrPipe)
+				wg.Wait()
+			}, nil
+		}
+
 		stdoutPipe, err := finalCmd.StdoutPipe()
 		if err != nil {
 			return nil, err

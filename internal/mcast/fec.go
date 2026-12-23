@@ -124,6 +124,10 @@ func newFECDecoder(parityCount, chunkSize int) *fecDecoder {
 // Reset clears stored parity state for the next block.
 func (d *fecDecoder) Reset(parityCount, chunkSize int) {
 	if parityCount <= 0 {
+		for s := range d.hasStripe {
+			d.hasStripe[s] = false
+			d.stripeLens[s] = 0
+		}
 		d.parityCount = 0
 		return
 	}
@@ -155,8 +159,8 @@ func (d *fecDecoder) Reset(parityCount, chunkSize int) {
 	}
 }
 
-// SetParityCount updates the active parity stripe count for the current block while preserving
-// any already-received parity payloads.
+// SetParityCount updates the active parity stripe count while preserving any already-received
+// parity payloads. Callers should update parity counts at block boundaries whenever possible.
 func (d *fecDecoder) SetParityCount(parityCount, chunkSize int) {
 	if parityCount <= 0 {
 		return
@@ -167,7 +171,106 @@ func (d *fecDecoder) SetParityCount(parityCount, chunkSize int) {
 	if d.parityCount == parityCount && d.chunkSize == chunkSize {
 		return
 	}
-	d.Reset(parityCount, chunkSize)
+	if chunkSize > d.chunkSize {
+		d.chunkSize = chunkSize
+	}
+	oldCount := d.parityCount
+	needBuf := fecLengthHeaderSize + d.chunkSize
+	if parityCount > oldCount {
+		if cap(d.stripes) < parityCount {
+			newStripes := make([][]byte, parityCount)
+			newLens := make([]int, parityCount)
+			newHas := make([]bool, parityCount)
+			copy(newStripes, d.stripes[:oldCount])
+			copy(newLens, d.stripeLens[:oldCount])
+			copy(newHas, d.hasStripe[:oldCount])
+			d.stripes = newStripes
+			d.stripeLens = newLens
+			d.hasStripe = newHas
+		} else {
+			d.stripes = d.stripes[:parityCount]
+			d.stripeLens = d.stripeLens[:parityCount]
+			d.hasStripe = d.hasStripe[:parityCount]
+		}
+		for s := oldCount; s < parityCount; s++ {
+			if cap(d.stripes[s]) < needBuf {
+				d.stripes[s] = make([]byte, needBuf)
+			} else {
+				d.stripes[s] = d.stripes[s][:needBuf]
+			}
+			d.stripeLens[s] = 0
+			d.hasStripe[s] = false
+		}
+	} else if parityCount < oldCount {
+		d.stripes = d.stripes[:parityCount]
+		d.stripeLens = d.stripeLens[:parityCount]
+		d.hasStripe = d.hasStripe[:parityCount]
+	}
+	d.parityCount = parityCount
+}
+
+// AdaptiveFECCooldown is the number of consecutive clean blocks required before
+// stepping down XOR FEC parity (16 -> 8 -> 4 -> 0).
+const AdaptiveFECCooldown = 16
+
+var adaptiveFECSteps = [...]int{0, 4, 8, 16}
+
+// fecController adapts block-boundary XOR FEC parity (M in {0, 4, 8, 16}) using an EWMA
+// loss estimate with immediate step-up on loss/NACK/timeout and cooldown hysteresis on step-down.
+type fecController struct {
+	levelIdx    int
+	cleanBlocks int
+	lossEWMA    float64
+}
+
+func newFECController(initialParity int) *fecController {
+	idx := 0
+	for i, step := range adaptiveFECSteps {
+		if initialParity >= step {
+			idx = i
+		}
+	}
+	return &fecController{levelIdx: idx}
+}
+
+// Parity returns the current active parity stripe count for the next block boundary.
+func (c *fecController) Parity() int {
+	return adaptiveFECSteps[c.levelIdx]
+}
+
+// LossEWMA returns the current exponentially weighted moving average block loss ratio.
+func (c *fecController) LossEWMA() float64 {
+	return c.lossEWMA
+}
+
+// RecordBlock updates the EWMA loss controller after a completed block.
+// On any retransmission or timeout, parity steps up immediately (0 -> 4 -> 8 -> 16).
+// After AdaptiveFECCooldown consecutive clean blocks, parity steps down (16 -> 8 -> 4 -> 0).
+func (c *fecController) RecordBlock(retransmits int64, numChunks int, hadTimeout bool) (newParity int, changed bool) {
+	sample := 0.0
+	if numChunks > 0 && retransmits > 0 {
+		sample = float64(retransmits) / float64(numChunks)
+	}
+	if hadTimeout && sample < 0.05 {
+		sample = 0.05
+	}
+	c.lossEWMA = 0.7*c.lossEWMA + 0.3*sample
+
+	if retransmits > 0 || hadTimeout {
+		c.cleanBlocks = 0
+		if c.levelIdx < len(adaptiveFECSteps)-1 {
+			c.levelIdx++
+			changed = true
+		}
+	} else {
+		c.cleanBlocks++
+		if c.cleanBlocks >= AdaptiveFECCooldown && c.levelIdx > 0 {
+			c.cleanBlocks = 0
+			c.levelIdx--
+			changed = true
+		}
+	}
+	return adaptiveFECSteps[c.levelIdx], changed
 }
 
 // AddParity stores a received PacketFEC payload for the given stripe index.

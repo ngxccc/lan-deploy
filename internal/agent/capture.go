@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -525,6 +527,49 @@ func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string
 	}, nil
 }
 
+// BuildPartcloneStreamCaptureCommand builds a partclone.ntfs (optionally piped through zstd)
+// capture command that writes directly to stdoutWriter for zero-staging HTTP streaming upload.
+func BuildPartcloneStreamCaptureCommand(sourcePartPath, outputName, compression string, ramBytes uint64, stdoutWriter io.Writer) (deploy.CommandSpec, error) {
+	src := strings.TrimSpace(sourcePartPath)
+	out := strings.TrimSpace(outputName)
+	if src == "" {
+		return deploy.CommandSpec{}, fmt.Errorf("partclone stream capture: source partition is required")
+	}
+	if out == "" {
+		return deploy.CommandSpec{}, fmt.Errorf("partclone stream capture: output name is required")
+	}
+	if stdoutWriter == nil {
+		return deploy.CommandSpec{}, fmt.Errorf("partclone stream capture: stdout writer is required")
+	}
+	if strings.HasSuffix(strings.ToLower(out), ".img.zst") {
+		zstdLevel := "-1"
+		switch strings.ToLower(strings.TrimSpace(compression)) {
+		case "lzx", "std":
+			zstdLevel = "-3"
+		case "max", "lzms":
+			zstdLevel = "-9"
+		}
+		threadsFlag := "-T0"
+		if capThreads := captureWorkerThreads(ramBytes, compression); capThreads > 0 {
+			threadsFlag = fmt.Sprintf("-T%d", capThreads)
+		}
+		return deploy.CommandSpec{
+			Name:         "zstd",
+			Args:         []string{threadsFlag, zstdLevel, "-c"},
+			StdoutWriter: stdoutWriter,
+			PipeFrom: &deploy.CommandSpec{
+				Name: "partclone.ntfs",
+				Args: []string{"-c", "-s", src, "-o", "-"},
+			},
+		}, nil
+	}
+	return deploy.CommandSpec{
+		Name:         "partclone.ntfs",
+		Args:         []string{"-c", "-s", src, "-o", "-"},
+		StdoutWriter: stdoutWriter,
+	}, nil
+}
+
 // BuildWimlibCaptureArgs builds wimlib-imagex capture arguments, defaulting to fast XPRESS
 // compression without redundant full-archive --check hashing and sizing worker threads by RAM/codec.
 func BuildWimlibCaptureArgs(sourcePartPath, outputFile, imageName, cfgPath, compression string, ramBytes uint64) []string {
@@ -613,6 +658,13 @@ func (r *AgentRunner) ExecuteCapture(
 		r.log("[CAPTURE] Selected Windows partition: %s (%s)", part.Path, part.Label)
 	} else {
 		r.log("[CAPTURE] Selected whole disk for TeraByte capture: %s", part.Path)
+	}
+
+	// Zero-staging HTTP streaming capture for partclone | zstd when the server advertises StreamUploadURL.
+	// Standard .wim captures remain on SMB by default because wimlib --pipable WIMs are not directly
+	// usable by Windows DISM.exe without conversion.
+	if task.Engine == contract.EnginePartclone && strings.TrimSpace(task.StreamUploadURL) != "" {
+		return r.executePartcloneHTTPStream(ctx, clientID, reg, task, part, report)
 	}
 
 	report(15, fmt.Sprintf("Đang kết nối SMB captures/ (%s)...", task.CaptureSMBURL))
@@ -828,6 +880,98 @@ func (r *AgentRunner) finishCapture(
 		ProgressPercent: 100,
 		SpeedMBps:       0,
 		CurrentStep:     fmt.Sprintf("Hoàn tất capture %s", outputName),
+	})
+	return nil
+}
+
+func (r *AgentRunner) executePartcloneHTTPStream(
+	ctx context.Context,
+	clientID string,
+	reg contract.ClientRegistration,
+	task *contract.CaptureTask,
+	part LinuxPartitionCandidate,
+	report func(pct float64, step string),
+) error {
+	uploadURL := r.resolveURL(task.StreamUploadURL)
+	if capThreads := captureWorkerThreads(reg.RAMBytes, task.Compression); capThreads > 0 {
+		r.log("[CAPTURE] RAM-aware thread cap (%d MiB, %s): limiting compression to %d thread(s)", reg.RAMBytes/(1024*1024), strings.ToUpper(task.Compression), capThreads)
+	}
+	report(15, fmt.Sprintf("Đang stream HTTP capture %s -> %s (partclone)...", part.Path, task.OutputName))
+
+	pr, pw := io.Pipe()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, pr)
+	if err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
+		return fmt.Errorf("create capture stream request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	// Skip single-threaded SHA-256 on the server CPU during bulk capture streaming.
+	req.Header.Set("X-Checksum-Skip", "1")
+
+	streamClient := &http.Client{Timeout: 0}
+	if r.http != nil && r.http.Transport != nil {
+		streamClient.Transport = r.http.Transport
+	}
+
+	uploadErrCh := make(chan error, 1)
+	go func() {
+		resp, doErr := streamClient.Do(req)
+		if doErr != nil {
+			_ = pr.CloseWithError(doErr)
+			uploadErrCh <- fmt.Errorf("HTTP capture stream upload failed: %w", doErr)
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			uploadErr := fmt.Errorf("HTTP capture stream upload returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			_ = pr.CloseWithError(uploadErr)
+			uploadErrCh <- uploadErr
+			return
+		}
+		uploadErrCh <- nil
+	}()
+
+	var streamErr error
+	if r.dryRun {
+		_, streamErr = pw.Write([]byte("DRYRUN-PARTCLONE"))
+	} else {
+		spec, specErr := BuildPartcloneStreamCaptureCommand(part.Path, task.OutputName, task.Compression, reg.RAMBytes, pw)
+		if specErr != nil {
+			streamErr = specErr
+		} else {
+			if spec.PipeFrom != nil {
+				r.log("[CAPTURE] Streaming %s %s | %s %s -> %s", spec.PipeFrom.Name, strings.Join(spec.PipeFrom.Args, " "), spec.Name, strings.Join(spec.Args, " "), uploadURL)
+			} else {
+				r.log("[CAPTURE] Streaming %s %s -> %s", spec.Name, strings.Join(spec.Args, " "), uploadURL)
+			}
+			streamErr = r.runCaptureStream(ctx, clientID, spec, "PARTCLONE", fmt.Sprintf("Đang capture %s -> %s", part.Path, task.OutputName))
+			if streamErr != nil {
+				streamErr = fmt.Errorf("partclone stream capture failed: %w", streamErr)
+			}
+		}
+	}
+	if streamErr != nil {
+		_ = pw.CloseWithError(streamErr)
+	} else {
+		_ = pw.Close()
+	}
+
+	uploadErr := <-uploadErrCh
+	if streamErr != nil {
+		return streamErr
+	}
+	if uploadErr != nil {
+		return uploadErr
+	}
+
+	_ = r.ReportProgress(ctx, contract.ProgressUpdate{
+		ClientID:        clientID,
+		State:           contract.StateCompleted,
+		ProgressPercent: 100,
+		SpeedMBps:       0,
+		CurrentStep:     fmt.Sprintf("Hoàn tất capture %s", task.OutputName),
 	})
 	return nil
 }

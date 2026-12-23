@@ -187,37 +187,213 @@ func ImportTeraByteImagel(r io.Reader, filename, destPath string) (TeraByteDownl
 	}, nil
 }
 
+type extractedImagel struct {
+	Data        []byte
+	SourceEntry string
+	Arch        string
+}
+
 // ImportTeraByteImagelDual imports a TeraByte archive (.zip, including ifl_en_trial_x64.zip
-// and ifl_en_trial.zip) or raw Linux ELF binary and routes it automatically by ELF architecture:
+// and ifl_en_trial.zip), .iso, or raw Linux ELF binary and routes each discovered binary by
+// ELF architecture without clobbering the other architecture:
 //   - ELF64 -> custom/plugins/imagel
 //   - ELF32 -> custom/plugins/imagel32
 //
-// Storing them side-by-side ensures importing the 32-bit fallback never clobbers the 64-bit binary
-// and vice versa.
+// If a single uploaded .zip contains both ELF64 and ELF32 binaries (for example a combined zip
+// or an archive with both x64-bin.zip and a 32-bit iflnet.iso), both are extracted and saved.
 func ImportTeraByteImagelDual(r io.Reader, filename, rootDir string) (TeraByteDownloadResult, error) {
 	if strings.TrimSpace(rootDir) == "" {
 		return TeraByteDownloadResult{}, errors.New("root directory is required")
 	}
-	binData, sourceEntry, err := readAndExtractUploadedImagel(r, filename)
+	bin64, bin32, err := readAndExtractUploadedImagelDual(r, filename)
 	if err != nil {
 		return TeraByteDownloadResult{}, err
 	}
-	arch := detectImagelArch(binData)
-	relPath := contract.TeraBytePluginRelPath
-	if arch == "386" {
-		relPath = contract.TeraBytePlugin32RelPath
+
+	if bin64 != nil {
+		dest64 := filepath.Join(rootDir, filepath.FromSlash(contract.TeraBytePluginRelPath))
+		if err := writeExecutableAtomically(dest64, bin64.Data); err != nil {
+			return TeraByteDownloadResult{}, err
+		}
 	}
-	destPath := filepath.Join(rootDir, filepath.FromSlash(relPath))
-	if err := writeExecutableAtomically(destPath, binData); err != nil {
-		return TeraByteDownloadResult{}, err
+	if bin32 != nil {
+		dest32 := filepath.Join(rootDir, filepath.FromSlash(contract.TeraBytePlugin32RelPath))
+		if err := writeExecutableAtomically(dest32, bin32.Data); err != nil {
+			return TeraByteDownloadResult{}, err
+		}
+	}
+
+	if bin64 != nil {
+		res := TeraByteDownloadResult{
+			OK:          true,
+			BinaryPath:  contract.TeraBytePluginRelPath,
+			SizeBytes:   int64(len(bin64.Data)),
+			SourceEntry: bin64.SourceEntry,
+			Arch:        "amd64",
+		}
+		if bin32 != nil {
+			res.FallbackBinaryPath = contract.TeraBytePlugin32RelPath
+			res.FallbackSizeBytes = int64(len(bin32.Data))
+			res.FallbackSourceEntry = bin32.SourceEntry
+		}
+		return res, nil
 	}
 	return TeraByteDownloadResult{
 		OK:          true,
-		BinaryPath:  relPath,
-		SizeBytes:   int64(len(binData)),
-		SourceEntry: sourceEntry,
-		Arch:        arch,
+		BinaryPath:  contract.TeraBytePlugin32RelPath,
+		SizeBytes:   int64(len(bin32.Data)),
+		SourceEntry: bin32.SourceEntry,
+		Arch:        "386",
 	}, nil
+}
+
+func readAndExtractUploadedImagelDual(r io.Reader, filename string) (bin64 *extractedImagel, bin32 *extractedImagel, err error) {
+	if r == nil {
+		return nil, nil, errors.New("file rỗng")
+	}
+
+	tmpFile, err := os.CreateTemp("", "lan-deploy-terabyte-import-*")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create temp file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	defer func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	written, err := io.Copy(tmpFile, io.LimitReader(r, maxTeraByteZipBytes+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("đọc file tải lên: %w", err)
+	}
+	if written == 0 {
+		return nil, nil, errors.New("file tải lên rỗng")
+	}
+	if written > maxTeraByteZipBytes {
+		return nil, nil, fmt.Errorf("file vượt quá giới hạn %d MB", maxTeraByteZipBytes/(1024*1024))
+	}
+
+	var magic [4]byte
+	if _, err := tmpFile.ReadAt(magic[:], 0); err != nil && !errors.Is(err, io.EOF) {
+		return nil, nil, fmt.Errorf("đọc header file: %w", err)
+	}
+
+	lowerName := strings.ToLower(strings.TrimSpace(filename))
+	if bytes.Equal(magic[:], []byte{'P', 'K', 0x03, 0x04}) || strings.HasSuffix(lowerName, ".zip") {
+		b64, b32, err := extractDualImagelFromZipReader(tmpFile, written)
+		if err != nil {
+			return nil, nil, fmt.Errorf("không tìm thấy binary imagel trong file zip: %w", err)
+		}
+		return b64, b32, nil
+	}
+
+	var binData []byte
+	var sourceEntry string
+	if strings.HasSuffix(lowerName, ".iso") || isISO9660File(tmpFile) {
+		data, entry, err := extractImagelFromISOReader(tmpFile, written)
+		if err != nil {
+			return nil, nil, fmt.Errorf("không tìm thấy binary imagel trong file ISO: %w", err)
+		}
+		binData = data
+		sourceEntry = entry
+	} else if bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
+		if written > maxTeraByteBinaryBytes {
+			return nil, nil, fmt.Errorf("file imagel vượt quá giới hạn %d MB", maxTeraByteBinaryBytes/(1024*1024))
+		}
+		if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+			return nil, nil, err
+		}
+		binData, err = io.ReadAll(io.LimitReader(tmpFile, maxTeraByteBinaryBytes+1))
+		if err != nil {
+			return nil, nil, err
+		}
+		sourceEntry = filepath.Base(strings.TrimSpace(filename))
+		if sourceEntry == "" || sourceEntry == "." || sourceEntry == "/" {
+			sourceEntry = "imagel"
+		}
+	} else {
+		return nil, nil, errors.New("chỉ hỗ trợ file .zip / .iso của TeraByte hoặc binary Linux ELF (imagel)")
+	}
+
+	if err := validateELFImagel(binData); err != nil {
+		return nil, nil, err
+	}
+	item := &extractedImagel{Data: binData, SourceEntry: sourceEntry, Arch: detectImagelArch(binData)}
+	if item.Arch == "386" {
+		return nil, item, nil
+	}
+	return item, nil, nil
+}
+
+func extractDualImagelFromZipReader(r io.ReaderAt, size int64) (bin64 *extractedImagel, bin32 *extractedImagel, err error) {
+	zr, err := zip.NewReader(r, size)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open zip archive: %w", err)
+	}
+
+	record := func(data []byte, entry string) {
+		if validateELFImagel(data) != nil {
+			return
+		}
+		arch := detectImagelArch(data)
+		if arch == "386" {
+			if bin32 == nil {
+				bin32 = &extractedImagel{Data: data, SourceEntry: entry, Arch: "386"}
+			}
+		} else if bin64 == nil {
+			bin64 = &extractedImagel{Data: data, SourceEntry: entry, Arch: "amd64"}
+		}
+	}
+
+	// Pass 1: direct imagel64 / imagel entries.
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || !isImagelEntryName(f.Name) {
+			continue
+		}
+		if data, rErr := readZipFileLimited(f, maxTeraByteBinaryBytes); rErr == nil {
+			record(data, f.Name)
+		}
+	}
+
+	// Pass 2: nested x64-bin.zip inside TeraByte's ifl_en_trial_x64.zip.
+	for _, f := range zr.File {
+		if bin64 != nil && bin32 != nil {
+			break
+		}
+		if f.FileInfo().IsDir() || !strings.EqualFold(path.Base(f.Name), "x64-bin.zip") {
+			continue
+		}
+		if innerZip, rErr := readZipFileLimited(f, maxTeraByteBinaryBytes); rErr == nil {
+			if b64, b32, subErr := extractDualImagelFromZipReader(bytes.NewReader(innerZip), int64(len(innerZip))); subErr == nil {
+				if b64 != nil && bin64 == nil {
+					b64.SourceEntry = f.Name + " -> " + b64.SourceEntry
+					bin64 = b64
+				}
+				if b32 != nil && bin32 == nil {
+					b32.SourceEntry = f.Name + " -> " + b32.SourceEntry
+					bin32 = b32
+				}
+			}
+		}
+	}
+
+	// Pass 3: nested iflnet.iso inside ifl_en_trial.zip (or combined zip) if either arch is still missing.
+	for _, f := range zr.File {
+		if bin64 != nil && bin32 != nil {
+			break
+		}
+		if f.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(path.Base(f.Name)), ".iso") {
+			continue
+		}
+		if data, innerName, isoErr := extractImagelFromZippedISO(f); isoErr == nil {
+			record(data, f.Name+" -> "+innerName)
+		}
+	}
+
+	if bin64 == nil && bin32 == nil {
+		return nil, nil, errors.New("không tìm thấy binary imagel / imagel64 trong gói zip TeraByte")
+	}
+	return bin64, bin32, nil
 }
 
 func readAndExtractUploadedImagel(r io.Reader, filename string) ([]byte, string, error) {

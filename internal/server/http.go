@@ -1036,12 +1036,15 @@ func (h *HTTPHandler) handleImportTeraBytePlugin(w http.ResponseWriter, r *http.
 	}
 	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, contract.TeraByteDownloadResponse{
-		OK:          res.OK,
-		BinaryPath:  res.BinaryPath,
-		SizeBytes:   res.SizeBytes,
-		SourceEntry: res.SourceEntry,
-		Arch:        res.Arch,
-		UsedRange:   res.UsedRange,
-		Plugins:     h.scanner.ScanPlugins(),
+		OK:                  res.OK,
+		BinaryPath:          res.BinaryPath,
+		SizeBytes:           res.SizeBytes,
+		SourceEntry:         res.SourceEntry,
+		Arch:                res.Arch,
+		UsedRange:           res.UsedRange,
+		FallbackBinaryPath:  res.FallbackBinaryPath,
+		FallbackSizeBytes:   res.FallbackSizeBytes,
+		FallbackSourceEntry: res.FallbackSourceEntry,
+		Plugins:             h.scanner.ScanPlugins(),
 	})
 }

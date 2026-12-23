@@ -268,12 +268,6 @@ func decodeMetaPayload(b []byte) (totalBytes uint64, chunkSize, blockChunks uint
 	return totalBytes, chunkSize, blockChunks, nil
 }
 
-func encodeBlockEndPayload(blockCRC uint32) []byte {
-	buf := make([]byte, 4)
-	binary.BigEndian.PutUint32(buf, blockCRC)
-	return buf
-}
-
 func decodeBlockEndPayload(b []byte) (uint32, error) {
 	if len(b) < 4 {
 		return 0, errors.New("block_end payload too short")

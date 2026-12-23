@@ -77,9 +77,11 @@ func (m *streamCaptureMockHost) FreeBytesAt(path string) uint64 { return 0 }
 func (m *streamCaptureMockHost) MountNTFS(ctx context.Context, device, mountPoint string) (func(), error) {
 	return func() {}, nil
 }
+
 func (m *streamCaptureMockHost) MountFAT(ctx context.Context, device, mountPoint string) (func(), error) {
 	return func() {}, nil
 }
+
 func (m *streamCaptureMockHost) PowerAction(ctx context.Context, action contract.PostAction) error {
 	return nil
 }

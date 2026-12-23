@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	maxMachinesFileBytes           = 2 << 20 // 2 MiB safety cap for machines.json
-	defaultMachinePersistDebounce  = 250 * time.Millisecond
+	maxMachinesFileBytes          = 2 << 20 // 2 MiB safety cap for machines.json
+	defaultMachinePersistDebounce = 250 * time.Millisecond
 )
 
 // ErrMachinePersist is returned when atomic persistence of machines.json fails.

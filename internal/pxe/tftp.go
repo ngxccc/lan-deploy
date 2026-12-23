@@ -343,7 +343,7 @@ func sendWindowedTFTP(
 			slot := &slots[int(next)%windowsize]
 			n, readErr := readFullBlock(reader, slot.pkt[4:4+blksize])
 			if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-				return fmt.Errorf("%w: %v", errTFTPReadFailure, readErr)
+				return fmt.Errorf("%w: %w", errTFTPReadFailure, readErr)
 			}
 			binary.BigEndian.PutUint16(slot.pkt[0:2], tftpOpDATA)
 			binary.BigEndian.PutUint16(slot.pkt[2:4], next)

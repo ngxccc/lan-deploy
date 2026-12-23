@@ -187,7 +187,7 @@ export function QueueClientRow({
           )}
           {c.network_probe && (c.network_probe.throughput_mbps ?? 0) > 0 && (
             <span className="font-mono text-[11px] text-muted-foreground">
-              Mạng: {c.network_probe.throughput_mbps?.toFixed(1)} MB/s
+              Mạng: {c.network_probe.throughput_mbps?.toFixed(1)} Mbps
               {c.network_probe.rtt_ms != null ? ` (${c.network_probe.rtt_ms.toFixed(1)} ms)` : ""}
             </span>
           )}

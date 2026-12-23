@@ -244,7 +244,8 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
     expect(decoded).toContain("Kiểm tra IGMP Snooping trên switch hoặc hạ bitrate.");
     expect(decoded).toContain("PC-01");
     expect(decoded).toContain("98/100");
-    expect(decoded).toContain("72.3 MB/s");
+    expect(decoded).toContain("68.5 Mbps");
+    expect(decoded).toContain("72.3 Mbps");
     expect(decoded).toContain(longStep);
     expect(html).not.toContain("max-w-[260px] truncate");
   });
@@ -320,7 +321,7 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
     expect(decoded).toContain("May-01-LabA");
     expect(decoded).toContain("Cho phép bung lên ổ USB");
     expect(decoded).toContain("#3");
-    expect(decoded).toContain("94.2 MB/s (0.6 ms)");
+    expect(decoded).toContain("94.2 Mbps (0.6 ms)");
     expect(decoded).toContain("Link 100 Mbps");
     expect(decoded).toContain("Nghẽn: Disk write");
   });

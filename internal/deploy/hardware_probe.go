@@ -75,6 +75,43 @@ func readCleanDMI(field string) string {
 	return cleanDMIString(readTrimmedFile(filepath.Join("/sys/class/dmi/id", field)))
 }
 
+// readCPUHasAVX inspects /proc/cpuinfo flags and reports whether the CPU supports AVX.
+// Returns nil when the file cannot be read or contains no flags line (e.g. non-x86 / mock).
+func readCPUHasAVX(path string) *bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return parseCPUHasAVX(string(b))
+}
+
+// parseCPUHasAVX parses /proc/cpuinfo content and returns &true if "avx" appears in the flags list,
+// &false if a flags line exists without "avx", or nil if no flags line is present.
+func parseCPUHasAVX(raw string) *bool {
+	foundFlags := false
+	for _, line := range strings.Split(raw, "\n") {
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(parts[0])) != "flags" {
+			continue
+		}
+		foundFlags = true
+		for _, tok := range strings.Fields(parts[1]) {
+			if strings.EqualFold(tok, "avx") {
+				v := true
+				return &v
+			}
+		}
+	}
+	if !foundFlags {
+		return nil
+	}
+	v := false
+	return &v
+}
+
 // parseCPUInfo extracts CPU model name, physical core count, and logical thread count from /proc/cpuinfo content.
 func parseCPUInfo(raw string) (model string, cores int, threads int) {
 	type coreKey struct {

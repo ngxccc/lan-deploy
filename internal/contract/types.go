@@ -31,10 +31,13 @@ const (
 	RouteRuntimeNetwork          = "/api/runtime/network"
 	TeraBytePluginRelPath        = "custom/plugins/imagel"
 	TeraBytePluginRoute          = "/plugins/imagel"
+	TeraBytePlugin32RelPath      = "custom/plugins/imagel32"
+	TeraBytePlugin32Route        = "/plugins/imagel32"
 	RoutePluginsDownloadTeraByte = "/api/plugins/terabyte/download"
 	RoutePluginsImportTeraByte   = "/api/plugins/terabyte/import"
 	TeraByteDownloadsPageURL     = "https://www.terabyteunlimited.com/downloads/"
 	TeraByteDownloadURL          = "https://www.terabyteunlimited.com/downloads/ifl_en_trial_x64.zip"
+	TeraByteDownload32URL        = "https://www.terabyteunlimited.com/downloads/ifl_en_trial.zip"
 )
 
 // FirmwareMode indicates whether a client booted in Legacy BIOS or UEFI mode.
@@ -335,6 +338,7 @@ type ClientRegistration struct {
 	CPUModel          string             `json:"cpu_model,omitempty"`         // from /proc/cpuinfo
 	CPUCores          int                `json:"cpu_cores,omitempty"`         // physical cores
 	CPUThreads        int                `json:"cpu_threads,omitempty"`       // logical CPU threads
+	CPUHasAVX         *bool              `json:"cpu_has_avx,omitempty"`       // true when /proc/cpuinfo flags contain avx
 	GPUs              []GPUInfo          `json:"gpus,omitempty"`              // PCI VGA/3D controllers
 	NIC               *NICInfo           `json:"nic,omitempty"`               // active boot NIC details
 	ExistingHostname  string             `json:"existing_hostname,omitempty"` // read-only probe from existing Windows SYSTEM hive
@@ -826,10 +830,15 @@ type ConsoleLogEntry struct {
 
 // TeraByteDownloadResponse summarizes a TeraByte imagel download or import result.
 type TeraByteDownloadResponse struct {
-	OK          bool           `json:"ok"`
-	BinaryPath  string         `json:"binary_path"`
-	SizeBytes   int64          `json:"size_bytes"`
-	SourceEntry string         `json:"source_entry"`
-	UsedRange   bool           `json:"used_range"`
-	Plugins     []PluginStatus `json:"plugins,omitempty"`
+	OK                  bool           `json:"ok"`
+	BinaryPath          string         `json:"binary_path"`
+	SizeBytes           int64          `json:"size_bytes"`
+	SourceEntry         string         `json:"source_entry"`
+	Arch                string         `json:"arch,omitempty"`
+	UsedRange           bool           `json:"used_range"`
+	FallbackBinaryPath  string         `json:"fallback_binary_path,omitempty"`
+	FallbackSizeBytes   int64          `json:"fallback_size_bytes,omitempty"`
+	FallbackSourceEntry string         `json:"fallback_source_entry,omitempty"`
+	FallbackWarning     string         `json:"fallback_warning,omitempty"`
+	Plugins             []PluginStatus `json:"plugins,omitempty"`
 }

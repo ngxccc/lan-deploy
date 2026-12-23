@@ -157,6 +157,11 @@ export const serverClient = {
       body: JSON.stringify({ part_id: partId }),
     });
   },
+  downloadTerabytePlugin() {
+    return apiRequest<TeraByteDownloadResponse>("/api/plugins/terabyte/download", {
+      method: "POST",
+    });
+  },
   importTerabytePlugin(formData: FormData) {
     return apiRequest<TeraByteDownloadResponse>("/api/plugins/terabyte/import", {
       method: "POST",

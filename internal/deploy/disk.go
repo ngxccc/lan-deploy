@@ -116,6 +116,7 @@ func ProbeHardware(serverIP string) contract.ClientRegistration {
 		CPUModel:         cpuModel,
 		CPUCores:         cpuCores,
 		CPUThreads:       cpuThreads,
+		CPUHasAVX:        readCPUHasAVX("/proc/cpuinfo"),
 		GPUs:             scanPCIGPUs("/sys/bus/pci/devices"),
 		NIC:              detectNICInfo("/sys/class/net", ifaceName),
 		RAMBytes:         readMemTotalBytes("/proc/meminfo"),

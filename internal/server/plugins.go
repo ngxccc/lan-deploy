@@ -42,11 +42,12 @@ type scannerImagesCache struct {
 }
 
 type scannerPluginsCache struct {
-	valid     bool
-	checkedAt time.Time
-	dirStamp  dirStamp
-	fileStamp dirStamp
-	items     []contract.PluginStatus
+	valid       bool
+	checkedAt   time.Time
+	dirStamp    dirStamp
+	fileStamp   dirStamp
+	file32Stamp dirStamp
+	items       []contract.PluginStatus
 }
 
 type scannerWinPECache struct {
@@ -175,28 +176,72 @@ func (s *Scanner) PostInstallScriptsDir() string {
 	return filepath.Join(s.rootDir, "custom", "postinstall", "scripts")
 }
 
+// HasTeraByteBinaries reports whether the 64-bit (imagel) and/or 32-bit fallback (imagel32) binaries exist.
+func (s *Scanner) HasTeraByteBinaries() (has64 bool, has32 bool) {
+	if s == nil {
+		return false, false
+	}
+	imagel64Abs := filepath.Join(s.rootDir, filepath.FromSlash(contract.TeraBytePluginRelPath))
+	imagel32Abs := filepath.Join(s.rootDir, filepath.FromSlash(contract.TeraBytePlugin32RelPath))
+	if info, err := os.Stat(imagel64Abs); err == nil && !info.IsDir() && info.Size() > 0 {
+		has64 = true
+	}
+	if info, err := os.Stat(imagel32Abs); err == nil && !info.IsDir() && info.Size() > 0 {
+		has32 = true
+	}
+	return has64, has32
+}
+
+// ResolveTeraBytePluginRoute picks the best TeraByte imagel HTTP route for a client based on CPU AVX support.
+// Legacy CPUs without AVX automatically fall back to /plugins/imagel32 when available.
+func (s *Scanner) ResolveTeraBytePluginRoute(cpuHasAVX *bool) string {
+	has64, has32 := s.HasTeraByteBinaries()
+	if cpuHasAVX != nil && !*cpuHasAVX {
+		if has32 {
+			return contract.TeraBytePlugin32Route
+		}
+		return contract.TeraBytePluginRoute
+	}
+	if has64 {
+		return contract.TeraBytePluginRoute
+	}
+	if has32 {
+		return contract.TeraBytePlugin32Route
+	}
+	return contract.TeraBytePluginRoute
+}
+
 // ScanPlugins checks availability of external plugin binaries and built-in Linux engines.
 func (s *Scanner) ScanPlugins() []contract.PluginStatus {
 	imagelRel := filepath.FromSlash(contract.TeraBytePluginRelPath)
 	imagelAbs := filepath.Join(s.rootDir, imagelRel)
+	imagel32Abs := filepath.Join(s.rootDir, filepath.FromSlash(contract.TeraBytePlugin32RelPath))
 	now := time.Now()
 	dStamp := statDirStamp(s.PluginsDir())
 	fStamp := statDirStamp(imagelAbs)
+	f32Stamp := statDirStamp(imagel32Abs)
 
 	s.mu.Lock()
 	if s.pluginsCache.valid && now.Sub(s.pluginsCache.checkedAt) < scannerCacheTTL &&
-		s.pluginsCache.dirStamp == dStamp && s.pluginsCache.fileStamp == fStamp {
+		s.pluginsCache.dirStamp == dStamp && s.pluginsCache.fileStamp == fStamp && s.pluginsCache.file32Stamp == f32Stamp {
 		out := append([]contract.PluginStatus(nil), s.pluginsCache.items...)
 		s.mu.Unlock()
 		return out
 	}
 	s.mu.Unlock()
 
-	terabyteAvailable := false
-	terabyteNotes := "Thiếu binary imagel — bấm \"Tải tự động\" hoặc chép file imagel (TeraByte Image for Linux) vào custom/plugins/imagel để bung file .TBI."
-	if info, err := os.Stat(imagelAbs); err == nil && !info.IsDir() && info.Size() > 0 {
-		terabyteAvailable = true
-		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI."
+	has64, has32 := s.HasTeraByteBinaries()
+	terabyteAvailable := has64 || has32
+	activeBinaryPath := filepath.ToSlash(imagelRel)
+	terabyteNotes := "Thiếu binary imagel — bấm \"Tải tự động\" hoặc import ifl_en_trial_x64.zip / ifl_en_trial.zip để bung file .TBI."
+	switch {
+	case has64 && has32:
+		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI (64-bit + 32-bit tự động fallback cho CPU cũ không có AVX)."
+	case has64:
+		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI (64-bit — bấm \"Tải tự động\" hoặc import thêm ifl_en_trial.zip để hỗ trợ CPU cũ không có AVX)."
+	case has32:
+		activeBinaryPath = contract.TeraBytePlugin32RelPath
+		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI (32-bit 686 — tương thích cả CPU cũ không có AVX lẫn CPU mới)."
 	}
 
 	items := []contract.PluginStatus{
@@ -204,7 +249,7 @@ func (s *Scanner) ScanPlugins() []contract.PluginStatus {
 			Engine:      contract.EngineTeraByte,
 			DisplayName: "TeraByte Image for Linux (imagel)",
 			Available:   terabyteAvailable,
-			BinaryPath:  filepath.ToSlash(imagelRel),
+			BinaryPath:  activeBinaryPath,
 			Notes:       terabyteNotes,
 		},
 		{
@@ -223,11 +268,12 @@ func (s *Scanner) ScanPlugins() []contract.PluginStatus {
 
 	s.mu.Lock()
 	s.pluginsCache = scannerPluginsCache{
-		valid:     true,
-		checkedAt: now,
-		dirStamp:  dStamp,
-		fileStamp: fStamp,
-		items:     items,
+		valid:       true,
+		checkedAt:   now,
+		dirStamp:    dStamp,
+		fileStamp:   fStamp,
+		file32Stamp: f32Stamp,
+		items:       items,
 	}
 	s.mu.Unlock()
 	return append([]contract.PluginStatus(nil), items...)
@@ -342,9 +388,8 @@ func (s *Scanner) FindImage(name string) (contract.ImageFile, bool) {
 			if info, err := os.Stat(filepath.Join(s.ImagesDir(), name)); err == nil && !info.IsDir() {
 				engineReady := true
 				if engine == contract.EngineTeraByte {
-					imagelAbs := filepath.Join(s.rootDir, filepath.FromSlash(contract.TeraBytePluginRelPath))
-					pInfo, pErr := os.Stat(imagelAbs)
-					engineReady = pErr == nil && !pInfo.IsDir() && pInfo.Size() > 0
+					has64, has32 := s.HasTeraByteBinaries()
+					engineReady = has64 || has32
 				}
 				return contract.ImageFile{
 					Name:        name,

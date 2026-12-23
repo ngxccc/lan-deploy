@@ -241,6 +241,7 @@ export interface ClientRegistration {
   cpu_model?: string;
   cpu_cores?: number;
   cpu_threads?: number;
+  cpu_has_avx?: boolean;
   gpus?: GPUInfo[];
   nic?: NICInfo;
   existing_hostname?: string;
@@ -603,7 +604,12 @@ export interface TeraByteDownloadResponse {
   binary_path: string;
   size_bytes: number;
   source_entry: string;
+  arch?: string;
   used_range: boolean;
+  fallback_binary_path?: string;
+  fallback_size_bytes?: number;
+  fallback_source_entry?: string;
+  fallback_warning?: string;
   plugins?: PluginStatus[];
 }
 

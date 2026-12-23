@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lan-deploy/internal/contract"
@@ -82,8 +84,19 @@ type HTTPHandler struct {
 	sseBroadcastTimer   *time.Timer
 	sseClosed           bool
 	sseMinInterval      time.Duration
+	snapCache           atomic.Pointer[cachedSnapshot]
+	snapBuildMu         sync.Mutex
+	broadcastHub        *ImageBroadcastHub
 	unsubscribeQueue    func()
 	closeOnce           sync.Once
+}
+
+type cachedSnapshot struct {
+	rev      uint64
+	builtAt  time.Time
+	etag     string
+	jsonData []byte
+	sseFrame []byte
 }
 
 const defaultSnapshotBroadcastMinInterval = 150 * time.Millisecond
@@ -124,6 +137,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		consoleLogs:        opts.ConsoleLogs,
 		sseClients:         make(map[chan []byte]struct{}),
 		sseMinInterval:     defaultSnapshotBroadcastMinInterval,
+		broadcastHub:       NewImageBroadcastHub(),
 	}
 	if h.wingetResolver == nil {
 		h.wingetResolver = wingetpkg.NewResolver(nil)
@@ -467,12 +481,57 @@ func (h *HTTPHandler) flushCoalescedSnapshot() {
 	h.pushSnapshotNow()
 }
 
-func (h *HTTPHandler) pushSnapshotNow() {
+func (h *HTTPHandler) getOrBuildCachedSnapshot(force bool) (*cachedSnapshot, error) {
+	var curRev uint64
+	if h.queue != nil {
+		curRev = h.queue.StateRev()
+	}
+	if !force {
+		if c := h.snapCache.Load(); c != nil && c.rev == curRev {
+			return c, nil
+		}
+	}
+
+	h.snapBuildMu.Lock()
+	defer h.snapBuildMu.Unlock()
+
+	if h.queue != nil {
+		curRev = h.queue.StateRev()
+	}
+	if !force {
+		if c := h.snapCache.Load(); c != nil && c.rev == curRev {
+			return c, nil
+		}
+	}
+
 	snap := h.buildSnapshot()
-	payload, err := json.Marshal(snap)
+	jsonData, err := json.Marshal(snap)
+	if err != nil {
+		return nil, err
+	}
+	sseFrame := make([]byte, 0, len(jsonData)+8)
+	sseFrame = append(sseFrame, "data: "...)
+	sseFrame = append(sseFrame, jsonData...)
+	sseFrame = append(sseFrame, '\n', '\n')
+
+	sum := sha256.Sum256(jsonData)
+	c := &cachedSnapshot{
+		rev:      curRev,
+		builtAt:  time.Now(),
+		etag:     fmt.Sprintf(`"%x"`, sum[:8]),
+		jsonData: jsonData,
+		sseFrame: sseFrame,
+	}
+	h.snapCache.Store(c)
+	return c, nil
+}
+
+func (h *HTTPHandler) pushSnapshotNow() {
+	c, err := h.getOrBuildCachedSnapshot(true)
 	if err != nil {
 		return
 	}
+	frame := c.sseFrame
 
 	h.sseMu.Lock()
 	if h.sseClosed || len(h.sseClients) == 0 {
@@ -481,7 +540,7 @@ func (h *HTTPHandler) pushSnapshotNow() {
 	}
 	for ch := range h.sseClients {
 		select {
-		case ch <- payload:
+		case ch <- frame:
 		default:
 			// Drop stale frame if slow client buffer is full; replace with latest.
 			select {
@@ -489,7 +548,7 @@ func (h *HTTPHandler) pushSnapshotNow() {
 			default:
 			}
 			select {
-			case ch <- payload:
+			case ch <- frame:
 			default:
 			}
 		}
@@ -502,7 +561,19 @@ func (h *HTTPHandler) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.buildSnapshot())
+	c, err := h.getOrBuildCachedSnapshot(false)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("ETag", c.etag)
+	if inm := r.Header.Get("If-None-Match"); inm != "" && inm == c.etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(c.jsonData)
 }
 
 func (h *HTTPHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -540,9 +611,9 @@ func (h *HTTPHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 		defer unsubConsole()
 	}
 
-	// Push initial snapshot immediately.
-	if initial, err := json.Marshal(h.buildSnapshot()); err == nil {
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", initial)
+	// Push initial snapshot immediately from the shared cache.
+	if c, err := h.getOrBuildCachedSnapshot(false); err == nil {
+		_, _ = w.Write(c.sseFrame)
 		flusher.Flush()
 	}
 
@@ -554,8 +625,8 @@ func (h *HTTPHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case payload := <-ch:
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
+		case frame := <-ch:
+			if _, err := w.Write(frame); err != nil {
 				return
 			}
 			flusher.Flush()
@@ -598,6 +669,10 @@ func (h *HTTPHandler) serveSafeFile(w http.ResponseWriter, r *http.Request, base
 			return
 		}
 		writeJSONError(w, http.StatusNotFound, "không tìm thấy tập tin")
+		return
+	}
+	if h.broadcastHub != nil {
+		h.broadcastHub.ServeFile(w, r, target)
 		return
 	}
 	http.ServeFile(w, r, target)

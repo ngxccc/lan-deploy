@@ -1,6 +1,7 @@
 package pxe
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -435,6 +437,39 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 		return nil, 0, tftpErrAccessViolation, "path traversal denied"
 	}
 
+	info, err := os.Stat(resolvedTarget)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, 0, tftpErrFileNotFound, "file not found"
+		}
+		return nil, 0, tftpErrAccessViolation, "access denied"
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, tftpErrAccessViolation, "access denied"
+	}
+
+	if info.Size() <= tftpAssetCacheMaxFileBytes {
+		key := tftpAssetCacheKey{
+			path:        resolvedTarget,
+			size:        info.Size(),
+			modTimeNano: info.ModTime().UnixNano(),
+		}
+		if data, ok := defaultTFTPAssetCache.get(key); ok {
+			return io.NopCloser(bytes.NewReader(data)), info.Size(), 0, ""
+		}
+		data, err := os.ReadFile(resolvedTarget)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, 0, tftpErrFileNotFound, "file not found"
+			}
+			return nil, 0, tftpErrAccessViolation, "access denied"
+		}
+		if int64(len(data)) <= tftpAssetCacheMaxFileBytes {
+			defaultTFTPAssetCache.put(key, data)
+		}
+		return io.NopCloser(bytes.NewReader(data)), int64(len(data)), 0, ""
+	}
+
 	f, err := os.Open(resolvedTarget)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -443,13 +478,105 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 		return nil, 0, tftpErrAccessViolation, "access denied"
 	}
 
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	fInfo, err := f.Stat()
+	if err != nil || !fInfo.Mode().IsRegular() {
 		_ = f.Close()
 		return nil, 0, tftpErrAccessViolation, "access denied"
 	}
 
-	return f, info.Size(), 0, ""
+	return &bufferedFileReadCloser{
+		r: bufio.NewReaderSize(f, tftpLargeFileBufSize),
+		f: f,
+	}, fInfo.Size(), 0, ""
+}
+
+const (
+	tftpAssetCacheMaxFileBytes  = 8 << 20  // 8 MiB
+	tftpAssetCacheMaxTotalBytes = 32 << 20 // 32 MiB
+	tftpLargeFileBufSize        = 64 * 1024
+)
+
+type tftpAssetCacheKey struct {
+	path        string
+	size        int64
+	modTimeNano int64
+}
+
+type tftpAssetCacheEntry struct {
+	key  tftpAssetCacheKey
+	data []byte
+}
+
+type tftpAssetCache struct {
+	mu       sync.RWMutex
+	entries  map[string]tftpAssetCacheEntry
+	order    []string
+	curBytes int64
+	maxBytes int64
+}
+
+var defaultTFTPAssetCache = newTFTPAssetCache(tftpAssetCacheMaxTotalBytes)
+
+func newTFTPAssetCache(maxBytes int64) *tftpAssetCache {
+	return &tftpAssetCache{
+		entries:  make(map[string]tftpAssetCacheEntry),
+		maxBytes: maxBytes,
+	}
+}
+
+func (c *tftpAssetCache) get(key tftpAssetCacheKey) ([]byte, bool) {
+	c.mu.RLock()
+	ent, ok := c.entries[key.path]
+	c.mu.RUnlock()
+	if !ok || ent.key != key {
+		return nil, false
+	}
+	return ent.data, true
+}
+
+func (c *tftpAssetCache) put(key tftpAssetCacheKey, data []byte) {
+	if int64(len(data)) > c.maxBytes || int64(len(data)) > tftpAssetCacheMaxFileBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if prev, ok := c.entries[key.path]; ok {
+		c.curBytes -= int64(len(prev.data))
+		delete(c.entries, key.path)
+		for i, p := range c.order {
+			if p == key.path {
+				c.order = append(c.order[:i], c.order[i+1:]...)
+				break
+			}
+		}
+	}
+
+	for len(c.order) > 0 && c.curBytes+int64(len(data)) > c.maxBytes {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		if ent, ok := c.entries[oldest]; ok {
+			c.curBytes -= int64(len(ent.data))
+			delete(c.entries, oldest)
+		}
+	}
+
+	c.entries[key.path] = tftpAssetCacheEntry{key: key, data: data}
+	c.order = append(c.order, key.path)
+	c.curBytes += int64(len(data))
+}
+
+type bufferedFileReadCloser struct {
+	r *bufio.Reader
+	f *os.File
+}
+
+func (b *bufferedFileReadCloser) Read(p []byte) (int, error) {
+	return b.r.Read(p)
+}
+
+func (b *bufferedFileReadCloser) Close() error {
+	return b.f.Close()
 }
 
 func buildTFTPOACK(pairs [][2]string) []byte {

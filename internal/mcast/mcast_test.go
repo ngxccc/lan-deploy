@@ -733,6 +733,7 @@ func TestKickReceiverAbortsOnlyTargetPeer(t *testing.T) {
 			if pkt.Type == PacketBlockEnd && pkt.BlockID == 1 {
 				kickedOnce.Do(func() {
 					sender.KickReceiver("peer-bad", "too slow")
+					time.Sleep(25 * time.Millisecond)
 				})
 			}
 			return true
@@ -823,5 +824,88 @@ func TestEncodeDecodePacketZeroAllocAndBurstCap(t *testing.T) {
 	rl := NewRateLimiter(DefaultMaxBitrateBytesPerSec)
 	if rl.burst > maxPacingBurstBytes {
 		t.Fatalf("expected RateLimiter burst <= %d, got %.0f", maxPacingBurstBytes, rl.burst)
+	}
+}
+
+func TestPipeRingBackpressureAndError(t *testing.T) {
+	// 1. Burst write within capacity must not block even with no reader yet.
+	ring := newPipeRing(1024)
+	burst := bytes.Repeat([]byte("X"), 512)
+	if n, err := ring.Write(burst); err != nil || n != len(burst) {
+		t.Fatalf("burst write failed: n=%d err=%v", n, err)
+	}
+
+	// 2. Concurrent write larger than capacity must drain accurately with backpressure.
+	ring2 := newPipeRing(16 * 1024)
+	payload := make([]byte, 256*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	wantSHA := sha256.Sum256(payload)
+
+	writeErrCh := make(chan error, 1)
+	go func() {
+		defer func() { _ = ring2.CloseWithError(nil) }()
+		const step = 7777
+		for off := 0; off < len(payload); off += step {
+			end := off + step
+			if end > len(payload) {
+				end = len(payload)
+			}
+			if _, err := ring2.Write(payload[off:end]); err != nil {
+				writeErrCh <- err
+				return
+			}
+		}
+		writeErrCh <- nil
+	}()
+
+	got, readErr := io.ReadAll(ring2)
+	if readErr != nil {
+		t.Fatalf("ReadAll: %v", readErr)
+	}
+	if err := <-writeErrCh; err != nil {
+		t.Fatalf("writer error: %v", err)
+	}
+	if sha256.Sum256(got) != wantSHA {
+		t.Fatalf("SHA-256 mismatch: got %d bytes want %d", len(got), len(payload))
+	}
+
+	// 3. CloseWithError propagates error after buffered bytes are drained.
+	ring3 := newPipeRing(1024)
+	sentinel := errors.New("boom-multicast")
+	if _, err := ring3.Write([]byte("abc")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = ring3.CloseWithError(sentinel)
+	buf := make([]byte, 16)
+	n, err := ring3.Read(buf)
+	if n != 3 || string(buf[:n]) != "abc" || err != nil {
+		t.Fatalf("expected buffered bytes before error, got n=%d data=%q err=%v", n, buf[:n], err)
+	}
+	_, err = ring3.Read(buf)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel error %v, got %v", sentinel, err)
+	}
+
+	// 4. Close() from reader side unblocks pending Write with io.ErrClosedPipe.
+	ring4 := newPipeRing(64)
+	if _, err := ring4.Write(make([]byte, 64)); err != nil {
+		t.Fatalf("fill write: %v", err)
+	}
+	wErrCh := make(chan error, 1)
+	go func() {
+		_, err := ring4.Write([]byte("overflow"))
+		wErrCh <- err
+	}()
+	time.Sleep(10 * time.Millisecond)
+	_ = ring4.Close()
+	select {
+	case err := <-wErrCh:
+		if !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("expected io.ErrClosedPipe after reader Close, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pending Write did not unblock on Close")
 	}
 }

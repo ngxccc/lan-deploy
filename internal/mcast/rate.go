@@ -13,13 +13,13 @@ type RateLimiter struct {
 	mu          sync.Mutex
 	bytesPerSec float64
 	burst       float64
-	tokens      float64
-	last        time.Time
+	next        time.Time
 }
 
 const (
 	minPacingBurstBytes = 8 * DefaultChunkSize  // ~11 KiB
 	maxPacingBurstBytes = 16 * DefaultChunkSize // ~22 KiB; keeps bursts well below a single 175 KiB block for legacy NIC RX rings
+	minBatchWaitDur     = time.Millisecond
 )
 
 func computeBurst(bytesPerSec float64) float64 {
@@ -46,8 +46,7 @@ func NewRateLimiter(bytesPerSec int64) *RateLimiter {
 	return &RateLimiter{
 		bytesPerSec: bps,
 		burst:       burst,
-		tokens:      burst,
-		last:        time.Now(),
+		next:        time.Now(),
 	}
 }
 
@@ -63,14 +62,10 @@ func (r *RateLimiter) SetRate(bytesPerSec int64) {
 		return
 	}
 	bps := float64(bytesPerSec)
-	burst := computeBurst(bps)
 	r.bytesPerSec = bps
-	r.burst = burst
-	if r.tokens > burst {
-		r.tokens = burst
-	}
-	if r.last.IsZero() {
-		r.last = time.Now()
+	r.burst = computeBurst(bps)
+	if r.next.IsZero() {
+		r.next = time.Now()
 	}
 }
 
@@ -84,51 +79,83 @@ func (r *RateLimiter) BytesPerSec() int64 {
 	return int64(r.bytesPerSec)
 }
 
+var rateTimerPool = sync.Pool{
+	New: func() any {
+		t := time.NewTimer(time.Hour)
+		if !t.Stop() {
+			select {
+			case <-t.C:
+			default:
+			}
+		}
+		return t
+	},
+}
+
+func acquireRateTimer(d time.Duration) *time.Timer {
+	t, ok := rateTimerPool.Get().(*time.Timer)
+	if !ok || t == nil {
+		return time.NewTimer(d)
+	}
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	t.Reset(d)
+	return t
+}
+
+func releaseRateTimer(t *time.Timer) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	rateTimerPool.Put(t)
+}
+
 // Wait blocks until n bytes may be sent or ctx is canceled.
 func (r *RateLimiter) Wait(ctx context.Context, n int) error {
 	if r == nil || n <= 0 {
 		return nil
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	r.mu.Lock()
 	if r.bytesPerSec <= 0 {
 		r.mu.Unlock()
 		return nil
 	}
 	now := time.Now()
-	elapsed := now.Sub(r.last).Seconds()
-	r.last = now
-	if elapsed > 0 {
-		r.tokens += elapsed * r.bytesPerSec
-		if r.tokens > r.burst {
-			r.tokens = r.burst
-		}
+	maxBurstDur := time.Duration((r.burst / r.bytesPerSec) * float64(time.Second))
+	if r.next.IsZero() || r.next.Before(now.Add(-maxBurstDur)) {
+		r.next = now.Add(-maxBurstDur)
 	}
-	r.tokens -= float64(n)
-	if r.tokens >= 0 {
-		r.mu.Unlock()
-		return nil
-	}
-	waitSec := (-r.tokens) / r.bytesPerSec
+	pktDur := time.Duration((float64(n) / r.bytesPerSec) * float64(time.Second))
+	r.next = r.next.Add(pktDur)
+	waitDur := r.next.Sub(now)
 	r.mu.Unlock()
 
-	waitDur := time.Duration(waitSec * float64(time.Second))
-	if waitDur < time.Millisecond {
-		waitDur = time.Millisecond
+	if waitDur < minBatchWaitDur {
+		return nil
 	}
-	timer := time.NewTimer(waitDur)
-	defer timer.Stop()
+
+	timer := acquireRateTimer(waitDur)
+	defer releaseRateTimer(timer)
+
+	if ctx == nil {
+		<-timer.C
+		return nil
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		r.mu.Lock()
-		now = time.Now()
-		r.tokens += now.Sub(r.last).Seconds() * r.bytesPerSec
-		if r.tokens > r.burst {
-			r.tokens = r.burst
-		}
-		r.last = now
-		r.mu.Unlock()
 		return nil
 	}
 }

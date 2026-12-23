@@ -23,6 +23,7 @@ const (
 	defaultODTDetailsURL  = "https://www.microsoft.com/en-us/download/details.aspx?id=49117"
 	fallbackODTExeURL     = "https://download.microsoft.com/download/2/7/A/27AF1BE6-DD20-4CB4-B154-EBAB8A7D4A7E/officedeploymenttool_17830-20162.exe"
 	office365DownloadPoll = 3 * time.Second
+	office365ScanCacheTTL = 30 * time.Second
 )
 
 var (
@@ -30,6 +31,18 @@ var (
 	errOffice365AlreadyDownloading = errors.New("máy chủ đang tải bộ cài Office, vui lòng chờ hoàn tất")
 	odtDirectLinkRe                = regexp.MustCompile(`https://download\.microsoft\.com/download/[A-Za-z0-9/_\-\.]+/officedeploymenttool_[A-Za-z0-9\-\.]+\.exe`)
 )
+
+type office365ScanCache struct {
+	valid      bool
+	checkedAt  time.Time
+	dirExists  bool
+	dirModTime time.Time
+	hasSetup   bool
+	hasData    bool
+	fileCount  int
+	totalBytes int64
+	latestMod  time.Time
+}
 
 // Office365Manager manages the server-side custom/postinstall/office365/ ODT cache,
 // asynchronous Windows ODT download job, and standalone .cmd script rendering.
@@ -40,11 +53,14 @@ type Office365Manager struct {
 	httpClient    *http.Client
 	odtDetailsURL string
 	runCmd        func(ctx context.Context, workDir, name string, args ...string) (string, error)
+	now           func() time.Time
 
 	downloading   bool
 	downloadStage string
 	downloadError string
 	lastUpdated   *time.Time
+
+	scanCache office365ScanCache
 }
 
 // NewOffice365Manager creates a manager bound to <postInstallDir>/office365.
@@ -59,7 +75,56 @@ func NewOffice365Manager(postInstallDir string) *Office365Manager {
 		httpClient:    &http.Client{Timeout: 30 * time.Minute},
 		odtDetailsURL: defaultODTDetailsURL,
 		runCmd:        runCommandInDir,
+		now:           time.Now,
 	}
+}
+
+func (m *Office365Manager) currentTime() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+func (m *Office365Manager) invalidateScanCacheLocked() {
+	m.scanCache = office365ScanCache{}
+}
+
+func (m *Office365Manager) scanCached(cacheDir string) (hasSetup, hasData bool, fileCount int, totalBytes int64, latestMod time.Time) {
+	now := m.currentTime()
+	info, statErr := os.Stat(cacheDir)
+	dirExists := statErr == nil && info.IsDir()
+	var dirMod time.Time
+	if dirExists {
+		dirMod = info.ModTime()
+	}
+
+	m.mu.Lock()
+	c := m.scanCache
+	if c.valid && now.Sub(c.checkedAt) < office365ScanCacheTTL && c.dirExists == dirExists && c.dirModTime.Equal(dirMod) {
+		m.mu.Unlock()
+		return c.hasSetup, c.hasData, c.fileCount, c.totalBytes, c.latestMod
+	}
+	m.mu.Unlock()
+
+	if dirExists {
+		hasSetup, hasData, fileCount, totalBytes, latestMod = scanOffice365CacheDir(cacheDir)
+	}
+
+	m.mu.Lock()
+	m.scanCache = office365ScanCache{
+		valid:      true,
+		checkedAt:  now,
+		dirExists:  dirExists,
+		dirModTime: dirMod,
+		hasSetup:   hasSetup,
+		hasData:    hasData,
+		fileCount:  fileCount,
+		totalBytes: totalBytes,
+		latestMod:  latestMod,
+	}
+	m.mu.Unlock()
+	return hasSetup, hasData, fileCount, totalBytes, latestMod
 }
 
 func runCommandInDir(ctx context.Context, workDir, name string, args ...string) (string, error) {
@@ -97,7 +162,7 @@ func (m *Office365Manager) Status(serverIP string, httpPort int, postInstallSMBU
 	m.mu.Unlock()
 
 	if cacheDir != "" {
-		hasSetup, hasData, fileCount, totalBytes, latestMod := scanOffice365CacheDir(cacheDir)
+		hasSetup, hasData, fileCount, totalBytes, latestMod := m.scanCached(cacheDir)
 		st.HasSetupExe = hasSetup
 		st.HasOfficeData = hasData
 		st.FileCount = fileCount
@@ -185,6 +250,7 @@ func (m *Office365Manager) StartDownload(cfg *contract.Office365Config, onChange
 	m.downloading = true
 	m.downloadError = ""
 	m.downloadStage = "Đang chuẩn bị tải Office Deployment Tool (ODT) từ Microsoft..."
+	m.invalidateScanCacheLocked()
 	m.mu.Unlock()
 
 	if onChange != nil {
@@ -208,6 +274,7 @@ func (m *Office365Manager) finishDownload(err error, onChange func()) {
 	now := time.Now().UTC()
 	m.mu.Lock()
 	m.downloading = false
+	m.invalidateScanCacheLocked()
 	if err != nil {
 		m.downloadError = err.Error()
 		m.downloadStage = "Tải bộ cài Office thất bại"

@@ -120,7 +120,7 @@ func ReceiveFile(ctx context.Context, cfg ReceiverConfig, destPath string) error
 }
 
 type streamReadCloser struct {
-	pr     *io.PipeReader
+	pr     *pipeRing
 	cancel context.CancelFunc
 	done   <-chan struct{}
 }
@@ -147,14 +147,14 @@ func OpenStream(ctx context.Context, cfg ReceiverConfig) (io.ReadCloser, error) 
 		ctx = context.Background()
 	}
 	childCtx, cancel := context.WithCancel(ctx)
-	pr, pw := io.Pipe()
+	ring := newPipeRing(4 << 20)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		err := ReceiveToWriter(childCtx, normCfg, pw)
-		_ = pw.CloseWithError(err)
+		err := ReceiveToWriter(childCtx, normCfg, ring)
+		_ = ring.CloseWithError(err)
 	}()
-	return &streamReadCloser{pr: pr, cancel: cancel, done: done}, nil
+	return &streamReadCloser{pr: ring, cancel: cancel, done: done}, nil
 }
 
 // ReceiveToWriter joins a multicast wave and writes verified in-order bytes into dst,

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"lan-deploy/internal/contract"
@@ -252,6 +254,13 @@ func openHTTPStream(ctx context.Context, baseClient *http.Client, rawURL string)
 	return resp.Body, resp.ContentLength, nil
 }
 
+var downloadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 256*1024)
+		return &b
+	},
+}
+
 func downloadHTTPFile(
 	ctx context.Context,
 	baseClient *http.Client,
@@ -278,23 +287,40 @@ func downloadHTTPFile(
 		}
 	}()
 
-	buf := make([]byte, 256*1024)
+	bw := bufio.NewWriterSize(out, 1<<20)
+	bp, ok := downloadBufPool.Get().(*[]byte)
+	if !ok || bp == nil {
+		b := make([]byte, 256*1024)
+		bp = &b
+	}
+	buf := *bp
+	defer downloadBufPool.Put(bp)
+
 	var written int64
 	start := time.Now()
+	var lastProgress time.Time
+	emitProgress := func() {
+		if onProgress == nil {
+			return
+		}
+		elapsed := time.Since(start).Seconds()
+		var mbps float64
+		if elapsed > 0 {
+			mbps = (float64(written) / (1024 * 1024)) / elapsed
+		}
+		onProgress(written, contentLength, mbps)
+	}
+
 	for {
 		n, readErr := body.Read(buf)
 		if n > 0 {
-			if _, wErr := out.Write(buf[:n]); wErr != nil {
+			if _, wErr := bw.Write(buf[:n]); wErr != nil {
 				return wErr
 			}
 			written += int64(n)
-			if onProgress != nil {
-				elapsed := time.Since(start).Seconds()
-				var mbps float64
-				if elapsed > 0 {
-					mbps = (float64(written) / (1024 * 1024)) / elapsed
-				}
-				onProgress(written, contentLength, mbps)
+			if onProgress != nil && time.Since(lastProgress) >= 250*time.Millisecond {
+				lastProgress = time.Now()
+				emitProgress()
 			}
 		}
 		if readErr == io.EOF {
@@ -304,6 +330,10 @@ func downloadHTTPFile(
 			return readErr
 		}
 	}
+	if err := bw.Flush(); err != nil {
+		return err
+	}
+	emitProgress()
 	if err := out.Sync(); err != nil {
 		return err
 	}

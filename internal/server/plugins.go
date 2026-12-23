@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
@@ -15,11 +17,63 @@ import (
 const (
 	postInstallWalkMaxFiles = 5000
 	postInstallWalkMaxDepth = 12
+	scannerCacheTTL         = 2 * time.Second
 )
+
+type dirStamp struct {
+	exists  bool
+	modTime time.Time
+}
+
+func statDirStamp(path string) dirStamp {
+	info, err := os.Stat(path)
+	if err != nil {
+		return dirStamp{}
+	}
+	return dirStamp{exists: true, modTime: info.ModTime()}
+}
+
+type scannerImagesCache struct {
+	valid       bool
+	checkedAt   time.Time
+	dirStamp    dirStamp
+	pluginReady map[contract.EngineType]bool
+	items       []contract.ImageFile
+}
+
+type scannerPluginsCache struct {
+	valid     bool
+	checkedAt time.Time
+	dirStamp  dirStamp
+	fileStamp dirStamp
+	items     []contract.PluginStatus
+}
+
+type scannerWinPECache struct {
+	valid     bool
+	checkedAt time.Time
+	dirStamp  dirStamp
+	items     []string
+}
+
+type scannerPostInstallCache struct {
+	valid        bool
+	checkedAt    time.Time
+	driversStamp dirStamp
+	toolsStamp   dirStamp
+	scriptsStamp dirStamp
+	catalog      contract.PostInstallCatalog
+}
 
 // Scanner inspects the server's data directories for images, external plugins, WinPE ISOs, and post-install packs.
 type Scanner struct {
 	rootDir string
+
+	mu               sync.Mutex
+	pluginsCache     scannerPluginsCache
+	imagesCache      scannerImagesCache
+	winpeCache       scannerWinPECache
+	postInstallCache scannerPostInstallCache
 }
 
 // NewScanner creates a Scanner rooted at rootDir.
@@ -30,6 +84,19 @@ func NewScanner(rootDir string) *Scanner {
 	return &Scanner{
 		rootDir: filepath.Clean(rootDir),
 	}
+}
+
+// Invalidate clears all cached directory scan results.
+func (s *Scanner) Invalidate() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.pluginsCache = scannerPluginsCache{}
+	s.imagesCache = scannerImagesCache{}
+	s.winpeCache = scannerWinPECache{}
+	s.postInstallCache = scannerPostInstallCache{}
+	s.mu.Unlock()
 }
 
 // RootDir returns the cleaned root data directory.
@@ -112,6 +179,18 @@ func (s *Scanner) PostInstallScriptsDir() string {
 func (s *Scanner) ScanPlugins() []contract.PluginStatus {
 	imagelRel := filepath.FromSlash(contract.TeraBytePluginRelPath)
 	imagelAbs := filepath.Join(s.rootDir, imagelRel)
+	now := time.Now()
+	dStamp := statDirStamp(s.PluginsDir())
+	fStamp := statDirStamp(imagelAbs)
+
+	s.mu.Lock()
+	if s.pluginsCache.valid && now.Sub(s.pluginsCache.checkedAt) < scannerCacheTTL &&
+		s.pluginsCache.dirStamp == dStamp && s.pluginsCache.fileStamp == fStamp {
+		out := append([]contract.PluginStatus(nil), s.pluginsCache.items...)
+		s.mu.Unlock()
+		return out
+	}
+	s.mu.Unlock()
 
 	terabyteAvailable := false
 	terabyteNotes := "Thiếu binary imagel — bấm \"Tải tự động\" hoặc chép file imagel (TeraByte Image for Linux) vào custom/plugins/imagel để bung file .TBI."
@@ -120,7 +199,7 @@ func (s *Scanner) ScanPlugins() []contract.PluginStatus {
 		terabyteNotes = "Đã sẵn sàng bung file ảnh .TBI."
 	}
 
-	return []contract.PluginStatus{
+	items := []contract.PluginStatus{
 		{
 			Engine:      contract.EngineTeraByte,
 			DisplayName: "TeraByte Image for Linux (imagel)",
@@ -141,6 +220,17 @@ func (s *Scanner) ScanPlugins() []contract.PluginStatus {
 			Notes:       "Tích hợp sẵn trong môi trường Linux PXE — hỗ trợ file .wim và .esd.",
 		},
 	}
+
+	s.mu.Lock()
+	s.pluginsCache = scannerPluginsCache{
+		valid:     true,
+		checkedAt: now,
+		dirStamp:  dStamp,
+		fileStamp: fStamp,
+		items:     items,
+	}
+	s.mu.Unlock()
+	return append([]contract.PluginStatus(nil), items...)
 }
 
 // ScanImages lists supported deployable image files inside images/.
@@ -155,9 +245,31 @@ func (s *Scanner) ScanImagesWithPlugins(plugins []contract.PluginStatus) []contr
 		readyByEngine[p.Engine] = p.Available
 	}
 
+	now := time.Now()
+	dStamp := statDirStamp(s.ImagesDir())
+
+	s.mu.Lock()
+	if s.imagesCache.valid && now.Sub(s.imagesCache.checkedAt) < scannerCacheTTL &&
+		s.imagesCache.dirStamp == dStamp && pluginReadyEqual(s.imagesCache.pluginReady, readyByEngine) {
+		out := append([]contract.ImageFile(nil), s.imagesCache.items...)
+		s.mu.Unlock()
+		return out
+	}
+	s.mu.Unlock()
+
 	entries, err := os.ReadDir(s.ImagesDir())
 	if err != nil {
-		return []contract.ImageFile{}
+		images := []contract.ImageFile{}
+		s.mu.Lock()
+		s.imagesCache = scannerImagesCache{
+			valid:       true,
+			checkedAt:   now,
+			dirStamp:    dStamp,
+			pluginReady: readyByEngine,
+			items:       images,
+		}
+		s.mu.Unlock()
+		return images
 	}
 
 	images := make([]contract.ImageFile, 0, len(entries))
@@ -192,7 +304,29 @@ func (s *Scanner) ScanImagesWithPlugins(plugins []contract.PluginStatus) []contr
 	sort.Slice(images, func(i, j int) bool {
 		return strings.ToLower(images[i].Name) < strings.ToLower(images[j].Name)
 	})
-	return images
+
+	s.mu.Lock()
+	s.imagesCache = scannerImagesCache{
+		valid:       true,
+		checkedAt:   now,
+		dirStamp:    dStamp,
+		pluginReady: readyByEngine,
+		items:       images,
+	}
+	s.mu.Unlock()
+	return append([]contract.ImageFile(nil), images...)
+}
+
+func pluginReadyEqual(a, b map[contract.EngineType]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
 }
 
 // FindImage looks up an image in images/ by filename (exact match first, then case-insensitive).
@@ -238,9 +372,29 @@ func (s *Scanner) FindImage(name string) (contract.ImageFile, bool) {
 
 // ScanWinPEISOs lists .iso files inside custom/winpe/.
 func (s *Scanner) ScanWinPEISOs() []string {
+	now := time.Now()
+	dStamp := statDirStamp(s.WinPEDir())
+
+	s.mu.Lock()
+	if s.winpeCache.valid && now.Sub(s.winpeCache.checkedAt) < scannerCacheTTL && s.winpeCache.dirStamp == dStamp {
+		out := append([]string(nil), s.winpeCache.items...)
+		s.mu.Unlock()
+		return out
+	}
+	s.mu.Unlock()
+
 	entries, err := os.ReadDir(s.WinPEDir())
 	if err != nil {
-		return []string{}
+		isos := []string{}
+		s.mu.Lock()
+		s.winpeCache = scannerWinPECache{
+			valid:     true,
+			checkedAt: now,
+			dirStamp:  dStamp,
+			items:     isos,
+		}
+		s.mu.Unlock()
+		return isos
 	}
 
 	isos := make([]string, 0, len(entries))
@@ -258,19 +412,74 @@ func (s *Scanner) ScanWinPEISOs() []string {
 	}
 
 	sort.Strings(isos)
-	return isos
+	s.mu.Lock()
+	s.winpeCache = scannerWinPECache{
+		valid:     true,
+		checkedAt: now,
+		dirStamp:  dStamp,
+		items:     isos,
+	}
+	s.mu.Unlock()
+	return append([]string(nil), isos...)
 }
 
 // ScanPostInstall performs a shallow os.ReadDir scan of custom/postinstall/{drivers,tools,scripts}.
 // It never walks subdirectories so Snapshot() stays O(top-level entries).
 func (s *Scanner) ScanPostInstall() contract.PostInstallCatalog {
-	return contract.PostInstallCatalog{
+	now := time.Now()
+	dStamp := statDirStamp(s.PostInstallDriversDir())
+	tStamp := statDirStamp(s.PostInstallToolsDir())
+	scStamp := statDirStamp(s.PostInstallScriptsDir())
+
+	s.mu.Lock()
+	if s.postInstallCache.valid && now.Sub(s.postInstallCache.checkedAt) < scannerCacheTTL &&
+		s.postInstallCache.driversStamp == dStamp &&
+		s.postInstallCache.toolsStamp == tStamp &&
+		s.postInstallCache.scriptsStamp == scStamp {
+		cat := clonePostInstallCatalog(s.postInstallCache.catalog)
+		s.mu.Unlock()
+		return cat
+	}
+	s.mu.Unlock()
+
+	cat := contract.PostInstallCatalog{
 		Drivers:       scanPostInstallPackDir(s.PostInstallDriversDir(), "drivers"),
 		Tools:         scanPostInstallPackDir(s.PostInstallToolsDir(), "tools"),
 		Scripts:       scanPostInstallScriptDir(s.PostInstallScriptsDir()),
 		BuiltinTasks:  contract.BuiltinPostInstallTasks(),
 		WingetPresets: contract.BuiltinWingetPresets(),
 	}
+
+	s.mu.Lock()
+	s.postInstallCache = scannerPostInstallCache{
+		valid:        true,
+		checkedAt:    now,
+		driversStamp: dStamp,
+		toolsStamp:   tStamp,
+		scriptsStamp: scStamp,
+		catalog:      cat,
+	}
+	s.mu.Unlock()
+	return clonePostInstallCatalog(cat)
+}
+
+func clonePostInstallCatalog(cat contract.PostInstallCatalog) contract.PostInstallCatalog {
+	if cat.Drivers != nil {
+		cat.Drivers = append(cat.Drivers[:0:0], cat.Drivers...)
+	}
+	if cat.Tools != nil {
+		cat.Tools = append(cat.Tools[:0:0], cat.Tools...)
+	}
+	if cat.Scripts != nil {
+		cat.Scripts = append(cat.Scripts[:0:0], cat.Scripts...)
+	}
+	if cat.BuiltinTasks != nil {
+		cat.BuiltinTasks = append(cat.BuiltinTasks[:0:0], cat.BuiltinTasks...)
+	}
+	if cat.WingetPresets != nil {
+		cat.WingetPresets = append(cat.WingetPresets[:0:0], cat.WingetPresets...)
+	}
+	return cat
 }
 
 func scanPostInstallPackDir(dir, kind string) []contract.PostInstallItem {

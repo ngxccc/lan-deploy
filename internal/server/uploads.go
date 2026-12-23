@@ -171,10 +171,17 @@ func (s *UploadStore) Save(meta UploadSaveMeta, r io.Reader) (contract.UploadedF
 		maxBytes = contract.MaxClientUploadBytes
 	}
 	limited := io.LimitReader(r, maxBytes+1)
-	written, copyErr := io.Copy(io.MultiWriter(tmpFile, hasher), limited)
+	written, copyErr := copyWithPool(io.MultiWriter(tmpFile, hasher), limited)
+	var syncErr error
+	if copyErr == nil {
+		syncErr = tmpFile.Sync()
+	}
 	closeErr := tmpFile.Close()
 	if copyErr != nil {
 		return contract.UploadedFile{}, fmt.Errorf("lỗi đọc dữ liệu tải lên: %w", copyErr)
+	}
+	if syncErr != nil {
+		return contract.UploadedFile{}, fmt.Errorf("lỗi đồng bộ tệp tải lên: %w", syncErr)
 	}
 	if closeErr != nil {
 		return contract.UploadedFile{}, fmt.Errorf("lỗi ghi tệp tải lên: %w", closeErr)
@@ -352,9 +359,14 @@ func (s *UploadStore) WriteZipArchive(w io.Writer, filterSender string) (int, er
 		}
 		usedNames[strings.ToLower(entryName)]++
 
+		method := zip.Deflate
+		switch strings.ToLower(filepath.Ext(it.Filename)) {
+		case ".zip", ".wim", ".esd", ".zst", ".gz", ".7z", ".iso":
+			method = zip.Store
+		}
 		hdr := &zip.FileHeader{
 			Name:     entryName,
-			Method:   zip.Deflate,
+			Method:   method,
 			Modified: it.UploadedAt,
 		}
 		ew, err := zw.CreateHeader(hdr)
@@ -363,7 +375,7 @@ func (s *UploadStore) WriteZipArchive(w io.Writer, filterSender string) (int, er
 			_ = zw.Close()
 			return added, err
 		}
-		if _, err := io.Copy(ew, f); err != nil {
+		if _, err := copyWithPool(ew, f); err != nil {
 			_ = f.Close()
 			_ = zw.Close()
 			return added, err

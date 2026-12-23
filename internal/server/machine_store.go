@@ -11,12 +11,15 @@ import (
 	"lan-deploy/internal/contract"
 )
 
-const maxMachinesFileBytes = 2 << 20 // 2 MiB safety cap for machines.json
+const (
+	maxMachinesFileBytes           = 2 << 20 // 2 MiB safety cap for machines.json
+	defaultMachinePersistDebounce  = 250 * time.Millisecond
+)
 
 // ErrMachinePersist is returned when atomic persistence of machines.json fails.
 var ErrMachinePersist = errors.New("failed to persist machine directory")
 
-// MachinePersistFunc writes a snapshot of the machine directory durably before in-memory commit.
+// MachinePersistFunc writes a snapshot of the machine directory durably to disk.
 type MachinePersistFunc func(map[string]contract.MachineIdentity) error
 
 type machineDirectoryFile struct {
@@ -24,17 +27,25 @@ type machineDirectoryFile struct {
 }
 
 // MachineStore stores human-readable machine labels and default NetBIOS hostnames keyed by canonical MAC.
+// Disk writes are coalesced with a debounce timer and always execute without holding mu.
 type MachineStore struct {
-	mu        sync.RWMutex
-	machines  map[string]contract.MachineIdentity
-	persistFn MachinePersistFunc
+	mu               sync.RWMutex
+	machines         map[string]contract.MachineIdentity
+	persistFn        MachinePersistFunc
+	debounceInterval time.Duration
+	dirty            bool
+	timer            *time.Timer
+	closed           bool
+
+	flushMu sync.Mutex // serializes disk persistFn calls without holding mu
 }
 
 // NewMachineStore creates a thread-safe in-memory or custom-persisted MachineStore.
 func NewMachineStore(persistFn MachinePersistFunc) *MachineStore {
 	return &MachineStore{
-		machines:  make(map[string]contract.MachineIdentity),
-		persistFn: persistFn,
+		machines:         make(map[string]contract.MachineIdentity),
+		persistFn:        persistFn,
+		debounceInterval: defaultMachinePersistDebounce,
 	}
 }
 
@@ -92,7 +103,7 @@ func (s *MachineStore) List() map[string]contract.MachineIdentity {
 	return out
 }
 
-// Set validates, normalizes, atomically persists, and stores the identity for a MAC address.
+// Set validates, normalizes, updates in memory, and schedules a coalesced disk persist.
 // Passing all empty fields removes the saved record for that MAC.
 func (s *MachineStore) Set(mac string, input contract.MachineIdentity) (contract.MachineIdentity, error) {
 	if s == nil {
@@ -108,33 +119,82 @@ func (s *MachineStore) Set(mac string, input contract.MachineIdentity) (contract
 		return contract.MachineIdentity{}, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	next := make(map[string]contract.MachineIdentity, len(s.machines)+1)
-	for k, v := range s.machines {
-		next[k] = v
-	}
-
 	isEmpty := cleaned.Label == "" && cleaned.DefaultHostname == "" && cleaned.Notes == ""
-	if isEmpty {
-		delete(next, key)
-	} else {
+	if !isEmpty {
 		cleaned.UpdatedAt = time.Now().UTC()
-		next[key] = cleaned
 	}
 
-	if s.persistFn != nil {
-		if err := s.persistFn(next); err != nil {
-			return contract.MachineIdentity{}, fmt.Errorf("%w: %w", ErrMachinePersist, err)
+	s.mu.Lock()
+	if isEmpty {
+		delete(s.machines, key)
+	} else {
+		s.machines[key] = cleaned
+	}
+	s.dirty = true
+	if s.persistFn != nil && !s.closed && s.timer == nil {
+		wait := s.debounceInterval
+		if wait <= 0 {
+			wait = defaultMachinePersistDebounce
 		}
+		s.timer = time.AfterFunc(wait, func() {
+			_ = s.Flush()
+		})
 	}
+	s.mu.Unlock()
 
-	s.machines = next
 	if isEmpty {
 		return contract.MachineIdentity{}, nil
 	}
 	return cleaned, nil
+}
+
+// Flush immediately persists any pending dirty state to disk without holding mu during I/O.
+func (s *MachineStore) Flush() error {
+	if s == nil {
+		return nil
+	}
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
+	s.mu.Lock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if !s.dirty || s.persistFn == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	snap := make(map[string]contract.MachineIdentity, len(s.machines))
+	for k, v := range s.machines {
+		snap[k] = v
+	}
+	s.dirty = false
+	persistFn := s.persistFn
+	s.mu.Unlock()
+
+	if err := persistFn(snap); err != nil {
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
+		return fmt.Errorf("%w: %w", ErrMachinePersist, err)
+	}
+	return nil
+}
+
+// Close stops future debounce timers and flushes any pending changes to disk.
+func (s *MachineStore) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	s.closed = true
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.mu.Unlock()
+	return s.Flush()
 }
 
 func normalizeAndValidateMachineIdentity(in contract.MachineIdentity) (contract.MachineIdentity, error) {

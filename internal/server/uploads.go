@@ -226,25 +226,42 @@ func (s *UploadStore) Save(meta UploadSaveMeta, r io.Reader) (contract.UploadedF
 // List returns all existing uploaded files sorted newest-first along with their combined size.
 func (s *UploadStore) List() ([]contract.UploadedFile, int64) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
+	dir := s.dir
+	snapshot := make([]contract.UploadedFile, 0, len(s.items))
+	for _, it := range s.items {
+		snapshot = append(snapshot, it)
+	}
+	s.mu.Unlock()
 
-	out := make([]contract.UploadedFile, 0, len(s.items))
+	out := make([]contract.UploadedFile, 0, len(snapshot))
+	missing := make([]contract.UploadedFile, 0)
 	var total int64
-	changed := false
-	for id, it := range s.items {
-		fullPath := filepath.Join(s.dir, filepath.FromSlash(it.StoredRelPath))
+	for _, it := range snapshot {
+		fullPath := filepath.Join(dir, filepath.FromSlash(it.StoredRelPath))
 		if info, err := os.Stat(fullPath); err != nil || info.IsDir() {
-			delete(s.items, id)
-			changed = true
+			missing = append(missing, it)
 			continue
 		}
 		out = append(out, it)
 		total += it.SizeBytes
 	}
-	if changed {
-		_ = s.persistIndexLocked()
+
+	if len(missing) > 0 {
+		s.mu.Lock()
+		changed := false
+		for _, it := range missing {
+			if cur, ok := s.items[it.ID]; ok && cur.StoredRelPath == it.StoredRelPath {
+				delete(s.items, it.ID)
+				changed = true
+			}
+		}
+		if changed {
+			_ = s.persistIndexLocked()
+		}
+		s.mu.Unlock()
 	}
+
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].UploadedAt.Equal(out[j].UploadedAt) {
 			return out[i].ID > out[j].ID

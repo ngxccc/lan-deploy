@@ -7,12 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestCaptureStreamUploadAndSHA256(t *testing.T) {
@@ -157,4 +159,56 @@ func TestCaptureStreamConcurrencyLimit(t *testing.T) {
 	_, _ = pw2.Write([]byte("two"))
 	_ = pw2.Close()
 	wg.Wait()
+}
+
+func TestCaptureStreamRollingDeadlineReleasesSemaphore(t *testing.T) {
+	origTimeout := captureStreamReadTimeout
+	captureStreamReadTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { captureStreamReadTimeout = origTimeout })
+
+	scanner := NewScanner(t.TempDir())
+	h := NewHTTPHandler(nil, scanner, HTTPOptions{})
+	defer h.Close()
+
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	// Connect with a raw TCP socket and send headers for a chunked upload, then stall without sending body bytes.
+	addr := srv.Listener.Addr().String()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial test server: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	reqText := "POST /api/captures/stream?name=stalled.wim HTTP/1.1\r\n" +
+		"Host: " + addr + "\r\n" +
+		"Transfer-Encoding: chunked\r\n\r\n"
+	if _, err := conn.Write([]byte(reqText)); err != nil {
+		t.Fatalf("write request headers: %v", err)
+	}
+
+	// Wait for the server to hit the rolling read deadline and respond/close.
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _ = io.ReadAll(conn)
+
+	// Semaphore must be completely free after the stalled stream times out.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for len(captureStreamSem) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := len(captureStreamSem); got != 0 {
+		t.Fatalf("captureStreamSem leaked %d slots after stalled upload deadline", got)
+	}
+
+	// A subsequent healthy upload must succeed cleanly.
+	resp, err := http.Post(srv.URL+"/api/captures/stream?name=ok.wim", "application/octet-stream", bytes.NewReader([]byte("healthy")))
+	if err != nil {
+		t.Fatalf("subsequent upload failed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("subsequent upload status=%d, want 200; body=%s", resp.StatusCode, string(body))
+	}
 }

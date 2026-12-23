@@ -122,17 +122,11 @@ func ScanLocalSubnet(ctx context.Context, opts LANScanOptions) (LANScanResult, e
 	}
 	dialTimeout := opts.DialTimeout
 	if dialTimeout <= 0 {
-		dialTimeout = 350 * time.Millisecond
+		dialTimeout = 120 * time.Millisecond
 	}
 	pingTimeout := opts.PingTimeout
 	if pingTimeout <= 0 {
 		pingTimeout = 450 * time.Millisecond
-	}
-	probeFn := opts.ProbeHost
-	if probeFn == nil {
-		probeFn = func(pCtx context.Context, ip string) (bool, float64, bool, bool) {
-			return defaultProbeHost(pCtx, ip, dialTimeout, pingTimeout)
-		}
 	}
 	arpFn := opts.ReadARP
 	if arpFn == nil {
@@ -151,45 +145,129 @@ func ScanLocalSubnet(ctx context.Context, opts LANScanOptions) (LANScanResult, e
 		rdpOpen bool
 	}
 
-	ipCh := make(chan string, len(ips))
-	for _, ip := range ips {
-		ipCh <- ip
-	}
-	close(ipCh)
-
 	var mu sync.Mutex
 	outcomes := make(map[string]probeOutcome, 32)
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ip := range ipCh {
-				if ctx.Err() != nil {
-					return
-				}
-				if ip == serverIP {
-					continue
-				}
-				pingOK, rttMs, smbOpen, rdpOpen := probeFn(ctx, ip)
-				if pingOK || smbOpen || rdpOpen {
-					mu.Lock()
-					outcomes[ip] = probeOutcome{
-						ip:      ip,
-						pingOK:  pingOK,
-						rttMs:   rttMs,
-						smbOpen: smbOpen,
-						rdpOpen: rdpOpen,
-					}
-					mu.Unlock()
-				}
-			}
-		}()
-	}
-	wg.Wait()
+	var arpTable map[string]string
 
-	// Read OS ARP table right after probes so L2-reachable hosts whose firewall dropped ICMP/TCP appear.
-	arpTable := arpFn(ctx)
+	if opts.ProbeHost != nil {
+		// Custom probe hook path (used by deterministic tests).
+		probeFn := opts.ProbeHost
+		ipCh := make(chan string, len(ips))
+		for _, ip := range ips {
+			ipCh <- ip
+		}
+		close(ipCh)
+
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for ip := range ipCh {
+					if ctx.Err() != nil {
+						return
+					}
+					if ip == serverIP {
+						continue
+					}
+					pingOK, rttMs, smbOpen, rdpOpen := probeFn(ctx, ip)
+					if pingOK || smbOpen || rdpOpen {
+						mu.Lock()
+						outcomes[ip] = probeOutcome{
+							ip:      ip,
+							pingOK:  pingOK,
+							rttMs:   rttMs,
+							smbOpen: smbOpen,
+							rdpOpen: rdpOpen,
+						}
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		arpTable = arpFn(ctx)
+	} else {
+		// Phase 1: Fast parallel TCP probe (ports 445/3389) primes the OS ARP cache
+		// without forking 254 ping subprocesses.
+		ipCh := make(chan string, len(ips))
+		for _, ip := range ips {
+			ipCh <- ip
+		}
+		close(ipCh)
+
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for ip := range ipCh {
+					if ctx.Err() != nil {
+						return
+					}
+					if ip == serverIP {
+						continue
+					}
+					smbOpen, rdpOpen := probeTCPPair(ctx, ip, dialTimeout)
+					if smbOpen || rdpOpen {
+						mu.Lock()
+						outcomes[ip] = probeOutcome{
+							ip:      ip,
+							smbOpen: smbOpen,
+							rdpOpen: rdpOpen,
+						}
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+
+		// Read OS ARP table right after TCP probes so L2-reachable hosts appear.
+		arpTable = arpFn(ctx)
+
+		// Phase 2: Bounded ping ONLY for IPs that responded to TCP or appeared in ARP
+		// and still need liveness/RTT resolution.
+		pingTargets := selectPhase2PingTargets(serverIP, ips, func(ip string) bool {
+			_, ok := outcomes[ip]
+			return ok
+		}, arpTable)
+		if len(pingTargets) > 0 {
+			pCh := make(chan string, len(pingTargets))
+			for _, ip := range pingTargets {
+				pCh <- ip
+			}
+			close(pCh)
+			pWorkers := len(pingTargets)
+			if pWorkers > cap(pingSem) {
+				pWorkers = cap(pingSem)
+			}
+			var pWG sync.WaitGroup
+			for i := 0; i < pWorkers; i++ {
+				pWG.Add(1)
+				go func() {
+					defer pWG.Done()
+					for ip := range pCh {
+						if ctx.Err() != nil {
+							return
+						}
+						pingOK, rttMs := pingHostOnce(ctx, ip, pingTimeout)
+						if pingOK {
+							mu.Lock()
+							out := outcomes[ip]
+							out.ip = ip
+							out.pingOK = true
+							out.rttMs = rttMs
+							outcomes[ip] = out
+							mu.Unlock()
+						}
+					}
+				}()
+			}
+			pWG.Wait()
+		}
+	}
+
 	ipSet := make(map[string]struct{}, len(ips))
 	for _, ip := range ips {
 		ipSet[ip] = struct{}{}
@@ -262,26 +340,57 @@ func ScanLocalSubnet(ctx context.Context, opts LANScanOptions) (LANScanResult, e
 	}, nil
 }
 
-func defaultProbeHost(ctx context.Context, ip string, dialTimeout, pingTimeout time.Duration) (bool, float64, bool, bool) {
-	var wg sync.WaitGroup
-	var pingOK, smbOpen, rdpOpen bool
-	var rttMs float64
+// selectPhase2PingTargets returns deduplicated non-server subnet IPs that either
+// responded to Phase 1 TCP probes or appear with a valid MAC in the OS ARP table.
+func selectPhase2PingTargets(serverIP string, subnetIPs []string, tcpHit func(string) bool, arpTable map[string]string) []string {
+	inSubnet := make(map[string]struct{}, len(subnetIPs))
+	for _, ip := range subnetIPs {
+		inSubnet[ip] = struct{}{}
+	}
+	seen := make(map[string]struct{})
+	targets := make([]string, 0, len(arpTable))
+	for _, ip := range subnetIPs {
+		if ip == serverIP {
+			continue
+		}
+		if tcpHit != nil && tcpHit(ip) {
+			if _, ok := seen[ip]; !ok {
+				seen[ip] = struct{}{}
+				targets = append(targets, ip)
+			}
+		}
+	}
+	for ip, mac := range arpTable {
+		if ip == serverIP {
+			continue
+		}
+		if _, ok := inSubnet[ip]; !ok {
+			continue
+		}
+		if normalizeMAC(mac) == "" {
+			continue
+		}
+		if _, ok := seen[ip]; !ok {
+			seen[ip] = struct{}{}
+			targets = append(targets, ip)
+		}
+	}
+	return targets
+}
 
-	wg.Add(3)
+func probeTCPPair(ctx context.Context, ip string, timeout time.Duration) (smbOpen, rdpOpen bool) {
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		pingOK, rttMs = pingHostOnce(ctx, ip, pingTimeout)
+		smbOpen = probeTCPPort(ctx, ip, 445, timeout)
 	}()
 	go func() {
 		defer wg.Done()
-		smbOpen = probeTCPPort(ctx, ip, 445, dialTimeout)
-	}()
-	go func() {
-		defer wg.Done()
-		rdpOpen = probeTCPPort(ctx, ip, 3389, dialTimeout)
+		rdpOpen = probeTCPPort(ctx, ip, 3389, timeout)
 	}()
 	wg.Wait()
-	return pingOK, rttMs, smbOpen, rdpOpen
+	return smbOpen, rdpOpen
 }
 
 func probeTCPPort(ctx context.Context, ip string, port int, timeout time.Duration) bool {

@@ -42,6 +42,8 @@ const (
 	tftpDefaultBlksize          = 512
 	tftpMinBlksize              = 8
 	tftpMaxBlksize              = 65464
+	tftpDefaultWindowSize       = 1
+	tftpMaxWindowSize           = 16
 	tftpDefaultTimeout          = 2 * time.Second
 	tftpMaxRetries              = 5
 	tftpMaxConcurrentTransfers  = 128
@@ -184,6 +186,7 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 	defer func() { _ = reader.Close() }()
 
 	blksize := tftpDefaultBlksize
+	windowsize := tftpDefaultWindowSize
 	timeout := tftpDefaultTimeout
 	var oackPairs [][2]string
 
@@ -212,10 +215,21 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 			}
 			timeout = time.Duration(n) * time.Second
 			oackPairs = append(oackPairs, [2]string{"timeout", strconv.Itoa(n)})
+		case "windowsize":
+			// RFC 7440: echo windowsize in OACK ONLY when explicitly requested by the client.
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 1 {
+				continue
+			}
+			if n > tftpMaxWindowSize {
+				n = tftpMaxWindowSize
+			}
+			windowsize = n
+			oackPairs = append(oackPairs, [2]string{"windowsize", strconv.Itoa(windowsize)})
 		}
 	}
 
-	s.logf("TFTP RRQ %q from %s (size=%d, blksize=%d)", req.Filename, peer.String(), totalSize, blksize)
+	s.logf("TFTP RRQ %q from %s (size=%d, blksize=%d, windowsize=%d)", req.Filename, peer.String(), totalSize, blksize, windowsize)
 
 	var ackBuf [516]byte
 
@@ -229,6 +243,18 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 			}
 			return
 		}
+	}
+
+	if windowsize > 1 {
+		if err := sendWindowedTFTP(ctx, transferConn, peer, reader, 1, blksize, windowsize, timeout, ackBuf[:]); err != nil {
+			if errors.Is(err, errTFTPReadFailure) {
+				_, _ = transferConn.WriteTo(buildTFTPError(tftpErrUndefined, "read error"), peer)
+			}
+			if !errors.Is(err, errTFTPClientAborted) && ctx.Err() == nil {
+				s.logf("TFTP windowed transfer %q to %s failed: %v", req.Filename, peer.String(), err)
+			}
+		}
+		return
 	}
 
 	dataPkt := make([]byte, 4+blksize)
@@ -262,7 +288,149 @@ func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr
 	}
 }
 
-var errTFTPClientAborted = errors.New("client aborted transfer")
+var (
+	errTFTPClientAborted = errors.New("client aborted transfer")
+	errTFTPReadFailure   = errors.New("read error")
+)
+
+type tftpWindowSlot struct {
+	block uint16
+	len   int
+	pkt   []byte
+}
+
+// tftpAckInWindow reports whether ack falls within the half-open 16-bit sequence
+// range [base, next) using modular arithmetic so block numbers wrap cleanly past 65535.
+func tftpAckInWindow(ack, base, next uint16) bool {
+	inFlight := next - base
+	if inFlight == 0 {
+		return false
+	}
+	return (ack - base) < inFlight
+}
+
+func sendWindowedTFTP(
+	ctx context.Context,
+	conn net.PacketConn,
+	peer net.Addr,
+	reader io.Reader,
+	startBlock uint16,
+	blksize int,
+	windowsize int,
+	timeout time.Duration,
+	ackBuf []byte,
+) error {
+	if windowsize < 1 {
+		windowsize = 1
+	}
+	if windowsize > tftpMaxWindowSize {
+		windowsize = tftpMaxWindowSize
+	}
+
+	slots := make([]tftpWindowSlot, windowsize)
+	for i := range slots {
+		slots[i].pkt = make([]byte, 4+blksize)
+	}
+
+	base := startBlock
+	next := startBlock
+	eofQueued := false
+	attempt := 0
+
+	fillAndSend := func(sendFrom uint16) error {
+		// Queue new blocks until window is full or EOF block is queued.
+		for !eofQueued && int(next-base) < windowsize {
+			slot := &slots[int(next)%windowsize]
+			n, readErr := readFullBlock(reader, slot.pkt[4:4+blksize])
+			if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+				return fmt.Errorf("%w: %v", errTFTPReadFailure, readErr)
+			}
+			binary.BigEndian.PutUint16(slot.pkt[0:2], tftpOpDATA)
+			binary.BigEndian.PutUint16(slot.pkt[2:4], next)
+			slot.block = next
+			slot.len = 4 + n
+			next++
+			if n < blksize {
+				eofQueued = true
+			}
+		}
+
+		// Transmit all blocks in [sendFrom, next).
+		for b := sendFrom; b != next; b++ {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			slot := &slots[int(b)%windowsize]
+			if _, err := conn.WriteTo(slot.pkt[:slot.len], peer); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if err := fillAndSend(base); err != nil {
+		return err
+	}
+
+	for {
+		if eofQueued && base == next {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			return err
+		}
+
+		n, from, err := conn.ReadFrom(ackBuf)
+		if err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				attempt++
+				if attempt >= tftpMaxRetries {
+					return fmt.Errorf("timed out waiting for ACK %d after %d attempts", base, tftpMaxRetries)
+				}
+				// Retransmit all unACKed blocks currently in the window.
+				if sendErr := fillAndSend(base); sendErr != nil {
+					return sendErr
+				}
+				continue
+			}
+			return err
+		}
+
+		if !sameTFTPPeer(from, peer) {
+			_, _ = conn.WriteTo(buildTFTPError(tftpErrUnknownTID, "unknown transfer ID"), from)
+			continue
+		}
+		if n < 4 {
+			continue
+		}
+
+		op := binary.BigEndian.Uint16(ackBuf[0:2])
+		switch op {
+		case tftpOpACK:
+			ackBlock := binary.BigEndian.Uint16(ackBuf[2:4])
+			if tftpAckInWindow(ackBlock, base, next) {
+				oldNext := next
+				base = ackBlock + 1
+				attempt = 0
+				if eofQueued && base == next {
+					return nil
+				}
+				if err := fillAndSend(oldNext); err != nil {
+					return err
+				}
+			}
+		case tftpOpERROR:
+			return errTFTPClientAborted
+		default:
+			_, _ = conn.WriteTo(buildTFTPError(tftpErrIllegalOp, "unexpected opcode"), peer)
+			return fmt.Errorf("unexpected opcode %d", op)
+		}
+	}
+}
 
 // optionalBootProbes lists standard UEFI shimx64.efi and Ubuntu grubx64.efi
 // optional TFTP probes that routinely return RFC 1350 Error 1 (file not found)
@@ -417,6 +585,12 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 		return nil, 0, tftpErrAccessViolation, "path traversal denied"
 	}
 
+	// Fast path: serve recently validated hot assets directly without EvalSymlinks + Stat syscalls.
+	hotKey := baseAbs + "\x00" + cleaned
+	if data, ok := defaultTFTPAssetCache.getHot(hotKey, time.Now()); ok {
+		return io.NopCloser(bytes.NewReader(data)), int64(len(data)), 0, ""
+	}
+
 	// Guard against symlinks escaping BootAssetsDir without silently skipping errors.
 	resolvedBase, err := filepath.EvalSymlinks(baseAbs)
 	if err != nil {
@@ -455,17 +629,17 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 			modTimeNano: info.ModTime().UnixNano(),
 		}
 		if data, ok := defaultTFTPAssetCache.get(key); ok {
+			defaultTFTPAssetCache.putHot(hotKey, key, data, time.Now())
 			return io.NopCloser(bytes.NewReader(data)), info.Size(), 0, ""
 		}
-		data, err := os.ReadFile(resolvedTarget)
+		data, err := defaultTFTPAssetCache.loadSingleflight(hotKey, key, func() ([]byte, error) {
+			return os.ReadFile(resolvedTarget)
+		})
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil, 0, tftpErrFileNotFound, "file not found"
 			}
 			return nil, 0, tftpErrAccessViolation, "access denied"
-		}
-		if int64(len(data)) <= tftpAssetCacheMaxFileBytes {
-			defaultTFTPAssetCache.put(key, data)
 		}
 		return io.NopCloser(bytes.NewReader(data)), int64(len(data)), 0, ""
 	}
@@ -493,6 +667,7 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 const (
 	tftpAssetCacheMaxFileBytes  = 8 << 20  // 8 MiB
 	tftpAssetCacheMaxTotalBytes = 32 << 20 // 32 MiB
+	tftpAssetHotPathTTL         = 2 * time.Second
 	tftpLargeFileBufSize        = 64 * 1024
 )
 
@@ -507,12 +682,27 @@ type tftpAssetCacheEntry struct {
 	data []byte
 }
 
+type tftpHotPathEntry struct {
+	key       tftpAssetCacheKey
+	expiresAt time.Time
+}
+
+type tftpAssetFlight struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
 type tftpAssetCache struct {
 	mu       sync.RWMutex
 	entries  map[string]tftpAssetCacheEntry
+	hotPaths map[string]tftpHotPathEntry
 	order    []string
 	curBytes int64
 	maxBytes int64
+
+	flightMu sync.Mutex
+	flights  map[string]*tftpAssetFlight
 }
 
 var defaultTFTPAssetCache = newTFTPAssetCache(tftpAssetCacheMaxTotalBytes)
@@ -520,8 +710,63 @@ var defaultTFTPAssetCache = newTFTPAssetCache(tftpAssetCacheMaxTotalBytes)
 func newTFTPAssetCache(maxBytes int64) *tftpAssetCache {
 	return &tftpAssetCache{
 		entries:  make(map[string]tftpAssetCacheEntry),
+		hotPaths: make(map[string]tftpHotPathEntry),
+		flights:  make(map[string]*tftpAssetFlight),
 		maxBytes: maxBytes,
 	}
+}
+
+func (c *tftpAssetCache) getHot(hotKey string, now time.Time) ([]byte, bool) {
+	c.mu.RLock()
+	hot, ok := c.hotPaths[hotKey]
+	if !ok || now.After(hot.expiresAt) {
+		c.mu.RUnlock()
+		return nil, false
+	}
+	ent, ok := c.entries[hot.key.path]
+	c.mu.RUnlock()
+	if !ok || ent.key != hot.key {
+		return nil, false
+	}
+	return ent.data, true
+}
+
+func (c *tftpAssetCache) putHot(hotKey string, key tftpAssetCacheKey, data []byte, now time.Time) {
+	if hotKey == "" || int64(len(data)) > tftpAssetCacheMaxFileBytes {
+		return
+	}
+	c.mu.Lock()
+	c.hotPaths[hotKey] = tftpHotPathEntry{
+		key:       key,
+		expiresAt: now.Add(tftpAssetHotPathTTL),
+	}
+	c.mu.Unlock()
+}
+
+func (c *tftpAssetCache) loadSingleflight(hotKey string, key tftpAssetCacheKey, loadFn func() ([]byte, error)) ([]byte, error) {
+	c.flightMu.Lock()
+	if f, ok := c.flights[key.path]; ok {
+		c.flightMu.Unlock()
+		<-f.done
+		return f.data, f.err
+	}
+	f := &tftpAssetFlight{done: make(chan struct{})}
+	c.flights[key.path] = f
+	c.flightMu.Unlock()
+
+	data, err := loadFn()
+	if err == nil && int64(len(data)) <= tftpAssetCacheMaxFileBytes {
+		c.put(key, data)
+		c.putHot(hotKey, key, data, time.Now())
+	}
+	f.data = data
+	f.err = err
+
+	c.flightMu.Lock()
+	delete(c.flights, key.path)
+	close(f.done)
+	c.flightMu.Unlock()
+	return data, err
 }
 
 func (c *tftpAssetCache) get(key tftpAssetCacheKey) ([]byte, bool) {

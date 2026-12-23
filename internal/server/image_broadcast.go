@@ -87,7 +87,8 @@ type broadcastCohort struct {
 	done       bool
 	err        error
 	cancel     bool
-	f          *os.File
+	r          io.ReadCloser
+	f          *os.File // non-nil only when r is an *os.File (for fadvise)
 	lastAdvise int64
 	subs       map[*broadcastSubscriber]struct{}
 	closed     bool
@@ -106,19 +107,53 @@ func (h *ImageBroadcastHub) ServeFile(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 
-	cohort, sub := h.joinOrCreateCohort(target, info)
-	if cohort == nil {
+	openFn := h.openFile
+	if openFn == nil {
+		openFn = os.Open
+	}
+	openReader := func() (io.ReadCloser, error) {
+		return openFn(target)
+	}
+	h.ServeReaderCohort(w, r, target, target, info.Size(), info.ModTime(), openReader, func() {
 		http.ServeFile(w, r, target)
+	})
+}
+
+// ServeReaderCohort fans out sequential reads of a large reader/extent (such as boot.wim inside a WinPE ISO)
+// to concurrent full-GET HTTP clients through the bounded ring buffer and global memory cap.
+// Range requests, non-GET requests, and files smaller than minFileSize invoke fallback.
+func (h *ImageBroadcastHub) ServeReaderCohort(
+	w http.ResponseWriter,
+	r *http.Request,
+	key string,
+	name string,
+	size int64,
+	modTime time.Time,
+	openReader func() (io.ReadCloser, error),
+	fallback func(),
+) {
+	if h == nil || r.Method != http.MethodGet || r.Header.Get("Range") != "" || size < h.minFileSize || openReader == nil {
+		if fallback != nil {
+			fallback()
+		}
 		return
 	}
 
-	ctype := mime.TypeByExtension(filepath.Ext(target))
+	cohort, sub := h.joinOrCreateReaderCohort(key, size, modTime, openReader)
+	if cohort == nil {
+		if fallback != nil {
+			fallback()
+		}
+		return
+	}
+
+	ctype := mime.TypeByExtension(filepath.Ext(name))
 	if ctype == "" {
 		ctype = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-	w.Header().Set("Last-Modified", info.ModTime().UTC().Format(http.TimeFormat))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.Header().Set("Last-Modified", modTime.UTC().Format(http.TimeFormat))
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.WriteHeader(http.StatusOK)
 
@@ -128,8 +163,8 @@ func (h *ImageBroadcastHub) ServeFile(w http.ResponseWriter, r *http.Request, ta
 	detached, detachOff := cohort.streamSubscriber(ctx, sub, w, buf)
 	cohort.removeSubscriber(sub)
 
-	if detached && detachOff < info.Size() && ctx.Err() == nil {
-		h.serveFallbackSeek(ctx, target, detachOff, info.Size(), w, buf)
+	if detached && detachOff < size && ctx.Err() == nil {
+		h.serveFallbackReaderSeek(ctx, openReader, detachOff, size, w, buf)
 	}
 }
 
@@ -137,13 +172,10 @@ func (h *ImageBroadcastHub) cohortMemBytes() int64 {
 	return int64(h.ringSlots) * int64(h.slotSize)
 }
 
-func (h *ImageBroadcastHub) joinOrCreateCohort(target string, info os.FileInfo) (*broadcastCohort, *broadcastSubscriber) {
-	h.mu.Lock()
-	list := h.cohorts[target]
-
-	// Try to join an existing cohort that still retains slot 0 (full file from start).
+func (h *ImageBroadcastHub) joinExistingCohortLocked(key string, size int64, modTime time.Time) (*broadcastCohort, *broadcastSubscriber) {
+	list := h.cohorts[key]
 	for _, c := range list {
-		if !c.modTime.Equal(info.ModTime()) || c.size != info.Size() {
+		if !c.modTime.Equal(modTime) || c.size != size {
 			continue
 		}
 		c.mu.Lock()
@@ -152,28 +184,56 @@ func (h *ImageBroadcastHub) joinOrCreateCohort(target string, info os.FileInfo) 
 			sub := &broadcastSubscriber{}
 			c.subs[sub] = struct{}{}
 			c.mu.Unlock()
-			h.mu.Unlock()
 			return c, sub
 		}
 		c.mu.Unlock()
 	}
+	return nil, nil
+}
 
+func (h *ImageBroadcastHub) joinOrCreateReaderCohort(
+	key string,
+	size int64,
+	modTime time.Time,
+	openReader func() (io.ReadCloser, error),
+) (*broadcastCohort, *broadcastSubscriber) {
+	h.mu.Lock()
+	if c, sub := h.joinExistingCohortLocked(key, size, modTime); c != nil {
+		h.mu.Unlock()
+		return c, sub
+	}
 	memBytes := h.cohortMemBytes()
+	if len(h.cohorts[key]) >= h.maxCohorts || h.globalBytes+memBytes > h.globalCapBytes {
+		h.mu.Unlock()
+		return nil, nil
+	}
+	h.mu.Unlock()
+
+	// Open the underlying reader outside h.mu so disk I/O never blocks other cohorts.
+	rc, err := openReader()
+	if err != nil {
+		return nil, nil
+	}
+
+	h.mu.Lock()
+	// Re-check after unlocked open: join a peer cohort if one started in the meantime.
+	if c, sub := h.joinExistingCohortLocked(key, size, modTime); c != nil {
+		h.mu.Unlock()
+		_ = rc.Close()
+		return c, sub
+	}
+	list := h.cohorts[key]
 	if len(list) >= h.maxCohorts || h.globalBytes+memBytes > h.globalCapBytes {
 		h.mu.Unlock()
+		_ = rc.Close()
 		return nil, nil
 	}
 
-	openFn := h.openFile
-	if openFn == nil {
-		openFn = os.Open
+	var osFile *os.File
+	if f, ok := rc.(*os.File); ok {
+		osFile = f
+		adviseSequential(f)
 	}
-	f, err := openFn(target)
-	if err != nil {
-		h.mu.Unlock()
-		return nil, nil
-	}
-	adviseSequential(f)
 
 	ring := make([]broadcastSlot, h.ringSlots)
 	for i := range ring {
@@ -183,19 +243,20 @@ func (h *ImageBroadcastHub) joinOrCreateCohort(target string, info os.FileInfo) 
 	sub := &broadcastSubscriber{}
 	c := &broadcastCohort{
 		hub:       h,
-		path:      target,
-		size:      info.Size(),
-		modTime:   info.ModTime(),
+		path:      key,
+		size:      size,
+		modTime:   modTime,
 		ring:      ring,
 		ringSlots: h.ringSlots,
 		slotSize:  h.slotSize,
 		memBytes:  memBytes,
-		f:         f,
+		r:         rc,
+		f:         osFile,
 		subs:      map[*broadcastSubscriber]struct{}{sub: {}},
 	}
 	c.cond = sync.NewCond(&c.mu)
 
-	h.cohorts[target] = append(list, c)
+	h.cohorts[key] = append(list, c)
 	h.globalBytes += memBytes
 	h.mu.Unlock()
 
@@ -228,10 +289,11 @@ func (c *broadcastCohort) runProducer() {
 	defer func() {
 		c.mu.Lock()
 		c.done = true
-		if c.f != nil {
-			_ = c.f.Close()
-			c.f = nil
+		if c.r != nil {
+			_ = c.r.Close()
+			c.r = nil
 		}
+		c.f = nil
 		c.closed = true
 		c.cond.Broadcast()
 		c.mu.Unlock()
@@ -275,14 +337,14 @@ func (c *broadcastCohort) runProducer() {
 				c.cond.Wait()
 			}
 		}
-		f := c.f
+		r := c.r
 		c.mu.Unlock()
 
-		if f == nil {
+		if r == nil {
 			return
 		}
 
-		n, err := io.ReadFull(f, tmp)
+		n, err := io.ReadFull(r, tmp)
 		if n > 0 {
 			c.mu.Lock()
 			if c.cancel || len(c.subs) == 0 {
@@ -441,8 +503,14 @@ func (c *broadcastCohort) removeSubscriber(sub *broadcastSubscriber) {
 	c.mu.Unlock()
 }
 
-func (h *ImageBroadcastHub) serveFallbackSeek(ctx interface{ Done() <-chan struct{} }, target string, offset, size int64, w io.Writer, buf []byte) {
-	if offset >= size {
+func (h *ImageBroadcastHub) serveFallbackReaderSeek(
+	ctx interface{ Done() <-chan struct{} },
+	openReader func() (io.ReadCloser, error),
+	offset, size int64,
+	w io.Writer,
+	buf []byte,
+) {
+	if offset >= size || openReader == nil {
 		return
 	}
 	select {
@@ -452,20 +520,24 @@ func (h *ImageBroadcastHub) serveFallbackSeek(ctx interface{ Done() <-chan struc
 		return
 	}
 
-	openFn := h.openFile
-	if openFn == nil {
-		openFn = os.Open
-	}
-	f, err := openFn(target)
+	rc, err := openReader()
 	if err != nil {
 		return
 	}
-	defer func() { _ = f.Close() }()
+	defer func() { _ = rc.Close() }()
 
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return
+	if seeker, ok := rc.(io.Seeker); ok {
+		if _, err := seeker.Seek(offset, io.SeekStart); err != nil {
+			return
+		}
+	} else if offset > 0 {
+		if _, err := io.CopyN(io.Discard, rc, offset); err != nil {
+			return
+		}
 	}
-	adviseSequential(f)
+	if f, ok := rc.(*os.File); ok {
+		adviseSequential(f)
+	}
 
 	remaining := size - offset
 	for remaining > 0 {
@@ -478,7 +550,7 @@ func (h *ImageBroadcastHub) serveFallbackSeek(ctx interface{ Done() <-chan struc
 		if toRead > remaining {
 			toRead = remaining
 		}
-		n, err := f.Read(buf[:toRead])
+		n, err := rc.Read(buf[:toRead])
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return

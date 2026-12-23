@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // readJSONFileBounded reads and unmarshals a JSON file capped at maxBytes.
@@ -33,7 +34,10 @@ func readJSONFileBounded(path string, maxBytes int64, label string, dst any) (ex
 	return true, nil
 }
 
+const atomicRenameMaxRetries = 3
+
 // writeJSONFileAtomic marshals v as indented JSON and atomically replaces path via temp file + fsync + chmod 0600 + rename.
+// Retries rename up to 3 times with short backoff for transient Windows file locks (AV/indexer).
 func writeJSONFileAtomic(path, tempPattern, label string, v any) error {
 	if path == "" {
 		return fmt.Errorf("%s path is empty", label)
@@ -74,9 +78,18 @@ func writeJSONFileAtomic(path, tempPattern, label string, v any) error {
 	}
 	_ = os.Chmod(tmpPath, 0o600)
 
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename %s into place: %w", label, err)
+	var renameErr error
+	backoff := 10 * time.Millisecond
+	for attempt := 0; attempt <= atomicRenameMaxRetries; attempt++ {
+		renameErr = os.Rename(tmpPath, path)
+		if renameErr == nil {
+			cleanupTmp = false
+			return nil
+		}
+		if attempt < atomicRenameMaxRetries {
+			time.Sleep(backoff)
+			backoff *= 2
+		}
 	}
-	cleanupTmp = false
-	return nil
+	return fmt.Errorf("rename %s into place: %w", label, renameErr)
 }

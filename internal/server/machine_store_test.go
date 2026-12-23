@@ -1,9 +1,13 @@
 package server
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"lan-deploy/internal/contract"
 )
@@ -37,6 +41,9 @@ func TestMachineStoreRoundTripAndValidation(t *testing.T) {
 	if saved.Label != "Phòng 2 - Máy 01" || saved.DefaultHostname != "P2-M01" || saved.UpdatedAt.IsZero() {
 		t.Fatalf("unexpected saved identity: %+v", saved)
 	}
+	if err := store.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
 
 	// Re-open from disk and verify canonical MAC lookup
 	reopened, err := OpenMachineStore(path)
@@ -65,5 +72,53 @@ func TestMachineStoreRoundTripAndValidation(t *testing.T) {
 	}
 	if _, err := OpenMachineStore(path); err == nil {
 		t.Fatal("expected error for corrupt machines.json")
+	}
+}
+
+func TestMachineStoreCoalescedFlushAndRace(t *testing.T) {
+	var persistCount atomic.Int32
+	var lastCount atomic.Int32
+	store := NewMachineStore(func(m map[string]contract.MachineIdentity) error {
+		persistCount.Add(1)
+		lastCount.Store(int32(len(m)))
+		return nil
+	})
+	store.debounceInterval = 80 * time.Millisecond
+
+	const workers = 10
+	const perWorker = 5
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		w := w
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				mac := fmt.Sprintf("aa:bb:cc:dd:%02x:%02x", w, i)
+				if _, err := store.Set(mac, contract.MachineIdentity{
+					Label: fmt.Sprintf("Lab-%d-%d", w, i),
+				}); err != nil {
+					t.Errorf("Set(%s) failed: %v", mac, err)
+				}
+				_, _ = store.Get(mac)
+				_ = store.List()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	gotPersists := persistCount.Load()
+	if gotPersists == 0 {
+		t.Fatalf("expected at least 1 persist after Close()")
+	}
+	if gotPersists >= workers*perWorker {
+		t.Fatalf("expected writes to coalesce (< %d), got %d persists", workers*perWorker, gotPersists)
+	}
+	if got := lastCount.Load(); got != workers*perWorker {
+		t.Fatalf("expected final snapshot to contain %d machines, got %d", workers*perWorker, got)
 	}
 }

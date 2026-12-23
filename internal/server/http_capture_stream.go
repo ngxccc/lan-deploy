@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -19,9 +20,23 @@ const (
 )
 
 var (
-	captureStreamSem        = make(chan struct{}, captureStreamMaxActive)
-	allowedCaptureStreamExt = []string{".wim", ".esd", ".tbi", ".img.zst", ".partclone"}
+	captureStreamSem         = make(chan struct{}, captureStreamMaxActive)
+	captureStreamReadTimeout = 30 * time.Second
+	allowedCaptureStreamExt  = []string{".wim", ".esd", ".tbi", ".img.zst", ".partclone"}
 )
+
+type captureStreamDeadlineReader struct {
+	r       io.Reader
+	rc      *http.ResponseController
+	timeout time.Duration
+}
+
+func (d *captureStreamDeadlineReader) Read(p []byte) (int, error) {
+	if d.rc != nil && d.timeout > 0 {
+		_ = d.rc.SetReadDeadline(time.Now().Add(d.timeout))
+	}
+	return d.r.Read(p)
+}
 
 type captureStreamResponse struct {
 	Name      string `json:"name"`
@@ -108,6 +123,11 @@ func (h *HTTPHandler) handleCaptureStream(w http.ResponseWriter, r *http.Request
 
 	skipChecksum := strings.TrimSpace(r.Header.Get("X-Checksum-Skip")) == "1"
 	bw := bufio.NewWriterSize(tmpFile, captureStreamBufSize)
+	src := &captureStreamDeadlineReader{
+		r:       r.Body,
+		rc:      http.NewResponseController(w),
+		timeout: captureStreamReadTimeout,
+	}
 
 	var (
 		written int64
@@ -115,11 +135,11 @@ func (h *HTTPHandler) handleCaptureStream(w http.ResponseWriter, r *http.Request
 		shaHex  string
 	)
 	if skipChecksum {
-		written, copyErr = io.Copy(bw, r.Body)
+		written, copyErr = copyWithPool(bw, src)
 	} else {
 		hasher := sha256.New()
 		mw := io.MultiWriter(bw, hasher)
-		written, copyErr = io.Copy(mw, r.Body)
+		written, copyErr = copyWithPool(mw, src)
 		shaHex = hex.EncodeToString(hasher.Sum(nil))
 	}
 	if copyErr != nil {

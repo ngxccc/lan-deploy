@@ -57,8 +57,10 @@ func buildMockIFL32Archive(t *testing.T, elf32 []byte) []byte {
 	t.Helper()
 
 	cpioBytes := buildMockNewcCPIO(map[string][]byte{
-		"etc/version": []byte("4.13\n"),
-		"tbu/imagel":  elf32,
+		"etc/version":      []byte("4.13\n"),
+		"lib/ld-2.31.so":   []byte("mock-ld-2.31"),
+		"lib/libc-2.31.so": []byte("mock-libc-2.31"),
+		"tbu/imagel":       elf32,
 	})
 	var gzBuf bytes.Buffer
 	gw := gzip.NewWriter(&gzBuf)
@@ -186,6 +188,10 @@ func TestImportTeraByteImagelDual_SideBySide64And32(t *testing.T) {
 	got32, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(contract.TeraBytePlugin32RelPath)))
 	if err != nil || !bytes.Equal(got32, elf32) {
 		t.Fatalf("32-bit binary mismatch (err=%v)", err)
+	}
+	libsPath := filepath.Join(rootDir, filepath.FromSlash(contract.TeraBytePlugin32LibsRelPath))
+	if info, err := os.Stat(libsPath); err != nil || info.Size() == 0 {
+		t.Fatalf("expected non-empty %s extracted alongside imagel32 (err=%v)", contract.TeraBytePlugin32LibsRelPath, err)
 	}
 
 	// 4. Verify ScanPlugins reports both 64-bit and 32-bit available

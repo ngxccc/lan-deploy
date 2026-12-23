@@ -154,13 +154,25 @@ func (r *AgentRunner) runRestoreStage(
 }
 
 func applyImagelEnv() func() {
+	return applyImagelEnvWithLibDir("")
+}
+
+func applyImagelEnvWithLibDir(extraLibDir string) func() {
 	prevTERM, hadTERM := os.LookupEnv("TERM")
 	if strings.TrimSpace(prevTERM) == "" {
 		_ = os.Setenv("TERM", "linux")
 	}
 	prevLD, hadLD := os.LookupEnv("LD_LIBRARY_PATH")
 	changedLD := false
-	if strings.TrimSpace(prevLD) == "" {
+	extra := strings.TrimSpace(extraLibDir)
+	if extra != "" {
+		if strings.TrimSpace(prevLD) == "" {
+			_ = os.Setenv("LD_LIBRARY_PATH", extra)
+		} else {
+			_ = os.Setenv("LD_LIBRARY_PATH", extra+":"+prevLD)
+		}
+		changedLD = true
+	} else if strings.TrimSpace(prevLD) == "" {
 		if _, err := os.Stat("/lib/x86_64-linux-gnu/libc.so.6"); err == nil {
 			_ = os.Setenv("LD_LIBRARY_PATH", "/lib/x86_64-linux-gnu")
 			changedLD = true
@@ -205,7 +217,7 @@ func (r *AgentRunner) runEngineWithProgress(
 	}
 
 	if strings.Contains(strings.ToLower(filepath.Base(spec.Name)), "imagel") {
-		restoreEnv := applyImagelEnv()
+		restoreEnv := applyImagelEnvWithLibDir(r.imagel32LibDir)
 		defer restoreEnv()
 	}
 

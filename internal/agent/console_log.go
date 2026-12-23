@@ -21,6 +21,10 @@ const (
 	// DefaultProgressLogInterval throttles repetitive [PROGRESS] lines on tty0/ttyS0.
 	DefaultProgressLogInterval = 1500 * time.Millisecond
 
+	// DefaultProgressHeartbeatInterval limits identical, unchanged [PROGRESS] lines to a
+	// periodic liveness heartbeat instead of repeating every progressInterval.
+	DefaultProgressHeartbeatInterval = 15 * time.Second
+
 	truncationNotice = "[... older log lines truncated ...]\n"
 )
 
@@ -70,6 +74,7 @@ type ConsoleLogger struct {
 	lastProgressStep  string
 	lastProgressState contract.ClientState
 	lastProgressPct   float64
+	lastProgressLine  string
 }
 
 // NewConsoleLogger initializes a thread-safe multi-output ConsoleLogger.
@@ -194,6 +199,7 @@ func (l *ConsoleLogger) PrintBanner(shortCode, serverURL, firmware, mac, ip, mod
 
 // LogProgress emits a throttled [PROGRESS] line on the client console.
 // Step changes, state transitions, completion (100%), and errors always emit immediately.
+// Identical, unchanged lines are suppressed until DefaultProgressHeartbeatInterval elapses.
 func (l *ConsoleLogger) LogProgress(upd contract.ProgressUpdate) {
 	if l == nil {
 		return
@@ -201,30 +207,6 @@ func (l *ConsoleLogger) LogProgress(upd contract.ProgressUpdate) {
 	now := l.now()
 	step := strings.TrimSpace(upd.CurrentStep)
 	errMsg := strings.TrimSpace(upd.ErrorMessage)
-
-	l.mu.Lock()
-	shouldEmit := false
-	switch {
-	case errMsg != "":
-		shouldEmit = true
-	case upd.State != "" && upd.State != l.lastProgressState:
-		shouldEmit = true
-	case step != "" && step != l.lastProgressStep:
-		shouldEmit = true
-	case upd.ProgressPercent >= 100 && l.lastProgressPct < 100:
-		shouldEmit = true
-	case l.lastProgressAt.IsZero() || now.Sub(l.lastProgressAt) >= l.progressInterval:
-		shouldEmit = true
-	}
-	if !shouldEmit {
-		l.mu.Unlock()
-		return
-	}
-	l.lastProgressAt = now
-	l.lastProgressStep = step
-	l.lastProgressState = upd.State
-	l.lastProgressPct = upd.ProgressPercent
-	l.mu.Unlock()
 
 	var parts []string
 	if upd.ProgressPercent >= 0 {
@@ -244,7 +226,43 @@ func (l *ConsoleLogger) LogProgress(upd contract.ProgressUpdate) {
 	if len(parts) == 0 {
 		return
 	}
-	l.Logf("[PROGRESS] %s", strings.Join(parts, " | "))
+	line := strings.Join(parts, " | ")
+
+	heartbeatInterval := DefaultProgressHeartbeatInterval
+	if l.progressInterval > heartbeatInterval {
+		heartbeatInterval = l.progressInterval
+	}
+
+	l.mu.Lock()
+	shouldEmit := false
+	switch {
+	case errMsg != "":
+		shouldEmit = true
+	case upd.State != "" && upd.State != l.lastProgressState:
+		shouldEmit = true
+	case step != "" && step != l.lastProgressStep:
+		shouldEmit = true
+	case upd.ProgressPercent >= 100 && l.lastProgressPct < 100:
+		shouldEmit = true
+	case l.lastProgressAt.IsZero():
+		shouldEmit = true
+	case line == l.lastProgressLine:
+		shouldEmit = now.Sub(l.lastProgressAt) >= heartbeatInterval
+	case now.Sub(l.lastProgressAt) >= l.progressInterval:
+		shouldEmit = true
+	}
+	if !shouldEmit {
+		l.mu.Unlock()
+		return
+	}
+	l.lastProgressAt = now
+	l.lastProgressStep = step
+	l.lastProgressState = upd.State
+	l.lastProgressPct = upd.ProgressPercent
+	l.lastProgressLine = line
+	l.mu.Unlock()
+
+	l.Logf("[PROGRESS] %s", line)
 }
 
 // Snapshot returns the buffered client logs (capped at MaxBufferBytes).

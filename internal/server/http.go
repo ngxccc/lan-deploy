@@ -102,6 +102,7 @@ type cachedSnapshot struct {
 	jsonData     []byte
 	sseFrame     []byte
 	snap         contract.ServerSnapshot
+	deltaReady   bool
 	clientJSON   map[string][]byte
 	baseDigest   [sha256.Size]byte
 	multicastRaw []byte
@@ -509,11 +510,23 @@ func (h *HTTPHandler) notifyStateChange() {
 	h.BroadcastSnapshot()
 }
 
+func (h *HTTPHandler) hasSSEClients() bool {
+	h.sseMu.Lock()
+	active := !h.sseClosed && len(h.sseClients) > 0
+	h.sseMu.Unlock()
+	return active
+}
+
 func (h *HTTPHandler) getOrBuildCachedSnapshot(force bool) (*cachedSnapshot, error) {
+	_, cur, err := h.getOrBuildSnapshotPair(force, h.hasSSEClients())
+	return cur, err
+}
+
+func (h *HTTPHandler) getOrBuildSnapshotPair(force, needDelta bool) (prev, cur *cachedSnapshot, err error) {
 	curRev := h.currentStateRev()
 	if !force {
-		if c := h.snapCache.Load(); c != nil && c.rev == curRev {
-			return c, nil
+		if c := h.snapCache.Load(); c != nil && c.rev == curRev && (!needDelta || c.deltaReady) {
+			return c, c, nil
 		}
 	}
 
@@ -521,62 +534,63 @@ func (h *HTTPHandler) getOrBuildCachedSnapshot(force bool) (*cachedSnapshot, err
 	defer h.snapBuildMu.Unlock()
 
 	curRev = h.currentStateRev()
-	if !force {
-		if c := h.snapCache.Load(); c != nil && c.rev == curRev {
-			return c, nil
-		}
+	prev = h.snapCache.Load()
+	if !force && prev != nil && prev.rev == curRev && (!needDelta || prev.deltaReady) {
+		return prev, prev, nil
 	}
 
 	snap := h.buildSnapshot()
 	snap.Rev = curRev
 	jsonData, err := json.Marshal(snap)
 	if err != nil {
-		return nil, err
+		return prev, nil, err
 	}
 	sseFrame := make([]byte, 0, len(jsonData)+24)
 	sseFrame = append(sseFrame, "data: "...)
 	sseFrame = append(sseFrame, jsonData...)
 	sseFrame = append(sseFrame, '\n', '\n')
 
-	clientJSON := make(map[string][]byte, len(snap.Clients))
-	for i := range snap.Clients {
-		if raw, mErr := json.Marshal(snap.Clients[i]); mErr == nil {
-			clientJSON[snap.Clients[i].ID] = raw
-		}
-	}
-	multicastRaw, _ := json.Marshal(snap.Multicast)
-	networkRaw, _ := json.Marshal(snap.Network)
-
-	baseCopy := snap
-	baseCopy.Rev = 0
-	baseCopy.Clients = nil
-	baseCopy.ActiveSlots = 0
-	baseCopy.MaxSlots = 0
-	baseCopy.Multicast = contract.MulticastStatus{}
-	baseCopy.Network = contract.NetworkHealthSnapshot{}
-	baseCopy.ServerTime = time.Time{}
-	baseBytes, _ := json.Marshal(baseCopy)
-	baseDigest := sha256.Sum256(baseBytes)
-
 	sum := sha256.Sum256(jsonData)
 	c := &cachedSnapshot{
-		rev:          curRev,
-		builtAt:      time.Now(),
-		etag:         fmt.Sprintf(`"%x"`, sum[:8]),
-		jsonData:     jsonData,
-		sseFrame:     sseFrame,
-		snap:         snap,
-		clientJSON:   clientJSON,
-		baseDigest:   baseDigest,
-		multicastRaw: multicastRaw,
-		networkRaw:   networkRaw,
+		rev:      curRev,
+		builtAt:  time.Now(),
+		etag:     fmt.Sprintf(`"%x"`, sum[:8]),
+		jsonData: jsonData,
+		sseFrame: sseFrame,
+		snap:     snap,
+	}
+	if needDelta {
+		clientJSON := make(map[string][]byte, len(snap.Clients))
+		for i := range snap.Clients {
+			if raw, mErr := json.Marshal(snap.Clients[i]); mErr == nil {
+				clientJSON[snap.Clients[i].ID] = raw
+			}
+		}
+		multicastRaw, _ := json.Marshal(snap.Multicast)
+		networkRaw, _ := json.Marshal(snap.Network)
+
+		baseCopy := snap
+		baseCopy.Rev = 0
+		baseCopy.Clients = nil
+		baseCopy.ActiveSlots = 0
+		baseCopy.MaxSlots = 0
+		baseCopy.Multicast = contract.MulticastStatus{}
+		baseCopy.Network = contract.NetworkHealthSnapshot{}
+		baseCopy.ServerTime = time.Time{}
+		baseBytes, _ := json.Marshal(baseCopy)
+
+		c.deltaReady = true
+		c.clientJSON = clientJSON
+		c.baseDigest = sha256.Sum256(baseBytes)
+		c.multicastRaw = multicastRaw
+		c.networkRaw = networkRaw
 	}
 	h.snapCache.Store(c)
-	return c, nil
+	return prev, c, nil
 }
 
 func buildClientDeltaFrame(prev, cur *cachedSnapshot) []byte {
-	if prev == nil || cur == nil || cur.rev <= prev.rev {
+	if prev == nil || cur == nil || !prev.deltaReady || !cur.deltaReady || cur.rev <= prev.rev {
 		return nil
 	}
 	if prev.baseDigest != cur.baseDigest {
@@ -643,8 +657,10 @@ func buildClientDeltaFrame(prev, cur *cachedSnapshot) []byte {
 }
 
 func (h *HTTPHandler) pushSnapshotNow() {
-	prev := h.snapCache.Load()
-	c, err := h.getOrBuildCachedSnapshot(true)
+	if !h.hasSSEClients() {
+		return
+	}
+	prev, c, err := h.getOrBuildSnapshotPair(false, true)
 	if err != nil {
 		return
 	}

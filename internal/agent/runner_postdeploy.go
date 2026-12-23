@@ -94,15 +94,8 @@ func (r *AgentRunner) applyPostInstall(ctx context.Context, winMount string, req
 				expectedSHA = ""
 			}
 
-			actualSHA, err := computeFileSHA256AndCheckPE(tmpExePath)
-			if err != nil {
-				return false, fmt.Errorf("verify windows post-install runner: %w", err)
-			}
-			if expectedSHA != "" && actualSHA != expectedSHA {
-				return false, fmt.Errorf("windows post-install runner SHA-256 mismatch: got %s, want %s", actualSHA, expectedSHA)
-			}
 			req.RunnerBinaryPath = tmpExePath
-			req.RunnerSHA256 = actualSHA
+			req.RunnerSHA256 = expectedSHA
 		}
 	}
 

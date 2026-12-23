@@ -392,9 +392,11 @@ func InstallSetupCompleteHookWithCommand(winMount, command string) error {
 	return nil
 }
 
-// copyAndVerifyWindowsRunner validates the PE header of srcPath, streams it to dstPath,
-// computes its SHA-256 hex digest, and enforces expectedSHA256 when provided.
-func copyAndVerifyWindowsRunner(srcPath, dstPath, expectedSHA256 string) (string, error) {
+// stageAndVerifyWindowsRunner validates the PE header and SHA-256 of srcPath once and
+// materializes it at dstPath. When srcPath is already in the destination directory
+// (e.g. a temp download on ntfs-3g), it verifies in-place and atomically renames instead
+// of performing a second full read/write copy.
+func stageAndVerifyWindowsRunner(srcPath, dstPath, expectedSHA256 string) (string, error) {
 	srcPath = strings.TrimSpace(srcPath)
 	if srcPath == "" {
 		return "", fmt.Errorf("windows post-install runner binary path is required")
@@ -403,16 +405,42 @@ func copyAndVerifyWindowsRunner(srcPath, dstPath, expectedSHA256 string) (string
 	if err != nil {
 		return "", fmt.Errorf("open windows runner binary %q: %w", srcPath, err)
 	}
-	defer func() { _ = src.Close() }()
 
 	hdr := make([]byte, 512)
 	n, err := io.ReadFull(src, hdr)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		_ = src.Close()
 		return "", fmt.Errorf("read windows runner header %q: %w", srcPath, err)
 	}
 	if n < 2 || !contract.IsValidPEHeader(hdr[:n]) {
+		_ = src.Close()
 		return "", fmt.Errorf("windows runner %q is not a valid PE executable", srcPath)
 	}
+
+	wantSHA := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	sameDir := filepath.Clean(filepath.Dir(srcPath)) == filepath.Clean(filepath.Dir(dstPath))
+	if sameDir {
+		hasher := sha256.New()
+		_, _ = hasher.Write(hdr[:n])
+		if _, err := io.Copy(hasher, src); err != nil {
+			_ = src.Close()
+			return "", fmt.Errorf("hash windows runner %q: %w", srcPath, err)
+		}
+		_ = src.Close()
+
+		actualSHA := hex.EncodeToString(hasher.Sum(nil))
+		if wantSHA != "" && actualSHA != wantSHA {
+			return "", fmt.Errorf("windows runner SHA-256 mismatch: got %s, want %s", actualSHA, wantSHA)
+		}
+		if filepath.Clean(srcPath) != filepath.Clean(dstPath) {
+			_ = os.Chmod(srcPath, 0o755)
+			if err := os.Rename(srcPath, dstPath); err != nil {
+				return "", fmt.Errorf("rename staged runner %q -> %q: %w", srcPath, dstPath, err)
+			}
+		}
+		return actualSHA, nil
+	}
+	defer func() { _ = src.Close() }()
 
 	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
@@ -440,7 +468,6 @@ func copyAndVerifyWindowsRunner(srcPath, dstPath, expectedSHA256 string) (string
 	}
 
 	actualSHA := hex.EncodeToString(hasher.Sum(nil))
-	wantSHA := strings.ToLower(strings.TrimSpace(expectedSHA256))
 	if wantSHA != "" && actualSHA != wantSHA {
 		return "", fmt.Errorf("windows runner SHA-256 mismatch: got %s, want %s", actualSHA, wantSHA)
 	}
@@ -470,7 +497,7 @@ func StagePostInstallOnWindows(ctx context.Context, runner CommandRunner, winMou
 	}
 
 	stagedExe := filepath.Join(stageDir, PostInstallWindowsExeName)
-	actualSHA, err := copyAndVerifyWindowsRunner(req.RunnerBinaryPath, stagedExe, req.RunnerSHA256)
+	actualSHA, err := stageAndVerifyWindowsRunner(req.RunnerBinaryPath, stagedExe, req.RunnerSHA256)
 	if err != nil {
 		return fmt.Errorf("stage post-install: %w", err)
 	}

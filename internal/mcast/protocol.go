@@ -39,6 +39,15 @@ const (
 	// DefaultMaxBitrateBytesPerSec is the default LAN-safe pacing cap (~800 Mbps = 100 MB/s)
 	// used when MaxBitrate is empty so UDP bursts do not overrun NIC or switch buffers.
 	DefaultMaxBitrateBytesPerSec int64 = 100 * 1024 * 1024
+
+	// DefaultFECParity is the default number of interleaved XOR parity packets emitted per block.
+	DefaultFECParity = 8
+
+	// MaxFECParity caps the number of interleaved XOR parity stripes per block.
+	MaxFECParity = 16
+
+	// FlagFECEnabled indicates inline XOR FEC parity packets are active for the transfer/block.
+	FlagFECEnabled uint16 = 1 << 0
 )
 
 var magicBytes = [4]byte{'L', 'D', 'M', 'C'}
@@ -58,6 +67,7 @@ const (
 	PacketEOF      PacketType = 9
 	PacketDone     PacketType = 10
 	PacketAbort    PacketType = 11
+	PacketFEC      PacketType = 12
 )
 
 // Packet represents a decoded LAN Deploy multicast datagram.

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -216,7 +217,9 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			return fmt.Errorf("mở cổng nhận UDP %s:%d: %w", cfg.GroupAddr, cfg.PortBase, err)
 		}
 	}
-	_ = dataConn.SetReadBuffer(4 << 20)
+	if err := dataConn.SetReadBuffer(4 << 20); err != nil && cfg.Logf != nil {
+		cfg.Logf("[Multicast][Cảnh báo] SetReadBuffer(4 MiB) trên dataConn thất bại: %v", err)
+	}
 
 	ctrlDst := &net.UDPAddr{IP: net.ParseIP(cfg.ServerIP).To4(), Port: cfg.PortBase + 1}
 	ctrlConn, err := net.DialUDP("udp4", nil, ctrlDst)
@@ -224,15 +227,23 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 		_ = dataConn.Close()
 		return fmt.Errorf("kết nối cổng điều khiển Multicast %s:%d: %w", cfg.ServerIP, cfg.PortBase+1, err)
 	}
+	if err := ctrlConn.SetReadBuffer(256 << 10); err != nil && cfg.Logf != nil {
+		cfg.Logf("[Multicast][Cảnh báo] SetReadBuffer(256 KiB) trên ctrlConn thất bại: %v", err)
+	}
+	if err := ctrlConn.SetWriteBuffer(256 << 10); err != nil && cfg.Logf != nil {
+		cfg.Logf("[Multicast][Cảnh báo] SetWriteBuffer(256 KiB) trên ctrlConn thất bại: %v", err)
+	}
 
 	sessHash := SessionHash(cfg.SessionID)
+	ctrlEncodeBuf := make([]byte, 0, HeaderSize+512)
 	sendCtrl := func(pkt Packet) {
 		pkt.SessionHash = sessHash
-		raw, encErr := EncodePacket(nil, pkt)
+		var encErr error
+		ctrlEncodeBuf, encErr = EncodePacket(ctrlEncodeBuf, pkt)
 		if encErr != nil {
 			return
 		}
-		_, _ = ctrlConn.Write(raw)
+		_, _ = ctrlConn.Write(ctrlEncodeBuf)
 	}
 
 	readerCtx, cancelReaders := context.WithCancel(ctx)
@@ -298,6 +309,26 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	chunkSize := DefaultChunkSize
 	blockChunks := DefaultBlockChunks
 	var totalBytes int64
+	var fecParity int
+	applyMeta := func(pkt Packet) {
+		if tb, cs, bc, derr := decodeMetaPayload(pkt.Payload); derr == nil {
+			if tb > 0 {
+				totalBytes = int64(tb)
+			}
+			if cs > 0 && int(cs) <= MaxChunkSize {
+				chunkSize = int(cs)
+			}
+			if bc > 0 && int(bc) <= MaxBlockChunks {
+				blockChunks = int(bc)
+			}
+		}
+		if pkt.Flags&FlagFECEnabled != 0 && len(pkt.Payload) >= 14 {
+			fp := int(binary.BigEndian.Uint16(pkt.Payload[12:14]))
+			if fp > 0 && fp <= MaxFECParity {
+				fecParity = fp
+			}
+		}
+	}
 
 	// Phase 1: Send JOIN periodically until JOIN_ACK, START, or block 0 DATA arrives.
 	joinPayload := []byte(cfg.ClientID)
@@ -333,17 +364,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			case PacketAbort:
 				return fmt.Errorf("đợt Multicast %s bị hủy: %s", cfg.SessionID, strings.TrimSpace(string(pkt.Payload)))
 			case PacketAnnounce:
-				if tb, cs, bc, derr := decodeMetaPayload(pkt.Payload); derr == nil {
-					if tb > 0 {
-						totalBytes = int64(tb)
-					}
-					if cs > 0 && int(cs) <= MaxChunkSize {
-						chunkSize = int(cs)
-					}
-					if bc > 0 && int(bc) <= MaxBlockChunks {
-						blockChunks = int(bc)
-					}
-				}
+				applyMeta(pkt)
 				if !joined {
 					sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
 				}
@@ -352,34 +373,14 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 					rttMs = float64(time.Since(joinSentAt).Microseconds()) / 1000.0
 				}
 				joined = true
-				if tb, cs, bc, derr := decodeMetaPayload(pkt.Payload); derr == nil {
-					if tb > 0 {
-						totalBytes = int64(tb)
-					}
-					if cs > 0 && int(cs) <= MaxChunkSize {
-						chunkSize = int(cs)
-					}
-					if bc > 0 && int(bc) <= MaxBlockChunks {
-						blockChunks = int(bc)
-					}
-				}
+				applyMeta(pkt)
 			case PacketStart:
-				if tb, cs, bc, derr := decodeMetaPayload(pkt.Payload); derr == nil {
-					if tb > 0 {
-						totalBytes = int64(tb)
-					}
-					if cs > 0 && int(cs) <= MaxChunkSize {
-						chunkSize = int(cs)
-					}
-					if bc > 0 && int(bc) <= MaxBlockChunks {
-						blockChunks = int(bc)
-					}
-				}
+				applyMeta(pkt)
 				if !joined {
 					sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
 				}
 				started = true
-			case PacketData, PacketBlockEnd, PacketEOF:
+			case PacketData, PacketFEC, PacketBlockEnd, PacketEOF:
 				if !joined {
 					sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
 				}
@@ -395,11 +396,12 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	joinTicker.Stop()
 	startDeadline.Stop()
 
-	// Phase 2: Receive blocks in order, verify CRC32, write to dst, and ACK/NACK.
+	// Phase 2: Receive blocks in order, recover via XOR FEC, verify CRC32, write to dst, and ACK/NACK.
 	blockData := make([]byte, blockChunks*chunkSize)
 	chunkReceived := make([]bool, blockChunks)
 	chunkLens := make([]int, blockChunks)
 	nackMaskBuf := make([]byte, bitmaskLen(blockChunks))
+	fecDec := newFECDecoder(fecParity, chunkSize)
 	var (
 		expectedBlock       uint32
 		bytesWritten        int64
@@ -433,6 +435,13 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			chunkReceived[i] = false
 			chunkLens[i] = 0
 		}
+		if fecParity > 0 || fecDec.parityCount > 0 {
+			resetCount := fecParity
+			if fecDec.parityCount > resetCount {
+				resetCount = fecDec.parityCount
+			}
+			fecDec.Reset(resetCount, chunkSize)
+		}
 	}
 
 	handlePacket := func(pkt Packet) (finished bool, err error) {
@@ -460,6 +469,20 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			}
 			return false, nil
 
+		case PacketFEC:
+			if pkt.BlockID != expectedBlock {
+				return false, nil
+			}
+			stripe := int(pkt.ChunkIdx)
+			if stripe < 0 || stripe >= MaxFECParity {
+				return false, nil
+			}
+			if fecParity > 0 && fecDec.parityCount != fecParity {
+				fecDec.SetParityCount(fecParity, chunkSize)
+			}
+			fecDec.AddParity(stripe, pkt.Payload)
+			return false, nil
+
 		case PacketBlockEnd:
 			if pkt.BlockID < expectedBlock {
 				// Sender missed our previous ACK; re-ACK immediately.
@@ -476,6 +499,11 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			wantCRC, derr := decodeBlockEndPayload(pkt.Payload)
 			if derr != nil {
 				return false, nil
+			}
+
+			// Attempt local XOR FEC reconstruction before emitting any NACK.
+			if pkt.Flags&FlagFECEnabled != 0 || fecDec.parityCount > 0 {
+				fecDec.Recover(blockData, chunkReceived, chunkLens, numChunks)
 			}
 
 			nackMask := nackMaskBuf[:bitmaskLen(numChunks)]

@@ -3,6 +3,7 @@ package mcast
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -27,7 +28,8 @@ type SenderConfig struct {
 	MaxBitrate                string // optional user bitrate cap e.g. "80m", "800m"
 	InitialBitrateBytesPerSec int64  // optional auto-computed ceiling when MaxBitrate is empty
 	MinBitrateBytesPerSec     int64  // optional AIMD floor in bytes/sec
-	AdaptiveBitrate           bool   // enable AIMD dynamic bitrate control
+	AdaptiveBitrate           bool   // enable BBR-style dynamic bitrate control
+	FECParity                 int    // interleaved XOR parity packets per block (0=auto: DefaultFECParity if AdaptiveBitrate else off; <0=disable)
 	ChunkSize                 int
 	BlockChunks               int
 	AckTimeout                time.Duration
@@ -128,6 +130,13 @@ func NewSender(cfg SenderConfig) (*Sender, error) {
 	if cfg.MaxSilentRounds <= 0 {
 		cfg.MaxSilentRounds = 40
 	}
+	if cfg.FECParity < 0 {
+		cfg.FECParity = 0
+	} else if cfg.FECParity == 0 && cfg.AdaptiveBitrate {
+		cfg.FECParity = DefaultFECParity
+	} else if cfg.FECParity > MaxFECParity {
+		cfg.FECParity = MaxFECParity
+	}
 	return &Sender{
 		cfg:      cfg,
 		startNow: make(chan struct{}),
@@ -216,6 +225,20 @@ func (s *Sender) SendFile(ctx context.Context, path string) error {
 type ctrlMsg struct {
 	pkt  Packet
 	addr *net.UDPAddr
+	buf  *[]byte
+}
+
+var txCtrlPayloadPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, MaxChunkSize+64)
+		return &b
+	},
+}
+
+func releaseCtrlMsg(msg ctrlMsg) {
+	if msg.buf != nil {
+		txCtrlPayloadPool.Put(msg.buf)
+	}
 }
 
 type receiverPeer struct {
@@ -276,14 +299,21 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 		return fmt.Errorf("mở socket phát Multicast (%s:%d): %w", s.cfg.GroupAddr, s.cfg.PortBase, err)
 	}
 	defer func() { _ = dataConn.Close() }()
-	_ = dataConn.SetWriteBuffer(4 << 20)
+	if err := dataConn.SetWriteBuffer(4 << 20); err != nil {
+		s.log("[Multicast][Cảnh báo] SetWriteBuffer(4 MiB) trên dataConn thất bại: %v", err)
+	}
 
 	ctrlConn, err := net.ListenUDP("udp4", ctrlBindAddr)
 	if err != nil {
 		return fmt.Errorf("mở cổng điều khiển Multicast UDP :%d: %w", s.cfg.PortBase+1, err)
 	}
 	defer func() { _ = ctrlConn.Close() }()
-	_ = ctrlConn.SetReadBuffer(4 << 20)
+	if err := ctrlConn.SetReadBuffer(256 << 10); err != nil {
+		s.log("[Multicast][Cảnh báo] SetReadBuffer(256 KiB) trên ctrlConn thất bại: %v", err)
+	}
+	if err := ctrlConn.SetWriteBuffer(256 << 10); err != nil {
+		s.log("[Multicast][Cảnh báo] SetWriteBuffer(256 KiB) trên ctrlConn thất bại: %v", err)
+	}
 
 	sessHash := SessionHash(s.cfg.SessionID)
 	ctrlCh := make(chan ctrlMsg, 1024)
@@ -300,21 +330,43 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 			if derr != nil || pkt.SessionHash != sessHash {
 				continue
 			}
-			// Copy payload so buf can be reused safely.
-			var payloadCopy []byte
+			// Copy payload into a pooled buffer so buf can be reused safely.
+			var bp *[]byte
 			if len(pkt.Payload) > 0 {
-				payloadCopy = append([]byte(nil), pkt.Payload...)
+				if len(pkt.Payload) <= MaxChunkSize+64 {
+					if pooled, ok := txCtrlPayloadPool.Get().(*[]byte); ok && pooled != nil && cap(*pooled) >= len(pkt.Payload) {
+						bp = pooled
+					} else {
+						b := make([]byte, MaxChunkSize+64)
+						bp = &b
+					}
+					dst := (*bp)[:len(pkt.Payload)]
+					copy(dst, pkt.Payload)
+					pkt.Payload = dst
+				} else {
+					pkt.Payload = append([]byte(nil), pkt.Payload...)
+				}
 			}
-			pkt.Payload = payloadCopy
+			msg := ctrlMsg{pkt: pkt, addr: raddr, buf: bp}
 			select {
-			case ctrlCh <- ctrlMsg{pkt: pkt, addr: raddr}:
+			case ctrlCh <- msg:
 			default:
+				releaseCtrlMsg(msg)
 			}
 		}
 	}()
 	defer func() {
 		_ = ctrlConn.Close()
 		<-readerDone
+		// Drain any unread pooled buffers.
+		for {
+			select {
+			case msg := <-ctrlCh:
+				releaseCtrlMsg(msg)
+			default:
+				return
+			}
+		}
 	}()
 
 	var encodeBuf []byte
@@ -332,13 +384,15 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 		return werr
 	}
 
+	ctrlEncodeBuf := make([]byte, 0, HeaderSize+512)
 	sendUnicast := func(dst *net.UDPAddr, pkt Packet) {
 		pkt.SessionHash = sessHash
-		raw, encErr := EncodePacket(nil, pkt)
+		var encErr error
+		ctrlEncodeBuf, encErr = EncodePacket(ctrlEncodeBuf, pkt)
 		if encErr != nil {
 			return
 		}
-		_, _ = ctrlConn.WriteToUDP(raw, dst)
+		_, _ = ctrlConn.WriteToUDP(ctrlEncodeBuf, dst)
 	}
 
 	broadcastAbort := func(reason string) {
@@ -351,7 +405,15 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 		}
 	}
 
+	fecParity := s.cfg.FECParity
+	var fecFlags uint16
+	if fecParity > 0 {
+		fecFlags = FlagFECEnabled
+	}
 	metaPayload := encodeMetaPayload(uint64(maxInt64(totalBytes, 0)), uint16(s.cfg.ChunkSize), uint16(s.cfg.BlockChunks))
+	if fecParity > 0 {
+		binary.BigEndian.PutUint16(metaPayload[12:14], uint16(fecParity))
+	}
 
 	// Phase 1: Rendezvous (wait for receivers to JOIN).
 	receivers := make(map[string]*receiverPeer)
@@ -363,7 +425,7 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 	announceTicker := time.NewTicker(200 * time.Millisecond)
 	defer announceTicker.Stop()
 
-	_ = sendMulticast(Packet{Type: PacketAnnounce, Payload: metaPayload})
+	_ = sendMulticast(Packet{Type: PacketAnnounce, Flags: fecFlags, Payload: metaPayload})
 
 rendezvousLoop:
 	for {
@@ -387,7 +449,7 @@ rendezvousLoop:
 				break rendezvousLoop
 			}
 		case <-announceTicker.C:
-			_ = sendMulticast(Packet{Type: PacketAnnounce, Payload: metaPayload})
+			_ = sendMulticast(Packet{Type: PacketAnnounce, Flags: fecFlags, Payload: metaPayload})
 		case msg := <-ctrlCh:
 			if msg.pkt.Type == PacketJoin {
 				key := strings.TrimSpace(string(msg.pkt.Payload))
@@ -404,27 +466,75 @@ rendezvousLoop:
 						minReachedAt = time.Now()
 					}
 				}
-				sendUnicast(msg.addr, Packet{Type: PacketJoinAck, Payload: metaPayload})
+				sendUnicast(msg.addr, Packet{Type: PacketJoinAck, Flags: fecFlags, Payload: metaPayload})
 			}
+			releaseCtrlMsg(msg)
 		}
 	}
 	announceTicker.Stop()
 
-	s.log("[Multicast] Bắt đầu phát đợt %s cho %d máy trạm (trần %.1f MB/s, AIMD=%v)",
-		s.cfg.SessionID, len(receivers), float64(ceilingBytes)/(1024*1024), s.cfg.AdaptiveBitrate)
+	s.log("[Multicast] Bắt đầu phát đợt %s cho %d máy trạm (trần %.1f MB/s, BBR=%v, FEC=%d)",
+		s.cfg.SessionID, len(receivers), float64(ceilingBytes)/(1024*1024), s.cfg.AdaptiveBitrate, fecParity)
 
 	// Broadcast START 3 times for UDP reliability.
 	for i := 0; i < 3; i++ {
-		if err := sendMulticast(Packet{Type: PacketStart, Payload: metaPayload}); err != nil {
+		if err := sendMulticast(Packet{Type: PacketStart, Flags: fecFlags, Payload: metaPayload}); err != nil {
 			broadcastAbort(err.Error())
 			return fmt.Errorf("phát tín hiệu START Multicast: %w", err)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// Phase 2: Block-by-block reliable streaming with selective-repeat NACK bitmaps.
+	// Phase 2: Double-buffered async reader + block-by-block reliable streaming with inline XOR FEC.
 	blockCapacity := s.cfg.BlockChunks * s.cfg.ChunkSize
-	blockBuf := make([]byte, blockCapacity)
+	blockBufs := [2][]byte{
+		make([]byte, blockCapacity),
+		make([]byte, blockCapacity),
+	}
+	type asyncReadResult struct {
+		slot int
+		n    int
+		crc  uint32
+		err  error
+	}
+	readerCtx, cancelAsyncReader := context.WithCancel(ctx)
+	freeSlots := make(chan int, 2)
+	freeSlots <- 0
+	freeSlots <- 1
+	readyBlocks := make(chan asyncReadResult, 2)
+	asyncReaderDone := make(chan struct{})
+	go func() {
+		defer close(asyncReaderDone)
+		defer close(readyBlocks)
+		for {
+			var slot int
+			select {
+			case <-readerCtx.Done():
+				return
+			case slot = <-freeSlots:
+			}
+			buf := blockBufs[slot]
+			n, rerr := io.ReadFull(src, buf)
+			var blockCRC uint32
+			if n > 0 {
+				blockCRC = crc32.ChecksumIEEE(buf[:n])
+			}
+			select {
+			case <-readerCtx.Done():
+				return
+			case readyBlocks <- asyncReadResult{slot: slot, n: n, crc: blockCRC, err: rerr}:
+			}
+			if n == 0 || rerr != nil {
+				return
+			}
+		}
+	}()
+	defer func() {
+		cancelAsyncReader()
+		<-asyncReaderDone
+	}()
+
+	fecEnc := newFECEncoder(fecParity, s.cfg.ChunkSize)
 	streamHash := sha256.New()
 	var (
 		blockID       uint32
@@ -435,7 +545,49 @@ rendezvousLoop:
 		cleanBlocks   int
 		transferStart = time.Now()
 		lastProgress  = transferStart
+		// BBR-style min-RTT (10s window) and RFC 6298 RTT estimator state.
+		minRTT       time.Duration
+		minRTTAt     time.Time
+		srtt         time.Duration
+		rttvar       time.Duration
+		hasRTT       bool
+		ackTimeout   = s.cfg.AckTimeout
+		minRTTWindow = 10 * time.Second
 	)
+	recordRTT := func(sample time.Duration) {
+		if sample <= 0 {
+			return
+		}
+		now := time.Now()
+		if !hasRTT {
+			hasRTT = true
+			srtt = sample
+			rttvar = sample / 2
+			minRTT = sample
+			minRTTAt = now
+		} else {
+			diff := sample - srtt
+			if diff < 0 {
+				diff = -diff
+			}
+			rttvar = (3*rttvar + diff) / 4
+			srtt = (7*srtt + sample) / 8
+			if sample < minRTT || now.Sub(minRTTAt) > minRTTWindow {
+				minRTT = sample
+				minRTTAt = now
+			}
+		}
+		if s.cfg.AdaptiveBitrate {
+			dyn := 3*srtt + 4*rttvar
+			if dyn < 35*time.Millisecond {
+				dyn = 35 * time.Millisecond
+			}
+			if dyn > 250*time.Millisecond {
+				dyn = 250 * time.Millisecond
+			}
+			ackTimeout = dyn
+		}
+	}
 
 	kickedByAddr := make(map[string]string)
 	applyKick := func(kr kickRequest) {
@@ -526,24 +678,42 @@ rendezvousLoop:
 			return fmt.Errorf("tất cả máy trạm trong đợt Multicast %s đã ngắt kết nối", s.cfg.SessionID)
 		}
 
-		n, readErr := io.ReadFull(src, blockBuf)
+		var res asyncReadResult
+		var ok bool
+		select {
+		case <-ctx.Done():
+			broadcastAbort("cancelled by server")
+			return ctx.Err()
+		case res, ok = <-readyBlocks:
+			if !ok {
+				res.err = io.EOF
+			}
+		}
+
+		n := res.n
+		readErr := res.err
 		if n == 0 {
-			if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+			if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
 				break
 			}
 			broadcastAbort(readErr.Error())
 			return fmt.Errorf("đọc dữ liệu nguồn Multicast: %w", readErr)
 		}
-		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 			broadcastAbort(readErr.Error())
 			return fmt.Errorf("đọc dữ liệu nguồn Multicast: %w", readErr)
 		}
 
-		blockData := blockBuf[:n]
+		blockData := blockBufs[res.slot][:n]
 		_, _ = streamHash.Write(blockData)
-		blockCRC := crc32.ChecksumIEEE(blockData)
+		blockCRC := res.crc
 		numChunks := (n + s.cfg.ChunkSize - 1) / s.cfg.ChunkSize
 		endPayload := encodeBlockEndPayload(blockCRC)
+		blockStart := time.Now()
+
+		if fecParity > 0 {
+			fecEnc.Reset(fecParity, s.cfg.ChunkSize)
+		}
 
 		// Transmit all chunks in this block.
 		for ci := 0; ci < numChunks; ci++ {
@@ -553,12 +723,16 @@ rendezvousLoop:
 				end = n
 			}
 			chunk := blockData[off:end]
+			if fecParity > 0 {
+				fecEnc.AddChunk(ci, chunk)
+			}
 			if err := limiter.Wait(ctx, HeaderSize+len(chunk)); err != nil {
 				broadcastAbort("cancelled by server")
 				return err
 			}
 			if err := sendMulticast(Packet{
 				Type:     PacketData,
+				Flags:    fecFlags,
 				BlockID:  blockID,
 				ChunkIdx: uint16(ci),
 				Payload:  chunk,
@@ -568,8 +742,34 @@ rendezvousLoop:
 			}
 		}
 
+		// Emit inline XOR FEC parity packets before BLOCK_END.
+		if fecParity > 0 {
+			for stripe := 0; stripe < fecParity; stripe++ {
+				parityPayload := fecEnc.Parity(stripe)
+				if len(parityPayload) == 0 {
+					continue
+				}
+				if err := limiter.Wait(ctx, HeaderSize+len(parityPayload)); err != nil {
+					broadcastAbort("cancelled by server")
+					return err
+				}
+				if err := sendMulticast(Packet{
+					Type:     PacketFEC,
+					Flags:    fecFlags,
+					BlockID:  blockID,
+					ChunkIdx: uint16(stripe),
+					Payload:  parityPayload,
+				}); err != nil {
+					broadcastAbort(err.Error())
+					return fmt.Errorf("phát gói FEC block %d stripe %d: %w", blockID, stripe, err)
+				}
+			}
+		}
+
+		blockEndSentAt := time.Now()
 		if err := sendMulticast(Packet{
 			Type:     PacketBlockEnd,
+			Flags:    fecFlags,
 			BlockID:  blockID,
 			ChunkIdx: uint16(numChunks),
 			Payload:  endPayload,
@@ -583,8 +783,12 @@ rendezvousLoop:
 		// Collect ACKs and NACKs for this block until all active receivers ACK.
 		acked := make(map[string]bool, len(receivers))
 		missingMask := make([]byte, bitmaskLen(numChunks))
-		var blockRetrans int64
-		hadTimeoutRound := false
+		var (
+			blockRetrans    int64
+			hadTimeoutRound bool
+			blockRTT        time.Duration
+			gotBlockRTT     bool
+		)
 
 		for round := 0; round < s.cfg.MaxBlockRetries; round++ {
 			drainKicks()
@@ -604,7 +808,7 @@ rendezvousLoop:
 			}
 			respondedThisRound := make(map[string]bool, len(receivers))
 
-			deadline := time.NewTimer(s.cfg.AckTimeout)
+			deadline := time.NewTimer(ackTimeout)
 		collectLoop:
 			for len(acked) < len(receivers) {
 				select {
@@ -632,18 +836,25 @@ rendezvousLoop:
 							}
 							if peer, ok := receivers[key]; ok {
 								peer.addr = msg.addr
-								sendUnicast(msg.addr, Packet{Type: PacketJoinAck, Payload: metaPayload})
+								sendUnicast(msg.addr, Packet{Type: PacketJoinAck, Flags: fecFlags, Payload: metaPayload})
 							}
 						}
 					case PacketAck:
 						if reason, wasKicked := kickedByAddr[msg.addr.String()]; wasKicked {
 							sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
+							releaseCtrlMsg(msg)
 							continue
 						}
 						if msg.pkt.BlockID != blockID {
+							releaseCtrlMsg(msg)
 							continue
 						}
 						if peer := findPeerByAddrOrID(receivers, msg.addr, string(msg.pkt.Payload)); peer != nil {
+							if round == 0 && !gotBlockRTT {
+								blockRTT = time.Since(blockEndSentAt)
+								gotBlockRTT = true
+								recordRTT(blockRTT)
+							}
 							acked[peer.id] = true
 							respondedThisRound[peer.id] = true
 							peer.silentRounds = 0
@@ -651,9 +862,11 @@ rendezvousLoop:
 					case PacketNack:
 						if reason, wasKicked := kickedByAddr[msg.addr.String()]; wasKicked {
 							sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
+							releaseCtrlMsg(msg)
 							continue
 						}
 						if msg.pkt.BlockID != blockID {
+							releaseCtrlMsg(msg)
 							continue
 						}
 						if peer := findPeerByAddrOrID(receivers, msg.addr, ""); peer != nil {
@@ -663,6 +876,7 @@ rendezvousLoop:
 							mergeBitmask(missingMask, msg.pkt.Payload)
 						}
 					}
+					releaseCtrlMsg(msg)
 				}
 			}
 			deadline.Stop()
@@ -709,6 +923,7 @@ rendezvousLoop:
 					}
 					_ = sendMulticast(Packet{
 						Type:     PacketData,
+						Flags:    fecFlags,
 						BlockID:  blockID,
 						ChunkIdx: uint16(ci),
 						Payload:  chunk,
@@ -721,11 +936,15 @@ rendezvousLoop:
 			// Re-emit BLOCK_END to trigger ACK/NACK from remaining receivers.
 			_ = sendMulticast(Packet{
 				Type:     PacketBlockEnd,
+				Flags:    fecFlags,
 				BlockID:  blockID,
 				ChunkIdx: uint16(numChunks),
 				Payload:  endPayload,
 			})
 		}
+
+		// Return buffer slot to the async reader as soon as this block finishes.
+		freeSlots <- res.slot
 
 		if len(acked) < len(receivers) {
 			// Evict any remaining stuck peers so healthy peers can proceed if any exist.
@@ -742,26 +961,58 @@ rendezvousLoop:
 			}
 		}
 
-		// AIMD congestion control on block boundary when AdaptiveBitrate is enabled.
+		// BBR-style min-RTT + delivery-rate controller on block boundary.
 		if s.cfg.AdaptiveBitrate && numChunks > 0 {
+			blockDur := time.Since(blockStart).Seconds()
+			var deliveryRate int64
+			if blockDur > 0 {
+				deliveryRate = int64(float64(n) / blockDur)
+			}
 			blockRetPct := (float64(blockRetrans) * 100.0) / float64(numChunks)
-			if blockRetPct > 3.0 || hadTimeoutRound {
+			rttRatio := 1.0
+			if hasRTT && minRTT > 0 && gotBlockRTT {
+				rttRatio = float64(blockRTT) / float64(minRTT)
+			}
+
+			if blockRetPct > 5.0 || hadTimeoutRound {
 				cleanBlocks = 0
-				nextRate := (curRateBytes * 3) / 4
+				nextRate := int64(float64(curRateBytes) * 0.88)
+				if deliveryRate > 0 {
+					drainTarget := int64(float64(deliveryRate) * 0.90)
+					if drainTarget > nextRate && drainTarget < curRateBytes {
+						nextRate = drainTarget
+					}
+				}
 				if nextRate < minRateBytes {
 					nextRate = minRateBytes
 				}
 				if nextRate != curRateBytes {
 					curRateBytes = nextRate
 					limiter.SetRate(curRateBytes)
-					s.log("[Multicast][AIMD] Giảm tốc độ phát đợt %s xuống %.0f Mbps (NACK block %d: %.1f%%)",
-						s.cfg.SessionID, (float64(curRateBytes)*8.0)/1000000.0, blockID, blockRetPct)
+					s.log("[Multicast][BBR] Điều chỉnh tốc độ phát đợt %s xuống %.0f Mbps (NACK block %d: %.1f%%, rttRatio=%.2f)",
+						s.cfg.SessionID, (float64(curRateBytes)*8.0)/1000000.0, blockID, blockRetPct, rttRatio)
 				}
-			} else if blockRetrans == 0 {
+			} else if blockRetrans > 0 && rttRatio > 1.5 {
+				cleanBlocks = 0
+				nextRate := int64(float64(curRateBytes) * 0.95)
+				if nextRate < minRateBytes {
+					nextRate = minRateBytes
+				}
+				if nextRate != curRateBytes {
+					curRateBytes = nextRate
+					limiter.SetRate(curRateBytes)
+				}
+			} else if blockRetrans == 0 && rttRatio <= 1.25 {
 				cleanBlocks++
-				if cleanBlocks >= 8 && curRateBytes < ceilingBytes {
+				if cleanBlocks >= 4 && curRateBytes < ceilingBytes {
 					cleanBlocks = 0
 					nextRate := (curRateBytes * 105) / 100
+					if deliveryRate > 0 {
+						probeTarget := int64(float64(deliveryRate) * 1.10)
+						if probeTarget > nextRate {
+							nextRate = probeTarget
+						}
+					}
 					if nextRate <= curRateBytes {
 						nextRate = curRateBytes + 256*1024
 					}
@@ -782,7 +1033,7 @@ rendezvousLoop:
 			s.cfg.OnProgress(buildStats(0))
 		}
 
-		if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
 			break
 		}
 	}
@@ -802,7 +1053,7 @@ rendezvousLoop:
 			BlockID: blockID,
 			Payload: eofPayload,
 		})
-		timer := time.NewTimer(s.cfg.AckTimeout)
+		timer := time.NewTimer(ackTimeout)
 	eofWait:
 		for len(donePeers) < len(receivers) {
 			select {
@@ -817,6 +1068,7 @@ rendezvousLoop:
 						donePeers[peer.id] = true
 					}
 				}
+				releaseCtrlMsg(msg)
 			}
 		}
 		timer.Stop()

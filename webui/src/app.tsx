@@ -246,9 +246,6 @@ export function App() {
 
     const es = new EventSource("/api/events");
     es.onmessage = (ev) => applyFullSnapshot(ev.data);
-    es.addEventListener("snapshot", (ev) => {
-      applyFullSnapshot((ev as MessageEvent).data);
-    });
     es.addEventListener("client_delta", (ev) => {
       try {
         const delta = JSON.parse((ev as MessageEvent).data) as ClientDelta;

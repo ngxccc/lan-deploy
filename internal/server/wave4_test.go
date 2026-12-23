@@ -122,8 +122,8 @@ func TestSSEClientDeltaAndRemovedIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("initial snapshot: %v", err)
 	}
-	if !bytes.HasPrefix(initial.sseFrame, []byte("event: snapshot\ndata: ")) {
-		t.Fatalf("expected initial frame to use event: snapshot, got prefix %q", string(initial.sseFrame[:32]))
+	if !bytes.HasPrefix(initial.sseFrame, []byte("data: ")) {
+		t.Fatalf("expected initial frame to use default SSE data prefix, got prefix %q", string(initial.sseFrame[:32]))
 	}
 	if initial.snap.Rev == 0 {
 		t.Fatalf("expected non-zero rev in initial snapshot")

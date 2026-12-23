@@ -48,6 +48,7 @@ type AgentRunner struct {
 	serverURL         string
 	serverHost        string
 	workDir           string
+	imagel32LibDir    string
 	mode              contract.AgentMode
 	mockFirmware      string
 	dryRun            bool
@@ -662,6 +663,7 @@ func (r *AgentRunner) ExecuteDeployment(
 		if err := r.transport.DownloadFile(ctx, r.resolveURL(task.PluginURL), binaryPath, 0o755, nil); err != nil {
 			return fmt.Errorf("download plugin %s: %w", task.PluginURL, err)
 		}
+		r.prepareImagel32Runtime(ctx, task.PluginURL, binaryPath)
 	}
 
 	restorePlan, err := deploy.PlanRestore(task, plan, reg.Disks, binaryPath)
@@ -958,7 +960,7 @@ func (r *AgentRunner) probeAndSelectTBIPartition(ctx context.Context, clientID, 
 	if bin == "" {
 		bin = "imagel"
 	}
-	restoreEnv := applyImagelEnv()
+	restoreEnv := applyImagelEnvWithLibDir(r.imagel32LibDir)
 	defer restoreEnv()
 
 	out, err := r.host.Run(ctx, deploy.CommandSpec{

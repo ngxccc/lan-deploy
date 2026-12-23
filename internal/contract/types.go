@@ -33,6 +33,8 @@ const (
 	TeraBytePluginRoute          = "/plugins/imagel"
 	TeraBytePlugin32RelPath      = "custom/plugins/imagel32"
 	TeraBytePlugin32Route        = "/plugins/imagel32"
+	TeraBytePlugin32LibsRelPath  = "custom/plugins/imagel32-libs.tar.gz"
+	TeraBytePlugin32LibsRoute    = "/plugins/imagel32-libs.tar.gz"
 	RoutePluginsDownloadTeraByte = "/api/plugins/terabyte/download"
 	RoutePluginsImportTeraByte   = "/api/plugins/terabyte/import"
 	TeraByteDownloadsPageURL     = "https://www.terabyteunlimited.com/downloads/"

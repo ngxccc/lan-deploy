@@ -699,6 +699,7 @@ func (r *AgentRunner) ExecuteCapture(
 			if err := r.transport.DownloadFile(ctx, r.resolveURL(task.PluginURL), binaryPath, 0o755, nil); err != nil {
 				return fmt.Errorf("download plugin %s: %w", task.PluginURL, err)
 			}
+			r.prepareImagel32Runtime(ctx, task.PluginURL, binaryPath)
 		}
 		spec, err := BuildTeraByteCaptureCommand(binaryPath, part.Path, outFile, reg.Disks)
 		if err != nil {
@@ -707,7 +708,7 @@ func (r *AgentRunner) ExecuteCapture(
 		report(25, fmt.Sprintf("Đang capture %s -> %s (TeraByte imagel)...", part.Path, task.OutputName))
 		r.log("[CAPTURE] Running %s %s", spec.Name, strings.Join(spec.Args, " "))
 		return r.finishCapture(ctx, clientID, outFile, task.OutputName, "imagel", "DRYRUN-TBI", func() error {
-			restoreEnv := applyImagelEnv()
+			restoreEnv := applyImagelEnvWithLibDir(r.imagel32LibDir)
 			defer restoreEnv()
 			if err := r.runCaptureStream(ctx, clientID, spec, "IMAGEL", fmt.Sprintf("Đang capture %s -> %s", part.Path, task.OutputName)); err != nil {
 				return fmt.Errorf("imagel capture failed: %w", err)

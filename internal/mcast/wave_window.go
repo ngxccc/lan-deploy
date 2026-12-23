@@ -61,7 +61,7 @@ func newWaveWindow(maxWindow, blockChunks, peerCapIdx int) *waveWindow {
 	}
 }
 
-func (w *waveWindow) Count() int  { return w.count }
+func (w *waveWindow) Count() int    { return w.count }
 func (w *waveWindow) CanPush() bool { return w.count < w.maxWindow }
 
 func (w *waveWindow) Head() *inFlightBlock {

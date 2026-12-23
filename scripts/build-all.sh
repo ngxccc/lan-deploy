@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Single source of truth for building unified lan-deploy binaries (Go 1.19+, zero external dependencies).
+# Single source of truth for building unified lan-deploy binaries (Go 1.27+, zero external dependencies).
 # Usage:
 #   ./scripts/build-all.sh [all|win|linux]
 #
@@ -24,7 +24,7 @@ fi
 cd "${ROOT_DIR}"
 
 if ! command -v go >/dev/null 2>&1; then
-    echo "ERROR: 'go' compiler not found in PATH. Please install Go 1.19 or newer." >&2
+    echo "ERROR: 'go' compiler not found in PATH. Please install Go 1.27 or newer." >&2
     exit 1
 fi
 

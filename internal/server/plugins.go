@@ -251,7 +251,8 @@ func (s *Scanner) ScanImagesWithPlugins(plugins []contract.PluginStatus) []contr
 	s.mu.Lock()
 	if s.imagesCache.valid && now.Sub(s.imagesCache.checkedAt) < scannerCacheTTL &&
 		s.imagesCache.dirStamp == dStamp && pluginReadyEqual(s.imagesCache.pluginReady, readyByEngine) {
-		out := append([]contract.ImageFile(nil), s.imagesCache.items...)
+		out := make([]contract.ImageFile, len(s.imagesCache.items))
+		copy(out, s.imagesCache.items)
 		s.mu.Unlock()
 		return out
 	}
@@ -377,7 +378,8 @@ func (s *Scanner) ScanWinPEISOs() []string {
 
 	s.mu.Lock()
 	if s.winpeCache.valid && now.Sub(s.winpeCache.checkedAt) < scannerCacheTTL && s.winpeCache.dirStamp == dStamp {
-		out := append([]string(nil), s.winpeCache.items...)
+		out := make([]string, len(s.winpeCache.items))
+		copy(out, s.winpeCache.items)
 		s.mu.Unlock()
 		return out
 	}

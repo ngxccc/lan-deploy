@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -86,17 +87,23 @@ type HTTPHandler struct {
 	sseMinInterval      time.Duration
 	snapCache           atomic.Pointer[cachedSnapshot]
 	snapBuildMu         sync.Mutex
+	globalRev           atomic.Uint64
 	broadcastHub        *ImageBroadcastHub
 	unsubscribeQueue    func()
 	closeOnce           sync.Once
 }
 
 type cachedSnapshot struct {
-	rev      uint64
-	builtAt  time.Time
-	etag     string
-	jsonData []byte
-	sseFrame []byte
+	rev          uint64
+	builtAt      time.Time
+	etag         string
+	jsonData     []byte
+	sseFrame     []byte
+	snap         contract.ServerSnapshot
+	clientJSON   map[string][]byte
+	baseDigest   [sha256.Size]byte
+	multicastRaw []byte
+	networkRaw   []byte
 }
 
 const defaultSnapshotBroadcastMinInterval = 150 * time.Millisecond
@@ -151,7 +158,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 				}
 				return ""
 			},
-			OnChange: h.BroadcastSnapshot,
+			OnChange: h.notifyStateChange,
 		})
 	}
 
@@ -361,6 +368,7 @@ func (h *HTTPHandler) SetServerNetwork(serverIP, ifaceName string) {
 	h.serverIP = strings.TrimSpace(serverIP)
 	h.ifaceName = strings.TrimSpace(ifaceName)
 	h.netMu.Unlock()
+	h.globalRev.Add(1)
 }
 
 func (h *HTTPHandler) currentServerNetwork() (string, string) {
@@ -482,11 +490,24 @@ func (h *HTTPHandler) flushCoalescedSnapshot() {
 	h.pushSnapshotNow()
 }
 
-func (h *HTTPHandler) getOrBuildCachedSnapshot(force bool) (*cachedSnapshot, error) {
-	var curRev uint64
+func (h *HTTPHandler) currentStateRev() uint64 {
+	rev := h.globalRev.Load()
 	if h.queue != nil {
-		curRev = h.queue.StateRev()
+		rev += h.queue.StateRev()
 	}
+	return rev
+}
+
+// notifyStateChange bumps globalRev (for non-queue mutations such as WinAgentManager,
+// Office365Manager, LANScanManager, ServerUpdater, or network/plugin changes) and
+// schedules a coalesced SSE snapshot/delta broadcast.
+func (h *HTTPHandler) notifyStateChange() {
+	h.globalRev.Add(1)
+	h.BroadcastSnapshot()
+}
+
+func (h *HTTPHandler) getOrBuildCachedSnapshot(force bool) (*cachedSnapshot, error) {
+	curRev := h.currentStateRev()
 	if !force {
 		if c := h.snapCache.Load(); c != nil && c.rev == curRev {
 			return c, nil
@@ -496,9 +517,7 @@ func (h *HTTPHandler) getOrBuildCachedSnapshot(force bool) (*cachedSnapshot, err
 	h.snapBuildMu.Lock()
 	defer h.snapBuildMu.Unlock()
 
-	if h.queue != nil {
-		curRev = h.queue.StateRev()
-	}
+	curRev = h.currentStateRev()
 	if !force {
 		if c := h.snapCache.Load(); c != nil && c.rev == curRev {
 			return c, nil
@@ -506,33 +525,130 @@ func (h *HTTPHandler) getOrBuildCachedSnapshot(force bool) (*cachedSnapshot, err
 	}
 
 	snap := h.buildSnapshot()
+	snap.Rev = curRev
 	jsonData, err := json.Marshal(snap)
 	if err != nil {
 		return nil, err
 	}
-	sseFrame := make([]byte, 0, len(jsonData)+8)
-	sseFrame = append(sseFrame, "data: "...)
+	sseFrame := make([]byte, 0, len(jsonData)+24)
+	sseFrame = append(sseFrame, "event: snapshot\ndata: "...)
 	sseFrame = append(sseFrame, jsonData...)
 	sseFrame = append(sseFrame, '\n', '\n')
 
+	clientJSON := make(map[string][]byte, len(snap.Clients))
+	for i := range snap.Clients {
+		if raw, mErr := json.Marshal(snap.Clients[i]); mErr == nil {
+			clientJSON[snap.Clients[i].ID] = raw
+		}
+	}
+	multicastRaw, _ := json.Marshal(snap.Multicast)
+	networkRaw, _ := json.Marshal(snap.Network)
+
+	baseCopy := snap
+	baseCopy.Rev = 0
+	baseCopy.Clients = nil
+	baseCopy.ActiveSlots = 0
+	baseCopy.MaxSlots = 0
+	baseCopy.Multicast = contract.MulticastStatus{}
+	baseCopy.Network = contract.NetworkHealthSnapshot{}
+	baseCopy.ServerTime = time.Time{}
+	baseBytes, _ := json.Marshal(baseCopy)
+	baseDigest := sha256.Sum256(baseBytes)
+
 	sum := sha256.Sum256(jsonData)
 	c := &cachedSnapshot{
-		rev:      curRev,
-		builtAt:  time.Now(),
-		etag:     fmt.Sprintf(`"%x"`, sum[:8]),
-		jsonData: jsonData,
-		sseFrame: sseFrame,
+		rev:          curRev,
+		builtAt:      time.Now(),
+		etag:         fmt.Sprintf(`"%x"`, sum[:8]),
+		jsonData:     jsonData,
+		sseFrame:     sseFrame,
+		snap:         snap,
+		clientJSON:   clientJSON,
+		baseDigest:   baseDigest,
+		multicastRaw: multicastRaw,
+		networkRaw:   networkRaw,
 	}
 	h.snapCache.Store(c)
 	return c, nil
 }
 
+func buildClientDeltaFrame(prev, cur *cachedSnapshot) []byte {
+	if prev == nil || cur == nil || cur.rev <= prev.rev {
+		return nil
+	}
+	if prev.baseDigest != cur.baseDigest {
+		return nil
+	}
+
+	var changed []contract.ClientStatus
+	for i := range cur.snap.Clients {
+		id := cur.snap.Clients[i].ID
+		curRaw, ok := cur.clientJSON[id]
+		if !ok {
+			changed = append(changed, cur.snap.Clients[i])
+			continue
+		}
+		if prevRaw, existed := prev.clientJSON[id]; !existed || !bytes.Equal(prevRaw, curRaw) {
+			changed = append(changed, cur.snap.Clients[i])
+		}
+	}
+
+	var removed []string
+	for id := range prev.clientJSON {
+		if _, exists := cur.clientJSON[id]; !exists {
+			removed = append(removed, id)
+		}
+	}
+
+	delta := contract.ClientDelta{
+		BaseRev:    prev.rev,
+		Rev:        cur.rev,
+		Clients:    changed,
+		RemovedIDs: removed,
+		ServerTime: cur.snap.ServerTime,
+	}
+	if cur.snap.ActiveSlots != prev.snap.ActiveSlots {
+		v := cur.snap.ActiveSlots
+		delta.ActiveSlots = &v
+	}
+	if cur.snap.MaxSlots != prev.snap.MaxSlots {
+		v := cur.snap.MaxSlots
+		delta.MaxSlots = &v
+	}
+	if !bytes.Equal(prev.multicastRaw, cur.multicastRaw) {
+		mc := cur.snap.Multicast
+		delta.Multicast = &mc
+	}
+	if !bytes.Equal(prev.networkRaw, cur.networkRaw) {
+		net := cur.snap.Network
+		delta.Network = &net
+	}
+
+	data, err := json.Marshal(delta)
+	if err != nil {
+		return nil
+	}
+	frame := make([]byte, 0, len(data)+28)
+	frame = append(frame, "event: client_delta\ndata: "...)
+	frame = append(frame, data...)
+	frame = append(frame, '\n', '\n')
+
+	if len(frame) >= len(cur.sseFrame) {
+		return nil
+	}
+	return frame
+}
+
 func (h *HTTPHandler) pushSnapshotNow() {
+	prev := h.snapCache.Load()
 	c, err := h.getOrBuildCachedSnapshot(true)
 	if err != nil {
 		return
 	}
 	frame := c.sseFrame
+	if deltaFrame := buildClientDeltaFrame(prev, c); deltaFrame != nil {
+		frame = deltaFrame
+	}
 
 	h.sseMu.Lock()
 	if h.sseClosed || len(h.sseClients) == 0 {
@@ -543,13 +659,14 @@ func (h *HTTPHandler) pushSnapshotNow() {
 		select {
 		case ch <- frame:
 		default:
-			// Drop stale frame if slow client buffer is full; replace with latest.
+			// Drop stale frame if slow client buffer is full; replace with latest full snapshot
+			// so the client stays consistent without missing a delta base_rev.
 			select {
 			case <-ch:
 			default:
 			}
 			select {
-			case ch <- frame:
+			case ch <- c.sseFrame:
 			default:
 			}
 		}
@@ -857,7 +974,7 @@ func (h *HTTPHandler) handleDownloadTeraBytePlugin(w http.ResponseWriter, r *htt
 		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("không thể tải TeraByte imagel: %v", err))
 		return
 	}
-	h.BroadcastSnapshot()
+	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, contract.TeraByteDownloadResponse{
 		OK:          res.OK,
 		BinaryPath:  res.BinaryPath,
@@ -907,7 +1024,7 @@ func (h *HTTPHandler) handleImportTeraBytePlugin(w http.ResponseWriter, r *http.
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("import TeraByte imagel thất bại: %v", err))
 		return
 	}
-	h.BroadcastSnapshot()
+	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, contract.TeraByteDownloadResponse{
 		OK:          res.OK,
 		BinaryPath:  res.BinaryPath,

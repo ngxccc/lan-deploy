@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import {
   Card,
   CardContent,
@@ -75,6 +75,10 @@ export function PXEQueueTab({
   const [tbiPickerClient, setTbiPickerClient] = useState<ClientStatus | null>(null);
   const [layoutClient, setLayoutClient] = useState<ClientStatus | null>(null);
 
+  const handleAllowUSBChange = useCallback((id: string, allow: boolean) => {
+    setAllowUSBByClient((prev) => ({ ...prev, [id]: allow }));
+  }, []);
+
   const clients = snapshot.clients ?? [];
   const terabyteAvailable = (snapshot.plugins ?? []).some(
     (p) => p.engine === "terabyte" && p.available
@@ -122,14 +126,12 @@ export function PXEQueueTab({
                   <QueueClientRow
                     key={c.id}
                     client={c}
-                    selectedDisks={selectedDisks}
+                    selectedDisk={selectedDisks[c.id]}
                     allowUSB={Boolean(allowUSBByClient[c.id])}
                     multicastEnabled={snapshot.config.multicast_enabled}
                     multicastActive={mc.active}
                     onSelectDisk={onSelectDisk}
-                    onAllowUSBChange={(id, allow) =>
-                      setAllowUSBByClient((prev) => ({ ...prev, [id]: allow }))
-                    }
+                    onAllowUSBChange={handleAllowUSBChange}
                     onApproveClient={onApproveClient}
                     onClientAction={onClientAction}
                     onInspectHardware={onInspectHardware}

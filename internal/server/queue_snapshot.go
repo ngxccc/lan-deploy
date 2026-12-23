@@ -14,23 +14,14 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 	configPersisted, configRestored := q.configStore.Status()
 
 	q.mu.RLock()
-	activeSlots := q.countActiveLocked()
 	maxSlots := cfg.MaxConcurrency
-	clients := make([]contract.ClientStatus, 0, len(q.clientOrder))
-	for _, id := range q.clientOrder {
-		if c, ok := q.clients[id]; ok {
-			clients = append(clients, cloneClientStatus(c))
-		}
-	}
-	waitingCount := 0
-	for _, id := range q.waitQueue {
-		if c, ok := q.clients[id]; ok && c.State == contract.StateQueued {
-			waitingCount++
-		}
+	activeSlots := 0
+	var totalSpeedMBps float64
+	if q.waves.active != nil && q.waves.active.stats.SpeedMBps > 0 {
+		totalSpeedMBps += q.waves.active.stats.SpeedMBps
 	}
 
 	var mcStatus contract.MulticastStatus
-	mcStatus.WaitingClients = waitingCount
 	mcStatus.LastError = q.waves.lastErr
 	if q.waves.active != nil {
 		mcStatus.Active = true
@@ -56,27 +47,37 @@ func (q *QueueManager) Snapshot(serverIP, ifaceName string, httpPort int, pxeAct
 				mcStatus.TopNackClientName = st.TopNackPeerID
 			}
 		}
-		for id := range q.waves.active.clients {
-			if c, ok := q.clients[id]; ok && (c.State == contract.StateDeploying || c.State == contract.StatePostDeploy) {
+	}
+
+	clients := make([]contract.ClientStatus, 0, len(q.clientOrder))
+	waveHasSpeed := q.waves.active != nil && q.waves.active.stats.SpeedMBps > 0
+	for _, id := range q.clientOrder {
+		c, ok := q.clients[id]
+		if !ok {
+			continue
+		}
+		if c.State == contract.StateDeploying || c.State == contract.StatePostDeploy {
+			activeSlots++
+			if q.waves.active != nil && q.waves.active.clients[id] {
 				mcStatus.ActiveClients++
 			}
 		}
-	}
-
-	// Compute live network health telemetry.
-	var totalSpeedMBps float64
-	if q.waves.active != nil && q.waves.active.stats.SpeedMBps > 0 {
-		totalSpeedMBps += q.waves.active.stats.SpeedMBps
-	}
-	for _, c := range q.clients {
 		if c.State == contract.StateDeploying && c.SpeedMBps > 0 {
 			// Avoid double-counting multicast receivers when wave sender already reports aggregate speed.
-			if q.waves.active != nil && q.waves.active.clients[c.ID] && q.waves.active.stats.SpeedMBps > 0 {
-				continue
+			if !waveHasSpeed || !q.waves.active.clients[c.ID] {
+				totalSpeedMBps += c.SpeedMBps
 			}
-			totalSpeedMBps += c.SpeedMBps
+		}
+		clients = append(clients, cloneClientStatus(c))
+	}
+
+	waitingCount := 0
+	for _, id := range q.waitQueue {
+		if c, ok := q.clients[id]; ok && c.State == contract.StateQueued {
+			waitingCount++
 		}
 	}
+	mcStatus.WaitingClients = waitingCount
 	throttled := q.concurrencyThrottled
 	throttleReason := q.concurrencyThrottleReason
 	activeProbeID := q.probes.activeHTTPClient

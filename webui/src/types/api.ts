@@ -666,6 +666,7 @@ export interface RunnerArtifactMeta {
 }
 
 export interface ServerSnapshot {
+  rev?: number;
   dhcp_mode: DHCPMode;
   server_ip: string;
   interface_name: string;
@@ -691,6 +692,18 @@ export interface ServerSnapshot {
   server_update?: ServerUpdateStatus;
   config_persisted?: boolean;
   config_restored?: boolean;
+  server_time?: string;
+}
+
+export interface ClientDelta {
+  base_rev: number;
+  rev: number;
+  clients?: ClientStatus[];
+  removed_ids?: string[];
+  active_slots?: number;
+  max_slots?: number;
+  multicast?: MulticastStatus;
+  network?: NetworkHealthSnapshot;
   server_time?: string;
 }
 

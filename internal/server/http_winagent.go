@@ -23,7 +23,7 @@ func (h *HTTPHandler) handleLANScan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, h.lanScanner.Status(serverIP, h.httpPort))
 	case http.MethodPost:
 		serverIP, _ := h.currentServerNetwork()
-		rep, err := h.lanScanner.StartScan(serverIP, h.httpPort, h.BroadcastSnapshot)
+		rep, err := h.lanScanner.StartScan(serverIP, h.httpPort, h.notifyStateChange)
 		if err != nil {
 			status := http.StatusBadRequest
 			if errors.Is(err, errLANScanInProgress) {
@@ -108,7 +108,7 @@ func (h *HTTPHandler) handleWinAgentRegister(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	h.BroadcastSnapshot()
+	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -135,7 +135,7 @@ func (h *HTTPHandler) handleWinAgentDispatch(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	h.BroadcastSnapshot()
+	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -197,7 +197,7 @@ func (h *HTTPHandler) handleWinAgentSubroute(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		if resp.Job != nil {
-			h.BroadcastSnapshot()
+			h.notifyStateChange()
 		}
 		writeJSON(w, http.StatusOK, resp)
 	case "progress":
@@ -219,7 +219,7 @@ func (h *HTTPHandler) handleWinAgentSubroute(w http.ResponseWriter, r *http.Requ
 			writeJSONError(w, http.StatusNotFound, "máy Windows chưa đăng ký")
 			return
 		}
-		h.BroadcastSnapshot()
+		h.notifyStateChange()
 		writeJSON(w, http.StatusOK, st)
 	case "logs":
 		switch r.Method {
@@ -248,7 +248,7 @@ func (h *HTTPHandler) handleWinAgentSubroute(w http.ResponseWriter, r *http.Requ
 				writeJSONError(w, http.StatusNotFound, "máy Windows chưa đăng ký")
 				return
 			}
-			h.BroadcastSnapshot()
+			h.notifyStateChange()
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		default:
 			writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodPost)

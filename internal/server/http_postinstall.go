@@ -47,7 +47,7 @@ func (h *HTTPHandler) handleSMBAutoShare(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.queue.InvalidateSMBDetection()
-	h.BroadcastSnapshot()
+	h.notifyStateChange()
 
 	cfgCopy := h.queue.MaskedConfig()
 	writeJSON(w, http.StatusOK, contract.AutoShareSMBResponse{
@@ -205,7 +205,7 @@ func (h *HTTPHandler) handleSMBAutoSharePostInstall(w http.ResponseWriter, r *ht
 		_ = h.queue.UpdateConfig(cfg)
 	}
 	h.queue.InvalidateSMBDetection()
-	h.BroadcastSnapshot()
+	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, contract.AutoShareSMBResponse{
 		ShareURL:  res.ShareURL,
 		Username:  res.Username,
@@ -238,7 +238,7 @@ func (h *HTTPHandler) handleOffice365Download(w http.ResponseWriter, r *http.Req
 			targetCfg = &cp
 		}
 	}
-	if err := h.office365.StartDownload(targetCfg, h.BroadcastSnapshot); err != nil {
+	if err := h.office365.StartDownload(targetCfg, h.notifyStateChange); err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, errOffice365AlreadyDownloading) {
 			status = http.StatusConflict

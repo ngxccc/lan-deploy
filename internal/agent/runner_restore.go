@@ -153,10 +153,6 @@ func (r *AgentRunner) runRestoreStage(
 	return nil
 }
 
-func applyImagelEnv() func() {
-	return applyImagelEnvWithLibDir("")
-}
-
 func applyImagelEnvWithLibDir(extraLibDir string) func() {
 	prevTERM, hadTERM := os.LookupEnv("TERM")
 	if strings.TrimSpace(prevTERM) == "" {

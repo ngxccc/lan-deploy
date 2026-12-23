@@ -25,7 +25,7 @@ type winAgentRecord struct {
 // WinAgentManager tracks already-installed Windows machines running `lan-deploy-agent.exe winagent`,
 // queues remote batch jobs, stores capped execution logs, and builds filtered post-install manifests.
 type WinAgentManager struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	queue   *QueueManager
 	agents  map[string]*winAgentRecord
 	order   []string
@@ -69,8 +69,7 @@ func (m *WinAgentManager) Register(reg contract.WinAgentRegistration) (contract.
 
 	displayName := reg.Hostname
 	if m.queue != nil {
-		known := m.queue.KnownMachines()
-		if mi, ok := known[id]; ok {
+		if mi, ok := m.queue.KnownMachine(id); ok {
 			if strings.TrimSpace(mi.Label) != "" {
 				displayName = strings.TrimSpace(mi.Label)
 			} else if strings.TrimSpace(mi.DefaultHostname) != "" && displayName == "" {
@@ -227,8 +226,8 @@ func (m *WinAgentManager) GetStatus(id string) (contract.WinAgentStatus, bool) {
 	if normID == "" {
 		return contract.WinAgentStatus{}, false
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	rec, ok := m.agents[normID]
 	if !ok {
 		return contract.WinAgentStatus{}, false
@@ -238,8 +237,8 @@ func (m *WinAgentManager) GetStatus(id string) (contract.WinAgentStatus, bool) {
 
 func (m *WinAgentManager) GetLog(id string) (string, bool) {
 	normID := normalizeClientID(id)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	rec, ok := m.agents[normID]
 	if !ok {
 		return "", false

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   Ban,
   Cpu,
@@ -57,7 +58,7 @@ interface QueueClientRowProps {
   onOpenLayoutDialog: (client: ClientStatus) => void;
 }
 
-export function QueueClientRow({
+export const QueueClientRow = memo(function QueueClientRow({
   client: c,
   selectedDisks,
   allowUSB,
@@ -347,4 +348,4 @@ export function QueueClientRow({
       </TableCell>
     </TableRow>
   );
-}
+});

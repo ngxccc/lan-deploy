@@ -241,7 +241,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 			resolved, err := resolveServerURL(ctx, client, token, serverURL, contract.WinAgentDiscoveryPort)
 			if err != nil {
 				logger.Printf("Đang chờ kết nối tới LAN Deploy Server (%v)...", err)
-				sleepCtx(ctx, defaultPollInterval)
+				sleepCtx(ctx, jitterPollInterval())
 				continue
 			}
 			if resolved != serverURL {
@@ -254,7 +254,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 			if err := postJSON(ctx, client, serverURL+contract.RouteWinAgentsRegister, token, info, nil); err != nil {
 				logger.Printf("Đăng ký với server %s thất bại: %v", serverURL, err)
 				serverURL = ""
-				sleepCtx(ctx, defaultPollInterval)
+				sleepCtx(ctx, jitterPollInterval())
 				continue
 			}
 			registered = true
@@ -268,7 +268,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 			logger.Printf("Mất kết nối poll tới %s: %v — sẽ tìm lại server...", serverURL, err)
 			registered = false
 			serverURL = ""
-			sleepCtx(ctx, defaultPollInterval)
+			sleepCtx(ctx, jitterPollInterval())
 			continue
 		}
 
@@ -308,7 +308,7 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 			}
 		}
 
-		sleepCtx(ctx, defaultPollInterval)
+		sleepCtx(ctx, jitterPollInterval())
 	}
 }
 
@@ -766,6 +766,18 @@ func postJSON(ctx context.Context, client *http.Client, rawURL, token string, pa
 		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(dst)
+}
+
+// jitterPollInterval applies ±25% equal jitter to defaultPollInterval to break synchronized polling storms.
+func jitterPollInterval() time.Duration {
+	d := defaultPollInterval
+	halfSpread := d / 4
+	maxSpan := 2*halfSpread + 1
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(maxSpan)))
+	if err != nil {
+		return d
+	}
+	return d - halfSpread + time.Duration(n.Int64())
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {

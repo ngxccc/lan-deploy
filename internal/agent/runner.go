@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -450,7 +452,7 @@ func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFa
 		resp, err := r.http.Do(req)
 		if err != nil {
 			r.log("[AGENT] Poll error (%v), retrying in %s...", err, r.pollInterval)
-			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+			if err := sleepWithContext(ctx, jitterDuration(r.pollInterval)); err != nil {
 				return contract.PollResponse{}, time.Time{}, err
 			}
 			continue
@@ -463,7 +465,7 @@ func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFa
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 || readErr != nil {
 			r.log("[AGENT] Poll HTTP %d: %s, retrying...", resp.StatusCode, strings.TrimSpace(string(body)))
-			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+			if err := sleepWithContext(ctx, jitterDuration(r.pollInterval)); err != nil {
 				return contract.PollResponse{}, time.Time{}, err
 			}
 			continue
@@ -472,7 +474,7 @@ func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFa
 		var poll contract.PollResponse
 		if err := json.Unmarshal(body, &poll); err != nil {
 			r.log("[AGENT] Invalid poll JSON (%v), retrying...", err)
-			if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+			if err := sleepWithContext(ctx, jitterDuration(r.pollInterval)); err != nil {
 				return contract.PollResponse{}, time.Time{}, err
 			}
 			continue
@@ -510,7 +512,7 @@ func (r *AgentRunner) pollForWork(ctx context.Context, clientID string, waitOnFa
 			continue
 		}
 
-		if err := sleepWithContext(ctx, r.pollInterval); err != nil {
+		if err := sleepWithContext(ctx, jitterDuration(r.pollInterval)); err != nil {
 			return contract.PollResponse{}, time.Time{}, err
 		}
 	}
@@ -1082,6 +1084,23 @@ func stripTeraByteSourcePartArg(spec deploy.CommandSpec) (deploy.CommandSpec, bo
 	}
 	spec.Args = filtered
 	return spec, true
+}
+
+// jitterDuration applies ±25% equal jitter to d to break synchronized polling storms.
+func jitterDuration(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	halfSpread := d / 4
+	if halfSpread <= 0 {
+		return d
+	}
+	maxSpan := 2*halfSpread + 1
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(maxSpan)))
+	if err != nil {
+		return d
+	}
+	return d - halfSpread + time.Duration(n.Int64())
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

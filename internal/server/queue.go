@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lan-deploy/internal/contract"
@@ -66,6 +67,8 @@ type QueueManager struct {
 	probes                    probeScheduler
 	concurrencyThrottled      bool
 	concurrencyThrottleReason string
+	admission                 dualResourceController
+	stateRev                  atomic.Uint64
 
 	observerSeq uint64
 	observers   map[uint64]func()
@@ -138,7 +141,15 @@ func (q *QueueManager) Subscribe(fn func()) (unsubscribe func()) {
 	}
 }
 
+func (q *QueueManager) StateRev() uint64 {
+	if q == nil {
+		return 0
+	}
+	return q.stateRev.Load()
+}
+
 func (q *QueueManager) snapshotObserversLocked() []func() {
+	q.stateRev.Add(1)
 	if len(q.observers) == 0 {
 		return nil
 	}
@@ -725,6 +736,12 @@ func (q *QueueManager) UpdateProgress(upd contract.ProgressUpdate) error {
 	}
 
 	now := time.Now()
+	prevState := c.State
+	prevPct := c.ProgressPercent
+	prevSpeed := c.SpeedMBps
+	prevStep := c.CurrentStep
+	prevErr := c.ErrorMessage
+	prevQueuePos := c.QueuePosition
 	c.LastSeen = now
 
 	if upd.ProgressPercent >= 0 {
@@ -820,7 +837,19 @@ func (q *QueueManager) UpdateProgress(upd contract.ProgressUpdate) error {
 		pending = q.scheduleLocked()
 	}
 
-	obs := q.snapshotObserversLocked()
+	changed := pending != nil ||
+		promoteOutName != "" ||
+		c.State != prevState ||
+		c.ProgressPercent != prevPct ||
+		c.SpeedMBps != prevSpeed ||
+		c.CurrentStep != prevStep ||
+		c.ErrorMessage != prevErr ||
+		c.QueuePosition != prevQueuePos
+
+	var obs []func()
+	if changed {
+		obs = q.snapshotObserversLocked()
+	}
 	q.mu.Unlock()
 
 	if promoteOutName != "" {
@@ -840,7 +869,9 @@ func (q *QueueManager) UpdateProgress(upd contract.ProgressUpdate) error {
 	}
 
 	_ = q.startPendingWave(pending)
-	notifyObservers(obs)
+	if len(obs) > 0 {
+		notifyObservers(obs)
+	}
 	return nil
 }
 
@@ -1000,15 +1031,33 @@ func (q *QueueManager) shouldThrottleUnicastLocked(cfg contract.DeployConfig, ac
 	if !cfg.NetworkAutoTune || active < 1 {
 		return false, ""
 	}
-	srvNIC := q.cachedServerNICLocked()
-	if srvNIC.SpeedMbps <= 0 {
-		return false, ""
+	now := time.Now()
+	maxSlots := cfg.MaxConcurrency
+	if maxSlots < 1 {
+		maxSlots = 1
 	}
+
 	var totalMBps float64
+	var transferring int
+	var transferTotalMBps float64
 	for _, c := range q.clients {
 		if c.State == contract.StateDeploying && c.SpeedMBps > 0 {
 			totalMBps += c.SpeedMBps
+			if c.StartedAt != nil && now.Sub(*c.StartedAt) >= admissionMinTransferAge {
+				transferring++
+				transferTotalMBps += c.SpeedMBps
+			}
 		}
+	}
+
+	q.admission.observe(now, active, transferring, transferTotalMBps, maxSlots)
+	if throttled, reason := q.admission.shouldThrottle(now, active, maxSlots, transferring > 0); throttled {
+		return true, reason
+	}
+
+	srvNIC := q.cachedServerNICLocked()
+	if srvNIC.SpeedMbps <= 0 {
+		return false, ""
 	}
 	linkMBps := float64(srvNIC.SpeedMbps) / 8.0
 	utilPct := (totalMBps / linkMBps) * 100.0
@@ -1045,6 +1094,7 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 				delete(q.waves.clientTasks, c.ID)
 				q.taskSeq++
 				q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
+				q.admission.recordAdmit(now)
 				active++
 				continue
 			}
@@ -1088,6 +1138,7 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 
 		q.taskSeq++
 		q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
+		q.admission.recordAdmit(now)
 		active++
 		throttled, throttleReason = q.shouldThrottleUnicastLocked(cfg, active)
 		q.concurrencyThrottled = throttled
@@ -1193,10 +1244,8 @@ func (q *QueueManager) resolveImageSize(imageName string) int64 {
 	if q == nil || q.scanner == nil || strings.TrimSpace(imageName) == "" {
 		return 0
 	}
-	for _, img := range q.scanner.ScanImages() {
-		if img.Name == imageName {
-			return img.SizeBytes
-		}
+	if img, ok := q.scanner.FindImage(imageName); ok {
+		return img.SizeBytes
 	}
 	return 0
 }
@@ -1364,6 +1413,14 @@ func cloneClientStatus(c *contract.ClientStatus) contract.ClientStatus {
 		out.PostInstallLogUpdatedAt = &t
 	}
 	return out
+}
+
+// KnownMachine returns a single saved machines.json identity by MAC without cloning the full map.
+func (q *QueueManager) KnownMachine(mac string) (contract.MachineIdentity, bool) {
+	if q == nil || q.machineStore == nil {
+		return contract.MachineIdentity{}, false
+	}
+	return q.machineStore.Get(mac)
 }
 
 // KnownMachines returns a copy of saved machines.json identities keyed by lowercase MAC.

@@ -27,6 +27,7 @@ type HTTPOptions struct {
 	ServerIP           string
 	InterfaceName      string
 	HTTPPort           int
+	ISCSIPort          int
 	Version            string
 	WindowsRunnerPath  string
 	WingetResolver     *wingetpkg.Resolver
@@ -54,6 +55,7 @@ type HTTPHandler struct {
 	serverIP      string
 	ifaceName     string
 	httpPort      int
+	iscsiPort     int
 	ipxeGenerator func() string
 	grubGenerator func() string
 	pxeActive     func() bool
@@ -124,6 +126,7 @@ func NewHTTPHandler(queue *QueueManager, scanner *Scanner, opts HTTPOptions) *HT
 		serverIP:           strings.TrimSpace(opts.ServerIP),
 		ifaceName:          strings.TrimSpace(opts.InterfaceName),
 		httpPort:           opts.HTTPPort,
+		iscsiPort:          opts.ISCSIPort,
 		ipxeGenerator:      opts.IPXEGenerator,
 		grubGenerator:      opts.GRUBGenerator,
 		pxeActive:          opts.PXEActive,

@@ -200,3 +200,38 @@ func TestAgentRunnerUploadLogs(t *testing.T) {
 		t.Errorf("uploaded body missing expected log line:\n%s", gotBody)
 	}
 }
+
+func TestConsoleLoggerSuppressesIdenticalProgressUntilHeartbeat(t *testing.T) {
+	now := time.Date(2026, 12, 23, 8, 55, 0, 0, time.UTC)
+	var out bytes.Buffer
+	cl := NewConsoleLogger(ConsoleLoggerOptions{
+		Primary:          &out,
+		ProgressInterval: 1500 * time.Millisecond,
+		Now:              func() time.Time { return now },
+	})
+
+	upd := contract.ProgressUpdate{
+		State:           contract.StateDeploying,
+		ProgressPercent: 58,
+		CurrentStep:     "Đang capture /dev/sda1 -> TVL.wim (44.0%)...",
+	}
+	cl.LogProgress(upd)
+
+	// Identical updates every 2s for 12s must be suppressed.
+	for i := 0; i < 6; i++ {
+		now = now.Add(2 * time.Second)
+		cl.LogProgress(upd)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 line before heartbeat, got %d:\n%s", len(lines), out.String())
+	}
+
+	// Advancing past DefaultProgressHeartbeatInterval emits one liveness heartbeat.
+	now = now.Add(5 * time.Second)
+	cl.LogProgress(upd)
+	lines = strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines after heartbeat, got %d:\n%s", len(lines), out.String())
+	}
+}

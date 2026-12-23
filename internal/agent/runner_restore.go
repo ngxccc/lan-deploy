@@ -214,9 +214,11 @@ func (r *AgentRunner) runEngineWithProgress(
 	err := r.host.RunStream(ctx, spec, func(line string) {
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
 			mu.Lock()
-			tailLines = append(tailLines, trimmed)
-			if len(tailLines) > 10 {
-				tailLines = tailLines[len(tailLines)-10:]
+			if len(tailLines) == 0 || tailLines[len(tailLines)-1] != trimmed {
+				tailLines = append(tailLines, trimmed)
+				if len(tailLines) > 10 {
+					tailLines = tailLines[len(tailLines)-10:]
+				}
 			}
 			mu.Unlock()
 		}
@@ -229,9 +231,12 @@ func (r *AgentRunner) runEngineWithProgress(
 		}
 		phase, phaseLabel, pStart, pSpan := resolveRestoreProgressPhase(line, stepLabel, startPct, span)
 		overall := pStart + (pct/100.0)*pSpan
+		now := r.now()
 		mu.Lock()
 		phaseChanged := phase != "" && phase != lastPhase
-		shouldSend := phaseChanged || pct >= 100 || pct-lastPct >= 2.0 || r.now().Sub(lastReport) >= time.Second
+		shouldSend := phaseChanged || pct >= 100 || pct-lastPct >= 2.0 ||
+			(pct != lastPct && now.Sub(lastReport) >= time.Second) ||
+			now.Sub(lastReport) >= DefaultProgressHeartbeatInterval
 		if shouldSend {
 			if overall < lastOverall {
 				overall = lastOverall

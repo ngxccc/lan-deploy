@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -328,5 +329,50 @@ func TestRunCaptureStreamProgressAndErrorTail(t *testing.T) {
 	gotErr := runnerFail.runCaptureStream(context.Background(), "cid-1", deploy.CommandSpec{Name: "partclone.ntfs"}, "PARTCLONE", "Đang capture /dev/sda1 -> win.img.zst")
 	if gotErr == nil || !strings.Contains(gotErr.Error(), "Input/output error reading sector 123456") {
 		t.Fatalf("expected error to include output tail, got %v", gotErr)
+	}
+}
+
+func TestRunCaptureStreamSuppressesRepeatedProgressLogs(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	lines := []string{
+		`Scanning "/dev/sda1"`,
+		`Scanning "/dev/sda1"`,
+	}
+	for i := 0; i < 20; i++ {
+		lines = append(lines, `Archiving file data: 13 GiB of 30 GiB (44%) done`)
+	}
+	lines = append(lines,
+		`Warning: skipped pagefile.sys`,
+		`Archiving file data: 30 GiB of 30 GiB (100%) done`,
+	)
+
+	var out bytes.Buffer
+	cl := NewConsoleLogger(ConsoleLoggerOptions{Primary: &out})
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL: ts.URL,
+		WorkDir:   t.TempDir(),
+		Mode:      contract.AgentModeCapture,
+		Console:   cl,
+	}, &mockCaptureStreamHost{lines: lines}, nil)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if err := runner.runCaptureStream(context.Background(), "cid-1", deploy.CommandSpec{Name: "wimlib-imagex"}, "WIMLIB", "Đang capture /dev/sda1 -> TVL.wim"); err != nil {
+		t.Fatalf("runCaptureStream unexpected error: %v", err)
+	}
+
+	logged := out.String()
+	if strings.Contains(logged, "[WIMLIB] Archiving file data:") {
+		t.Fatalf("expected raw [WIMLIB] progress lines to be suppressed, got:\n%s", logged)
+	}
+	if got := strings.Count(logged, `[WIMLIB] Scanning "/dev/sda1"`); got != 1 {
+		t.Fatalf("expected deduplicated Scanning log count 1, got %d:\n%s", got, logged)
+	}
+	if !strings.Contains(logged, "[WIMLIB] Warning: skipped pagefile.sys") {
+		t.Fatalf("expected non-progress warning line to be logged, got:\n%s", logged)
 	}
 }

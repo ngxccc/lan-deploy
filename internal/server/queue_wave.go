@@ -122,6 +122,11 @@ func (w *waveState) cancelAll() (wasActive bool, cancelFn context.CancelFunc, cl
 // ForceStartMulticast immediately launches a Multicast wave for all currently queued clients,
 // even if fewer than MulticastMinClients are waiting.
 func (q *QueueManager) ForceStartMulticast() (sessionID string, clientCount int, err error) {
+	preCfg := q.configStore.Get()
+	var preImg *contract.ImageFile
+	if img, ok := q.resolveSelectedImage(preCfg.ImageName); ok {
+		preImg = &img
+	}
 	q.mu.Lock()
 	cfg := q.configStore.Get()
 	if !cfg.MulticastEnabled {
@@ -133,7 +138,10 @@ func (q *QueueManager) ForceStartMulticast() (sessionID string, clientCount int,
 		q.mu.Unlock()
 		return "", 0, fmt.Errorf("đang có đợt phát Multicast (%s) hoạt động", activeID)
 	}
-	pending, err := q.planMulticastWaveLocked(cfg, true)
+	if cfg.ImageName != preCfg.ImageName {
+		preImg = nil
+	}
+	pending, err := q.planMulticastWaveLocked(cfg, true, preImg)
 	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
 
@@ -156,12 +164,10 @@ func (q *QueueManager) ForceStartMulticast() (sessionID string, clientCount int,
 // CancelMulticast stops any active multicast wave and marks its deploying clients as failed.
 func (q *QueueManager) CancelMulticast() bool {
 	q.mu.Lock()
-	var cancelFn context.CancelFunc
-	wasActive := q.waves.active != nil
-	if q.waves.active != nil {
-		cancelFn = q.waves.active.cancel
+	wasActive, cancelFn, clientIDs := q.waves.cancelAll()
+	if len(clientIDs) > 0 {
 		now := time.Now()
-		for id := range q.waves.active.clients {
+		for _, id := range clientIDs {
 			if c, ok := q.clients[id]; ok && c.State == contract.StateDeploying {
 				c.State = contract.StateFailed
 				c.SpeedMBps = 0
@@ -170,11 +176,8 @@ func (q *QueueManager) CancelMulticast() bool {
 				c.ErrorMessage = "Đợt phát Multicast đã bị hủy bởi quản trị viên"
 				c.FinishedAt = &now
 			}
-			delete(q.waves.clientTasks, id)
 		}
-		q.waves.active = nil
 	}
-	q.waves.lastErr = ""
 	q.compactWaitQueueLocked()
 	obs := q.snapshotObserversLocked()
 	q.mu.Unlock()
@@ -240,12 +243,7 @@ func (q *QueueManager) startPendingWave(pending *pendingWaveLaunch) error {
 func (q *QueueManager) finishMulticastWave(sessionID string, runErr error) {
 	q.mu.Lock()
 	var pending *pendingWaveLaunch
-	if q.waves.active != nil && q.waves.active.id == sessionID {
-		q.waves.active.cancel()
-		q.waves.active = nil
-		if runErr != nil && !errors.Is(runErr, context.Canceled) {
-			q.waves.lastErr = runErr.Error()
-		}
+	if q.waves.finish(sessionID, runErr) {
 		pending = q.scheduleLocked()
 	}
 	obs := q.snapshotObserversLocked()
@@ -256,10 +254,7 @@ func (q *QueueManager) finishMulticastWave(sessionID string, runErr error) {
 }
 
 func (q *QueueManager) detachClientFromWaveLocked(id string) {
-	delete(q.waves.clientTasks, id)
-	if q.waves.active != nil {
-		delete(q.waves.active.clients, id)
-	}
+	q.waves.detachClient(id)
 }
 
 func (q *QueueManager) scheduleMulticastLocked(cfg contract.DeployConfig) *pendingWaveLaunch {
@@ -290,11 +285,11 @@ func (q *QueueManager) scheduleMulticastLocked(cfg contract.DeployConfig) *pendi
 		return nil
 	}
 
-	pending, _ := q.planMulticastWaveLocked(cfg, false)
+	pending, _ := q.planMulticastWaveLocked(cfg, false, nil)
 	return pending
 }
 
-func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced bool) (*pendingWaveLaunch, error) {
+func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced bool, preImg *contract.ImageFile) (*pendingWaveLaunch, error) {
 	q.compactWaitQueueLocked()
 	if len(q.waitQueue) == 0 {
 		return nil, errors.New("chưa có máy trạm nào trong hàng đợi để phát Multicast")
@@ -309,7 +304,15 @@ func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced
 		q.waves.lastErr = msg
 		return nil, errors.New(msg)
 	}
-	img, ok := q.scanner.FindImage(cfg.ImageName)
+	var (
+		img contract.ImageFile
+		ok  bool
+	)
+	if preImg != nil {
+		img, ok = *preImg, true
+	} else {
+		img, ok = q.scanner.FindImage(cfg.ImageName)
+	}
 	if !ok {
 		msg := fmt.Sprintf("không tìm thấy file ảnh %q trong thư mục images/", cfg.ImageName)
 		q.waves.lastErr = msg
@@ -333,8 +336,7 @@ func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced
 		return nil, errors.New("chưa có máy trạm nào trong hàng đợi để phát Multicast")
 	}
 
-	q.waves.seq++
-	sessionID := fmt.Sprintf("wave-%d", q.waves.seq)
+	sessionID := q.waves.nextID()
 	portBase := cfg.MulticastPortBase
 	if portBase <= 0 {
 		portBase = 9000
@@ -388,24 +390,23 @@ func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced
 		c.FinishedAt = nil
 
 		q.clientTasks[c.ID] = q.nextTaskIDLocked(c.ID)
-		q.waves.clientTasks[c.ID] = &contract.MulticastTask{
+		q.waves.assignTask(c.ID, &contract.MulticastTask{
 			SessionID:      sessionID,
 			ServerIP:       q.serverIP,
 			GroupAddr:      groupAddr,
 			PortBase:       portBase,
 			StreamToEngine: streamToEngine,
-		}
+		})
 		waveClients[c.ID] = true
 	}
 
-	q.waves.active = &activeMulticastWave{
+	q.waves.begin(&activeMulticastWave{
 		id:        sessionID,
 		imageName: img.Name,
 		portBase:  portBase,
 		clients:   waveClients,
 		cancel:    cancel,
-	}
-	q.waves.lastErr = ""
+	})
 	q.waitQueue = q.waitQueue[:0]
 
 	return &pendingWaveLaunch{

@@ -3,7 +3,6 @@ package server
 import (
 	"crypto/subtle"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -43,17 +42,7 @@ func (h *HTTPHandler) handleLANFixCmd(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	serverIP, _ := h.currentServerNetwork()
-	serverURL := fmt.Sprintf("http://%s:%d", serverIP, h.httpPort)
-	if host := strings.TrimSpace(r.Host); host != "" && serverIP == "" {
-		serverURL = "http://" + host
-	}
-	script := RenderLANFixCmd(serverURL)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="lan-deploy-fix-lan.cmd"`)
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, script)
+	writeCmdAttachment(w, "text/plain; charset=utf-8", "lan-deploy-fix-lan.cmd", RenderLANFixCmd(h.serverBaseURL(r)))
 }
 
 func (h *HTTPHandler) agentToken() string {
@@ -288,11 +277,7 @@ func (h *HTTPHandler) handleWinRunCmd(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	script := RenderOneShotCmd(h.serverBaseURL(r), h.agentToken())
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", `attachment; filename="lan-deploy-run.cmd"`)
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.WriteString(w, script)
+	writeCmdAttachment(w, "application/octet-stream", "lan-deploy-run.cmd", RenderOneShotCmd(h.serverBaseURL(r), h.agentToken()))
 }
 
 func (h *HTTPHandler) handleWinInstallAgentCmd(w http.ResponseWriter, r *http.Request) {
@@ -300,11 +285,7 @@ func (h *HTTPHandler) handleWinInstallAgentCmd(w http.ResponseWriter, r *http.Re
 		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	script := RenderInstallAgentCmd(h.serverBaseURL(r), h.agentToken())
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", `attachment; filename="lan-deploy-install-agent.cmd"`)
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.WriteString(w, script)
+	writeCmdAttachment(w, "application/octet-stream", "lan-deploy-install-agent.cmd", RenderInstallAgentCmd(h.serverBaseURL(r), h.agentToken()))
 }
 
 func (h *HTTPHandler) handleWinUninstallAgentCmd(w http.ResponseWriter, r *http.Request) {
@@ -312,9 +293,5 @@ func (h *HTTPHandler) handleWinUninstallAgentCmd(w http.ResponseWriter, r *http.
 		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	script := RenderUninstallAgentCmd()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", `attachment; filename="lan-deploy-uninstall-agent.cmd"`)
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.WriteString(w, script)
+	writeCmdAttachment(w, "application/octet-stream", "lan-deploy-uninstall-agent.cmd", RenderUninstallAgentCmd())
 }

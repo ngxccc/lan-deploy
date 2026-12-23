@@ -66,11 +66,7 @@ func (c *dualResourceController) observe(now time.Time, active, transferring int
 
 	if c.ewmaTotalMBps >= c.peakTotalMBps {
 		c.peakTotalMBps = c.ewmaTotalMBps
-		if c.peakAtActive == 0 || active <= c.peakAtActive {
-			c.peakAtActive = active
-		} else if c.ewmaTotalMBps >= c.peakTotalMBps {
-			c.peakAtActive = active
-		}
+		c.peakAtActive = active
 		if c.stableSince.IsZero() {
 			c.stableSince = now
 		}

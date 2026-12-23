@@ -711,6 +711,22 @@ func (r *AgentRunner) ExecuteDeployment(
 	return nil
 }
 
+const stagingRAMHeadroomBytes uint64 = 512 * 1024 * 1024
+
+func effectiveStagingFreeBytes(statfsFree, memAvail uint64) uint64 {
+	if memAvail == 0 {
+		return statfsFree
+	}
+	var safeMem uint64
+	if memAvail > stagingRAMHeadroomBytes {
+		safeMem = memAvail - stagingRAMHeadroomBytes
+	}
+	if safeMem < statfsFree {
+		return safeMem
+	}
+	return statfsFree
+}
+
 func (r *AgentRunner) prepareStagingPath(
 	ctx context.Context,
 	imgName string,
@@ -718,6 +734,12 @@ func (r *AgentRunner) prepareStagingPath(
 	plan *deploy.PartitionPlan,
 ) (string, func(), error) {
 	freeSpace := r.host.FreeBytesAt(filepath.Join(r.workDir, "images"))
+	var memTotal uint64
+	if _, isOS := r.host.(*LiveHost); isOS {
+		var memAvail uint64
+		memTotal, memAvail = linuxMemInfoBytes()
+		freeSpace = effectiveStagingFreeBytes(freeSpace, memAvail)
+	}
 	staging, err := deploy.PlanStagingTarget(r.workDir, freeSpace, imageSizeBytes, imgName, plan.StagingPartPath)
 	if err != nil {
 		return "", func() {}, err
@@ -744,6 +766,9 @@ func (r *AgentRunner) prepareStagingPath(
 		}
 		stageDir := staging.StageDir
 		cleanupStack = append(cleanupStack, func() { _ = os.RemoveAll(stageDir) })
+		if restoreDirty := tuneCaptureDirtyWriteback(memTotal); restoreDirty != nil {
+			cleanupStack = append(cleanupStack, restoreDirty)
+		}
 		r.log("[AGENT] Low RAM detected; staging %s temporarily on D: (%s)", imgName, plan.StagingPartPath)
 	}
 

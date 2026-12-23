@@ -52,7 +52,7 @@ jobs:
   build-linux:
     name: Linux
     needs: [detect-changes]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -86,7 +86,7 @@ jobs:
           path: |
             bootassets/vmlinuz
             /tmp/trimmed-mods
-          key: kernel-v2-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/trim-kernel-modules.sh') }}
+          key: kernel-v3-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/trim-kernel-modules.sh') }}
 
       - name: Restore bootassets cache
         id: bootassets-cache
@@ -105,7 +105,11 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          IMG_PKG="$(apt-cache depends linux-image-generic | awk '/Depends: linux-image-[0-9]/ {print $2; exit}')"
+          META_PKG="linux-image-generic-hwe-24.04"
+          if ! apt-cache show "${META_PKG}" >/dev/null 2>&1; then
+            META_PKG="linux-image-generic"
+          fi
+          IMG_PKG="$(apt-cache depends "${META_PKG}" | awk '/Depends: linux-image-[0-9]/ {print $2; exit}')"
           test -n "${IMG_PKG}"
           KVER="${IMG_PKG#linux-image-}"
           KDIR="$(mktemp -d /tmp/kernel-deb.XXXXXX)"
@@ -118,7 +122,7 @@ jobs:
                 PKGS+=("${pkg}")
               fi
             done
-            echo "==> Downloading kernel packages: ${PKGS[*]}"
+            echo "==> Downloading kernel packages (${META_PKG}): ${PKGS[*]}"
             apt-get download "${PKGS[@]}"
             for deb in *.deb; do
               dpkg-deb -x "${deb}" "${KDIR}/root"
@@ -126,6 +130,11 @@ jobs:
           )
           mkdir -p bootassets
           VMLINUZ_PATH="$(ls -1t "${KDIR}/root/boot/vmlinuz-"* | head -n 1)"
+          KCFG_PATH="$(ls -1t "${KDIR}/root/boot/config-"* 2>/dev/null | head -n 1 || true)"
+          if [[ -n "${KCFG_PATH}" ]]; then
+            echo "==> Verifying CONFIG_RD_ZSTD=y in ${KCFG_PATH}"
+            grep -q '^CONFIG_RD_ZSTD=y' "${KCFG_PATH}"
+          fi
           cp -f "${VMLINUZ_PATH}" bootassets/vmlinuz
           chmod 644 bootassets/vmlinuz
           if [[ -d "${KDIR}/root/usr/lib/modules/${KVER}" && ! -d "${KDIR}/root/lib/modules/${KVER}" ]]; then
@@ -133,7 +142,11 @@ jobs:
             ln -s ../usr/lib/modules "${KDIR}/root/lib/modules"
           fi
           /sbin/depmod -b "${KDIR}/root" "${KVER}"
-          ./scripts/trim-kernel-modules.sh --src "${KDIR}/root/lib/modules/${KVER}" --out /tmp/trimmed-mods
+          FW_ARGS=()
+          if [[ -d /lib/firmware/rtl_nic ]]; then
+            FW_ARGS+=(--firmware-dir /lib/firmware)
+          fi
+          ./scripts/trim-kernel-modules.sh --src "${KDIR}/root/lib/modules/${KVER}" "${FW_ARGS[@]}" --out /tmp/trimmed-mods
 
       - name: Fetch bootassets
         if: steps.bootassets-cache.outputs.cache-hit != 'true'
@@ -154,12 +167,42 @@ jobs:
         id: initramfs-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: bootassets/initramfs.cpio.gz
-          key: initramfs-v3-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
+          path: bootassets/initramfs.cpio.zst
+          key: initramfs-v4-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
 
       - name: Build initramfs
         if: steps.initramfs-cache.outputs.cache-hit != 'true'
-        run: ./scripts/build-initramfs.sh --modules-dir "${{ steps.kernel-ver.outputs.modules_dir }}"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd binutils
+          ./scripts/build-initramfs.sh --modules-dir "${{ steps.kernel-ver.outputs.modules_dir }}"
+
+      - name: Verify no x86-64-v3 ISA requirement
+        run: |
+          set -euo pipefail
+          command -v readelf >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq binutils zstd)
+          command -v zstd >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
+          check_elf() {
+            local f="$1"
+            if readelf -n "$f" 2>/dev/null | grep -Eqi 'x86-64-v[34]'; then
+              echo "FATAL: $f requires x86-64-v3/v4 (AVX2) ISA, breaking legacy non-AVX CPUs:" >&2
+              readelf -n "$f" >&2 || true
+              exit 1
+            fi
+          }
+          check_elf dist/lan-deploy
+          INSPECT_DIR="$(mktemp -d /tmp/isa-check.XXXXXX)"
+          trap 'rm -rf "${INSPECT_DIR}"' EXIT
+          zstd -dc bootassets/initramfs.cpio.zst | (cd "${INSPECT_DIR}" && cpio -idmu --quiet             ./usr/local/bin/lan-deploy             './lib64/ld-linux-x86-64.so.2'             './lib/x86_64-linux-gnu/*'             './usr/bin/hivexregedit' 2>/dev/null || true)
+          checked=0
+          for bin in             "${INSPECT_DIR}/usr/local/bin/lan-deploy"             "${INSPECT_DIR}/lib64/ld-linux-x86-64.so.2"             "${INSPECT_DIR}/usr/bin/hivexregedit"             "${INSPECT_DIR}"/lib/x86_64-linux-gnu/*; do
+            if [[ -f "$bin" ]]; then
+              check_elf "$bin"
+              checked=$((checked + 1))
+            fi
+          done
+          test "${checked}" -ge 10
+          echo "==> Verified ${checked} ELF binaries/libs via readelf -n (baseline x86-64, zero x86-64-v3/v4)"
 
       - name: Verify outputs
         run: |
@@ -173,7 +216,7 @@ jobs:
           test -s bootassets/shimx64.efi
           test -s bootassets/grubx64.efi
           test -s bootassets/vmlinuz
-          test -s bootassets/initramfs.cpio.gz
+          test -s bootassets/initramfs.cpio.zst
 
       - name: Upload Linux bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

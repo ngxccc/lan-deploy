@@ -401,7 +401,7 @@ func buildGoldenServerSnapshot() ServerSnapshot {
 			UpdateAvailable: true,
 			Components: []ServerUpdateComponent{
 				{Name: "lan-deploy.exe", LocalSHA256: "abc", RemoteSHA256: "abc", UpdateAvailable: false},
-				{Name: "bootassets/initramfs.cpio.gz", LocalSHA256: "old", RemoteSHA256: "new", UpdateAvailable: true},
+				{Name: "bootassets/initramfs.cpio.zst", LocalSHA256: "old", RemoteSHA256: "new", UpdateAvailable: true},
 			},
 		},
 		ServerTime: now,

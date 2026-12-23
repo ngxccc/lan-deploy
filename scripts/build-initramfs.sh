@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build minimal Alpine Linux initramfs (bootassets/initramfs.cpio.gz, ~80-120 MB)
+# Build minimal Alpine Linux initramfs (bootassets/initramfs.cpio.zst)
 # containing lan-deploy (agent subcommand) and all required disk/boot/imaging tools:
 #   - util-linux (sfdisk, blkid, lsblk, wipefs, hwclock)
-#   - gptfdisk + sgdisk (sgdisk), parted (partprobe)
-#   - dosfstools (mkfs.fat)
-#   - ntfs-3g (mkfs.ntfs, ntfsresize, ntfsfix, mount.ntfs-3g)
-#   - efibootmgr, cifs-utils, hivex, hivex-perl (hivexregedit), curl, ca-certificates
-#   - partclone, wimlib, zstd, iproute2, ethtool, dmidecode, pciutils, e2fsprogs
-#   - ms-sys (optional/fallback; see notes below)
+#   - sgdisk, parted (partprobe), dosfstools (mkfs.fat)
+#   - ntfs-3g + ntfs-3g-progs + ntfs-3g-system-compression (WOF/CompactOS)
+#   - efibootmgr, cifs-utils, hivex + native C hivexregedit (zero Perl), ca-certificates
+#   - partclone, wimlib, zstd, iproute2-minimal, dmidecode, kmod, ms-sys
 #   - /usr/local/bin/lan-deploy + /init bootstrapper
 #
 # Usage:
-#   ./scripts/build-initramfs.sh [--method auto|docker|chroot] [--alpine-ver 3.24] [--modules-dir /lib/modules/<ver>]
+#   ./scripts/build-initramfs.sh [--method auto|docker|chroot] [--alpine-ver 3.25] [--modules-dir /lib/modules/<ver>]
 #
 # Environment variables:
-#   ALPINE_VERSION      Alpine release branch (default: 3.24)
-#   ALPINE_MINIROOT_VER Alpine minirootfs version (default: 3.24.4)
+#   ALPINE_VERSION      Alpine release branch (default: 3.25)
+#   ALPINE_MINIROOT_VER Alpine minirootfs version (default: 3.25.1)
 #   KERNEL_MODULES_DIR  Optional path to /lib/modules/<ver> matching bootassets/vmlinuz
 #   EMBED_IMAGEL        Set to 1 to embed custom/plugins/imagel64 directly into initramfs (default: 0; fetched over HTTP at runtime)
 
@@ -27,12 +25,13 @@ DIST_AGENT="${ROOT_DIR}/dist/lan-deploy"
 INITRAMFS_SCRIPTS_DIR="${SCRIPT_DIR}/initramfs"
 INIT_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/init"
 UDHCPC_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/udhcpc.script"
+HIVEXREGEDIT_SRC="${INITRAMFS_SCRIPTS_DIR}/hivexregedit.c"
 OUT_DIR="${ROOT_DIR}/bootassets"
-OUT_FILE="${OUT_DIR}/initramfs.cpio.gz"
+OUT_FILE="${OUT_DIR}/initramfs.cpio.zst"
 
 METHOD="auto"
-ALPINE_VERSION="${ALPINE_VERSION:-3.24}"
-ALPINE_MINIROOT_VER="${ALPINE_MINIROOT_VER:-3.24.4}"
+ALPINE_VERSION="${ALPINE_VERSION:-3.25}"
+ALPINE_MINIROOT_VER="${ALPINE_MINIROOT_VER:-3.25.1}"
 ALPINE_MINIROOT_SHA256="${ALPINE_MINIROOT_SHA256:-}"
 KERNEL_MODULES_DIR="${KERNEL_MODULES_DIR:-}"
 EMBED_IMAGEL="${EMBED_IMAGEL:-0}"
@@ -65,7 +64,7 @@ done
 validate_lf_script() {
     local path="$1"
     if [[ ! -f "${path}" ]]; then
-        echo "ERROR: Required initramfs script missing: ${path}" >&2
+        echo "ERROR: Required initramfs file missing: ${path}" >&2
         exit 1
     fi
     if LC_ALL=C grep -q $'\r' "${path}"; then
@@ -76,6 +75,12 @@ validate_lf_script() {
 
 validate_lf_script "${INIT_SCRIPT}"
 validate_lf_script "${UDHCPC_SCRIPT}"
+validate_lf_script "${HIVEXREGEDIT_SRC}"
+
+if ! command -v zstd >/dev/null 2>&1; then
+    echo "ERROR: 'zstd' is required on the build host to pack ${OUT_FILE}." >&2
+    exit 1
+fi
 
 mkdir -p "${OUT_DIR}"
 
@@ -92,7 +97,7 @@ if [[ "${METHOD}" == "auto" ]]; then
     fi
 fi
 
-echo "==> Building initramfs using method: ${METHOD} (Alpine ${ALPINE_VERSION})"
+echo "==> Building initramfs using method: ${METHOD} (Alpine ${ALPINE_MINIROOT_VER})"
 
 WORK_DIR="$(mktemp -d)"
 DOCKER_CID=""
@@ -109,11 +114,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Shared package list for Alpine Linux
+# Lean runtime package list for Alpine Linux (zero Perl; drops unused curl/pciutils/ethtool/e2fsprogs/gzip/xz/gptfdisk)
 ALPINE_PKGS=(
     busybox
     util-linux
-    gptfdisk
     sgdisk
     parted
     dosfstools
@@ -122,19 +126,12 @@ ALPINE_PKGS=(
     efibootmgr
     cifs-utils
     hivex
-    hivex-perl
-    curl
     ca-certificates
     partclone
     wimlib
     zstd
-    iproute2
-    ethtool
+    iproute2-minimal
     dmidecode
-    pciutils
-    e2fsprogs
-    xz
-    gzip
     kmod
     ncurses-terminfo-base
 )
@@ -199,50 +196,60 @@ echo "==> Verified all required runtime binaries & shared libs in Alpine rootfs 
 '
 
 # Single provisioning script shared by both Docker and chroot rootfs builders.
+# Compiles native C hivexregedit (eliminating ~39 MiB Perl), pinned ms-sys, and
+# ntfs-3g-system-compression in one build-deps pass for faster, reproducible builds.
 ALPINE_PROVISION_SH="
 set -eu
 apk update
 apk add --no-cache ${ALPINE_PKGS[*]}
-perl -MWin::Hivex -MWin::Hivex::Regedit -e 1
-perl -c /usr/bin/hivexregedit
-${VERIFY_ROOTFS_BINARIES_SH}
-# Attempt ms-sys from edge/testing; compile pinned commit from source if unavailable
-if ! apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing ms-sys 2>/dev/null; then
-    echo 'NOTE: ms-sys package not found in Alpine edge/testing; building ms-sys from source...'
-    apk add --no-cache --virtual .ms-sys-build build-base linux-headers curl tar
-    mkdir -p /tmp/ms-sys-src
-    if curl -fsSL https://github.com/pbatard/ms-sys/archive/318df77ec01fbdc4084263fa9a828f662ce3c685.tar.gz -o /tmp/ms-sys.tar.gz; then
-        echo 'c336541eaf768e06b4d1b8b28d5b219997d2c087ea34d7a9fbd301ffc54e5819  /tmp/ms-sys.tar.gz' | sha256sum -c - >/dev/null
-        tar -xzf /tmp/ms-sys.tar.gz -C /tmp/ms-sys-src --strip-components=1
-        make -C /tmp/ms-sys-src bin/ms-sys
-        install -m 755 /tmp/ms-sys-src/bin/ms-sys /usr/bin/ms-sys
-        strip /usr/bin/ms-sys 2>/dev/null || true
-    else
-        echo 'ERROR: failed to download/build ms-sys' >&2
-        exit 1
-    fi
-    rm -rf /tmp/ms-sys-src /tmp/ms-sys.tar.gz
-    apk del .ms-sys-build
-fi
-test -x /usr/bin/ms-sys && /usr/bin/ms-sys --version
-# Install ntfs-3g-system-compression (ntfs-plugin-80000017.so) so ntfs-3g reads Windows CompactOS / WOF files.
+
+# Install build toolchain once for native C hivexregedit, pinned ms-sys, and optional WOF plugin.
+apk add --no-cache --virtual .initramfs-build build-base linux-headers hivex-dev ntfs-3g-dev pkgconf curl tar
+
+# 1. Build minimal native C hivexregedit against libhivex (zero Perl dependency).
+gcc -O2 -Wall -Wextra -Werror /tmp/hivexregedit.c -lhivex -o /usr/bin/hivexregedit
+strip /usr/bin/hivexregedit 2>/dev/null || true
+rm -f /tmp/hivexregedit.c
+
+# 2. Build pinned ms-sys commit directly (avoids mutable edge/testing repo drift).
+mkdir -p /tmp/ms-sys-src
+curl -fsSL https://github.com/pbatard/ms-sys/archive/318df77ec01fbdc4084263fa9a828f662ce3c685.tar.gz -o /tmp/ms-sys.tar.gz
+echo 'c336541eaf768e06b4d1b8b28d5b219997d2c087ea34d7a9fbd301ffc54e5819  /tmp/ms-sys.tar.gz' | sha256sum -c - >/dev/null
+tar -xzf /tmp/ms-sys.tar.gz -C /tmp/ms-sys-src --strip-components=1
+make -C /tmp/ms-sys-src bin/ms-sys
+install -m 755 /tmp/ms-sys-src/bin/ms-sys /usr/bin/ms-sys
+strip /usr/bin/ms-sys 2>/dev/null || true
+rm -rf /tmp/ms-sys-src /tmp/ms-sys.tar.gz
+
+# 3. Install ntfs-3g-system-compression (ntfs-plugin-80000017.so) for Windows CompactOS / WOF files.
 if ! apk add --no-cache ntfs-3g-system-compression 2>/dev/null; then
     echo 'NOTE: ntfs-3g-system-compression not found in Alpine repo; building v1.1 from source...'
-    apk add --no-cache --virtual .wof-build build-base ntfs-3g-dev pkgconf curl tar
     mkdir -p /tmp/wof-src
-    if curl -fsSL https://github.com/ebiggers/ntfs-3g-system-compression/releases/download/v1.1/ntfs-3g-system-compression-1.1.tar.gz -o /tmp/wof.tar.gz; then
-        echo '8e5cfd24981ade0e1c8e39bb90b7423a01c3c80368f0fc770fbfcb9745d5fe6d  /tmp/wof.tar.gz' | sha256sum -c - >/dev/null
-        tar -xzf /tmp/wof.tar.gz -C /tmp/wof-src --strip-components=1
-        (cd /tmp/wof-src && ./configure --prefix=/usr && make -j\$(nproc) && make install)
-    else
-        echo 'ERROR: failed to download/build ntfs-3g-system-compression' >&2
+    curl -fsSL https://github.com/ebiggers/ntfs-3g-system-compression/releases/download/v1.1/ntfs-3g-system-compression-1.1.tar.gz -o /tmp/wof.tar.gz
+    echo '8e5cfd24981ade0e1c8e39bb90b7423a01c3c80368f0fc770fbfcb9745d5fe6d  /tmp/wof.tar.gz' | sha256sum -c - >/dev/null
+    tar -xzf /tmp/wof.tar.gz -C /tmp/wof-src --strip-components=1
+    (cd /tmp/wof-src && ./configure --prefix=/usr && make -j\$(nproc) && make install)
+    rm -rf /tmp/wof-src /tmp/wof.tar.gz
+fi
+
+apk del .initramfs-build
+
+test -x /usr/bin/ms-sys && /usr/bin/ms-sys --version
+ls -la /usr/lib/ntfs-3g/ntfs-plugin-80000017.so /lib/ntfs-3g/ntfs-plugin-80000017.so 2>/dev/null | grep -q ntfs-plugin-80000017.so
+${VERIFY_ROOTFS_BINARIES_SH}
+"
+
+assert_baseline_x86_64_elf() {
+    local target="$1"
+    if ! command -v readelf >/dev/null 2>&1; then
+        return 0
+    fi
+    if readelf -n "${target}" 2>/dev/null | grep -Eqi 'x86-64-v[34]'; then
+        echo "ERROR: ${target} requires x86-64-v3/v4 (AVX2) ISA, which crashes legacy non-AVX CPUs:" >&2
+        readelf -n "${target}" >&2 || true
         exit 1
     fi
-    rm -rf /tmp/wof-src /tmp/wof.tar.gz
-    apk del .wof-build
-fi
-ls -la /usr/lib/ntfs-3g/ntfs-plugin-80000017.so /lib/ntfs-3g/ntfs-plugin-80000017.so 2>/dev/null | grep -q ntfs-plugin-80000017.so
-"
+}
 
 inject_common_files() {
     local rootfs="$1"
@@ -264,6 +271,7 @@ inject_common_files() {
     mkdir -p "${rootfs}/usr/local/bin" "${rootfs}/usr/share/udhcpc"
     cp -f "${DIST_AGENT}" "${rootfs}/usr/local/bin/lan-deploy"
     chmod 755 "${rootfs}/usr/local/bin/lan-deploy"
+    assert_baseline_x86_64_elf "${rootfs}/usr/local/bin/lan-deploy"
 
     cp -f "${INIT_SCRIPT}" "${rootfs}/init"
     chmod 755 "${rootfs}/init"
@@ -271,35 +279,42 @@ inject_common_files() {
     cp -f "${UDHCPC_SCRIPT}" "${rootfs}/usr/share/udhcpc/default.script"
     chmod 755 "${rootfs}/usr/share/udhcpc/default.script"
 
-    # Optional TeraByte imagel embedding (disabled by default; normally fetched from server over HTTP)
+    # Optional TeraByte imagel64 embedding (disabled by default; normally fetched from server over HTTP)
     if [[ "${EMBED_IMAGEL}" -eq 1 && -f "${ROOT_DIR}/custom/plugins/imagel64" ]]; then
         echo "==> Embedding custom/plugins/imagel64 into /usr/local/bin/imagel (EMBED_IMAGEL=1)"
         cp -f "${ROOT_DIR}/custom/plugins/imagel64" "${rootfs}/usr/local/bin/imagel"
         chmod 755 "${rootfs}/usr/local/bin/imagel"
     fi
 
-    # Optional kernel modules matching bootassets/vmlinuz
+    # Optional kernel modules (+ sibling minimal NIC firmware) matching bootassets/vmlinuz
     if [[ -n "${KERNEL_MODULES_DIR}" && -d "${KERNEL_MODULES_DIR}" ]]; then
-        local kver
+        local kver fw_src
         kver="$(basename "${KERNEL_MODULES_DIR}")"
         echo "==> Copying kernel modules from ${KERNEL_MODULES_DIR} -> /lib/modules/${kver}"
         mkdir -p "${rootfs}/lib/modules"
         cp -a "${KERNEL_MODULES_DIR}" "${rootfs}/lib/modules/${kver}"
+        fw_src="$(dirname "$(dirname "${KERNEL_MODULES_DIR}")")/firmware"
+        if [[ -d "${fw_src}" ]]; then
+            echo "==> Copying targeted NIC firmware from ${fw_src} -> /lib/firmware"
+            mkdir -p "${rootfs}/lib/firmware"
+            cp -a "${fw_src}/." "${rootfs}/lib/firmware/"
+        fi
     else
         echo "NOTE: KERNEL_MODULES_DIR not set. For real NIC/NVMe hardware, pass --modules-dir /lib/modules/<ver> matching bootassets/vmlinuz."
     fi
 
     inject_glibc_compat "${rootfs}"
 
-    # Strip caches & docs to keep initramfs compact (~80-120 MB)
+    # Strip caches, docs, and locales to keep initramfs compact
     rm -rf "${rootfs}/var/cache/apk/"* \
            "${rootfs}/usr/share/man" \
            "${rootfs}/usr/share/doc" \
            "${rootfs}/usr/share/info" \
+           "${rootfs}/usr/share/locale" \
            "${rootfs}/tmp/"*
 }
 
-# Embed an isolated real glibc runtime for closed-source glibc plugins (e.g. TeraByte imagel).
+# Embed an isolated real glibc runtime for closed-source glibc plugins (e.g. TeraByte imagel64).
 # Keeping libs under /lib/x86_64-linux-gnu and the loader at /lib64/ld-linux-x86-64.so.2
 # avoids colliding with Alpine musl (/lib/ld-musl-x86_64.so.1, /usr/lib/*.so).
 inject_glibc_compat() {
@@ -325,7 +340,7 @@ inject_glibc_compat() {
     )
 
     mkdir -p "${rootfs}/lib64" "${libdir}"
-    local lib found d src
+    local lib found d src dst
     for lib in "${required_libs[@]}"; do
         found=""
         for d in "${search_dirs[@]}"; do
@@ -335,30 +350,31 @@ inject_glibc_compat() {
             fi
         done
         if [[ -z "${found}" ]]; then
-            echo "ERROR: glibc runtime library '${lib}' not found on build host (needed for TeraByte imagel)" >&2
+            echo "ERROR: glibc runtime library '${lib}' not found on build host (needed for TeraByte imagel64)" >&2
             exit 1
         fi
         src="$(readlink -f "${found}")"
         if [[ "${lib}" == "ld-linux-x86-64.so.2" ]]; then
-            rm -f "${rootfs}/lib64/${lib}"
-            cp -f "${src}" "${rootfs}/lib64/${lib}"
-            chmod 755 "${rootfs}/lib64/${lib}"
+            dst="${rootfs}/lib64/${lib}"
+            rm -f "${dst}"
         else
-            cp -f "${src}" "${libdir}/${lib}"
-            chmod 755 "${libdir}/${lib}"
+            dst="${libdir}/${lib}"
         fi
+        cp -f "${src}" "${dst}"
+        chmod 755 "${dst}"
+        assert_baseline_x86_64_elf "${dst}"
     done
-    echo "==> Embedded isolated glibc runtime (${#required_libs[@]} libs) -> /lib/x86_64-linux-gnu"
+    echo "==> Embedded isolated baseline x86-64 glibc runtime (${#required_libs[@]} libs) -> /lib/x86_64-linux-gnu"
 }
 
 pack_initramfs() {
     local rootfs="$1"
     inject_common_files "${rootfs}"
 
-    echo "==> Packing initramfs -> ${OUT_FILE}"
+    echo "==> Packing deterministic zstd initramfs -> ${OUT_FILE}"
     (
         cd "${rootfs}"
-        find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "${OUT_FILE}"
+        find . -print0 | LC_ALL=C sort -z | cpio --null -ov --format=newc 2>/dev/null | zstd -T0 -15 --check -q -o "${OUT_FILE}"
     )
 }
 
@@ -366,9 +382,10 @@ prepare_rootfs_docker() {
     local rootfs="$1"
     mkdir -p "${rootfs}"
 
-    DOCKER_CID="$(docker create "alpine:${ALPINE_VERSION}" /bin/sh -c "${ALPINE_PROVISION_SH}")"
+    DOCKER_CID="$(docker create "alpine:${ALPINE_MINIROOT_VER}" /bin/sh -c "${ALPINE_PROVISION_SH}")"
+    docker cp "${HIVEXREGEDIT_SRC}" "${DOCKER_CID}:/tmp/hivexregedit.c"
 
-    echo "==> Installing Alpine packages inside temporary container..."
+    echo "==> Installing Alpine packages & building minimal native tools inside temporary container..."
     docker start -a "${DOCKER_CID}"
 
     echo "==> Exporting container rootfs..."
@@ -390,8 +407,8 @@ prepare_rootfs_chroot() {
     local url="https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}/releases/x86_64/${tarball}"
     local expected_sha256="${ALPINE_MINIROOT_SHA256}"
 
-    if [[ -z "${expected_sha256}" && "${ALPINE_VERSION}" == "3.24" && "${ALPINE_MINIROOT_VER}" == "3.24.4" ]]; then
-        expected_sha256="cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012"
+    if [[ -z "${expected_sha256}" && "${ALPINE_VERSION}" == "3.25" && "${ALPINE_MINIROOT_VER}" == "3.25.1" ]]; then
+        expected_sha256="b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53"
     fi
 
     echo "==> Downloading ${url}..."
@@ -404,12 +421,13 @@ prepare_rootfs_chroot() {
     fi
     tar -C "${rootfs}" -xzf "${WORK_DIR}/${tarball}"
 
+    cp -f "${HIVEXREGEDIT_SRC}" "${rootfs}/tmp/hivexregedit.c"
     cp -f /etc/resolv.conf "${rootfs}/etc/resolv.conf"
     mount --bind /proc "${rootfs}/proc"
     mount --bind /sys "${rootfs}/sys"
     mount --bind /dev "${rootfs}/dev"
 
-    echo "==> Installing Alpine packages inside chroot..."
+    echo "==> Installing Alpine packages & building minimal native tools inside chroot..."
     chroot "${rootfs}" /bin/sh -c "${ALPINE_PROVISION_SH}"
 
     umount "${rootfs}/dev"

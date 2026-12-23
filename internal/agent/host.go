@@ -101,7 +101,7 @@ func (l *LiveHost) ensureCIFSModule(ctx context.Context) error {
 	if detail == "" {
 		detail = "cifs not listed in /proc/filesystems"
 	}
-	return fmt.Errorf("cifs kernel module unavailable (%s): update bootassets/initramfs.cpio.gz to match bootassets/vmlinuz", detail)
+	return fmt.Errorf("cifs kernel module unavailable (%s): update bootassets/initramfs.cpio.zst to match bootassets/vmlinuz", detail)
 }
 
 func (l *LiveHost) MountSMB(ctx context.Context, shareURL, username, password, mountPoint string) (func(), error) {

@@ -1,38 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Trim a Linux /lib/modules/<kver> tree to the NIC, storage, filesystem, CIFS,
-# and crypto modules required for PXE bare-metal & QEMU imaging, resolve full
-# transitive modules.dep dependencies, regenerate depmod metadata, and verify
-# mandatory modules.
+# Trim a Linux /lib/modules/<kver> tree to the NIC, USB, storage, filesystem,
+# CIFS, and SMB3 crypto modules required for PXE bare-metal & QEMU imaging,
+# copy targeted NIC firmware (rtl_nic, tigon), resolve full transitive
+# modules.dep dependencies, regenerate depmod metadata, and verify mandatory modules.
 #
 # Usage:
 #   ./scripts/trim-kernel-modules.sh [options]
 #
 # Options:
-#   --src <dir>         Source /lib/modules/<kver> directory.
-#                       Defaults to the newest /lib/modules/*-generic, falling
-#                       back to /lib/modules/$(uname -r).
-#   --out <trim-root>   Destination staging root (default: /tmp/trimmed-mods).
-#                       Populates <trim-root>/lib/modules/<kver>.
-#   --require <csv>     Comma-separated required module names to verify against
-#                       source/trimmed modules.dep or modules.builtin
-#                       (default: virtio_net,cifs). Pass "" to skip audit.
-#   --print-path        Route status logs to stderr and print only the resulting
-#                       <trim-root>/lib/modules/<kver> path to stdout.
-#   -h, --help          Show this help message.
+#   --src <dir>           Source /lib/modules/<kver> directory.
+#                         Defaults to the newest /lib/modules/*-generic, falling
+#                         back to /lib/modules/$(uname -r).
+#   --firmware-dir <dir>  Optional source /lib/firmware directory for minimal NIC
+#                         firmware (rtl_nic, tigon). Defaults to /lib/firmware if present.
+#   --out <trim-root>     Destination staging root (default: /tmp/trimmed-mods).
+#                         Populates <trim-root>/lib/modules/<kver> (and lib/firmware).
+#   --require <csv>       Comma-separated required module names to verify against
+#                         source/trimmed modules.dep or modules.builtin
+#                         (default: virtio_net,cifs,nvme,r8169,e1000e). Pass "" to skip audit.
+#   --print-path          Route status logs to stderr and print only the resulting
+#                         <trim-root>/lib/modules/<kver> path to stdout.
+#   -h, --help            Show this help message.
 
 PATH="${PATH}:/usr/sbin:/sbin"
 
 SRC_MOD=""
+FIRMWARE_DIR=""
 TRIM_ROOT="/tmp/trimmed-mods"
-REQUIRED_MODS="virtio_net,cifs"
+REQUIRED_MODS="virtio_net,cifs,nvme,r8169,e1000e"
 PRINT_PATH=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --src)
             SRC_MOD="$2"
+            shift 2
+            ;;
+        --firmware-dir)
+            FIRMWARE_DIR="$2"
             shift 2
             ;;
         --out)
@@ -48,7 +55,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -94,6 +101,10 @@ if [[ -z "${TRIM_ROOT}" || "${TRIM_ROOT}" == "/" ]]; then
     exit 1
 fi
 
+if [[ -z "${FIRMWARE_DIR}" && -d "/lib/firmware" ]]; then
+    FIRMWARE_DIR="/lib/firmware"
+fi
+
 for tool in python3 depmod; do
     if ! command -v "${tool}" >/dev/null 2>&1; then
         echo "ERROR: Required tool '${tool}' not found in PATH." >&2
@@ -113,19 +124,38 @@ mkdir -p \
     "${TRIM_MOD}/kernel/fs" \
     "${TRIM_MOD}/kernel/net"
 
+# Targeted module subtrees: covers desktop, laptop, mini-PC, VM, and common server
+# NICs, NVMe, Intel VMD, SATA/AHCI, USB NIC/storage/HID, and CIFS/FAT/FUSE without
+# pulling hundreds of unused datacenter FC/tape/InfiniBand drivers.
 MODULE_SUBDIRS=(
-    kernel/drivers/net/ethernet
+    kernel/drivers/net/ethernet/intel
+    kernel/drivers/net/ethernet/realtek
+    kernel/drivers/net/ethernet/broadcom
+    kernel/drivers/net/ethernet/atheros
+    kernel/drivers/net/ethernet/marvell
+    kernel/drivers/net/ethernet/aquantia
+    kernel/drivers/net/ethernet/nvidia
+    kernel/drivers/net/ethernet/sis
+    kernel/drivers/net/ethernet/via
+    kernel/drivers/net/ethernet/amd
+    kernel/drivers/net/ethernet/dec
+    kernel/drivers/net/ethernet/dlink
+    kernel/drivers/net/ethernet/3com
+    kernel/drivers/net/ethernet/asix
+    kernel/drivers/net/ethernet/micrel
+    kernel/drivers/net/ethernet/microchip
+    kernel/drivers/net/usb
     kernel/drivers/net/phy
     kernel/drivers/net/mdio
     kernel/drivers/ata
     kernel/drivers/nvme
-    kernel/drivers/scsi
-    kernel/drivers/block
     kernel/drivers/virtio
-    kernel/drivers/pci
+    kernel/drivers/pci/controller
+    kernel/drivers/usb/host
+    kernel/drivers/usb/storage
+    kernel/drivers/hid
     kernel/fs/fat
     kernel/fs/fuse
-    kernel/fs/nls
     kernel/fs/smb
     kernel/fs/cifs
     kernel/fs/netfs
@@ -133,9 +163,6 @@ MODULE_SUBDIRS=(
     kernel/net/dns_resolver
     kernel/net/ipv4
     kernel/net/packet
-    kernel/crypto
-    kernel/arch/x86/crypto
-    kernel/lib
 )
 
 for sub in "${MODULE_SUBDIRS[@]}"; do
@@ -149,6 +176,50 @@ MODULE_GLOBS=(
     "kernel/drivers/net/virtio_net*"
     "kernel/drivers/net/net_failover*"
     "kernel/net/core/failover*"
+    "kernel/drivers/net/ethernet/jme*"
+    "kernel/drivers/net/ethernet/fealnx*"
+    # Targeted SCSI & block drivers (desktop/VM/common RAID; excludes tape/FC/DRBD/RBD bloat)
+    "kernel/drivers/scsi/sd_mod*"
+    "kernel/drivers/scsi/sr_mod*"
+    "kernel/drivers/scsi/sg*"
+    "kernel/drivers/scsi/scsi_mod*"
+    "kernel/drivers/scsi/scsi_common*"
+    "kernel/drivers/scsi/virtio_scsi*"
+    "kernel/drivers/scsi/vmw_pvscsi*"
+    "kernel/drivers/scsi/hv_storvsc*"
+    "kernel/drivers/scsi/mpt3sas/*"
+    "kernel/drivers/scsi/megaraid/*"
+    "kernel/drivers/scsi/hpsa*"
+    "kernel/drivers/scsi/smartpqi/*"
+    "kernel/drivers/scsi/aacraid/*"
+    "kernel/drivers/block/virtio_blk*"
+    "kernel/drivers/block/loop*"
+    "kernel/drivers/block/xen-blkfront*"
+    "kernel/drivers/block/zram/*"
+    # Minimal NLS codepages for FAT32/SMB/NTFS
+    "kernel/fs/nls/nls_utf8*"
+    "kernel/fs/nls/nls_cp437*"
+    "kernel/fs/nls/nls_iso8859-1*"
+    "kernel/fs/nls/nls_ascii*"
+    "kernel/fs/nls/nls_base*"
+    # SMB3 signing/encryption & AES-NI acceleration (remaining deps resolved via modules.dep)
+    "kernel/crypto/gcm*"
+    "kernel/crypto/ccm*"
+    "kernel/crypto/cmac*"
+    "kernel/crypto/hmac*"
+    "kernel/crypto/sha256*"
+    "kernel/crypto/sha512*"
+    "kernel/crypto/md4*"
+    "kernel/crypto/md5*"
+    "kernel/crypto/aes*"
+    "kernel/crypto/ecb*"
+    "kernel/crypto/cbc*"
+    "kernel/crypto/arc4*"
+    "kernel/crypto/des*"
+    "kernel/crypto/aead*"
+    "kernel/arch/x86/crypto/aesni-intel*"
+    "kernel/arch/x86/crypto/sha256-ssse3*"
+    "kernel/arch/x86/crypto/ghash-clmulni-intel*"
     # Lightweight framebuffer & VM video drivers so client VGA/UEFI console
     # never freezes after GRUB ("Loading initial ramdisk..."). Heavy GPU
     # drivers (i915/amdgpu/nouveau) are intentionally excluded.
@@ -180,6 +251,32 @@ for f in "${SRC_MOD}"/modules.order "${SRC_MOD}"/modules.builtin*; do
         cp -a "$f" "${TRIM_MOD}/"
     fi
 done
+
+# Copy minimal NIC firmware blobs (Realtek 2.5GbE/5GbE/GbE + Broadcom Tigon3) if available.
+if [[ -n "${FIRMWARE_DIR}" && -d "${FIRMWARE_DIR}" ]]; then
+    FW_GLOBS=(
+        "rtl_nic/rtl8125*"
+        "rtl_nic/rtl8126*"
+        "rtl_nic/rtl8168*"
+        "rtl_nic/rtl8107*"
+        "tigon/tg3*"
+    )
+    fw_copied=0
+    for rel in "${FW_GLOBS[@]}"; do
+        rel_dir="$(dirname "${rel}")"
+        # shellcheck disable=SC2231
+        for f in "${FIRMWARE_DIR}"/${rel}; do
+            if [[ -f "$f" || -L "$f" ]]; then
+                mkdir -p "${TRIM_ROOT}/lib/firmware/${rel_dir}"
+                cp -a "$f" "${TRIM_ROOT}/lib/firmware/${rel_dir}/"
+                fw_copied=$((fw_copied + 1))
+            fi
+        done
+    done
+    if [[ "${fw_copied}" -gt 0 ]]; then
+        log "==> Copied ${fw_copied} targeted NIC firmware files -> ${TRIM_ROOT}/lib/firmware"
+    fi
+fi
 
 SRC_MOD="${SRC_MOD}" TRIM_MOD="${TRIM_MOD}" PRINT_PATH="${PRINT_PATH}" python3 - << 'PYDEP'
 import os

@@ -10,7 +10,7 @@ const REQUIRED_BUNDLE_FILES = [
   "dist/lan-deploy.exe",
   "dist/lan-deploy-agent.exe",
   "dist/lan-deploy",
-  "bootassets/initramfs.cpio.gz",
+  "bootassets/initramfs.cpio.zst",
   "bootassets/vmlinuz",
   "bootassets/bcd/bcd_uefi.template",
   "bootassets/bcd/bcd_legacy.template",

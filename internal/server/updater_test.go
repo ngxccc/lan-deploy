@@ -220,7 +220,7 @@ func TestServerUpdaterBootAssetsDeltaUpdate(t *testing.T) {
 	if err := os.WriteFile(exePath, binContent, 0o755); err != nil {
 		t.Fatalf("write exe: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(bootDir, "initramfs.cpio.gz"), oldInitramfs, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(bootDir, "initramfs.cpio.zst"), oldInitramfs, 0o644); err != nil {
 		t.Fatalf("write initramfs: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(bootDir, "vmlinuz"), vmlinuzContent, 0o644); err != nil {
@@ -246,18 +246,18 @@ func TestServerUpdaterBootAssetsDeltaUpdate(t *testing.T) {
 				HTMLURL: "https://github.com/ngxccc/lan-deploy/releases/tag/latest",
 				Assets: []githubReleaseAsset{
 					{Name: "lan-deploy.exe", Size: int64(len(binContent)), BrowserDownloadURL: ts.URL + "/dl/lan-deploy.exe"},
-					{Name: "initramfs.cpio.gz", Size: int64(len(newInitramfs)), BrowserDownloadURL: ts.URL + "/dl/initramfs.cpio.gz"},
+					{Name: "initramfs.cpio.zst", Size: int64(len(newInitramfs)), BrowserDownloadURL: ts.URL + "/dl/initramfs.cpio.zst"},
 					{Name: "vmlinuz", Size: int64(len(vmlinuzContent)), BrowserDownloadURL: ts.URL + "/dl/vmlinuz"},
 					{Name: "SHA256SUMS.txt", Size: 200, BrowserDownloadURL: ts.URL + "/dl/SHA256SUMS.txt"},
 				},
 			})
 		case "/dl/SHA256SUMS.txt":
-			fmt.Fprintf(w, "%s  lan-deploy.exe\n%s  initramfs.cpio.gz\n%s  vmlinuz\n", binSHA, newInitSHA, vmlinuzSHA)
+			fmt.Fprintf(w, "%s  lan-deploy.exe\n%s  initramfs.cpio.zst\n%s  vmlinuz\n", binSHA, newInitSHA, vmlinuzSHA)
 		case "/dl/lan-deploy.exe":
 			downloads["lan-deploy.exe"]++
 			_, _ = w.Write(binContent)
-		case "/dl/initramfs.cpio.gz":
-			downloads["initramfs.cpio.gz"]++
+		case "/dl/initramfs.cpio.zst":
+			downloads["initramfs.cpio.zst"]++
 			_, _ = w.Write(newInitramfs)
 		case "/dl/vmlinuz":
 			downloads["vmlinuz"]++
@@ -289,7 +289,7 @@ func TestServerUpdaterBootAssetsDeltaUpdate(t *testing.T) {
 		t.Fatalf("expected 3 components, got %+v", st.Components)
 	}
 	if st.Components[0].UpdateAvailable || !st.Components[1].UpdateAvailable || st.Components[2].UpdateAvailable {
-		t.Fatalf("expected only initramfs.cpio.gz to need update, got %+v", st.Components)
+		t.Fatalf("expected only initramfs.cpio.zst to need update, got %+v", st.Components)
 	}
 
 	applied, err := upd.Apply(context.Background())
@@ -299,10 +299,10 @@ func TestServerUpdaterBootAssetsDeltaUpdate(t *testing.T) {
 	if applied.RestartRequired {
 		t.Fatalf("expected RestartRequired=false when only bootassets updated, got %+v", applied)
 	}
-	if downloads["initramfs.cpio.gz"] != 1 || downloads["lan-deploy.exe"] != 0 || downloads["vmlinuz"] != 0 {
-		t.Fatalf("expected delta download of only initramfs.cpio.gz, got downloads=%+v", downloads)
+	if downloads["initramfs.cpio.zst"] != 1 || downloads["lan-deploy.exe"] != 0 || downloads["vmlinuz"] != 0 {
+		t.Fatalf("expected delta download of only initramfs.cpio.zst, got downloads=%+v", downloads)
 	}
-	gotBytes, err := os.ReadFile(filepath.Join(bootDir, "initramfs.cpio.gz"))
+	gotBytes, err := os.ReadFile(filepath.Join(bootDir, "initramfs.cpio.zst"))
 	if err != nil || string(gotBytes) != string(newInitramfs) {
 		t.Fatalf("expected updated initramfs content, got %q err=%v", string(gotBytes), err)
 	}
@@ -318,7 +318,7 @@ func TestServerUpdaterAllManagedBootAssetsDeltaUpdate(t *testing.T) {
 
 	remoteFiles := map[string][]byte{
 		"lan-deploy.exe":      []byte("same-exe"),
-		"initramfs.cpio.gz":   []byte("new-initramfs-v2"),
+		"initramfs.cpio.zst":  []byte("new-initramfs-v2"),
 		"vmlinuz":             []byte("same-vmlinuz"),
 		"bcd_uefi.template":   []byte("new-bcd-uefi"),
 		"bcd_legacy.template": []byte("same-bcd-legacy"),
@@ -328,13 +328,13 @@ func TestServerUpdaterAllManagedBootAssetsDeltaUpdate(t *testing.T) {
 	}
 
 	// Write local state:
-	// - initramfs.cpio.gz & shimx64.efi are outdated
+	// - initramfs.cpio.zst & shimx64.efi are outdated
 	// - bcd/bcd_uefi.template is missing (bcd subdir exists only for bcd_legacy.template? test missing bcd/ subdir too by omitting bcd_legacy? Actually create bcd/ for legacy and omit uefi, or test both)
 	// Let's omit bcd/ completely so Apply must create bootassets/bcd/ for both templates, and write unchanged vmlinuz/grub/undionly/exe.
 	if err := os.WriteFile(exePath, remoteFiles["lan-deploy.exe"], 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bootDir, "initramfs.cpio.gz"), []byte("old-initramfs"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(bootDir, "initramfs.cpio.zst"), []byte("old-initramfs"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(bootDir, "vmlinuz"), remoteFiles["vmlinuz"], 0o644); err != nil {
@@ -432,7 +432,7 @@ func TestServerUpdaterAllManagedBootAssetsDeltaUpdate(t *testing.T) {
 	}
 
 	wantDownloaded := map[string]int{
-		"initramfs.cpio.gz":   1,
+		"initramfs.cpio.zst":  1,
 		"bcd_uefi.template":   1,
 		"bcd_legacy.template": 1,
 		"shimx64.efi":         1,
@@ -450,7 +450,7 @@ func TestServerUpdaterAllManagedBootAssetsDeltaUpdate(t *testing.T) {
 			t.Fatalf("file %s got %q (err=%v), want %q", rel, string(got), err, string(want))
 		}
 	}
-	checkFile("initramfs.cpio.gz", remoteFiles["initramfs.cpio.gz"])
+	checkFile("initramfs.cpio.zst", remoteFiles["initramfs.cpio.zst"])
 	checkFile("shimx64.efi", remoteFiles["shimx64.efi"])
 	checkFile(filepath.Join("bcd", "bcd_uefi.template"), remoteFiles["bcd_uefi.template"])
 	checkFile(filepath.Join("bcd", "bcd_legacy.template"), remoteFiles["bcd_legacy.template"])

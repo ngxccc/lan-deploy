@@ -89,6 +89,20 @@ jobs:
           make vet
           GOOS=windows CGO_ENABLED=0 go vet ./...
 
+      - name: Verify baseline x86-64 ISA (no x86-64-v3)
+        if: steps.changes.outputs.go == 'true'
+        run: |
+          set -euo pipefail
+          OUT="$(mktemp /tmp/lan-deploy-isa.XXXXXX)"
+          trap 'rm -f "$OUT"' EXIT
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$OUT" ./cmd/lan-deploy
+          if readelf -n "$OUT" 2>/dev/null | grep -Eqi 'x86-64-v[34]'; then
+            echo "FATAL: built Linux binary requires x86-64-v3/v4 ISA" >&2
+            readelf -n "$OUT" >&2 || true
+            exit 1
+          fi
+          echo "==> Verified Linux binary via readelf -n (baseline x86-64, zero x86-64-v3/v4)"
+
   windows-go-test:
     name: Go Tests (Windows)
     needs: verify

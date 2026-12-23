@@ -233,7 +233,7 @@ type managedBootAsset struct {
 }
 
 var managedBootAssets = []managedBootAsset{
-	{assetName: "initramfs.cpio.gz", relParts: []string{"initramfs.cpio.gz"}},
+	{assetName: "initramfs.cpio.zst", relParts: []string{"initramfs.cpio.zst"}},
 	{assetName: "vmlinuz", relParts: []string{"vmlinuz"}},
 	{assetName: "bcd_uefi.template", relParts: []string{"bcd", "bcd_uefi.template"}},
 	{assetName: "bcd_legacy.template", relParts: []string{"bcd", "bcd_legacy.template"}},

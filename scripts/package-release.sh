@@ -106,7 +106,7 @@ for req in \
     "${BUNDLE_DIR}/dist/lan-deploy.exe" \
     "${BUNDLE_DIR}/dist/lan-deploy-agent.exe" \
     "${BUNDLE_DIR}/dist/lan-deploy" \
-    "${BUNDLE_DIR}/bootassets/initramfs.cpio.gz" \
+    "${BUNDLE_DIR}/bootassets/initramfs.cpio.zst" \
     "${BUNDLE_DIR}/bootassets/vmlinuz" \
     "${BUNDLE_DIR}/bootassets/bcd/bcd_uefi.template" \
     "${BUNDLE_DIR}/bootassets/bcd/bcd_legacy.template" \
@@ -148,7 +148,7 @@ rm -f "${OUT_ABS}/lan-deploy-bundle.zip"
 cp -f "${BUNDLE_ABS}/dist/lan-deploy.exe" "${OUT_ABS}/lan-deploy.exe"
 cp -f "${BUNDLE_ABS}/dist/lan-deploy-agent.exe" "${OUT_ABS}/lan-deploy-agent.exe"
 cp -f "${BUNDLE_ABS}/dist/lan-deploy" "${OUT_ABS}/lan-deploy"
-cp -f "${BUNDLE_ABS}/bootassets/initramfs.cpio.gz" "${OUT_ABS}/initramfs.cpio.gz"
+cp -f "${BUNDLE_ABS}/bootassets/initramfs.cpio.zst" "${OUT_ABS}/initramfs.cpio.zst"
 cp -f "${BUNDLE_ABS}/bootassets/vmlinuz" "${OUT_ABS}/vmlinuz"
 cp -f "${BUNDLE_ABS}/bootassets/bcd/bcd_uefi.template" "${OUT_ABS}/bcd_uefi.template"
 cp -f "${BUNDLE_ABS}/bootassets/bcd/bcd_legacy.template" "${OUT_ABS}/bcd_legacy.template"
@@ -162,7 +162,7 @@ ASSETS=(
     lan-deploy.exe
     lan-deploy-agent.exe
     lan-deploy
-    initramfs.cpio.gz
+    initramfs.cpio.zst
     vmlinuz
     bcd_uefi.template
     bcd_legacy.template

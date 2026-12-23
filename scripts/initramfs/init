@@ -9,7 +9,7 @@ mount -t devtmpfs devtmpfs /dev 2>/dev/null || mount -t tmpfs tmpfs /dev
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts 2>/dev/null || true
 mount -t tmpfs tmpfs /tmp
-mount -t tmpfs tmpfs /run
+mount -t tmpfs -o size=32m,mode=0755 tmpfs /run
 
 INIT_LOG="/var/log/lan-deploy-init.log"
 emit() {
@@ -34,29 +34,30 @@ fi
 
 if command -v mdev >/dev/null 2>&1; then
     echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
-    mdev -s
 fi
 
 if [ -d /lib/modules ]; then
-    # Load lightweight framebuffer & VM video drivers first so UEFI/VGA console
-    # activates immediately instead of remaining frozen on GRUB's ramdisk message.
-    for fbmod in fbcon simpledrm efifb simplefb vesafb virtio-gpu bochs vboxvideo qxl; do
-        modprobe -q "${fbmod}" 2>/dev/null || true
-    done
-    mdev -s 2>/dev/null || true
+    # Load lightweight framebuffer & VM video drivers first in one batched call
+    # so UEFI/VGA console activates immediately instead of staying on GRUB's ramdisk message.
+    modprobe -a -q fbcon simpledrm efifb simplefb vesafb virtio-gpu bochs vboxvideo qxl 2>/dev/null || true
 
     emit "[init] Loading hardware kernel modules..."
     find /sys -name modalias -type f -exec cat {} + 2>/dev/null \
         | sort -u \
         | xargs -r modprobe -a -b -q 2>/dev/null || true
-    for mod in ahci sd_mod nvme virtio_pci virtio_blk virtio_net e1000 e1000e r8169 tg3 igb fat vfat nls_utf8 nls_cp437 nls_iso8859-1 fuse; do
-        modprobe -q "${mod}" 2>/dev/null || true
-    done
+    # Batched fallback probe for storage, Intel VMD, mainstream/USB NICs, USB HID, and filesystems.
+    modprobe -a -q ahci sd_mod nvme vmd virtio_pci virtio_blk virtio_net \
+        e1000 e1000e r8169 igc tg3 igb r8152 ax88179_178a \
+        xhci_pci ehci_pci usb-storage uas usbhid hid-generic \
+        fat vfat nls_utf8 nls_cp437 nls_iso8859-1 fuse 2>/dev/null || true
     if ! grep -qw cifs /proc/filesystems 2>/dev/null; then
         if ! modprobe cifs 2>>"${INIT_LOG}"; then
             emit "[init] WARNING: failed to load cifs kernel module (SMB share mount will be unavailable)"
         fi
     fi
+fi
+
+if command -v mdev >/dev/null 2>&1; then
     mdev -s 2>/dev/null || true
 fi
 
@@ -83,30 +84,63 @@ done
 
 ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true
 
+# 1GbE / 2.5GbE LAN tuning: raises socket buffer caps so multicast 4 MiB buffers
+# are not silently clamped to ~208 KiB and scales TCP windows for fast HTTP/SMB imaging.
+for kv in \
+    "net.core.rmem_max=16777216" \
+    "net.core.wmem_max=16777216" \
+    "net.core.rmem_default=262144" \
+    "net.core.wmem_default=262144" \
+    "net.core.netdev_max_backlog=16384" \
+    "net.ipv4.tcp_rmem=4096 131072 16777216" \
+    "net.ipv4.tcp_wmem=4096 65536 16777216" \
+    "net.ipv4.tcp_window_scaling=1" \
+    "net.ipv4.udp_rmem_min=16384" \
+    "net.ipv4.udp_wmem_min=16384"; do
+    key="${kv%%=*}"
+    val="${kv#*=}"
+    sysctl -w "${key}=${val}" >/dev/null 2>&1 || true
+done
+
+short_sleep() {
+    sleep 0.2 2>/dev/null || usleep 200000 2>/dev/null || sleep 1
+}
+
 NET_IFACE=""
-for attempt in 1 2 3 4 5; do
+attempt=0
+while [ "${attempt}" -lt 25 ]; do
     if [ -d /sys/class/net/eth0 ]; then
         NET_IFACE="eth0"
         break
     fi
     for iface_path in /sys/class/net/*; do
         iface="$(basename "${iface_path}")"
-        if [ "${iface}" != "lo" ]; then
+        if [ "${iface}" != "lo" ] && [ "${iface}" != "*" ]; then
             NET_IFACE="${iface}"
             break
         fi
     done
     [ -n "${NET_IFACE}" ] && break
-    emit "[init] Waiting for network interface (${attempt}/5)..."
-    sleep 1
+    attempt=$((attempt + 1))
+    if [ $((attempt % 5)) -eq 1 ]; then
+        emit "[init] Waiting for network interface..."
+    fi
+    short_sleep
 done
 
 if [ -n "${NET_IFACE}" ]; then
     emit "[init] Bringing up ${NET_IFACE} and requesting DHCP lease..."
     ip link set "${NET_IFACE}" up 2>/dev/null || ifconfig "${NET_IFACE}" up 2>/dev/null || true
-    # Wait briefly for carrier link-up
-    sleep 2
-    udhcpc -i "${NET_IFACE}" -t 10 -T 3 -q -s /usr/share/udhcpc/default.script || true
+    # Poll carrier link-up every 200ms (up to 5s) instead of an unconditional sleep 2.
+    c_wait=0
+    while [ "${c_wait}" -lt 25 ]; do
+        if [ "$(cat "/sys/class/net/${NET_IFACE}/carrier" 2>/dev/null || echo 0)" = "1" ]; then
+            break
+        fi
+        c_wait=$((c_wait + 1))
+        short_sleep
+    done
+    udhcpc -i "${NET_IFACE}" -t 6 -T 1 -q -s /usr/share/udhcpc/default.script || true
 else
     emit "[init] WARNING: No Ethernet interface detected! Check NIC kernel modules."
 fi

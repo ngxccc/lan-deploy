@@ -11,10 +11,44 @@ import (
 const (
 	dirtyBytesPath           = "/proc/sys/vm/dirty_bytes"
 	dirtyBackgroundBytesPath = "/proc/sys/vm/dirty_background_bytes"
+	memInfoPath              = "/proc/meminfo"
 )
 
+// linuxMemInfoBytes parses MemTotal and MemAvailable (in bytes) from /proc/meminfo.
+// Returns (0, 0) when /proc/meminfo is unavailable.
+func linuxMemInfoBytes() (totalBytes, availableBytes uint64) {
+	raw, err := os.ReadFile(memInfoPath)
+	if err != nil {
+		return 0, 0
+	}
+	return parseMemInfoBytes(string(raw))
+}
+
+func parseMemInfoBytes(content string) (totalBytes, availableBytes uint64) {
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "MemTotal:":
+			if kb, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+				totalBytes = kb * 1024
+			}
+		case "MemAvailable:":
+			if kb, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+				availableBytes = kb * 1024
+			}
+		}
+		if totalBytes > 0 && availableBytes > 0 {
+			break
+		}
+	}
+	return totalBytes, availableBytes
+}
+
 // tuneCaptureDirtyWriteback temporarily caps Linux dirty page-cache thresholds during
-// large SMB capture writes so write-back coalescing (without cache=none) stays fast
+// large SMB capture writes or D: deploy staging so write-back coalescing stays fast
 // while preventing OOM on 2–4 GiB diskless PXE initramfs clients.
 // Best-effort: silently no-ops when unprivileged or /proc/sys/vm is read-only.
 func tuneCaptureDirtyWriteback(ramBytes uint64) func() {

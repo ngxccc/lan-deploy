@@ -99,15 +99,15 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 	b.WriteString(":linux-deploy\n")
 	b.WriteString("imgfree\n")
 	b.WriteString("echo Booting Linux Deploy Agent...\n")
-	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
-	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.gz %s%sinitramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
+	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.zst %s%sinitramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix))
 	b.WriteString("boot || goto failed\n\n")
 
 	b.WriteString(":linux-capture\n")
 	b.WriteString("imgfree\n")
 	b.WriteString("echo Booting Linux Capture Agent (Protected WIM Capture Mode)...\n")
-	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s lan_mode=capture quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
-	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.gz %s%sinitramfs.cpio.gz\n", baseURL, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s lan_mode=capture quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
+	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.zst %s%sinitramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix))
 	b.WriteString("boot || goto failed\n\n")
 
 	for i, iso := range winpeISOs {
@@ -174,14 +174,14 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 	b.WriteString("    echo 'Loading Linux Deploy Agent kernel...'\n")
 	b.WriteString(fmt.Sprintf("    linux %s%svmlinuz server=%s quiet console=ttyS0 console=tty0\n", httpHost, contract.RouteBootAssetsPrefix, serverURL))
 	b.WriteString("    echo 'Loading initial ramdisk...'\n")
-	b.WriteString(fmt.Sprintf("    initrd %s%sinitramfs.cpio.gz\n", httpHost, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("    initrd %s%sinitramfs.cpio.zst\n", httpHost, contract.RouteBootAssetsPrefix))
 	b.WriteString("}\n")
 
 	b.WriteString("\nmenuentry 'Capture Windows Image' {\n")
 	b.WriteString("    echo 'Loading Linux Capture Agent (Protected Capture Mode)...'\n")
 	b.WriteString(fmt.Sprintf("    linux %s%svmlinuz server=%s lan_mode=capture quiet console=ttyS0 console=tty0\n", httpHost, contract.RouteBootAssetsPrefix, serverURL))
 	b.WriteString("    echo 'Loading initial ramdisk...'\n")
-	b.WriteString(fmt.Sprintf("    initrd %s%sinitramfs.cpio.gz\n", httpHost, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("    initrd %s%sinitramfs.cpio.zst\n", httpHost, contract.RouteBootAssetsPrefix))
 	b.WriteString("}\n")
 
 	for _, iso := range winpeISOs {

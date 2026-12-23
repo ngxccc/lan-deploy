@@ -8,7 +8,7 @@ set -euo pipefail
 #   ./scripts/vm-testbed/test-qemu-pxe.sh <legacy|uefi> [options]
 #
 # Options:
-#   --direct-boot          Boot bootassets/vmlinuz + initramfs.cpio.gz directly (no root/bridge needed)
+#   --direct-boot          Boot bootassets/vmlinuz + initramfs.cpio.zst directly (no root/bridge needed)
 #   --server URL           Server URL for --direct-boot (default: http://10.0.2.2:8080)
 #   --dry-run              Append dryrun=1 to kernel cmdline (in --direct-boot mode)
 #   --bridge BR            Attach VM NIC to Linux bridge via qemu-bridge-helper (for full PXE test)
@@ -316,8 +316,8 @@ fi
 
 # Direct kernel+initramfs boot option for quick agent testing without DHCP/TFTP
 if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
-    if [[ ! -f "${BOOT_DIR}/vmlinuz" || ! -f "${BOOT_DIR}/initramfs.cpio.gz" ]]; then
-        echo "ERROR: Direct boot requires bootassets/vmlinuz and bootassets/initramfs.cpio.gz." >&2
+    if [[ ! -f "${BOOT_DIR}/vmlinuz" || ! -f "${BOOT_DIR}/initramfs.cpio.zst" ]]; then
+        echo "ERROR: Direct boot requires bootassets/vmlinuz and bootassets/initramfs.cpio.zst." >&2
         exit 1
     fi
     CMDLINE="console=tty0 server=${SERVER_URL}"
@@ -330,7 +330,7 @@ if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
     fi
     QEMU_ARGS+=(
         -kernel "${BOOT_DIR}/vmlinuz"
-        -initrd "${BOOT_DIR}/initramfs.cpio.gz"
+        -initrd "${BOOT_DIR}/initramfs.cpio.zst"
         -append "${CMDLINE}"
     )
 else

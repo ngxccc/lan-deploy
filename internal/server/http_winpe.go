@@ -242,29 +242,47 @@ func (h *HTTPHandler) handleBootWinPEISO(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-		f, err := os.Open(fullPath)
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "không thể mở file WinPE ISO")
-			return
-		}
-		defer func() { _ = f.Close() }()
-
-		st, err := f.Stat()
+		st, err := os.Stat(fullPath)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "không thể đọc thông tin WinPE ISO")
 			return
 		}
-		rs := pxe.OpenISOFileReader(f, entry)
 		uefiBCD := r.URL.Query().Get("uefi_bcd") == "1"
 		wimbootBCD := uefiBCD || r.URL.Query().Get("wimboot_bcd") == "1"
-		if wimbootBCD && entry.Size > 0 && entry.Size <= 4*1024*1024 {
-			if raw, rerr := io.ReadAll(rs); rerr == nil {
-				patched, _ := pxe.PatchBCDForWimboot(raw, uefiBCD)
-				http.ServeContent(w, r, entry.Name, st.ModTime(), bytes.NewReader(patched))
+		serveDirect := func() {
+			f, oerr := os.Open(fullPath)
+			if oerr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "không thể mở file WinPE ISO")
 				return
 			}
+			defer func() { _ = f.Close() }()
+			rs := pxe.OpenISOFileReader(f, entry)
+			if wimbootBCD && entry.Size > 0 && entry.Size <= 4*1024*1024 {
+				if raw, rerr := io.ReadAll(rs); rerr == nil {
+					patched, _ := pxe.PatchBCDForWimboot(raw, uefiBCD)
+					http.ServeContent(w, r, entry.Name, st.ModTime(), bytes.NewReader(patched))
+					return
+				}
+			}
+			http.ServeContent(w, r, entry.Name, st.ModTime(), rs)
 		}
-		http.ServeContent(w, r, entry.Name, st.ModTime(), rs)
+
+		if !wimbootBCD && h.broadcastHub != nil && r.Method == http.MethodGet && r.Header.Get("Range") == "" && entry.Size >= defaultBroadcastMinFileSize {
+			cohortKey := fullPath + "#" + innerPath
+			openReader := func() (io.ReadCloser, error) {
+				f, oerr := os.Open(fullPath)
+				if oerr != nil {
+					return nil, oerr
+				}
+				return &isoExtentReadCloser{
+					rs: pxe.OpenISOFileReader(f, entry),
+					f:  f,
+				}, nil
+			}
+			h.broadcastHub.ServeReaderCohort(w, r, cohortKey, entry.Name, entry.Size, st.ModTime(), openReader, serveDirect)
+			return
+		}
+		serveDirect()
 
 	case strings.HasSuffix(rest, "/winpeshl.ini"):
 		relISO := strings.TrimSuffix(rest, "/winpeshl.ini")
@@ -372,4 +390,21 @@ func (h *HTTPHandler) resolveHostFallbackBootMgr(platform string) (filePath, ini
 		}
 	}
 	return "", ""
+}
+
+type isoExtentReadCloser struct {
+	rs io.ReadSeeker
+	f  *os.File
+}
+
+func (r *isoExtentReadCloser) Read(p []byte) (int, error) {
+	return r.rs.Read(p)
+}
+
+func (r *isoExtentReadCloser) Seek(offset int64, whence int) (int64, error) {
+	return r.rs.Seek(offset, whence)
+}
+
+func (r *isoExtentReadCloser) Close() error {
+	return r.f.Close()
 }

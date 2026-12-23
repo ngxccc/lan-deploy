@@ -268,6 +268,9 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		Addr:              fmt.Sprintf(":%d", *httpPortFlag),
 		Handler:           httpHandler,
 		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       0,
+		WriteTimeout:      0,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	var lc net.ListenConfig
@@ -331,6 +334,11 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	discSvc.Stop()
 	queueMgr.CancelMulticast()
 	httpHandler.Close()
+	if machineStore != nil {
+		if err := machineStore.Close(); err != nil {
+			log.Printf("Cảnh báo flush danh bạ máy khi tắt server: %v", err)
+		}
+	}
 
 	if restartRequested.Load() && startupExePath != "" {
 		relaunchArgs := buildRestartArgs(os.Args[1:])

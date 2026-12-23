@@ -56,9 +56,10 @@ func TestImageBroadcastHubConcurrentClients(t *testing.T) {
 		sub    *broadcastSubscriber
 		rec    *httptest.ResponseRecorder
 	}
+	openFn := func() (io.ReadCloser, error) { return hub.openFile(path) }
 	subs := make([]clientSub, numClients)
 	for i := 0; i < numClients; i++ {
-		c, s := hub.joinOrCreateCohort(path, info)
+		c, s := hub.joinOrCreateReaderCohort(path, info.Size(), info.ModTime(), openFn)
 		if c == nil || s == nil {
 			t.Fatalf("client %d failed to join cohort", i)
 		}
@@ -81,7 +82,7 @@ func TestImageBroadcastHubConcurrentClients(t *testing.T) {
 			detached, detachOff := cs.cohort.streamSubscriber(req.Context(), cs.sub, cs.rec, buf)
 			cs.cohort.removeSubscriber(cs.sub)
 			if detached {
-				hub.serveFallbackSeek(req.Context(), path, detachOff, info.Size(), cs.rec, buf)
+				hub.serveFallbackReaderSeek(req.Context(), openFn, detachOff, info.Size(), cs.rec, buf)
 			}
 			gotSum := sha256.Sum256(cs.rec.Body.Bytes())
 			if gotSum != wantSum {
@@ -164,8 +165,9 @@ func TestImageBroadcastHubSlowClientDetach(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cFast, sFast := hub.joinOrCreateCohort(path, info)
-	cSlow, sSlow := hub.joinOrCreateCohort(path, info)
+	openFn := func() (io.ReadCloser, error) { return hub.openFile(path) }
+	cFast, sFast := hub.joinOrCreateReaderCohort(path, info.Size(), info.ModTime(), openFn)
+	cSlow, sSlow := hub.joinOrCreateReaderCohort(path, info.Size(), info.ModTime(), openFn)
 	if cFast != cSlow {
 		t.Fatalf("expected fast and slow clients to share the same cohort")
 	}
@@ -190,7 +192,7 @@ func TestImageBroadcastHubSlowClientDetach(t *testing.T) {
 		detached, detachOff := cFast.streamSubscriber(req.Context(), sFast, fastW, buf)
 		cFast.removeSubscriber(sFast)
 		if detached {
-			hub.serveFallbackSeek(req.Context(), path, detachOff, info.Size(), fastW, buf)
+			hub.serveFallbackReaderSeek(req.Context(), openFn, detachOff, info.Size(), fastW, buf)
 		}
 		close(fastDone)
 	}()
@@ -202,7 +204,7 @@ func TestImageBroadcastHubSlowClientDetach(t *testing.T) {
 		cSlow.removeSubscriber(sSlow)
 		slowDetached <- detached
 		if detached {
-			hub.serveFallbackSeek(req.Context(), path, detachOff, info.Size(), slowW, buf)
+			hub.serveFallbackReaderSeek(req.Context(), openFn, detachOff, info.Size(), slowW, buf)
 		}
 	}()
 
@@ -259,5 +261,68 @@ func TestImageBroadcastHubRangeBypass(t *testing.T) {
 	}
 	if got := opens.Load(); got != 0 {
 		t.Fatalf("expected Range request to bypass broadcast hub (0 hub opens), got %d", got)
+	}
+}
+
+func TestServeReaderCohortConcurrentClients(t *testing.T) {
+	payload := bytes.Repeat([]byte("WINPE-BOOT-WIM-"), 16*1024) // ~240 KiB
+	wantSum := sha256.Sum256(payload)
+	modTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	hub := NewImageBroadcastHub()
+	hub.slotSize = 32 << 10
+	hub.ringSlots = 16
+	hub.globalCapBytes = 4 << 20
+	hub.minFileSize = 16 << 10
+
+	var opens atomic.Int32
+	openReader := func() (io.ReadCloser, error) {
+		opens.Add(1)
+		return io.NopCloser(bytes.NewReader(payload)), nil
+	}
+
+	const numClients = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, numClients)
+
+	// Join all clients on the cohort first (simulating boot storm) and stream concurrently.
+	subs := make([]struct {
+		c *broadcastCohort
+		s *broadcastSubscriber
+	}, numClients)
+	for i := 0; i < numClients; i++ {
+		c, s := hub.joinOrCreateReaderCohort("winpe.iso#sources/boot.wim", int64(len(payload)), modTime, openReader)
+		if c == nil || s == nil {
+			t.Fatalf("client %d failed to join reader cohort", i)
+		}
+		subs[i].c = c
+		subs[i].s = s
+	}
+	if got := opens.Load(); got != 1 {
+		t.Fatalf("expected 1 underlying reader open for %d cohort clients, got %d", numClients, got)
+	}
+
+	for i := 0; i < numClients; i++ {
+		cs := subs[i]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, cs.c.slotSize)
+			var out bytes.Buffer
+			req := httptest.NewRequest(http.MethodGet, "/winpe/file?path=sources/boot.wim", nil)
+			detached, detachOff := cs.c.streamSubscriber(req.Context(), cs.s, &out, buf)
+			cs.c.removeSubscriber(cs.s)
+			if detached {
+				hub.serveFallbackReaderSeek(req.Context(), openReader, detachOff, int64(len(payload)), &out, buf)
+			}
+			if sha256.Sum256(out.Bytes()) != wantSum {
+				errs <- io.ErrShortBuffer
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("reader cohort client mismatch: %v", err)
 	}
 }

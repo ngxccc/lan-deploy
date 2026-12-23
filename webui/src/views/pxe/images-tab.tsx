@@ -76,14 +76,19 @@ export function PXEImagesTab({
             </EmptyState>
           ) : (
             images.map((img) => (
-              <div key={img.name} className="flex items-center justify-between py-2.5 text-sm">
-                <div>
-                  <div className="font-mono text-xs font-medium">{img.name}</div>
+              <div key={img.name} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-mono text-xs font-medium" title={img.name}>
+                    {img.name}
+                  </div>
                   <div className="text-xs text-muted-foreground">
                     {formatBytes(img.size_bytes)} · Engine: {img.engine}
                   </div>
                 </div>
-                <Badge variant={selectedImageName === img.name ? "default" : "outline"}>
+                <Badge
+                  className="shrink-0"
+                  variant={selectedImageName === img.name ? "default" : "outline"}
+                >
                   {selectedImageName === img.name ? "Đang chọn" : img.engine}
                 </Badge>
               </div>
@@ -102,61 +107,59 @@ export function PXEImagesTab({
         </CardHeader>
         <CardContent className="divide-y divide-border">
           {plugins.map((pl) => (
-            <div key={pl.engine} className="space-y-1.5 py-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-medium">{pl.display_name}</span>
-                <div className="flex items-center gap-2">
-                  {pl.engine === "terabyte" && (
-                    <>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept=".zip,imagel,*"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) void handleImportTeraByte(file);
-                        }}
-                      />
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          window.open(
-                            "https://www.terabyteunlimited.com/downloads/",
-                            "_blank",
-                            "noopener,noreferrer"
-                          )
-                        }
-                      >
-                        <ExternalLink className="mr-1.5 size-3.5" />
-                        Mở trang tải
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant={pl.available ? "outline" : "default"}
-                        disabled={importingTB}
-                        onClick={() => fileInputRef.current?.click()}
-                      >
-                        {importingTB ? (
-                          <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                        ) : (
-                          <Upload className="mr-1.5 size-3.5" />
-                        )}
-                        {importingTB
-                          ? "Đang import..."
-                          : pl.available
-                            ? "Import lại"
-                            : "Import .zip / imagel"}
-                      </Button>
-                    </>
-                  )}
-                  <Badge variant={pl.available ? "default" : "secondary"}>
-                    {pl.available ? "Sẵn sàng" : "Thiếu binary"}
-                  </Badge>
-                </div>
+            <div key={pl.engine} className="space-y-2 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="min-w-0 text-sm font-medium">{pl.display_name}</span>
+                <Badge className="shrink-0" variant={pl.available ? "default" : "secondary"}>
+                  {pl.available ? "Sẵn sàng" : "Thiếu binary"}
+                </Badge>
               </div>
               {pl.notes && <p className="text-xs text-muted-foreground">{pl.notes}</p>}
+              {pl.engine === "terabyte" && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".zip,imagel,*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void handleImportTeraByte(file);
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      window.open(
+                        "https://www.terabyteunlimited.com/downloads/",
+                        "_blank",
+                        "noopener,noreferrer"
+                      )
+                    }
+                  >
+                    <ExternalLink className="mr-1.5 size-3.5" />
+                    Mở trang tải
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={pl.available ? "outline" : "default"}
+                    disabled={importingTB}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    {importingTB ? (
+                      <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="mr-1.5 size-3.5" />
+                    )}
+                    {importingTB
+                      ? "Đang import..."
+                      : pl.available
+                        ? "Import lại"
+                        : "Import .zip / imagel"}
+                  </Button>
+                </div>
+              )}
               {pl.engine === "terabyte" && tbMessage && (
                 <p
                   className={

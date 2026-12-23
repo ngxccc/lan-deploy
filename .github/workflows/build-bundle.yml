@@ -77,7 +77,9 @@ jobs:
 
       - name: Cache metadata
         id: cache-meta
-        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+          echo "go_ver=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
 
       - name: Restore kernel cache
         id: kernel-cache
@@ -170,7 +172,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: bootassets/initramfs.cpio.zst
-          key: initramfs-v4-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/clientutil/**', '!internal/clientutil/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
+          key: initramfs-v5-${{ runner.os }}-${{ steps.cache-meta.outputs.go_ver }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/clientutil/**', '!internal/clientutil/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
 
       - name: Build initramfs
         if: steps.initramfs-cache.outputs.cache-hit != 'true'
@@ -249,6 +251,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.27"
+          check-latest: true
           cache: false
 
       - name: Restore cache
@@ -334,6 +337,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.27"
+          check-latest: true
           cache: false
 
       - name: Download Linux bundle

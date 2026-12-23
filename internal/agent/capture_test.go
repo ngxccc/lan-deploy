@@ -201,7 +201,8 @@ func TestAgentCaptureDryRunEndToEnd(t *testing.T) {
 }
 
 func TestBuildPartcloneCaptureCommand(t *testing.T) {
-	specZst, err := BuildPartcloneCaptureCommand("/dev/sda3", "/mnt/captures/win11.img.zst", "xpress", false)
+	const gib = 1024 * 1024 * 1024
+	specZst, err := BuildPartcloneCaptureCommand("/dev/sda3", "/mnt/captures/win11.img.zst", "xpress", 8*gib)
 	if err != nil {
 		t.Fatalf("BuildPartcloneCaptureCommand(.img.zst): %v", err)
 	}
@@ -215,7 +216,7 @@ func TestBuildPartcloneCaptureCommand(t *testing.T) {
 		t.Fatalf("unexpected zstd args: %v", specZst.Args)
 	}
 
-	specRaw, err := BuildPartcloneCaptureCommand("/dev/nvme0n1p3", "/mnt/captures/win11.partclone", "", false)
+	specRaw, err := BuildPartcloneCaptureCommand("/dev/nvme0n1p3", "/mnt/captures/win11.partclone", "", 8*gib)
 	if err != nil {
 		t.Fatalf("BuildPartcloneCaptureCommand(.partclone): %v", err)
 	}
@@ -228,34 +229,57 @@ func TestBuildPartcloneCaptureCommand(t *testing.T) {
 }
 
 func TestCaptureLowRAMThreadCapAndStreamProgress(t *testing.T) {
-	if !isLowRAMHost(2 * 1024 * 1024 * 1024) {
-		t.Fatal("expected 2 GiB host to be flagged low-RAM")
+	const gib = 1024 * 1024 * 1024
+	// <= 2 GiB: always cap to 1 thread.
+	if got := captureWorkerThreads(2*gib, "xpress"); got != 1 {
+		t.Fatalf("expected 1 thread on 2 GiB host, got %d", got)
 	}
-	if !isLowRAMHost(4 * 1024 * 1024 * 1024) {
-		t.Fatal("expected 4 GiB host to be flagged low-RAM")
+	// 4 GiB: XPRESS auto (0), LZX 2 threads, LZMS 1 thread.
+	if got := captureWorkerThreads(4*gib, "xpress"); got != 0 {
+		t.Fatalf("expected auto threads for xpress on 4 GiB host, got %d", got)
 	}
-	if isLowRAMHost(8 * 1024 * 1024 * 1024) {
-		t.Fatal("did not expect 8 GiB host to be flagged low-RAM")
+	if got := captureWorkerThreads(4*gib, "lzx"); got != 2 {
+		t.Fatalf("expected 2 threads for lzx on 4 GiB host, got %d", got)
 	}
-	if isLowRAMHost(0) {
-		t.Fatal("did not expect unknown RAM (0) to be flagged low-RAM")
+	if got := captureWorkerThreads(4*gib, "lzms"); got != 1 {
+		t.Fatalf("expected 1 thread for lzms on 4 GiB host, got %d", got)
+	}
+	// > 4 GiB or unknown (0): auto (0).
+	if got := captureWorkerThreads(8*gib, "lzms"); got != 0 {
+		t.Fatalf("expected auto threads on 8 GiB host, got %d", got)
+	}
+	if got := captureWorkerThreads(0, "lzx"); got != 0 {
+		t.Fatalf("expected auto threads when RAM unknown, got %d", got)
 	}
 
-	specLow, err := BuildPartcloneCaptureCommand("/dev/sda1", "/mnt/captures/nec.img.zst", "lzx", true)
+	specMid, err := BuildPartcloneCaptureCommand("/dev/sda1", "/mnt/captures/nec.img.zst", "lzx", 4*gib)
 	if err != nil {
-		t.Fatalf("BuildPartcloneCaptureCommand(lowRAM): %v", err)
+		t.Fatalf("BuildPartcloneCaptureCommand(4GiB lzx): %v", err)
 	}
-	if got := strings.Join(specLow.Args, " "); got != "-T1 -3 -f -o /mnt/captures/nec.img.zst" {
-		t.Fatalf("expected -T1 on low-RAM partclone zstd, got %q", got)
+	if got := strings.Join(specMid.Args, " "); got != "-T2 -3 -f -o /mnt/captures/nec.img.zst" {
+		t.Fatalf("expected -T2 -3 on 4 GiB partclone lzx, got %q", got)
 	}
 
-	wimLow := BuildWimlibCaptureArgs("/dev/sda1", "/mnt/captures/nec.wim", "Win10", "/tmp/w.cfg", "lzx", true)
-	if !strings.Contains(strings.Join(wimLow, " "), "--threads=1") {
-		t.Fatalf("expected --threads=1 on low-RAM wimlib capture, got %v", wimLow)
+	// Default compression is XPRESS without forced --check.
+	wimDefault := BuildWimlibCaptureArgs("/dev/sda1", "/mnt/captures/pc.wim", "Win10", "/tmp/w.cfg", "", 4*gib)
+	joinedDefault := strings.Join(wimDefault, " ")
+	if !strings.Contains(joinedDefault, "--compress=XPRESS") {
+		t.Fatalf("expected default --compress=XPRESS, got %v", wimDefault)
 	}
-	wimHigh := BuildWimlibCaptureArgs("/dev/sda1", "/mnt/captures/pc.wim", "Win10", "/tmp/w.cfg", "lzx", false)
-	if strings.Contains(strings.Join(wimHigh, " "), "--threads=1") {
-		t.Fatalf("did not expect --threads=1 on high-RAM wimlib capture, got %v", wimHigh)
+	if strings.Contains(joinedDefault, "--check") {
+		t.Fatalf("did not expect forced --check, got %v", wimDefault)
+	}
+	if strings.Contains(joinedDefault, "--threads=") {
+		t.Fatalf("did not expect thread cap for XPRESS on 4 GiB host, got %v", wimDefault)
+	}
+
+	wimLZX4G := BuildWimlibCaptureArgs("/dev/sda1", "/mnt/captures/nec.wim", "Win10", "/tmp/w.cfg", "lzx", 4*gib)
+	if !strings.Contains(strings.Join(wimLZX4G, " "), "--threads=2") {
+		t.Fatalf("expected --threads=2 for LZX on 4 GiB host, got %v", wimLZX4G)
+	}
+	wimLZMS4G := BuildWimlibCaptureArgs("/dev/sda1", "/mnt/captures/nec.esd", "Win10", "/tmp/w.cfg", "lzms", 4*gib)
+	if !strings.Contains(strings.Join(wimLZMS4G, " "), "--threads=1") {
+		t.Fatalf("expected --threads=1 for LZMS on 4 GiB host, got %v", wimLZMS4G)
 	}
 }
 

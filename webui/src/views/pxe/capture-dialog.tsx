@@ -40,7 +40,7 @@ export function CaptureDialog({
 }: CaptureDialogProps) {
   const [captureEngine, setCaptureEngine] = useState<"wimlib" | "terabyte" | "partclone">("wimlib");
   const [captureOutput, setCaptureOutput] = useState("windows-golden.wim");
-  const [captureCompression, setCaptureCompression] = useState<"lzx" | "xpress" | "lzms">("lzx");
+  const [captureCompression, setCaptureCompression] = useState<"lzx" | "xpress" | "lzms">("xpress");
   const [captureSourcePart, setCaptureSourcePart] = useState("");
   const [captureManualPart, setCaptureManualPart] = useState(false);
   const [capturePostAction, setCapturePostAction] = useState<"shutdown" | "reboot" | "idle">("shutdown");
@@ -65,13 +65,13 @@ export function CaptureDialog({
   const compressionOptions: SelectOption[] =
     captureEngine === "partclone"
       ? [
-          { value: "lzx", label: "Zstd -3 (Chuẩn · Khuyên dùng)" },
-          { value: "xpress", label: "Zstd -1 (Nhanh)" },
+          { value: "xpress", label: "Zstd -1 (Nhanh · Khuyên dùng)" },
+          { value: "lzx", label: "Zstd -3 (Cân bằng)" },
           { value: "lzms", label: "Zstd -9 (Nhỏ nhất · Chậm)" },
         ]
       : [
-          { value: "lzx", label: "LZX (Chuẩn · Khuyên dùng)" },
-          { value: "xpress", label: "XPRESS (Nhanh)" },
+          { value: "xpress", label: "XPRESS (Nhanh · Khuyên dùng)" },
+          { value: "lzx", label: "LZX (Cân bằng)" },
           { value: "lzms", label: "LZMS (Nhỏ nhất · Chậm)" },
         ];
 

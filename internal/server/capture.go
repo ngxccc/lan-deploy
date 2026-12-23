@@ -99,17 +99,25 @@ func (q *QueueManager) StartCapture(
 	if err != nil {
 		return contract.ClientStatus{}, err
 	}
-	normComp := "std"
+	normComp := "fast"
 	pluginURL := ""
 	switch engine {
 	case contract.EngineWimlib:
+		rawComp := strings.TrimSpace(req.Compression)
+		if rawComp == "" {
+			rawComp = "xpress"
+		}
 		var cErr error
-		normComp, _, cErr = imager.NormalizeCompression(req.Compression)
+		normComp, _, cErr = imager.NormalizeCompression(rawComp)
 		if cErr != nil {
 			return contract.ClientStatus{}, cErr
 		}
 	case contract.EnginePartclone:
-		normComp = contract.NormalizeCaptureCompression(req.Compression)
+		rawComp := strings.TrimSpace(req.Compression)
+		if rawComp == "" {
+			rawComp = "fast"
+		}
+		normComp = contract.NormalizeCaptureCompression(rawComp)
 	case contract.EngineTeraByte:
 		pluginURL = contract.TeraBytePluginRoute
 	}

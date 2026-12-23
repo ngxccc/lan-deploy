@@ -461,16 +461,35 @@ func BuildTeraByteCaptureCommand(binaryPath, sourcePartPath, outputFile string, 
 	}, nil
 }
 
-const lowRAMThresholdBytes uint64 = 4 * 1024 * 1024 * 1024
+const (
+	veryLowRAMThresholdBytes uint64 = 2 * 1024 * 1024 * 1024
+	midRAMThresholdBytes     uint64 = 4 * 1024 * 1024 * 1024
+)
 
-func isLowRAMHost(ramBytes uint64) bool {
-	return ramBytes > 0 && ramBytes <= lowRAMThresholdBytes
+// captureWorkerThreads returns the compression worker thread cap for a given host RAM
+// size and codec (0 means auto/all CPUs). Only memory-heavy codecs (LZMS solid / zstd -9)
+// or <= 2 GiB hosts are capped to 1 thread; 4 GiB hosts get 2 threads for LZX/zstd -3
+// and full concurrency for lightweight XPRESS/zstd -1.
+func captureWorkerThreads(ramBytes uint64, compression string) int {
+	if ramBytes == 0 || ramBytes > midRAMThresholdBytes {
+		return 0
+	}
+	if ramBytes <= veryLowRAMThresholdBytes {
+		return 1
+	}
+	switch strings.ToLower(strings.TrimSpace(compression)) {
+	case "lzms", "max":
+		return 1
+	case "lzx", "std":
+		return 2
+	default:
+		return 0
+	}
 }
 
 // BuildPartcloneCaptureCommand builds the block-level NTFS capture command via partclone.ntfs.
 // Outputs ending in .img.zst are streamed through zstd without creating an intermediate file.
-// When lowRAM is true (<= 4 GiB), zstd is capped to -T1 to avoid OOM in diskless PXE initramfs.
-func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string, lowRAM bool) (deploy.CommandSpec, error) {
+func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string, ramBytes uint64) (deploy.CommandSpec, error) {
 	src := strings.TrimSpace(sourcePartPath)
 	out := strings.TrimSpace(outputFile)
 	if src == "" {
@@ -480,16 +499,16 @@ func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string
 		return deploy.CommandSpec{}, fmt.Errorf("partclone capture: output file is required")
 	}
 	if strings.HasSuffix(strings.ToLower(out), ".img.zst") {
-		zstdLevel := "-3"
+		zstdLevel := "-1"
 		switch strings.ToLower(strings.TrimSpace(compression)) {
-		case "fast", "xpress", "none":
-			zstdLevel = "-1"
+		case "lzx", "std":
+			zstdLevel = "-3"
 		case "max", "lzms":
 			zstdLevel = "-9"
 		}
 		threadsFlag := "-T0"
-		if lowRAM {
-			threadsFlag = "-T1"
+		if capThreads := captureWorkerThreads(ramBytes, compression); capThreads > 0 {
+			threadsFlag = fmt.Sprintf("-T%d", capThreads)
 		}
 		return deploy.CommandSpec{
 			Name: "zstd",
@@ -506,18 +525,18 @@ func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string
 	}, nil
 }
 
-// BuildWimlibCaptureArgs builds wimlib-imagex capture arguments, capping compression
-// worker threads to 1 on low-RAM (<= 4 GiB) clients to prevent OOM kills in initramfs.
-func BuildWimlibCaptureArgs(sourcePartPath, outputFile, imageName, cfgPath, compression string, lowRAM bool) []string {
+// BuildWimlibCaptureArgs builds wimlib-imagex capture arguments, defaulting to fast XPRESS
+// compression without redundant full-archive --check hashing and sizing worker threads by RAM/codec.
+func BuildWimlibCaptureArgs(sourcePartPath, outputFile, imageName, cfgPath, compression string, ramBytes uint64) []string {
 	imgName := strings.TrimSpace(imageName)
 	if imgName == "" {
 		imgName = "Windows"
 	}
-	compFlag := "--compress=LZX"
+	compFlag := "--compress=XPRESS"
 	extraArgs := []string{}
 	switch strings.ToLower(strings.TrimSpace(compression)) {
-	case "xpress":
-		compFlag = "--compress=XPRESS"
+	case "lzx":
+		compFlag = "--compress=LZX"
 	case "lzms":
 		compFlag = "--compress=LZMS"
 		extraArgs = append(extraArgs, "--solid")
@@ -531,10 +550,9 @@ func BuildWimlibCaptureArgs(sourcePartPath, outputFile, imageName, cfgPath, comp
 		imgName,
 		compFlag,
 		"--config=" + cfgPath,
-		"--check",
 	}
-	if lowRAM {
-		args = append(args, "--threads=1")
+	if capThreads := captureWorkerThreads(ramBytes, compression); capThreads > 0 {
+		args = append(args, fmt.Sprintf("--threads=%d", capThreads))
 	}
 	args = append(args, extraArgs...)
 	return args
@@ -605,9 +623,12 @@ func (r *AgentRunner) ExecuteCapture(
 	}
 	defer unmountSMB()
 
-	lowRAM := isLowRAMHost(reg.RAMBytes)
-	if lowRAM {
-		r.log("[CAPTURE] Low-RAM host detected (%d MiB <= 4096 MiB): capping capture compression to 1 thread", reg.RAMBytes/(1024*1024))
+	if !r.dryRun {
+		restoreDirty := tuneCaptureDirtyWriteback(reg.RAMBytes)
+		defer restoreDirty()
+	}
+	if capThreads := captureWorkerThreads(reg.RAMBytes, task.Compression); capThreads > 0 {
+		r.log("[CAPTURE] RAM-aware thread cap (%d MiB, %s): limiting compression to %d thread(s)", reg.RAMBytes/(1024*1024), strings.ToUpper(task.Compression), capThreads)
 	}
 
 	outFile := filepath.Join(smbMount, task.OutputName)
@@ -644,7 +665,7 @@ func (r *AgentRunner) ExecuteCapture(
 	}
 
 	if task.Engine == contract.EnginePartclone {
-		spec, err := BuildPartcloneCaptureCommand(part.Path, outFile, task.Compression, lowRAM)
+		spec, err := BuildPartcloneCaptureCommand(part.Path, outFile, task.Compression, reg.RAMBytes)
 		if err != nil {
 			return err
 		}
@@ -668,7 +689,7 @@ func (r *AgentRunner) ExecuteCapture(
 	}
 	defer func() { _ = os.Remove(cfgPath) }()
 
-	args := BuildWimlibCaptureArgs(part.Path, outFile, task.ImageName, cfgPath, task.Compression, lowRAM)
+	args := BuildWimlibCaptureArgs(part.Path, outFile, task.ImageName, cfgPath, task.Compression, reg.RAMBytes)
 	spec := deploy.CommandSpec{Name: "wimlib-imagex", Args: args}
 
 	report(25, fmt.Sprintf("Đang capture %s -> %s (%s)...", part.Path, task.OutputName, strings.ToUpper(task.Compression)))

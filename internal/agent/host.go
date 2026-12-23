@@ -156,11 +156,12 @@ func (l *LiveHost) mountSMBMode(ctx context.Context, shareURL, username, passwor
 
 	var optionAttempts []string
 	if writable {
-		// Prefer cache=none on writable capture mounts so multi-GB writes do not exhaust RAM
-		// in diskless PXE initramfs environments (2-4GB legacy clients), with fallback if unsupported.
+		// Prefer 1 MiB write/read coalescing with default strict caching; dirty page-cache
+		// usage is bounded via /proc/sys/vm/dirty_bytes during capture to prevent initramfs OOM
+		// without paying cache=none's per-write SMB round-trip penalty.
 		optionAttempts = []string{
-			baseOpt + ",vers=3.0,cache=none",
-			baseOpt + ",vers=2.0,cache=none",
+			baseOpt + ",vers=3.0,wsize=1048576,rsize=1048576",
+			baseOpt + ",vers=2.0,wsize=1048576,rsize=1048576",
 			baseOpt + ",vers=3.0",
 			baseOpt + ",vers=2.0",
 			baseOpt,

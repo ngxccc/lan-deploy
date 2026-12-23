@@ -65,6 +65,7 @@ func StandardFirewallRules(httpPort int, includeSMB bool) []FirewallRuleSpec {
 		{Name: "LanDeploy-ProxyDHCP", Protocol: "UDP", Port: 4011},
 		{Name: "LanDeploy-TFTP", Protocol: "UDP", Port: 69},
 		{Name: "LanDeploy-HTTP", Protocol: "TCP", Port: httpPort},
+		{Name: "LanDeploy-iSCSI", Protocol: "TCP", Port: 3260},
 		{Name: "LanDeploy-Multicast-Data", Protocol: "UDP", Port: 9000},
 		{Name: "LanDeploy-Multicast-Ctrl", Protocol: "UDP", Port: 9001},
 	}

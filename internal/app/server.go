@@ -20,6 +20,7 @@ import (
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/desktop"
 	"lan-deploy/internal/hostops"
+	"lan-deploy/internal/iscsi"
 	"lan-deploy/internal/pxe"
 	"lan-deploy/internal/server"
 )
@@ -34,6 +35,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	ipFlag := fs.String("ip", "", "Địa chỉ IPv4 máy chủ (để trống để tự động nhận diện hoặc đọc từ config.json)")
 	ifaceFlag := fs.String("iface", "", "Tên card mạng (ví dụ: eth0, Ethernet)")
 	httpPortFlag := fs.Int("http-port", 8080, "Cổng HTTP cho Web UI và tải ảnh")
+	iscsiPortFlag := fs.Int("iscsi-port", iscsi.DefaultPort, "Cổng TCP iSCSI read-only để mount WinPE ISO qua sanhook (0 = tắt)")
 	dirFlag := fs.String("dir", ".", "Thư mục gốc chứa images/, bootassets/, custom/")
 	configFlag := fs.String("config", "", "Đường dẫn file lưu cấu hình JSON (mặc định: <dir>/config.json)")
 	poolStartFlag := fs.String("pool-start", "", "IP đầu dải cấp phát (chỉ dùng cho chế độ standalone)")
@@ -221,7 +223,21 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		},
 	})
 
+	var iscsiSrv *iscsi.Server
+	activeISCSIPort := 0
+	if *iscsiPortFlag > 0 {
+		iscsiSrv = iscsi.NewServer(fmt.Sprintf(":%d", *iscsiPortFlag), server.NewWinPEISOTargetResolver(scanner))
+		if boundPort, ierr := iscsiSrv.ListenAndStart(runCtx); ierr != nil {
+			log.Printf("[iSCSI] Cảnh báo không thể mở cổng :%d (%v) — tiếp tục chạy WinPE wimboot không kèm sanhook.", *iscsiPortFlag, ierr)
+			iscsiSrv = nil
+		} else {
+			activeISCSIPort = boundPort
+			log.Printf("[iSCSI] Đang phục vụ WinPE ISO read-only trên TCP :%d (sanhook tự động).", activeISCSIPort)
+		}
+	}
+
 	httpHandler = server.NewHTTPHandler(queueMgr, scanner, server.HTTPOptions{
+		ISCSIPort:         activeISCSIPort,
 		ServerIP:          rtNet.CurrentServerIP(),
 		InterfaceName:     rtNet.CurrentInterface(),
 		HTTPPort:          *httpPortFlag,
@@ -332,6 +348,11 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	}
 
 	discSvc.Stop()
+	if iscsiSrv != nil {
+		if err := iscsiSrv.Close(); err != nil {
+			log.Printf("Lỗi tắt iSCSI server: %v", err)
+		}
+	}
 	queueMgr.CancelMulticast()
 	httpHandler.Close()
 	if machineStore != nil {

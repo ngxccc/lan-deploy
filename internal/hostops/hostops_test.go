@@ -12,8 +12,8 @@ import (
 
 func TestStandardFirewallRulesUnifiedNamespaceAndNoLocalizedGroup(t *testing.T) {
 	rules := StandardFirewallRules(8080, true)
-	if len(rules) != 8 {
-		t.Fatalf("expected 8 rules (7 PXE/HTTP/Multicast + 1 SMB), got %d", len(rules))
+	if len(rules) != 9 {
+		t.Fatalf("expected 9 rules (8 PXE/HTTP/iSCSI/Multicast + 1 SMB), got %d", len(rules))
 	}
 	for _, r := range rules {
 		if !strings.HasPrefix(r.Name, "LanDeploy-") {

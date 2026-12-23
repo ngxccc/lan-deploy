@@ -239,7 +239,7 @@ func GenerateWinPEAutoBootIPXE(serverIP string, httpPort int, isoName string) st
 // GenerateWinPEWimbootIPXE generates an iPXE script that boots a WinPE ISO via wimboot
 // by streaming BCD, boot.sdi, and the resolved WIM file directly from inside the ISO.
 // If the ISO does not contain WinPE boot files, it falls back to HTTP sanboot.
-func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform string, plan *WinPEISOPlan, fallbackBootMgrName string) string {
+func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform string, plan *WinPEISOPlan, fallbackBootMgrName, iscsiSANURI string) string {
 	baseURL := fmt.Sprintf("http://%s:%d", serverIP, httpPort)
 	cleanName := strings.TrimSpace(isoName)
 	escapedISO := escapeURLPath(cleanName)
@@ -274,6 +274,12 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 		b.WriteString(fmt.Sprintf("echo   boot.sdi : %s\n", sdi.ISOPath))
 		b.WriteString(fmt.Sprintf("echo   WIM      : %s\n", wim.ISOPath))
 		b.WriteString("imgfree\n")
+		cleanSAN := strings.TrimSpace(iscsiSANURI)
+		if cleanSAN != "" {
+			b.WriteString(fmt.Sprintf("echo   iSCSI    : %s\n", cleanSAN))
+			b.WriteString("set keep-san 1\n")
+			b.WriteString(fmt.Sprintf("sanhook --drive 0x81 %s || echo Warning: iSCSI sanhook failed, continuing wimboot...\n", cleanSAN))
+		}
 		b.WriteString(fmt.Sprintf("kernel %s%swimboot || goto failed\n", baseURL, contract.RouteBootAssetsPrefix))
 		if bootMgr != nil {
 			bmName := "bootmgfw.efi"
@@ -321,6 +327,9 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 	}
 
 	b.WriteString("\n:failed\n")
+	if strings.TrimSpace(iscsiSANURI) != "" {
+		b.WriteString("sanunhook --drive 0x81 ||\n")
+	}
 	b.WriteString("imgfree\n")
 	b.WriteString("echo WinPE boot failed! Returning to menu in 8 seconds...\n")
 	b.WriteString("sleep 8\n")

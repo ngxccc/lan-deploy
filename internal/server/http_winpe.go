@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"lan-deploy/internal/contract"
+	"lan-deploy/internal/iscsi"
 	"lan-deploy/internal/pxe"
 )
 
@@ -210,7 +211,11 @@ func (h *HTTPHandler) handleBootWinPEISO(w http.ResponseWriter, r *http.Request)
 		if plan.SelectBootMgrForPlatform(platform) == nil {
 			_, fallbackBMName = h.resolveHostFallbackBootMgr(platform)
 		}
-		script := pxe.GenerateWinPEWimbootIPXE(serverIP, httpPort, cleanRel, platform, plan, fallbackBMName)
+		iscsiSANURI := ""
+		if h.iscsiPort > 0 {
+			iscsiSANURI = iscsi.BuildIPXESANURI(serverIP, h.iscsiPort, cleanRel)
+		}
+		script := pxe.GenerateWinPEWimbootIPXE(serverIP, httpPort, cleanRel, platform, plan, fallbackBMName, iscsiSANURI)
 
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -407,4 +412,79 @@ func (r *isoExtentReadCloser) Seek(offset int64, whence int) (int64, error) {
 
 func (r *isoExtentReadCloser) Close() error {
 	return r.f.Close()
+}
+
+// WinPEISOTargetResolver exposes scanned WinPE ISOs as read-only iSCSI targets.
+type WinPEISOTargetResolver struct {
+	scanner *Scanner
+}
+
+// NewWinPEISOTargetResolver creates an iscsi.TargetResolver backed by custom/winpe/.
+func NewWinPEISOTargetResolver(scanner *Scanner) *WinPEISOTargetResolver {
+	return &WinPEISOTargetResolver{scanner: scanner}
+}
+
+// ListTargets returns all currently available WinPE ISOs with deterministic IQNs.
+func (r *WinPEISOTargetResolver) ListTargets() []iscsi.Target {
+	if r == nil || r.scanner == nil {
+		return nil
+	}
+	baseDir := r.scanner.WinPEDir()
+	if baseDir == "" {
+		return nil
+	}
+	isos := r.scanner.ScanWinPEISOs()
+	targets := make([]iscsi.Target, 0, len(isos))
+	for _, rel := range isos {
+		fullPath, cleanRel, ok := resolveSafeWinPEISOFromDir(baseDir, rel)
+		if !ok {
+			continue
+		}
+		st, err := os.Stat(fullPath)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		targets = append(targets, iscsi.Target{
+			IQN:  iscsi.TargetIQN(cleanRel),
+			Name: cleanRel,
+			Path: fullPath,
+			Size: st.Size(),
+		})
+	}
+	return targets
+}
+
+// ResolveTarget looks up a WinPE ISO by its exact IQN (case-insensitive).
+func (r *WinPEISOTargetResolver) ResolveTarget(iqn string) (iscsi.Target, bool) {
+	want := strings.ToLower(strings.TrimSpace(iqn))
+	if want == "" {
+		return iscsi.Target{}, false
+	}
+	for _, t := range r.ListTargets() {
+		if strings.ToLower(t.IQN) == want {
+			return t, true
+		}
+	}
+	return iscsi.Target{}, false
+}
+
+func resolveSafeWinPEISOFromDir(baseDir, rel string) (string, string, bool) {
+	baseAbs, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", "", false
+	}
+	cleanRel := filepath.ToSlash(filepath.Clean(strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "/")))
+	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "..") || !strings.HasSuffix(strings.ToLower(cleanRel), ".iso") {
+		return "", "", false
+	}
+	full := filepath.Join(baseAbs, filepath.FromSlash(cleanRel))
+	fullAbs, err := filepath.Abs(full)
+	if err != nil {
+		return "", "", false
+	}
+	relCheck, err := filepath.Rel(baseAbs, fullAbs)
+	if err != nil || strings.HasPrefix(relCheck, "..") {
+		return "", "", false
+	}
+	return fullAbs, cleanRel, true
 }

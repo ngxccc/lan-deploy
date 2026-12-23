@@ -212,7 +212,7 @@ func TestInspectWinPEISO_StandardAndAnhdvLayouts(t *testing.T) {
 			t.Fatalf("OpenISOFileReader got %q (err=%v), want WIM-WIN11-X64-DATA", string(gotWIM), err)
 		}
 
-		script := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot-free-27.1.0.iso", "efi", plan, "")
+		script := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot-free-27.1.0.iso", "efi", plan, "", "")
 		for _, want := range []string{
 			"kernel http://192.168.50.1:8080/boot/assets/wimboot",
 			"initrd --name BCD http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=efi%2Fmicrosoft%2Fboot%2Fbcd&uefi_bcd=1 BCD",
@@ -312,7 +312,7 @@ func TestInspectWinPEISO_ESDAndWindowsSetupISO(t *testing.T) {
 		if !plan.IsWindowsSetup || plan.InstallImage == nil || plan.InstallImage.ISOPath != "sources/install.esd" {
 			t.Fatalf("expected IsWindowsSetup=true with sources/install.esd, got %+v", plan)
 		}
-		script := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "Win11_24H2.iso", "efi", plan, "")
+		script := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "Win11_24H2.iso", "efi", plan, "", "")
 		for _, want := range []string{
 			"initrd --name winpeshl.ini http://192.168.50.1:8080/boot/winpe-iso/Win11_24H2.iso/winpeshl.ini winpeshl.ini",
 			"initrd --name install.cmd http://192.168.50.1:8080/boot/winpe-iso/Win11_24H2.iso/install.cmd install.cmd",
@@ -424,12 +424,12 @@ func TestInspectWinPEISODetectsBootMgrAndEmitsInitrd(t *testing.T) {
 		t.Fatalf("expected boot/bootmgr, got %+v", plan.LegacyBootMgr)
 	}
 
-	uefiScript := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot.iso", "efi", plan, "")
+	uefiScript := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot.iso", "efi", plan, "", "")
 	if !strings.Contains(uefiScript, "initrd --name bootmgfw.efi http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot.iso/file?path=efi%2Fboot%2Fwinmgr.efi bootmgfw.efi || goto failed") {
 		t.Fatalf("expected bootmgfw.efi initrd in UEFI script, got:\n%s", uefiScript)
 	}
 
-	biosScript := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot.iso", "pcbios", plan, "")
+	biosScript := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot.iso", "pcbios", plan, "", "")
 	if !strings.Contains(biosScript, "initrd --name bootmgr http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot.iso/file?path=boot%2Fbootmgr bootmgr || goto failed") {
 		t.Fatalf("expected bootmgr initrd in BIOS script, got:\n%s", biosScript)
 	}
@@ -461,7 +461,7 @@ func TestInspectWinPEISO_NHVBootRenamedSDIByMagic(t *testing.T) {
 	}
 
 	for _, plat := range []string{"pcbios", "efi"} {
-		script := GenerateWinPEWimbootIPXE("192.168.1.200", 8080, "NHV-BOOT-2026-V2600-EXTREME.iso", plat, plan, "bootmgr.exe")
+		script := GenerateWinPEWimbootIPXE("192.168.1.200", 8080, "NHV-BOOT-2026-V2600-EXTREME.iso", plat, plan, "bootmgr.exe", "")
 		for _, want := range []string{
 			"kernel http://192.168.1.200:8080/boot/assets/wimboot",
 			"initrd --name nhvboot http://192.168.1.200:8080/boot/winpe-iso/NHV-BOOT-2026-V2600-EXTREME.iso/file?path=boot%2Fnhvboot nhvboot || goto failed",
@@ -498,7 +498,7 @@ func TestGenerateWinPEWimbootIPXE_HostFallbackBootMgrAndRenamedLegacy(t *testing
 	if plan1.LegacyBootMgr != nil {
 		t.Fatalf("expected nil LegacyBootMgr on stripped ISO, got %+v", plan1.LegacyBootMgr)
 	}
-	script1 := GenerateWinPEWimbootIPXE("192.168.1.200", 8080, "nhv.iso", "pcbios", plan1, "bootmgr.exe")
+	script1 := GenerateWinPEWimbootIPXE("192.168.1.200", 8080, "nhv.iso", "pcbios", plan1, "bootmgr.exe", "")
 	wantFallback := "initrd --name bootmgr.exe http://192.168.1.200:8080/boot/winpe-iso/nhv.iso/host-bootmgr?platform=pcbios bootmgr.exe || goto failed"
 	if !strings.Contains(script1, wantFallback) {
 		t.Fatalf("expected host fallback bootmgr.exe initrd %q, got:\n%s", wantFallback, script1)
@@ -535,5 +535,25 @@ func TestContainsASCIIFoldZeroAlloc(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("expected 0 allocs/op for containsASCIIFold, got %.1f", allocs)
+	}
+}
+
+func TestGenerateWinPEWimbootIPXE_WithISCSISanhook(t *testing.T) {
+	plan := &WinPEISOPlan{
+		ISOName: "anhdv-boot-free-27.1.0.iso",
+		UEFIBCD: &WinPEISOFile{ISOPath: "efi/microsoft/boot/bcd", Name: "bcd"},
+		BootSDI: &WinPEISOFile{ISOPath: "boot/boot.sdi", Name: "boot.sdi"},
+		UEFIWIM: &WinPEISOFile{ISOPath: "wim/w11x64.wim", Name: "w11x64.wim"},
+	}
+	sanURI := "iscsi:192.168.50.1::3260:0:iqn.2026-01.lan-deploy:anhdv-boot-free-27.1.0.iso"
+	script := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot-free-27.1.0.iso", "efi", plan, "", sanURI)
+	for _, want := range []string{
+		"set keep-san 1",
+		"sanhook --drive 0x81 " + sanURI + " || echo Warning: iSCSI sanhook failed, continuing wimboot...",
+		"sanunhook --drive 0x81 ||",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("expected script to contain %q\nfull script:\n%s", want, script)
+		}
 	}
 }

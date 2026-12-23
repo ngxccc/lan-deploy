@@ -126,7 +126,7 @@ export function MulticastPanels({
                   <span>Mất gói TB: {(mcProbe.avg_loss_percent ?? 0).toFixed(1)}%</span>
                   {(mcProbe.min_throughput_mbps ?? 0) > 0 && (
                     <span>
-                      Tốc độ thấp nhất: {(mcProbe.min_throughput_mbps ?? 0).toFixed(1)} MB/s
+                      Tốc độ thấp nhất: {(mcProbe.min_throughput_mbps ?? 0).toFixed(1)} Mbps
                     </span>
                   )}
                 </div>
@@ -185,7 +185,7 @@ export function MulticastPanels({
                             {pc.loss_percent.toFixed(1)}%
                           </TableCell>
                           <TableCell className="py-1.5 font-mono text-muted-foreground">
-                            {pc.throughput_mbps ? `${pc.throughput_mbps.toFixed(1)} MB/s` : "--"}
+                            {pc.throughput_mbps ? `${pc.throughput_mbps.toFixed(1)} Mbps` : "--"}
                           </TableCell>
                           <TableCell className="py-1.5 font-mono text-muted-foreground">
                             {pc.rtt_ms ? `${pc.rtt_ms.toFixed(1)} ms` : "--"}

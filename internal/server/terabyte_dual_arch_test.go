@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"lan-deploy/internal/contract"
+	"lan-deploy/internal/iso9660"
 )
 
 func buildMockELF(class byte, fill byte, size int) []byte {
@@ -76,24 +77,24 @@ func buildMockIFL32Archive(t *testing.T, elf32 []byte) []byte {
 	// Sector 16: Primary Volume Descriptor
 	// Sector 17: Root Directory (contains INITRMFS.GZ;1 pointing to sector 18)
 	// Sector 18+: INITRMFS.GZ payload
-	initrdSectors := (len(initrdBytes) + isoSectorSize - 1) / isoSectorSize
-	iso := make([]byte, (18+initrdSectors)*isoSectorSize)
+	initrdSectors := (len(initrdBytes) + iso9660.SectorSize - 1) / iso9660.SectorSize
+	iso := make([]byte, (18+initrdSectors)*iso9660.SectorSize)
 
 	// PVD at sector 16
-	pvd := iso[16*isoSectorSize : 17*isoSectorSize]
+	pvd := iso[16*iso9660.SectorSize : 17*iso9660.SectorSize]
 	pvd[0] = 1
 	copy(pvd[1:6], "CD001")
 	pvd[6] = 1
 	// Root directory record at offset 156 (34 bytes)
 	pvd[156] = 34
 	binary.LittleEndian.PutUint32(pvd[156+2:156+6], 17)
-	binary.LittleEndian.PutUint32(pvd[156+10:156+14], isoSectorSize)
+	binary.LittleEndian.PutUint32(pvd[156+10:156+14], iso9660.SectorSize)
 	pvd[156+25] = 0x02 // directory flag
 	pvd[156+32] = 1
 	pvd[156+33] = 0x00
 
 	// Root directory at sector 17
-	rootDir := iso[17*isoSectorSize : 18*isoSectorSize]
+	rootDir := iso[17*iso9660.SectorSize : 18*iso9660.SectorSize]
 	entryName := "INITRMFS.GZ;1"
 	recLen := 33 + len(entryName)
 	if recLen%2 != 0 {
@@ -107,7 +108,7 @@ func buildMockIFL32Archive(t *testing.T, elf32 []byte) []byte {
 	copy(rootDir[33:33+len(entryName)], entryName)
 
 	// INITRMFS.GZ at sector 18
-	copy(iso[18*isoSectorSize:], initrdBytes)
+	copy(iso[18*iso9660.SectorSize:], initrdBytes)
 
 	// Wrap iflnet.iso inside outer zip (ifl_en_trial.zip)
 	var zipBuf bytes.Buffer

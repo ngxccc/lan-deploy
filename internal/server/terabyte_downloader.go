@@ -21,15 +21,13 @@ import (
 	"time"
 
 	"lan-deploy/internal/contract"
+	"lan-deploy/internal/iso9660"
 )
 
 const (
 	maxTeraByteZipBytes    = 256 * 1024 * 1024 // 256 MiB safety cap for full-download fallback
 	maxTeraByteISOBytes    = 256 * 1024 * 1024 // 256 MiB safety cap for nested iflnet.iso extraction
 	maxTeraByteBinaryBytes = 32 * 1024 * 1024  // 32 MiB cap for extracted imagel ELF
-	isoSectorSize          = 2048
-	maxISODirBytes         = 4 * 1024 * 1024
-	maxISOWalkDepth        = 8
 	eocdSearchTailBytes    = 65536
 	zipEOCDSignature       = 0x06054b50
 	zipCentralDirSignature = 0x02014b50
@@ -107,7 +105,9 @@ func DownloadTeraByteImagel(ctx context.Context, client *http.Client, downloadUR
 		sourceEntry = entry
 		if len(libs) > 0 && detectImagelArch(data) == "386" {
 			libsDest := filepath.Join(filepath.Dir(destPath), filepath.Base(contract.TeraBytePlugin32LibsRelPath))
-			_ = writeFileAtomically(libsDest, libs, 0o644)
+			if err := writeFileAtomically(libsDest, libs, 0o644); err != nil {
+				return TeraByteDownloadResult{}, fmt.Errorf("lưu thư viện runtime 32-bit: %w", err)
+			}
 		}
 	}
 
@@ -168,28 +168,6 @@ func DownloadTeraByteImagelDual(ctx context.Context, client *http.Client, url64,
 	res64.FallbackSizeBytes = res32.SizeBytes
 	res64.FallbackSourceEntry = res32.SourceEntry
 	return res64, nil
-}
-
-// ImportTeraByteImagel imports a user-supplied TeraByte archive (.zip) or raw Linux ELF binary
-// (imagel / imagel64), validates the ELF header, and atomically writes it to destPath.
-func ImportTeraByteImagel(r io.Reader, filename, destPath string) (TeraByteDownloadResult, error) {
-	if strings.TrimSpace(destPath) == "" {
-		return TeraByteDownloadResult{}, errors.New("destination path is required")
-	}
-	binData, sourceEntry, err := readAndExtractUploadedImagel(r, filename)
-	if err != nil {
-		return TeraByteDownloadResult{}, err
-	}
-	if err := writeExecutableAtomically(destPath, binData); err != nil {
-		return TeraByteDownloadResult{}, err
-	}
-	return TeraByteDownloadResult{
-		OK:          true,
-		BinaryPath:  contract.TeraBytePluginRelPath,
-		SizeBytes:   int64(len(binData)),
-		SourceEntry: sourceEntry,
-		Arch:        detectImagelArch(binData),
-	}, nil
 }
 
 type extractedImagel struct {
@@ -302,7 +280,7 @@ func readAndExtractUploadedImagelDual(r io.Reader, filename string) (bin64 *extr
 	var binData []byte
 	var sourceEntry string
 	var libsTarGz []byte
-	if strings.HasSuffix(lowerName, ".iso") || isISO9660File(tmpFile) {
+	if strings.HasSuffix(lowerName, ".iso") || iso9660.IsISO9660(tmpFile) {
 		data, entry, libs, err := extractImagelFromISOReader(tmpFile, written)
 		if err != nil {
 			return nil, nil, fmt.Errorf("không tìm thấy binary imagel trong file ISO: %w", err)
@@ -413,81 +391,6 @@ func extractDualImagelFromZipReader(r io.ReaderAt, size int64) (bin64 *extracted
 	return bin64, bin32, nil
 }
 
-func readAndExtractUploadedImagel(r io.Reader, filename string) ([]byte, string, error) {
-	if r == nil {
-		return nil, "", errors.New("file rỗng")
-	}
-
-	tmpFile, err := os.CreateTemp("", "lan-deploy-terabyte-import-*")
-	if err != nil {
-		return nil, "", fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	defer func() {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-	}()
-
-	written, err := io.Copy(tmpFile, io.LimitReader(r, maxTeraByteZipBytes+1))
-	if err != nil {
-		return nil, "", fmt.Errorf("đọc file tải lên: %w", err)
-	}
-	if written == 0 {
-		return nil, "", errors.New("file tải lên rỗng")
-	}
-	if written > maxTeraByteZipBytes {
-		return nil, "", fmt.Errorf("file vượt quá giới hạn %d MB", maxTeraByteZipBytes/(1024*1024))
-	}
-
-	var magic [4]byte
-	if _, err := tmpFile.ReadAt(magic[:], 0); err != nil && !errors.Is(err, io.EOF) {
-		return nil, "", fmt.Errorf("đọc header file: %w", err)
-	}
-
-	var (
-		binData     []byte
-		sourceEntry string
-	)
-	lowerName := strings.ToLower(strings.TrimSpace(filename))
-	if bytes.Equal(magic[:], []byte{'P', 'K', 0x03, 0x04}) || strings.HasSuffix(lowerName, ".zip") {
-		data, entry, err := extractImagelFromZipReader(tmpFile, written)
-		if err != nil {
-			return nil, "", fmt.Errorf("không tìm thấy binary imagel trong file zip: %w", err)
-		}
-		binData = data
-		sourceEntry = entry
-	} else if strings.HasSuffix(lowerName, ".iso") || isISO9660File(tmpFile) {
-		data, entry, _, err := extractImagelFromISOReader(tmpFile, written)
-		if err != nil {
-			return nil, "", fmt.Errorf("không tìm thấy binary imagel trong file ISO: %w", err)
-		}
-		binData = data
-		sourceEntry = entry
-	} else if bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
-		if written > maxTeraByteBinaryBytes {
-			return nil, "", fmt.Errorf("file imagel vượt quá giới hạn %d MB", maxTeraByteBinaryBytes/(1024*1024))
-		}
-		if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
-			return nil, "", err
-		}
-		binData, err = io.ReadAll(io.LimitReader(tmpFile, maxTeraByteBinaryBytes+1))
-		if err != nil {
-			return nil, "", err
-		}
-		sourceEntry = filepath.Base(strings.TrimSpace(filename))
-		if sourceEntry == "" || sourceEntry == "." || sourceEntry == "/" {
-			sourceEntry = "imagel"
-		}
-	} else {
-		return nil, "", errors.New("chỉ hỗ trợ file .zip / .iso của TeraByte hoặc binary Linux ELF (imagel)")
-	}
-
-	if err := validateELFImagel(binData); err != nil {
-		return nil, "", err
-	}
-	return binData, sourceEntry, nil
-}
-
 func tryRangeExtractImagel(ctx context.Context, client *http.Client, downloadURL string) ([]byte, string, bool) {
 	headReq, err := http.NewRequestWithContext(ctx, http.MethodHead, downloadURL, nil)
 	if err != nil {
@@ -583,11 +486,15 @@ func tryRangeExtractImagel(ctx context.Context, client *http.Client, downloadURL
 		return payload, target.Name, true
 	}
 
-	innerBin, innerName, err := extractImagelFromZipReader(bytes.NewReader(payload), int64(len(payload)))
+	b64, b32, err := extractDualImagelFromZipReader(bytes.NewReader(payload), int64(len(payload)))
 	if err != nil {
 		return nil, "", false
 	}
-	return innerBin, target.Name + " -> " + innerName, true
+	chosen := b64
+	if chosen == nil {
+		chosen = b32
+	}
+	return chosen.Data, target.Name + " -> " + chosen.SourceEntry, true
 }
 
 func fullDownloadExtractImagel(ctx context.Context, client *http.Client, downloadURL string) ([]byte, string, []byte, error) {
@@ -633,60 +540,6 @@ func fullDownloadExtractImagel(ctx context.Context, client *http.Client, downloa
 	return b32.Data, b32.SourceEntry, b32.LibsTarGz, nil
 }
 
-func extractImagelFromZipReader(r io.ReaderAt, size int64) ([]byte, string, error) {
-	zr, err := zip.NewReader(r, size)
-	if err != nil {
-		return nil, "", fmt.Errorf("open zip archive: %w", err)
-	}
-
-	// Pass 1: direct imagel64 / imagel entry.
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if isImagelEntryName(f.Name) {
-			data, err := readZipFileLimited(f)
-			if err != nil {
-				return nil, "", err
-			}
-			return data, f.Name, nil
-		}
-	}
-
-	// Pass 2: nested x64-bin.zip inside TeraByte's ifl_en_trial_x64.zip.
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if strings.EqualFold(path.Base(f.Name), "x64-bin.zip") {
-			innerZip, err := readZipFileLimited(f)
-			if err != nil {
-				return nil, "", err
-			}
-			data, innerName, err := extractImagelFromZipReader(bytes.NewReader(innerZip), int64(len(innerZip)))
-			if err != nil {
-				return nil, "", err
-			}
-			return data, f.Name + " -> " + innerName, nil
-		}
-	}
-
-	// Pass 3: nested iflnet.iso inside TeraByte's 32-bit ifl_en_trial.zip (686).
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if strings.HasSuffix(strings.ToLower(path.Base(f.Name)), ".iso") {
-			data, innerName, _, err := extractImagelFromZippedISO(f)
-			if err == nil {
-				return data, f.Name + " -> " + innerName, nil
-			}
-		}
-	}
-
-	return nil, "", errors.New("không tìm thấy binary imagel / imagel64 trong gói zip TeraByte")
-}
-
 func extractImagelFromZippedISO(f *zip.File) ([]byte, string, []byte, error) {
 	rc, err := f.Open()
 	if err != nil {
@@ -714,46 +567,32 @@ func extractImagelFromZippedISO(f *zip.File) ([]byte, string, []byte, error) {
 	return extractImagelFromISOReader(tmpISO, written)
 }
 
-func isISO9660File(r io.ReaderAt) bool {
-	var sig [6]byte
-	if _, err := r.ReadAt(sig[:], 16*isoSectorSize); err != nil {
-		return false
-	}
-	return sig[0] == 1 && string(sig[1:6]) == "CD001"
-}
-
-// extractImagelFromISOReader parses an ISO9660 filesystem (pure Go stdlib) to locate
-// INITRMFS.GZ and stream-extracts tbu/imagel plus its 32-bit glibc runtime .so libraries
-// (packed as a gzipped tar archive) in a single pass.
+// extractImagelFromISOReader indexes an ISO9660 filesystem via the shared iso9660 module
+// (supporting Joliet, Rock Ridge, and multi-extent files) to locate INITRMFS.GZ and
+// stream-extracts tbu/imagel plus its 32-bit glibc runtime .so libraries in a single pass.
 func extractImagelFromISOReader(r io.ReaderAt, isoSize int64) ([]byte, string, []byte, error) {
-	var pvd [isoSectorSize]byte
-	if _, err := r.ReadAt(pvd[:], 16*isoSectorSize); err != nil {
-		return nil, "", nil, fmt.Errorf("đọc ISO9660 PVD: %w", err)
-	}
-	if pvd[0] != 1 || string(pvd[1:6]) != "CD001" {
-		return nil, "", nil, errors.New("không phải ảnh đĩa ISO9660 hợp lệ")
+	files, err := iso9660.Index(r, isoSize)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("đọc ảnh đĩa ISO9660: %w", err)
 	}
 
-	rootLBA := binary.LittleEndian.Uint32(pvd[156+2 : 156+6])
-	rootSize := binary.LittleEndian.Uint32(pvd[156+10 : 156+14])
-
-	initrdName, initrdLBA, initrdSize, found := findISOFile(r, isoSize, rootLBA, rootSize, 0, func(name string) bool {
-		upper := strings.ToUpper(name)
-		return upper == "INITRMFS.GZ" || upper == "INITRD.GZ" || upper == "INITRAMFS.GZ"
-	})
-	if !found {
+	var match *iso9660.File
+	for _, f := range files {
+		upper := strings.ToUpper(f.Name)
+		if upper == "INITRMFS.GZ" || upper == "INITRD.GZ" || upper == "INITRAMFS.GZ" {
+			if match == nil || f.Path < match.Path {
+				match = f
+			}
+		}
+	}
+	if match == nil {
 		return nil, "", nil, errors.New("không tìm thấy INITRMFS.GZ trong iflnet.iso")
 	}
 
-	offset := int64(initrdLBA) * isoSectorSize
-	if offset < 0 || offset+int64(initrdSize) > isoSize {
-		return nil, "", nil, errors.New("vị trí INITRMFS.GZ trong ISO vượt ngoài kích thước file")
-	}
-
-	sr := io.NewSectionReader(r, offset, int64(initrdSize))
-	gz, err := gzip.NewReader(sr)
+	initrdReader := iso9660.OpenReader(r, match.Extents, match.Size)
+	gz, err := gzip.NewReader(initrdReader)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("giải nén gzip %s: %w", initrdName, err)
+		return nil, "", nil, fmt.Errorf("giải nén gzip %s: %w", match.Path, err)
 	}
 	defer func() { _ = gz.Close() }()
 
@@ -761,62 +600,7 @@ func extractImagelFromISOReader(r io.ReaderAt, isoSize int64) ([]byte, string, [
 	if err != nil {
 		return nil, "", nil, err
 	}
-	return data, initrdName + " -> " + cpioName, libsTarGz, nil
-}
-
-func findISOFile(r io.ReaderAt, isoSize int64, dirLBA, dirSize uint32, depth int, match func(string) bool) (string, uint32, uint32, bool) {
-	if depth > maxISOWalkDepth || dirSize == 0 || dirSize > maxISODirBytes {
-		return "", 0, 0, false
-	}
-	dirOff := int64(dirLBA) * isoSectorSize
-	if dirOff < 0 || dirOff+int64(dirSize) > isoSize {
-		return "", 0, 0, false
-	}
-	buf := make([]byte, dirSize)
-	if _, err := r.ReadAt(buf, dirOff); err != nil {
-		return "", 0, 0, false
-	}
-
-	pos := 0
-	for pos < len(buf) {
-		recLen := int(buf[pos])
-		if recLen == 0 {
-			// Advance to next 2048-byte sector boundary.
-			pos = ((pos / isoSectorSize) + 1) * isoSectorSize
-			continue
-		}
-		if recLen < 33 || pos+recLen > len(buf) {
-			break
-		}
-		entryLBA := binary.LittleEndian.Uint32(buf[pos+2 : pos+6])
-		entrySize := binary.LittleEndian.Uint32(buf[pos+10 : pos+14])
-		flags := buf[pos+25]
-		nameLen := int(buf[pos+32])
-		if 33+nameLen > recLen {
-			pos += recLen
-			continue
-		}
-		rawName := string(buf[pos+33 : pos+33+nameLen])
-		pos += recLen
-		if rawName == "\x00" || rawName == "\x01" {
-			continue
-		}
-		cleanName := rawName
-		if idx := strings.IndexByte(cleanName, ';'); idx >= 0 {
-			cleanName = cleanName[:idx]
-		}
-		cleanName = strings.TrimSuffix(cleanName, ".")
-		isDir := (flags & 0x02) != 0
-		if !isDir && match(cleanName) {
-			return cleanName, entryLBA, entrySize, true
-		}
-		if isDir {
-			if foundName, lba, sz, ok := findISOFile(r, isoSize, entryLBA, entrySize, depth+1, match); ok {
-				return cleanName + "/" + foundName, lba, sz, true
-			}
-		}
-	}
-	return "", 0, 0, false
+	return data, match.Name + " -> " + cpioName, libsTarGz, nil
 }
 
 // isImagel32RuntimeLib matches the essential 32-bit glibc/C++/ncurses/zstd/TLS shared libraries
@@ -1136,6 +920,10 @@ func writeFileAtomically(destPath string, data []byte, perm os.FileMode) error {
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("cấp quyền file %s: %w", filepath.Base(destPath), err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("đồng bộ file %s: %w", filepath.Base(destPath), err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("đóng file tạm %s: %w", filepath.Base(destPath), err)

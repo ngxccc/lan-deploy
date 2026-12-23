@@ -103,7 +103,7 @@ jobs:
       - name: Prepare APT cache & base tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y -qq zstd binutils
+          sudo apt-get install --no-install-recommends -y -qq zstd binutils cpio
 
       - name: Extract kernel & trim modules
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -190,15 +190,29 @@ jobs:
           check_elf dist/lan-deploy
           INSPECT_DIR="$(mktemp -d /tmp/isa-check.XXXXXX)"
           trap 'rm -rf "${INSPECT_DIR}"' EXIT
-          zstd -dc bootassets/initramfs.cpio.zst | (cd "${INSPECT_DIR}" && cpio -idmu --quiet             ./usr/local/bin/lan-deploy             './lib64/ld-linux-x86-64.so.2'             './lib/x86_64-linux-gnu/*'             './usr/bin/hivexregedit' 2>/dev/null || true)
+          zstd -dc bootassets/initramfs.cpio.zst | (cd "${INSPECT_DIR}" && cpio -idmu --quiet \
+            'usr/local/bin/lan-deploy' './usr/local/bin/lan-deploy' \
+            'lib64/ld-linux-x86-64.so.2' './lib64/ld-linux-x86-64.so.2' \
+            'lib/x86_64-linux-gnu/*' './lib/x86_64-linux-gnu/*' \
+            'usr/bin/hivexregedit' './usr/bin/hivexregedit' \
+            'usr/bin/hivexget' './usr/bin/hivexget')
           checked=0
-          for bin in             "${INSPECT_DIR}/usr/local/bin/lan-deploy"             "${INSPECT_DIR}/lib64/ld-linux-x86-64.so.2"             "${INSPECT_DIR}/usr/bin/hivexregedit"             "${INSPECT_DIR}"/lib/x86_64-linux-gnu/*; do
+          for bin in \
+            "${INSPECT_DIR}/usr/local/bin/lan-deploy" \
+            "${INSPECT_DIR}/lib64/ld-linux-x86-64.so.2" \
+            "${INSPECT_DIR}/usr/bin/hivexregedit" \
+            "${INSPECT_DIR}/usr/bin/hivexget" \
+            "${INSPECT_DIR}"/lib/x86_64-linux-gnu/*; do
             if [[ -f "$bin" ]]; then
               check_elf "$bin"
               checked=$((checked + 1))
             fi
           done
-          test "${checked}" -ge 10
+          if [[ "${checked}" -lt 12 ]]; then
+            echo "FATAL: expected at least 12 ELF binaries/libs inside initramfs, found ${checked}" >&2
+            find "${INSPECT_DIR}" -maxdepth 4 >&2 || true
+            exit 1
+          fi
           echo "==> Verified ${checked} ELF binaries/libs via readelf -n (baseline x86-64, zero x86-64-v3/v4)"
 
       - name: Verify outputs

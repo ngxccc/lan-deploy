@@ -100,11 +100,15 @@ jobs:
             bootassets/grubx64.efi
           key: bootassets-v2-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/fetch-bootassets.sh') }}
 
+      - name: Prepare APT cache & base tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y -qq zstd binutils
+
       - name: Extract kernel & trim modules
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
           META_PKG="linux-image-generic-hwe-24.04"
           if ! apt-cache show "${META_PKG}" >/dev/null 2>&1; then
             META_PKG="linux-image-generic"
@@ -150,9 +154,7 @@ jobs:
 
       - name: Fetch bootassets
         if: steps.bootassets-cache.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update -qq
-          ./scripts/fetch-bootassets.sh --no-kernel
+        run: ./scripts/fetch-bootassets.sh --no-kernel
 
       - name: Resolve kernel version
         id: kernel-ver
@@ -168,20 +170,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: bootassets/initramfs.cpio.zst
-          key: initramfs-v4-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
+          key: initramfs-v4-${{ runner.os }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/clientutil/**', '!internal/clientutil/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
 
       - name: Build initramfs
         if: steps.initramfs-cache.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd binutils
-          ./scripts/build-initramfs.sh --modules-dir "${{ steps.kernel-ver.outputs.modules_dir }}"
+        run: ./scripts/build-initramfs.sh --modules-dir "${{ steps.kernel-ver.outputs.modules_dir }}"
 
       - name: Verify no x86-64-v3 ISA requirement
         run: |
           set -euo pipefail
-          command -v readelf >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq binutils zstd)
-          command -v zstd >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
           check_elf() {
             local f="$1"
             if readelf -n "$f" 2>/dev/null | grep -Eqi 'x86-64-v[34]'; then
@@ -347,7 +344,7 @@ jobs:
 
       - name: Audit built binary with govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
           govulncheck -mode binary dist/lan-deploy
 
       - name: Hivex E2E

@@ -52,7 +52,7 @@ func TestDetectLegacyPathsAndDoctorWarning(t *testing.T) {
 	rep := RunDoctor(DoctorOptions{RootDir: root, HTTPPort: 8080, GOOS: "linux", GOARCH: "amd64"})
 	found := false
 	for _, c := range rep.Checks {
-		if c.Name == "legacy_paths" && c.Status == "warn" && strings.Contains(c.Detail, "custom/plugins/imagel") {
+		if c.Name == "legacy_paths" && c.Status == "warn" && strings.Contains(c.Detail, "custom/plugins/imagel64") {
 			found = true
 			break
 		}

@@ -19,7 +19,7 @@ set -euo pipefail
 #   ALPINE_VERSION      Alpine release branch (default: 3.24)
 #   ALPINE_MINIROOT_VER Alpine minirootfs version (default: 3.24.4)
 #   KERNEL_MODULES_DIR  Optional path to /lib/modules/<ver> matching bootassets/vmlinuz
-#   EMBED_IMAGEL        Set to 1 to embed custom/plugins/imagel directly into initramfs (default: 0; fetched over HTTP at runtime)
+#   EMBED_IMAGEL        Set to 1 to embed custom/plugins/imagel64 directly into initramfs (default: 0; fetched over HTTP at runtime)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -272,9 +272,9 @@ inject_common_files() {
     chmod 755 "${rootfs}/usr/share/udhcpc/default.script"
 
     # Optional TeraByte imagel embedding (disabled by default; normally fetched from server over HTTP)
-    if [[ "${EMBED_IMAGEL}" -eq 1 && -f "${ROOT_DIR}/custom/plugins/imagel" ]]; then
-        echo "==> Embedding custom/plugins/imagel into /usr/local/bin/imagel (EMBED_IMAGEL=1)"
-        cp -f "${ROOT_DIR}/custom/plugins/imagel" "${rootfs}/usr/local/bin/imagel"
+    if [[ "${EMBED_IMAGEL}" -eq 1 && -f "${ROOT_DIR}/custom/plugins/imagel64" ]]; then
+        echo "==> Embedding custom/plugins/imagel64 into /usr/local/bin/imagel (EMBED_IMAGEL=1)"
+        cp -f "${ROOT_DIR}/custom/plugins/imagel64" "${rootfs}/usr/local/bin/imagel"
         chmod 755 "${rootfs}/usr/local/bin/imagel"
     fi
 

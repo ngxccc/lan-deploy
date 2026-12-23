@@ -63,7 +63,7 @@ func setupTestDataDir(t *testing.T, withImagel bool) string {
 	}
 
 	if withImagel {
-		if err := os.WriteFile(filepath.Join(dir, "custom", "plugins", "imagel"), []byte("#!/bin/sh\necho imagel\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "custom", "plugins", "imagel64"), []byte("#!/bin/sh\necho imagel\n"), 0o755); err != nil {
 			t.Fatalf("write imagel: %v", err)
 		}
 	}
@@ -418,7 +418,7 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	if pollResp.Task.ImageURL != "http://192.168.10.5:8080/images/NVT.TBI" {
 		t.Fatalf("unexpected ImageURL: %s", pollResp.Task.ImageURL)
 	}
-	if pollResp.Task.PluginURL != "http://192.168.10.5:8080/plugins/imagel" {
+	if pollResp.Task.PluginURL != "http://192.168.10.5:8080/plugins/imagel64" {
 		t.Fatalf("unexpected PluginURL: %s", pollResp.Task.PluginURL)
 	}
 	if pollResp.Task.BCDTemplateURL != "http://192.168.10.5:8080/boot/bcd/uefi" {
@@ -456,7 +456,7 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	}
 
 	// 7. Path traversal protection
-	reqTrav, _ := http.NewRequest(http.MethodGet, ts.URL+"/images/%2e%2e/custom/plugins/imagel", nil)
+	reqTrav, _ := http.NewRequest(http.MethodGet, ts.URL+"/images/%2e%2e/custom/plugins/imagel64", nil)
 	resp, err = http.DefaultClient.Do(reqTrav)
 	if err != nil {
 		t.Fatalf("traversal request error: %v", err)

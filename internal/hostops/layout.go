@@ -52,7 +52,7 @@ func DetectLegacyPaths(rootDir string) []string {
 		dest string
 	}
 	rules := []legacyRule{
-		{rel: filepath.Join("plugins", "terabyte", "imagel"), dest: "custom/plugins/imagel"},
+		{rel: filepath.Join("plugins", "terabyte", "imagel"), dest: "custom/plugins/imagel64"},
 		{rel: "postinstall", dest: "custom/postinstall/"},
 		{rel: filepath.Join("bootassets", "winpe"), dest: "custom/winpe/"},
 	}

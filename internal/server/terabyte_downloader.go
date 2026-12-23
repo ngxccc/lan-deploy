@@ -135,7 +135,7 @@ func DownloadTeraByteImagel(ctx context.Context, client *http.Client, downloadUR
 	}, nil
 }
 
-// DownloadTeraByteImagelDual downloads both the 64-bit (custom/plugins/imagel) and 32-bit
+// DownloadTeraByteImagelDual downloads both the 64-bit (custom/plugins/imagel64) and 32-bit
 // (custom/plugins/imagel32, for legacy non-AVX CPUs) TeraByte imagel binaries side-by-side.
 // If url32 is empty, only url64 is downloaded. If one succeeds and the other fails,
 // the succeeded binary is kept and FallbackWarning describes the partial failure.
@@ -202,7 +202,7 @@ type extractedImagel struct {
 // ImportTeraByteImagelDual imports a TeraByte archive (.zip, including ifl_en_trial_x64.zip
 // and ifl_en_trial.zip), .iso, or raw Linux ELF binary and routes each discovered binary by
 // ELF architecture without clobbering the other architecture:
-//   - ELF64 -> custom/plugins/imagel
+//   - ELF64 -> custom/plugins/imagel64
 //   - ELF32 -> custom/plugins/imagel32
 //
 // If a single uploaded .zip contains both ELF64 and ELF32 binaries (for example a combined zip

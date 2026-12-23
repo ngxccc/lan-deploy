@@ -73,7 +73,7 @@ func TestDownloadTeraByteImagelRangeAndFallback(t *testing.T) {
 	}))
 	defer rangeSrv.Close()
 
-	dest1 := filepath.Join(t.TempDir(), "custom", "plugins", "imagel")
+	dest1 := filepath.Join(t.TempDir(), "custom", "plugins", "imagel64")
 	res1, err := DownloadTeraByteImagel(context.Background(), rangeSrv.Client(), rangeSrv.URL+"/ifl_en_trial_x64.zip", dest1)
 	if err != nil {
 		t.Fatalf("Range download failed: %v", err)
@@ -101,7 +101,7 @@ func TestDownloadTeraByteImagelRangeAndFallback(t *testing.T) {
 	}))
 	defer noRangeSrv.Close()
 
-	dest2 := filepath.Join(t.TempDir(), "custom", "plugins", "imagel")
+	dest2 := filepath.Join(t.TempDir(), "custom", "plugins", "imagel64")
 	res2, err := DownloadTeraByteImagel(context.Background(), noRangeSrv.Client(), noRangeSrv.URL+"/ifl_en_trial_x64.zip", dest2)
 	if err != nil {
 		t.Fatalf("Fallback download failed: %v", err)
@@ -161,8 +161,8 @@ func TestHandleDownloadTeraBytePluginEndpoint(t *testing.T) {
 		t.Fatalf("unexpected response: %+v", res)
 	}
 
-	// Verify file exists at custom/plugins/imagel and ScanPlugins reports Available=true.
-	savedPath := filepath.Join(rootDir, "custom", "plugins", "imagel")
+	// Verify file exists at custom/plugins/imagel64 and ScanPlugins reports Available=true.
+	savedPath := filepath.Join(rootDir, "custom", "plugins", "imagel64")
 	if _, err := os.Stat(savedPath); err != nil {
 		t.Fatalf("expected saved plugin at %s: %v", savedPath, err)
 	}

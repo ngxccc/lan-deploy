@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"lan-deploy/internal/contract"
 )
@@ -224,5 +225,42 @@ func TestSnapshotIncludesWindowsRunnerMSIAndBuiltinTasks(t *testing.T) {
 	}
 	if len(snap.PostInstall.Scripts) != 2 || snap.PostInstall.Scripts[0].Name != "01-7zip.msi" || snap.PostInstall.Scripts[1].Name != "02-custom.ps1" {
 		t.Fatalf("expected .msi and .ps1 auto-scanned (excluding .exe), got %+v", snap.PostInstall.Scripts)
+	}
+}
+
+func TestWindowsRunnerResolverTTLCache(t *testing.T) {
+	expDir := t.TempDir()
+	expPath := filepath.Join(expDir, "lan-deploy-agent.exe")
+	peV1 := buildValidTestPE([]byte("runner-v1"))
+	if err := os.WriteFile(expPath, peV1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := NewWindowsRunnerResolver(expPath, "", "v1.0.0")
+	res.selfExe = func() (string, error) { return filepath.Join(t.TempDir(), "lan-deploy"), nil }
+	now := res.currentTime()
+	res.now = func() time.Time { return now }
+
+	p1, m1 := res.Resolve()
+	if !m1.Available || p1 != expPath || m1.SizeBytes != int64(len(peV1)) {
+		t.Fatalf("unexpected initial Resolve: path=%q meta=%+v", p1, m1)
+	}
+
+	// Overwrite binary within 10s TTL -> cached metadata must be returned.
+	peV2 := buildValidTestPE([]byte("runner-v2-longer"))
+	if err := os.WriteFile(expPath, peV2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(5 * time.Second)
+	_, m2 := res.Resolve()
+	if m2.SizeBytes != m1.SizeBytes || m2.SHA256 != m1.SHA256 {
+		t.Fatalf("expected cached meta within 10s TTL, got %+v want %+v", m2, m1)
+	}
+
+	// Advance past 10s TTL -> must re-stat and re-hash.
+	now = now.Add(6 * time.Second)
+	_, m3 := res.Resolve()
+	if m3.SizeBytes != int64(len(peV2)) || m3.SHA256 == m1.SHA256 {
+		t.Fatalf("expected refreshed meta after 10s TTL, got %+v", m3)
 	}
 }

@@ -7,11 +7,29 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/imager"
 )
+
+var copyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1<<20) // 1 MiB
+		return &b
+	},
+}
+
+func copyWithPool(dst io.Writer, src io.Reader) (int64, error) {
+	bp, ok := copyBufPool.Get().(*[]byte)
+	if !ok || bp == nil {
+		b := make([]byte, 1<<20)
+		bp = &b
+	}
+	defer copyBufPool.Put(bp)
+	return io.CopyBuffer(dst, src, *bp)
+}
 
 // ValidateCaptureOutputName delegates to contract.ValidateCaptureOutputName.
 func ValidateCaptureOutputName(raw string) (string, error) {
@@ -61,12 +79,17 @@ func PromoteCapturedWIM(capturesDir, imagesDir, outputName string) (string, erro
 		_ = in.Close()
 		return "", fmt.Errorf("tạo file đích %s thất bại: %w", tmpDst, err)
 	}
-	_, copyErr := io.Copy(out, in)
+	_, copyErr := copyWithPool(out, in)
+	syncErr := out.Sync()
 	closeOutErr := out.Close()
 	_ = in.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmpDst)
 		return "", fmt.Errorf("sao chép file capture sang images/ thất bại: %w", copyErr)
+	}
+	if syncErr != nil {
+		_ = os.Remove(tmpDst)
+		return "", fmt.Errorf("đồng bộ file đích %s thất bại: %w", tmpDst, syncErr)
 	}
 	if closeOutErr != nil {
 		_ = os.Remove(tmpDst)

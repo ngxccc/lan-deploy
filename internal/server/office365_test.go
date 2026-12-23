@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"lan-deploy/internal/contract"
 )
@@ -101,5 +102,40 @@ func TestRenderOffice365InstallCmdAutoFallback(t *testing.T) {
 	}
 	if !strings.Contains(autoHTTPOnly, "/api/postinstall/files?kind=office365") {
 		t.Errorf("auto without SMB missing HTTP download flow")
+	}
+}
+
+func TestOffice365ManagerTTLCache(t *testing.T) {
+	postDir := t.TempDir()
+	officeDir := filepath.Join(postDir, "office365")
+	_ = os.MkdirAll(filepath.Join(officeDir, "Office", "Data"), 0o755)
+	_ = os.WriteFile(filepath.Join(officeDir, "setup.exe"), []byte("MZ-odt"), 0o755)
+	cabPath := filepath.Join(officeDir, "Office", "Data", "v64.cab")
+	_ = os.WriteFile(cabPath, []byte("1234567890"), 0o644)
+
+	mgr := NewOffice365Manager(postDir)
+	now := mgr.currentTime()
+	mgr.now = func() time.Time { return now }
+
+	st1 := mgr.Status("192.168.1.10", 8080, "")
+	if !st1.Ready || st1.TotalBytes != 16 {
+		t.Fatalf("expected initial ready status TotalBytes=16, got %+v", st1)
+	}
+
+	// Modify nested file content (parent dir mtime unchanged) within 30s TTL -> must serve cached result.
+	if err := os.WriteFile(cabPath, []byte("1234567890-EXTRA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(15 * time.Second)
+	st2 := mgr.Status("192.168.1.10", 8080, "")
+	if st2.TotalBytes != 16 {
+		t.Fatalf("expected cached TotalBytes=16 within 30s TTL, got %d", st2.TotalBytes)
+	}
+
+	// Advance past 30s TTL -> must re-scan and observe new size.
+	now = now.Add(20 * time.Second)
+	st3 := mgr.Status("192.168.1.10", 8080, "")
+	if st3.TotalBytes != 22 {
+		t.Fatalf("expected refreshed TotalBytes=22 after 30s TTL, got %d", st3.TotalBytes)
 	}
 }

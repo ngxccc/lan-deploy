@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lan-deploy/internal/contract"
@@ -22,24 +23,33 @@ type winAgentRecord struct {
 	logText    string
 }
 
+type winAgentSnapshotCache struct {
+	agents      []contract.WinAgentStatus
+	onlineCount int
+	busyCount   int
+}
+
 // WinAgentManager tracks already-installed Windows machines running `lan-deploy-agent.exe winagent`,
 // queues remote batch jobs, stores capped execution logs, and builds filtered post-install manifests.
 type WinAgentManager struct {
-	mu      sync.RWMutex
-	queue   *QueueManager
-	agents  map[string]*winAgentRecord
-	order   []string
-	jobSeq  uint64
-	nowFunc func() time.Time
+	mu        sync.RWMutex
+	queue     *QueueManager
+	agents    map[string]*winAgentRecord
+	order     []string
+	jobSeq    uint64
+	nowFunc   func() time.Time
+	snapCache atomic.Pointer[winAgentSnapshotCache]
 }
 
 // NewWinAgentManager constructs a WinAgentManager optionally linked to QueueManager for machine naming & config.
 func NewWinAgentManager(queue *QueueManager) *WinAgentManager {
-	return &WinAgentManager{
+	m := &WinAgentManager{
 		queue:   queue,
 		agents:  make(map[string]*winAgentRecord),
 		nowFunc: time.Now,
 	}
+	m.snapCache.Store(&winAgentSnapshotCache{agents: []contract.WinAgentStatus{}})
+	return m
 }
 
 func (m *WinAgentManager) now() time.Time {
@@ -103,6 +113,7 @@ func (m *WinAgentManager) Register(reg contract.WinAgentRegistration) (contract.
 	if rec.status.State == contract.WinAgentStateOffline || rec.status.State == "" {
 		rec.status.State = contract.WinAgentStateOnline
 	}
+	m.rebuildSnapshotLocked(now)
 	return cloneWinAgentStatus(rec.status), nil
 }
 
@@ -119,8 +130,10 @@ func (m *WinAgentManager) Poll(id string) (contract.WinAgentPollResponse, bool) 
 		return contract.WinAgentPollResponse{ServerTime: now.Unix()}, false
 	}
 	rec.status.LastSeen = now
+	dirty := false
 	if rec.status.State == contract.WinAgentStateOffline {
 		rec.status.State = contract.WinAgentStateOnline
+		dirty = true
 	}
 
 	resp := contract.WinAgentPollResponse{ServerTime: now.Unix()}
@@ -139,6 +152,10 @@ func (m *WinAgentManager) Poll(id string) (contract.WinAgentPollResponse, bool) 
 		rec.status.LastError = ""
 		rec.status.Warnings = nil
 		resp.Job = &job
+		dirty = true
+	}
+	if dirty {
+		m.rebuildSnapshotLocked(now)
 	}
 	return resp, true
 }
@@ -188,6 +205,7 @@ func (m *WinAgentManager) ReportProgress(id string, upd contract.WinAgentProgres
 					break
 				}
 			}
+			m.rebuildSnapshotLocked(now)
 			return cloneWinAgentStatus(rec.status), true
 		}
 		rec.status.State = contract.WinAgentStateOnline
@@ -201,6 +219,7 @@ func (m *WinAgentManager) ReportProgress(id string, upd contract.WinAgentProgres
 			rec.status.State = contract.WinAgentStateBusy
 		}
 	}
+	m.rebuildSnapshotLocked(now)
 	return cloneWinAgentStatus(rec.status), true
 }
 
@@ -208,6 +227,7 @@ func (m *WinAgentManager) ReportProgress(id string, upd contract.WinAgentProgres
 func (m *WinAgentManager) SaveLog(id, content string) bool {
 	normID := normalizeClientID(id)
 	content = string(contract.TrimUTF8Tail([]byte(content), contract.MaxPostInstallLogBytes))
+	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := m.agents[normID]
@@ -216,7 +236,8 @@ func (m *WinAgentManager) SaveLog(id, content string) bool {
 	}
 	rec.logText = content
 	rec.status.HasLog = strings.TrimSpace(content) != ""
-	rec.status.LastSeen = m.now()
+	rec.status.LastSeen = now
+	m.rebuildSnapshotLocked(now)
 	return true
 }
 
@@ -356,6 +377,7 @@ func (m *WinAgentManager) Dispatch(
 	defer m.mu.Unlock()
 
 	var resp contract.WinAgentDispatchResponse
+	offlineTransition := false
 	seen := make(map[string]bool, len(req.AgentIDs))
 	for _, rawID := range req.AgentIDs {
 		id := normalizeClientID(rawID)
@@ -370,7 +392,10 @@ func (m *WinAgentManager) Dispatch(
 			continue
 		}
 		if rec.status.State == contract.WinAgentStateOffline || now.Sub(rec.status.LastSeen) > winAgentOfflineAfter {
-			rec.status.State = contract.WinAgentStateOffline
+			if rec.status.State != contract.WinAgentStateOffline {
+				rec.status.State = contract.WinAgentStateOffline
+				offlineTransition = true
+			}
 			resp.Skipped = append(resp.Skipped, rec.status.DisplayName+" (đang ngoại tuyến)")
 			continue
 		}
@@ -405,17 +430,30 @@ func (m *WinAgentManager) Dispatch(
 		rec.pendingJob = job
 		resp.Dispatched++
 	}
+	if offlineTransition {
+		m.rebuildSnapshotLocked(now)
+	}
 	return resp, nil
 }
 
-// Snapshot returns a sorted list of tracked Windows agents and live online/busy counters.
-func (m *WinAgentManager) Snapshot() (agents []contract.WinAgentStatus, onlineCount int, busyCount int) {
-	now := m.now()
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *WinAgentManager) needsSnapshotTransition(snap *winAgentSnapshotCache, now time.Time) bool {
+	for i := range snap.agents {
+		age := now.Sub(snap.agents[i].LastSeen)
+		if age > winAgentPurgeAfter {
+			return true
+		}
+		if age > winAgentOfflineAfter && snap.agents[i].State != contract.WinAgentStateOffline {
+			return true
+		}
+	}
+	return false
+}
 
-	agents = make([]contract.WinAgentStatus, 0, len(m.order))
+func (m *WinAgentManager) rebuildSnapshotLocked(now time.Time) *winAgentSnapshotCache {
+	agents := make([]contract.WinAgentStatus, 0, len(m.order))
 	keptOrder := m.order[:0]
+	onlineCount := 0
+	busyCount := 0
 	for _, id := range m.order {
 		rec, ok := m.agents[id]
 		if !ok {
@@ -443,7 +481,28 @@ func (m *WinAgentManager) Snapshot() (agents []contract.WinAgentStatus, onlineCo
 	sort.SliceStable(agents, func(i, j int) bool {
 		return strings.ToLower(agents[i].DisplayName) < strings.ToLower(agents[j].DisplayName)
 	})
-	return agents, onlineCount, busyCount
+	snap := &winAgentSnapshotCache{
+		agents:      agents,
+		onlineCount: onlineCount,
+		busyCount:   busyCount,
+	}
+	m.snapCache.Store(snap)
+	return snap
+}
+
+// Snapshot returns a sorted list of tracked Windows agents and live online/busy counters.
+// Fast path is wait-free via atomic.Pointer and avoids locking or sorting unless an agent
+// crosses an offline/purge time boundary.
+func (m *WinAgentManager) Snapshot() (agents []contract.WinAgentStatus, onlineCount int, busyCount int) {
+	now := m.now()
+	if snap := m.snapCache.Load(); snap != nil && !m.needsSnapshotTransition(snap, now) {
+		return snap.agents, snap.onlineCount, snap.busyCount
+	}
+
+	m.mu.Lock()
+	snap := m.rebuildSnapshotLocked(now)
+	m.mu.Unlock()
+	return snap.agents, snap.onlineCount, snap.busyCount
 }
 
 // BuildCustomWinAgentManifest builds a PostInstallManifest directly from explicit per-item selections

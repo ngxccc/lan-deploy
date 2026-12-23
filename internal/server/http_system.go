@@ -97,7 +97,7 @@ func (h *HTTPHandler) handleRuntimeNetwork(w http.ResponseWriter, r *http.Reques
 				st.BusyReason = reason
 			}
 		}
-		h.BroadcastSnapshot()
+		h.notifyStateChange()
 		writeJSON(w, http.StatusOK, st)
 	default:
 		writeMethodNotAllowed(w, http.MethodGet+", "+http.MethodPost)

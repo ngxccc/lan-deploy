@@ -35,7 +35,7 @@ import { PxeStatusBadge } from "@/components/pxe-status-badge";
 import { apiRequest, formatDhcpMode, getOnlineWinCount } from "@/lib/api";
 import { runServerAction, serverClient } from "@/lib/server-client";
 import { useAppRoute } from "@/lib/router";
-import type { AuthStatus, ConsoleLogEntry, ServerSnapshot } from "@/types/api";
+import type { AuthStatus, ClientDelta, ConsoleLogEntry, ServerSnapshot } from "@/types/api";
 import { OverviewView, type NavSection } from "@/views/overview-view";
 import { PXEWorkflowView } from "@/views/pxe-workflow-view";
 import { SystemView } from "@/views/system-view";
@@ -145,6 +145,7 @@ export function App() {
   const [snapshot, setSnapshot] = useState<ServerSnapshot | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLogEntry[]>([]);
   const maxConsoleEntriesRef = useRef(500);
+  const snapshotRevRef = useRef<number | null>(null);
   const { section, subtab, navigate: handleNavigate } = useAppRoute();
   const [dark, setDark] = useState(() => {
     if (typeof window === "undefined") return true;
@@ -168,6 +169,9 @@ export function App() {
   const loadSnapshot = useCallback(async () => {
     try {
       const data = await apiRequest<ServerSnapshot>("/api/snapshot");
+      if (typeof data.rev === "number") {
+        snapshotRevRef.current = data.rev;
+      }
       setSnapshot(data);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể tải dữ liệu máy chủ");
@@ -225,19 +229,82 @@ export function App() {
     loadSnapshot();
     loadConsoleLogs();
 
-    const es = new EventSource("/api/events");
-    es.onmessage = (ev) => {
+    const applyFullSnapshot = (raw: string) => {
       try {
-        const parsed = JSON.parse(ev.data);
-        if (parsed && typeof parsed === "object") {
-          if ("dhcp_mode" in parsed && "config" in parsed) {
-            setSnapshot(parsed as ServerSnapshot);
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && "dhcp_mode" in parsed && "config" in parsed) {
+          const snap = parsed as ServerSnapshot;
+          if (typeof snap.rev === "number") {
+            snapshotRevRef.current = snap.rev;
           }
+          setSnapshot(snap);
         }
       } catch {
         // ignore non-JSON keepalive
       }
     };
+
+    const es = new EventSource("/api/events");
+    es.onmessage = (ev) => applyFullSnapshot(ev.data);
+    es.addEventListener("snapshot", (ev) => {
+      applyFullSnapshot((ev as MessageEvent).data);
+    });
+    es.addEventListener("client_delta", (ev) => {
+      try {
+        const delta = JSON.parse((ev as MessageEvent).data) as ClientDelta;
+        if (!delta || typeof delta.base_rev !== "number" || typeof delta.rev !== "number") {
+          return;
+        }
+        if (snapshotRevRef.current === null || snapshotRevRef.current !== delta.base_rev) {
+          void loadSnapshot();
+          return;
+        }
+        snapshotRevRef.current = delta.rev;
+        setSnapshot((prev) => {
+          if (!prev) {
+            void loadSnapshot();
+            return prev;
+          }
+          let nextClients = prev.clients ?? [];
+          if (
+            (delta.clients && delta.clients.length > 0) ||
+            (delta.removed_ids && delta.removed_ids.length > 0)
+          ) {
+            const removed = new Set(delta.removed_ids ?? []);
+            const updates = new Map((delta.clients ?? []).map((c) => [c.id, c]));
+            const seen = new Set<string>();
+            const merged = [];
+            for (const c of nextClients) {
+              if (removed.has(c.id)) continue;
+              const upd = updates.get(c.id);
+              seen.add(c.id);
+              // Preserve unchanged object references so React.memo skips re-rendering idle rows.
+              merged.push(upd ?? c);
+            }
+            for (const c of delta.clients ?? []) {
+              if (!seen.has(c.id) && !removed.has(c.id)) {
+                merged.push(c);
+              }
+            }
+            nextClients = merged;
+          }
+          return {
+            ...prev,
+            rev: delta.rev,
+            clients: nextClients,
+            ...(typeof delta.active_slots === "number"
+              ? { active_slots: delta.active_slots }
+              : {}),
+            ...(typeof delta.max_slots === "number" ? { max_slots: delta.max_slots } : {}),
+            ...(delta.multicast ? { multicast: delta.multicast } : {}),
+            ...(delta.network ? { network: delta.network } : {}),
+            ...(delta.server_time ? { server_time: delta.server_time } : {}),
+          };
+        });
+      } catch {
+        void loadSnapshot();
+      }
+    });
     es.addEventListener("console", (ev) => {
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as ConsoleLogEntry;

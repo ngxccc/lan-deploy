@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { FolderArchive, Layers, Play, Save, Settings2 } from "lucide-react";
 import { Button, Tabs, TabsContent, TabsList, TabsTrigger } from "@/index";
 import { LogViewerDialog } from "@/components/log-viewer-dialog";
@@ -45,6 +45,10 @@ export function PXEWorkflowView({
   const [wingetCustomText, setWingetCustomText] = useState("");
   const [selectedDisks, setSelectedDisks] = useState<Record<string, string>>({});
   const [hwClient, setHwClient] = useState<ClientStatus | null>(null);
+
+  const handleSelectDisk = useCallback((id: string, path: string) => {
+    setSelectedDisks((prev) => ({ ...prev, [id]: path }));
+  }, []);
 
   const clearPendingInputs = () => {
     setSmbPasswordInput("");
@@ -127,9 +131,7 @@ export function PXEWorkflowView({
             selectedDisks={selectedDisks}
             probingMulticast={actions.probingMulticast}
             togglingMulticast={actions.togglingMulticast}
-            onSelectDisk={(id, path) =>
-              setSelectedDisks((prev) => ({ ...prev, [id]: path }))
-            }
+            onSelectDisk={handleSelectDisk}
             onApproveClient={actions.handleApproveClient}
             onSetClientLayout={actions.handleSetClientLayout}
             onStartCapture={actions.handleStartCapture}

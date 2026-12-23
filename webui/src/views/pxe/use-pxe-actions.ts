@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { toast } from "@/index";
 import {
   clientLabel,
@@ -62,6 +62,9 @@ export function usePXEActions({
   const [logModalTitle, setLogModalTitle] = useState("");
   const [logModalText, setLogModalText] = useState("");
 
+  const latestRef = useRef({ selectedDisks, onRefreshSnapshot });
+  latestRef.current = { selectedDisks, onRefreshSnapshot };
+
   async function handleSaveConfig() {
     setSaving(true);
     const extraWinget = wingetCustomText
@@ -110,20 +113,23 @@ export function usePXEActions({
     });
   }
 
-  function handleApproveClient(
-    c: ClientStatus,
-    opts?: { force_unicast?: boolean; allow_removable_disk?: boolean }
-  ) {
-    const disk = resolveClientDisk(c, selectedDisks);
-    const name = clientLabel(c);
-    void runServerAction(() => serverClient.approveClient(c.id, disk, opts), {
-      successMessage: opts?.force_unicast
-        ? `Đã duyệt tách Unicast cho ${name}`
-        : `Đã duyệt bung ảnh cho ${name}`,
-      errorMessage: "Không thể duyệt máy",
-      onSuccess: onRefreshSnapshot,
-    });
-  }
+  const handleApproveClient = useCallback(
+    (
+      c: ClientStatus,
+      opts?: { force_unicast?: boolean; allow_removable_disk?: boolean }
+    ) => {
+      const disk = resolveClientDisk(c, latestRef.current.selectedDisks);
+      const name = clientLabel(c);
+      void runServerAction(() => serverClient.approveClient(c.id, disk, opts), {
+        successMessage: opts?.force_unicast
+          ? `Đã duyệt tách Unicast cho ${name}`
+          : `Đã duyệt bung ảnh cho ${name}`,
+        errorMessage: "Không thể duyệt máy",
+        onSuccess: latestRef.current.onRefreshSnapshot,
+      });
+    },
+    []
+  );
 
   function handleProbeAllNetwork() {
     void runServerAction(() => serverClient.probeAllNetwork(), {
@@ -197,16 +203,16 @@ export function usePXEActions({
     });
   }
 
-  function handleClientAction(c: ClientStatus, action: PXEClientAction) {
+  const handleClientAction = useCallback((c: ClientStatus, action: PXEClientAction) => {
     const label = CLIENT_ACTION_LABELS[action];
     void runServerAction(() => serverClient.clientAction(c.id, action), {
       successMessage: `Đã gửi lệnh "${label}" tới ${clientLabel(c)}`,
       errorMessage: `Lỗi ${label}`,
-      onSuccess: onRefreshSnapshot,
+      onSuccess: latestRef.current.onRefreshSnapshot,
     });
-  }
+  }, []);
 
-  async function openClientLogs(c: ClientStatus) {
+  const openClientLogs = useCallback(async (c: ClientStatus) => {
     setLogModalTitle(`Nhật ký bung ảnh — ${clientLabel(c)}`);
     setLogModalText("Đang tải nhật ký...");
     setLogModalOpen(true);
@@ -215,7 +221,7 @@ export function usePXEActions({
     } catch (err) {
       setLogModalText(`Lỗi tải log: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }
+  }, []);
 
   function handleAutoShareSMB() {
     void runServerAction(() => serverClient.autoShareSMB(), {

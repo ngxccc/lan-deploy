@@ -424,19 +424,123 @@ func sanitizeWingetInstallerName(pkgID string) string {
 	return out
 }
 
+const onlineInstallerPrefetchWorkers = 2
+
+type prefetchedInstaller struct {
+	item      contract.OnlineInstaller
+	fileName  string
+	isMSI     bool
+	localPath string
+	extraArgs []string
+	err       error
+}
+
 // runOnlineInstallers downloads direct HTTP/HTTPS .msi or .exe installers (with optional SHA-256 check)
-// and runs them silently. Does not require Windows Update or winget.
+// and runs them silently. Downloads overlap using a bounded 2-worker prefetch window while installer
+// execution remains strictly serial (1 installer at a time) to avoid Windows Installer error 1618.
 func (r *runnerState) runOnlineInstallers(ctx context.Context, manifest contract.PostInstallManifest, reachable bool) {
+	items := manifest.OnlineInstallers
+	if len(items) == 0 {
+		return
+	}
 	installersDir := filepath.Join(r.baseDir, "online-installers")
 	if err := os.MkdirAll(installersDir, 0o755); err != nil {
 		r.writeLog(fmt.Sprintf("Create online-installers dir error: %v", err))
 		r.errs = append(r.errs, fmt.Sprintf("online-installers dir: %v", err))
 		return
 	}
-
-	for _, item := range manifest.OnlineInstallers {
-		r.executeOnlineInstaller(ctx, manifest, reachable, installersDir, item)
+	if len(items) == 1 || !canPrefetchUniqueFileNames(items) {
+		for _, item := range items {
+			r.executeOnlineInstaller(ctx, manifest, reachable, installersDir, item)
+		}
+		return
 	}
+
+	prefetchCtx, cancelPrefetch := context.WithCancel(ctx)
+	defer cancelPrefetch()
+
+	results := make([]chan prefetchedInstaller, len(items))
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	sem := make(chan struct{}, onlineInstallerPrefetchWorkers)
+	startPrefetch := func(idx int) {
+		if idx >= len(items) {
+			return
+		}
+		ch := make(chan prefetchedInstaller, 1)
+		results[idx] = ch
+		item := items[idx]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res := prefetchedInstaller{item: item}
+			if err := contract.ValidateOnlineInstallers([]contract.OnlineInstaller{item}); err != nil {
+				res.err = fmt.Errorf("invalid online installer %q: %w", item.Name, err)
+				ch <- res
+				return
+			}
+			extraArgs, err := contract.SplitCommandArgs(item.SilentArgs)
+			if err != nil {
+				res.err = fmt.Errorf("invalid silent_args: %w", err)
+				ch <- res
+				return
+			}
+			fileName, isMSI := resolveOnlineInstallerFileName(item.Name, item.URL)
+			localPath := filepath.Join(installersDir, fileName)
+			res.fileName = fileName
+			res.isMSI = isMSI
+			res.localPath = localPath
+			res.extraArgs = extraArgs
+
+			select {
+			case sem <- struct{}{}:
+			case <-prefetchCtx.Done():
+				res.err = prefetchCtx.Err()
+				ch <- res
+				return
+			}
+			res.err = r.downloadToFileWithSHA256(prefetchCtx, item.URL, localPath, item.SHA256)
+			<-sem
+			ch <- res
+		}()
+	}
+
+	initial := onlineInstallerPrefetchWorkers
+	if initial > len(items) {
+		initial = len(items)
+	}
+	for i := 0; i < initial; i++ {
+		startPrefetch(i)
+	}
+
+	for i := range items {
+		res := <-results[i]
+		// Keep up to 2 downloads in flight ahead of the currently installing item.
+		if next := i + onlineInstallerPrefetchWorkers; next < len(items) {
+			startPrefetch(next)
+		}
+		if res.err != nil {
+			r.writeLog(fmt.Sprintf("Online installer %s prefetch/download error: %v", res.item.Name, res.err))
+			r.errs = append(r.errs, fmt.Sprintf("online installer %s: %v", res.item.Name, res.err))
+			continue
+		}
+		r.writeLog(fmt.Sprintf("Prefetched online installer %s from %s", res.item.Name, res.item.URL))
+		r.runPreparedOnlineInstaller(ctx, manifest, reachable, installersDir, res.item, res.fileName, res.isMSI, res.localPath, res.extraArgs)
+	}
+}
+
+func canPrefetchUniqueFileNames(items []contract.OnlineInstaller) bool {
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		fileName, _ := resolveOnlineInstallerFileName(item.Name, item.URL)
+		key := strings.ToLower(fileName)
+		if _, dup := seen[key]; dup {
+			return false
+		}
+		seen[key] = struct{}{}
+	}
+	return true
 }
 
 func (r *runnerState) executeOnlineInstaller(ctx context.Context, manifest contract.PostInstallManifest, reachable bool, installersDir string, item contract.OnlineInstaller) {
@@ -466,6 +570,20 @@ func (r *runnerState) executeOnlineInstaller(ctx context.Context, manifest contr
 		return
 	}
 
+	r.runPreparedOnlineInstaller(ctx, manifest, reachable, installersDir, item, fileName, isMSI, localPath, extraArgs)
+}
+
+func (r *runnerState) runPreparedOnlineInstaller(
+	ctx context.Context,
+	manifest contract.PostInstallManifest,
+	reachable bool,
+	installersDir string,
+	item contract.OnlineInstaller,
+	fileName string,
+	isMSI bool,
+	localPath string,
+	extraArgs []string,
+) {
 	if reachable {
 		r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: installing "+item.Name, "")
 	}

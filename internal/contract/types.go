@@ -586,6 +586,7 @@ type PluginStatus struct {
 
 // ServerSnapshot is pushed to the Web UI via REST and SSE.
 type ServerSnapshot struct {
+	Rev             uint64                `json:"rev"`
 	DHCPMode        DHCPMode              `json:"dhcp_mode"`
 	ServerIP        string                `json:"server_ip"`
 	InterfaceName   string                `json:"interface_name"`
@@ -612,6 +613,20 @@ type ServerSnapshot struct {
 	ConfigPersisted bool                  `json:"config_persisted,omitempty"`
 	ConfigRestored  bool                  `json:"config_restored,omitempty"`
 	ServerTime      time.Time             `json:"server_time"`
+}
+
+// ClientDelta is a compact incremental SSE update carrying only changed/removed clients
+// and changed fast-moving top-level fields relative to BaseRev.
+type ClientDelta struct {
+	BaseRev     uint64                 `json:"base_rev"`
+	Rev         uint64                 `json:"rev"`
+	Clients     []ClientStatus         `json:"clients,omitempty"`
+	RemovedIDs  []string               `json:"removed_ids,omitempty"`
+	ActiveSlots *int                   `json:"active_slots,omitempty"`
+	MaxSlots    *int                   `json:"max_slots,omitempty"`
+	Multicast   *MulticastStatus       `json:"multicast,omitempty"`
+	Network     *NetworkHealthSnapshot `json:"network,omitempty"`
+	ServerTime  time.Time              `json:"server_time"`
 }
 
 // SMBDetectionInfo reports any locally shared SMB folder covering images/ and captures/ plus a ready-to-use setup command.

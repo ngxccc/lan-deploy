@@ -118,10 +118,16 @@ func TestConsoleLogSSEStreaming(t *testing.T) {
 
 	reader := bufio.NewReader(resp.Body)
 
-	// First frame is the initial snapshot (unnamed SSE event).
+	// First frame is the initial snapshot (named event: snapshot).
 	firstLine, err := reader.ReadString('\n')
 	if err != nil {
 		t.Fatalf("read initial SSE line: %v", err)
+	}
+	if strings.HasPrefix(firstLine, "event: snapshot") {
+		firstLine, err = reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read initial SSE data line: %v", err)
+		}
 	}
 	if !strings.HasPrefix(firstLine, "data: ") {
 		t.Fatalf("expected initial snapshot data frame, got %q", firstLine)

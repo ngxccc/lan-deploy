@@ -33,14 +33,13 @@ import {
   formatLayoutOverrideBadge,
   isClientActive,
   isClientCancellable,
-  resolveClientDisk,
 } from "@/lib/pxe-utils";
 import type { PXEClientAction } from "@/lib/server-client";
 import type { ClientStatus } from "@/types/api";
 
 interface QueueClientRowProps {
   client: ClientStatus;
-  selectedDisks: Record<string, string>;
+  selectedDisk?: string;
   allowUSB: boolean;
   multicastEnabled: boolean;
   multicastActive: boolean;
@@ -60,7 +59,7 @@ interface QueueClientRowProps {
 
 export const QueueClientRow = memo(function QueueClientRow({
   client: c,
-  selectedDisks,
+  selectedDisk,
   allowUSB,
   multicastEnabled,
   multicastActive,
@@ -88,7 +87,7 @@ export const QueueClientRow = memo(function QueueClientRow({
       : baseMeta;
 
   const disks = c.registration.disks ?? [];
-  const curDisk = resolveClientDisk(c, selectedDisks);
+  const curDisk = selectedDisk || c.target_disk || disks[0]?.path || "";
   const curDiskInfo = disks.find((d) => d.path === curDisk);
   const diskOptions = disks.map((d) => ({
     value: d.path,

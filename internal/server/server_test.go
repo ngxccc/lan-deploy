@@ -481,6 +481,12 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read SSE line: %v", err)
 	}
+	if strings.HasPrefix(line, "event: snapshot") {
+		line, err = reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read SSE data line: %v", err)
+		}
+	}
 	if !strings.HasPrefix(line, "data: {") {
 		t.Fatalf("expected SSE JSON snapshot line, got %q", line)
 	}

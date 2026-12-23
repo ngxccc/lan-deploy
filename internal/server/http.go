@@ -531,7 +531,7 @@ func (h *HTTPHandler) getOrBuildCachedSnapshot(force bool) (*cachedSnapshot, err
 		return nil, err
 	}
 	sseFrame := make([]byte, 0, len(jsonData)+24)
-	sseFrame = append(sseFrame, "event: snapshot\ndata: "...)
+	sseFrame = append(sseFrame, "data: "...)
 	sseFrame = append(sseFrame, jsonData...)
 	sseFrame = append(sseFrame, '\n', '\n')
 

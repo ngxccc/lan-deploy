@@ -569,114 +569,44 @@ rendezvousLoop:
 	}()
 
 	fecEnc := newFECEncoder(fecParity, s.cfg.ChunkSize)
+	rateCtrl := newRateController(s.cfg, curRateBytes, minRateBytes, ceilingBytes, fecCtrl)
+	win := newWaveWindow(maxWindow, s.cfg.BlockChunks, nextPeerIdx)
+
+	peersByAddr := make(map[string]*receiverPeer, len(receivers))
+	for _, p := range receivers {
+		if p.addr != nil {
+			peersByAddr[p.addr.String()] = p
+		}
+	}
+	lookupPeer := func(addr *net.UDPAddr, idHint string) *receiverPeer {
+		if hint := strings.TrimSpace(idHint); hint != "" {
+			if p, ok := receivers[hint]; ok {
+				return p
+			}
+		}
+		if addr != nil {
+			if p, ok := peersByAddr[addr.String()]; ok {
+				return p
+			}
+		}
+		return findPeerByAddrOrID(receivers, addr, idHint)
+	}
+	removePeer := func(id string, peer *receiverPeer) {
+		delete(receivers, id)
+		if peer != nil && peer.addr != nil {
+			delete(peersByAddr, peer.addr.String())
+		}
+	}
+
 	var (
 		blockID       uint32
 		bytesSent     int64
 		totalChunks   int64
 		retransmits   int64
 		evictedCount  int
-		cleanBlocks   int
 		transferStart = time.Now()
 		lastProgress  = transferStart
-		// BBR-style min-RTT (10s window) and RFC 6298 RTT estimator state.
-		minRTT       time.Duration
-		minRTTAt     time.Time
-		srtt         time.Duration
-		rttvar       time.Duration
-		hasRTT       bool
-		ackTimeout   = s.cfg.AckTimeout
-		minRTTWindow = 10 * time.Second
 	)
-	recordRTT := func(sample time.Duration) {
-		if sample <= 0 {
-			return
-		}
-		now := time.Now()
-		if !hasRTT {
-			hasRTT = true
-			srtt = sample
-			rttvar = sample / 2
-			minRTT = sample
-			minRTTAt = now
-		} else {
-			diff := sample - srtt
-			if diff < 0 {
-				diff = -diff
-			}
-			rttvar = (3*rttvar + diff) / 4
-			srtt = (7*srtt + sample) / 8
-			if sample < minRTT || now.Sub(minRTTAt) > minRTTWindow {
-				minRTT = sample
-				minRTTAt = now
-			}
-		}
-		if s.cfg.AdaptiveBitrate {
-			dyn := 3*srtt + 4*rttvar
-			if dyn < 35*time.Millisecond {
-				dyn = 35 * time.Millisecond
-			}
-			if dyn > 250*time.Millisecond {
-				dyn = 250 * time.Millisecond
-			}
-			ackTimeout = dyn
-		}
-	}
-
-	type inFlightBlock struct {
-		active      bool
-		slot        int
-		blockID     uint32
-		n           int
-		numChunks   int
-		parityCount int
-		flags       uint16
-		endPayload  []byte
-		blockStart  time.Time
-		endSentAt   time.Time
-		retrans     int64
-		hadTimeout  bool
-		blockRTT    time.Duration
-		gotRTT      bool
-		round       int
-		gen         uint32
-		roundGen    uint32
-		ackedGen    []uint32
-		respGen     []uint32
-		ackedCount  int
-		missingMask []byte
-	}
-	initInFlight := func() inFlightBlock {
-		return inFlightBlock{
-			endPayload:  make([]byte, 4),
-			ackedGen:    make([]uint32, nextPeerIdx),
-			respGen:     make([]uint32, nextPeerIdx),
-			missingMask: make([]byte, bitmaskLen(s.cfg.BlockChunks)),
-		}
-	}
-	inFlight := [2]inFlightBlock{initInFlight(), initInFlight()}
-
-	ensureGenSlices := func(b *inFlightBlock) {
-		if len(b.ackedGen) < nextPeerIdx {
-			grown := make([]uint32, nextPeerIdx)
-			copy(grown, b.ackedGen)
-			b.ackedGen = grown
-		}
-		if len(b.respGen) < nextPeerIdx {
-			grown := make([]uint32, nextPeerIdx)
-			copy(grown, b.respGen)
-			b.respGen = grown
-		}
-	}
-
-	recomputeAckedCount := func(b *inFlightBlock) {
-		cnt := 0
-		for _, p := range receivers {
-			if p.idx < len(b.ackedGen) && b.ackedGen[p.idx] == b.gen {
-				cnt++
-			}
-		}
-		b.ackedCount = cnt
-	}
 
 	kickedByAddr := make(map[string]string)
 	applyKick := func(kr kickRequest) {
@@ -700,13 +630,9 @@ rendezvousLoop:
 				time.Sleep(5 * time.Millisecond)
 			}
 		}
-		delete(receivers, kr.peerID)
+		removePeer(kr.peerID, peer)
 		evictedCount++
-		for i := range inFlight {
-			if inFlight[i].active {
-				recomputeAckedCount(&inFlight[i])
-			}
-		}
+		win.RecomputeAllAcked(receivers, nil)
 		s.log("[Multicast] Đã loại máy trạm %s (%s) khỏi đợt %s: %s", peer.id, peer.addr.String(), s.cfg.SessionID, reason)
 	}
 
@@ -754,26 +680,17 @@ rendezvousLoop:
 			ActiveReceivers:    len(receivers),
 			EvictedReceivers:   evictedCount,
 			SpeedMBps:          mbps,
-			TargetBitrateMbps:  (float64(curRateBytes) * 8.0) / 1000000.0,
-			CeilingBitrateMbps: (float64(ceilingBytes) * 8.0) / 1000000.0,
+			TargetBitrateMbps:  (float64(rateCtrl.CurRateBytes()) * 8.0) / 1000000.0,
+			CeilingBitrateMbps: (float64(rateCtrl.CeilingBytes()) * 8.0) / 1000000.0,
 			AdaptiveEnabled:    s.cfg.AdaptiveBitrate,
 			PipelineWindow:     maxWindow,
-			FECParity:          fecCtrl.Parity(),
+			FECParity:          rateCtrl.FECParity(),
 			TopNackPeerID:      topID,
 			TopNackCount:       topCount,
 		}
 	}
 
-	findInFlight := func(id uint32) *inFlightBlock {
-		for i := range inFlight {
-			if inFlight[i].active && inFlight[i].blockID == id {
-				return &inFlight[i]
-			}
-		}
-		return nil
-	}
-
-	handleCtrlMsg := func(msg ctrlMsg, head *inFlightBlock) {
+	handleCtrlMsg := func(msg ctrlMsg) {
 		switch msg.pkt.Type {
 		case PacketJoin:
 			// Late JOIN retry during block 0 (if JOIN_ACK was dropped): help it catch up.
@@ -783,8 +700,14 @@ rendezvousLoop:
 					key = msg.addr.String()
 				}
 				if peer, ok := receivers[key]; ok {
+					if peer.addr != nil {
+						delete(peersByAddr, peer.addr.String())
+					}
 					peer.addr = msg.addr
-					jf := fecFlags
+					if msg.addr != nil {
+						peersByAddr[msg.addr.String()] = peer
+					}
+					jf := rateCtrl.FECFlags()
 					if peer.supportsW2 {
 						jf |= FlagPipelineW2
 					}
@@ -796,85 +719,87 @@ rendezvousLoop:
 				sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
 				return
 			}
-			target := findInFlight(msg.pkt.BlockID)
-			if target == nil {
-				return
-			}
-			if peer := findPeerByAddrOrID(receivers, msg.addr, string(msg.pkt.Payload)); peer != nil {
-				if target.round == 0 && !target.gotRTT {
-					target.blockRTT = time.Since(target.endSentAt)
-					target.gotRTT = true
-					recordRTT(target.blockRTT)
+			if peer := lookupPeer(msg.addr, string(msg.pkt.Payload)); peer != nil {
+				now := time.Now()
+				if rttSample, gotRTT, matched := win.RecordAck(msg.pkt.BlockID, peer.idx, now); matched {
+					if gotRTT {
+						rateCtrl.RecordRTT(rttSample, now)
+					}
+					peer.silentRounds = 0
 				}
-				if target.ackedGen[peer.idx] != target.gen {
-					target.ackedGen[peer.idx] = target.gen
-					target.ackedCount++
-				}
-				if target == head {
-					target.respGen[peer.idx] = target.roundGen
-				}
-				peer.silentRounds = 0
 			}
 		case PacketNack:
 			if reason, wasKicked := kickedByAddr[msg.addr.String()]; wasKicked {
 				sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
 				return
 			}
-			target := findInFlight(msg.pkt.BlockID)
-			if target == nil {
-				return
-			}
-			if peer := findPeerByAddrOrID(receivers, msg.addr, ""); peer != nil {
-				if target == head {
-					target.respGen[peer.idx] = target.roundGen
+			if peer := lookupPeer(msg.addr, ""); peer != nil {
+				if win.RecordNack(msg.pkt.BlockID, peer.idx, msg.pkt.Payload) {
+					peer.silentRounds = 0
+					peer.nackCount += int64(countBits(msg.pkt.Payload))
 				}
-				peer.silentRounds = 0
-				peer.nackCount += int64(countBits(msg.pkt.Payload))
-				mergeBitmask(target.missingMask[:bitmaskLen(target.numChunks)], msg.pkt.Payload)
 			}
 		}
 	}
 
-	var (
-		headIdx       int
-		inFlightCount int
-		eofRead       bool
-	)
-
-	transmitNewBlock := func(res asyncReadResult) error {
-		slotIdx := (headIdx + inFlightCount) & 1
-		b := &inFlight[slotIdx]
-		ensureGenSlices(b)
-		b.gen++
-		if b.gen == 0 {
-			for i := range b.ackedGen {
-				b.ackedGen[i] = 0
-			}
-			b.gen = 1
-		}
-		b.roundGen = 0
-		b.active = true
-		b.slot = res.slot
-		b.blockID = blockID
-		b.n = res.n
-		b.numChunks = (res.n + s.cfg.ChunkSize - 1) / s.cfg.ChunkSize
-		b.parityCount = fecCtrl.Parity()
-		b.flags = SetFECParityFlag(0, b.parityCount)
-		if pipelineW2 {
-			b.flags |= FlagPipelineW2
-		}
-		binary.BigEndian.PutUint32(b.endPayload[:4], res.crc)
-		b.blockStart = time.Now()
-		b.retrans = 0
-		b.hadTimeout = false
-		b.blockRTT = 0
-		b.gotRTT = false
-		b.round = 0
-		b.ackedCount = 0
+	retransmitMissing := func(b *inFlightBlock, reemitBlockEnd bool) error {
 		mm := b.missingMask[:bitmaskLen(b.numChunks)]
+		if !anyBitSet(mm) {
+			if reemitBlockEnd {
+				_ = sendMulticast(Packet{
+					Type:     PacketBlockEnd,
+					Flags:    b.flags,
+					BlockID:  b.blockID,
+					ChunkIdx: uint16(b.numChunks),
+					Payload:  b.endPayload,
+				})
+			}
+			return nil
+		}
+		blockData := blockBufs[b.slot][:b.n]
+		for ci := 0; ci < b.numChunks; ci++ {
+			if !hasBit(mm, ci) {
+				continue
+			}
+			off := ci * s.cfg.ChunkSize
+			end := off + s.cfg.ChunkSize
+			if end > b.n {
+				end = b.n
+			}
+			chunk := blockData[off:end]
+			if err := limiter.Wait(ctx, HeaderSize+len(chunk)); err != nil {
+				broadcastAbort("cancelled by server")
+				return err
+			}
+			_ = sendMulticast(Packet{
+				Type:     PacketData,
+				Flags:    b.flags,
+				BlockID:  b.blockID,
+				ChunkIdx: uint16(ci),
+				Payload:  chunk,
+			})
+			retransmits++
+			b.retrans++
+		}
 		for i := range mm {
 			mm[i] = 0
 		}
+		if reemitBlockEnd {
+			_ = sendMulticast(Packet{
+				Type:     PacketBlockEnd,
+				Flags:    b.flags,
+				BlockID:  b.blockID,
+				ChunkIdx: uint16(b.numChunks),
+				Payload:  b.endPayload,
+			})
+		}
+		return nil
+	}
+
+	var eofRead bool
+
+	transmitNewBlock := func(res asyncReadResult) error {
+		b := win.Push(blockID, res.slot, res.n, s.cfg.ChunkSize, rateCtrl.FECParity(), pipelineW2, res.crc, time.Now(), nextPeerIdx)
 
 		blockData := blockBufs[res.slot][:res.n]
 		if b.parityCount > 0 {
@@ -944,7 +869,6 @@ rendezvousLoop:
 
 		totalChunks += int64(b.numChunks)
 		blockID++
-		inFlightCount++
 		return nil
 	}
 
@@ -957,99 +881,40 @@ rendezvousLoop:
 				if head.ackedGen[peer.idx] != head.gen {
 					s.log("[Multicast][Cảnh báo] Loại máy trạm %s do không xác nhận block %d sau %d lần thử",
 						peer.id, head.blockID, s.cfg.MaxBlockRetries)
-					delete(receivers, id)
+					removePeer(id, peer)
 					evictedCount++
 				}
 			}
 			if len(receivers) == 0 {
 				return fmt.Errorf("hết số lần phát lại tại block %d: không có máy trạm nào xác nhận", head.blockID)
 			}
-			for i := range inFlight {
-				if inFlight[i].active && &inFlight[i] != head {
-					recomputeAckedCount(&inFlight[i])
-				}
-			}
+			win.RecomputeAllAcked(receivers, head)
 		}
 
-		// Adaptive block-boundary XOR FEC controller (M in {0, 4, 8, 16}).
-		if s.cfg.FECParity > 0 || s.cfg.AdaptiveBitrate {
-			newParity, changed := fecCtrl.RecordBlock(head.retrans, head.numChunks, head.hadTimeout)
-			if changed {
-				s.log("[Multicast][FEC] Điều chỉnh XOR FEC đợt %s: %d -> %d (block %d, retrans=%d, ewma=%.3f)",
-					s.cfg.SessionID, head.parityCount, newParity, head.blockID, head.retrans, fecCtrl.LossEWMA())
-			}
-			fecParity = newParity
-			fecFlags = SetFECParityFlag(0, fecParity)
+		outcome := rateCtrl.OnBlockComplete(
+			head.n,
+			head.numChunks,
+			head.parityCount,
+			head.retrans,
+			head.hadTimeout,
+			time.Since(head.blockStart),
+			head.blockRTT,
+			head.gotRTT,
+		)
+		if outcome.FECChanged {
+			s.log("[Multicast][FEC] Điều chỉnh XOR FEC đợt %s: %d -> %d (block %d, retrans=%d, ewma=%.3f)",
+				s.cfg.SessionID, outcome.OldParity, outcome.NewParity, head.blockID, head.retrans, outcome.LossEWMA)
 		}
-
-		// BBR-style min-RTT + delivery-rate controller on block boundary.
-		if s.cfg.AdaptiveBitrate && head.numChunks > 0 {
-			blockDur := time.Since(head.blockStart).Seconds()
-			var deliveryRate int64
-			if blockDur > 0 {
-				deliveryRate = int64(float64(head.n) / blockDur)
-			}
-			blockRetPct := (float64(head.retrans) * 100.0) / float64(head.numChunks)
-			rttRatio := 1.0
-			if hasRTT && minRTT > 0 && head.gotRTT {
-				rttRatio = float64(head.blockRTT) / float64(minRTT)
-			}
-
-			if blockRetPct > 5.0 || head.hadTimeout {
-				cleanBlocks = 0
-				nextRate := int64(float64(curRateBytes) * 0.88)
-				if deliveryRate > 0 {
-					drainTarget := int64(float64(deliveryRate) * 0.90)
-					if drainTarget > nextRate && drainTarget < curRateBytes {
-						nextRate = drainTarget
-					}
-				}
-				if nextRate < minRateBytes {
-					nextRate = minRateBytes
-				}
-				if nextRate != curRateBytes {
-					curRateBytes = nextRate
-					limiter.SetRate(curRateBytes)
-					s.log("[Multicast][BBR] Điều chỉnh tốc độ phát đợt %s xuống %.0f Mbps (NACK block %d: %.1f%%, rttRatio=%.2f)",
-						s.cfg.SessionID, (float64(curRateBytes)*8.0)/1000000.0, head.blockID, blockRetPct, rttRatio)
-				}
-			} else if head.retrans > 0 && rttRatio > 1.5 {
-				cleanBlocks = 0
-				nextRate := int64(float64(curRateBytes) * 0.95)
-				if nextRate < minRateBytes {
-					nextRate = minRateBytes
-				}
-				if nextRate != curRateBytes {
-					curRateBytes = nextRate
-					limiter.SetRate(curRateBytes)
-				}
-			} else if head.retrans == 0 && rttRatio <= 1.25 {
-				cleanBlocks++
-				if cleanBlocks >= 4 && curRateBytes < ceilingBytes {
-					cleanBlocks = 0
-					nextRate := (curRateBytes * 105) / 100
-					if deliveryRate > 0 {
-						probeTarget := int64(float64(deliveryRate) * 1.10)
-						if probeTarget > nextRate {
-							nextRate = probeTarget
-						}
-					}
-					if nextRate <= curRateBytes {
-						nextRate = curRateBytes + 256*1024
-					}
-					if nextRate > ceilingBytes {
-						nextRate = ceilingBytes
-					}
-					curRateBytes = nextRate
-					limiter.SetRate(curRateBytes)
-				}
+		if outcome.RateChanged {
+			limiter.SetRate(outcome.NewRate)
+			if outcome.BackoffLog {
+				s.log("[Multicast][BBR] Điều chỉnh tốc độ phát đợt %s xuống %.0f Mbps (NACK block %d: %.1f%%, rttRatio=%.2f)",
+					s.cfg.SessionID, (float64(outcome.NewRate)*8.0)/1000000.0, head.blockID, outcome.RetPct, outcome.RTTRatio)
 			}
 		}
 
 		bytesSent += int64(head.n)
-		head.active = false
-		headIdx = (headIdx + 1) & 1
-		inFlightCount--
+		win.PopHead()
 
 		if s.cfg.OnProgress != nil && time.Since(lastProgress) >= 500*time.Millisecond {
 			lastProgress = time.Now()
@@ -1058,7 +923,17 @@ rendezvousLoop:
 		return nil
 	}
 
-	for !eofRead || inFlightCount > 0 {
+	// Single reusable timer across all ACK retry rounds and EOF handshake rounds.
+	ackTimer := time.NewTimer(time.Hour)
+	if !ackTimer.Stop() {
+		select {
+		case <-ackTimer.C:
+		default:
+		}
+	}
+	defer ackTimer.Stop()
+
+	for !eofRead || win.Count() > 0 {
 		if err := ctx.Err(); err != nil {
 			broadcastAbort("cancelled by server")
 			return err
@@ -1069,10 +944,10 @@ rendezvousLoop:
 		}
 
 		// Fill the sliding window (1 slot for W=1, up to 2 slots for W=2).
-		for !eofRead && inFlightCount < maxWindow {
+		for !eofRead && win.CanPush() {
 			var res asyncReadResult
 			var ok bool
-			if inFlightCount == 0 {
+			if win.Count() == 0 {
 				select {
 				case <-ctx.Done():
 					broadcastAbort("cancelled by server")
@@ -1120,16 +995,16 @@ rendezvousLoop:
 		}
 
 	collectHead:
-		if inFlightCount == 0 {
+		head := win.Head()
+		if head == nil {
 			continue
 		}
-		head := &inFlight[headIdx]
 
 		// Drain any already-queued control packets first without blocking.
 		for head.ackedCount < len(receivers) {
 			select {
 			case msg := <-ctrlCh:
-				handleCtrlMsg(msg, head)
+				handleCtrlMsg(msg)
 				releaseCtrlMsg(msg)
 			default:
 				goto maybeComplete
@@ -1153,21 +1028,13 @@ rendezvousLoop:
 			if head.ackedCount >= len(receivers) {
 				break
 			}
-			head.roundGen++
-			if head.roundGen == 0 {
-				for i := range head.respGen {
-					head.respGen[i] = 0
-				}
-				head.roundGen = 1
-			}
-			mm := head.missingMask[:bitmaskLen(head.numChunks)]
+			win.NextRound(head)
 
-			deadline := time.NewTimer(ackTimeout)
+			resetTimer(ackTimer, rateCtrl.AckTimeout())
 		collectLoop:
 			for head.ackedCount < len(receivers) {
 				select {
 				case <-ctx.Done():
-					deadline.Stop()
 					broadcastAbort("cancelled by server")
 					return ctx.Err()
 				case kr := <-s.kickCh:
@@ -1175,15 +1042,14 @@ rendezvousLoop:
 					if len(receivers) == 0 || head.ackedCount >= len(receivers) {
 						break collectLoop
 					}
-				case <-deadline.C:
+				case <-ackTimer.C:
 					head.hadTimeout = true
 					break collectLoop
 				case msg := <-ctrlCh:
-					handleCtrlMsg(msg, head)
+					handleCtrlMsg(msg)
 					releaseCtrlMsg(msg)
 				}
 			}
-			deadline.Stop()
 
 			if head.ackedCount >= len(receivers) {
 				break
@@ -1198,58 +1064,28 @@ rendezvousLoop:
 				if peer.silentRounds >= s.cfg.MaxSilentRounds {
 					s.log("[Multicast][Cảnh báo] Loại máy trạm %s (%s) do mất phản hồi liên tiếp (%d vòng) tại block %d",
 						peer.id, peer.addr.String(), peer.silentRounds, head.blockID)
-					delete(receivers, id)
+					removePeer(id, peer)
 					evictedCount++
 				}
 			}
 			if len(receivers) == 0 {
 				return fmt.Errorf("mất kết nối với toàn bộ máy trạm tại block %d", head.blockID)
 			}
-			recomputeAckedCount(head)
+			win.RecomputeAckedCount(head, receivers)
 			if head.ackedCount >= len(receivers) {
 				break
 			}
 
-			// Retransmit union of requested missing chunks for head.
-			if anyBitSet(mm) {
-				blockData := blockBufs[head.slot][:head.n]
-				for ci := 0; ci < head.numChunks; ci++ {
-					if !hasBit(mm, ci) {
-						continue
-					}
-					off := ci * s.cfg.ChunkSize
-					end := off + s.cfg.ChunkSize
-					if end > head.n {
-						end = head.n
-					}
-					chunk := blockData[off:end]
-					if err := limiter.Wait(ctx, HeaderSize+len(chunk)); err != nil {
-						broadcastAbort("cancelled by server")
-						return err
-					}
-					_ = sendMulticast(Packet{
-						Type:     PacketData,
-						Flags:    head.flags,
-						BlockID:  head.blockID,
-						ChunkIdx: uint16(ci),
-						Payload:  chunk,
-					})
-					retransmits++
-					head.retrans++
-				}
-				for i := range mm {
-					mm[i] = 0
+			// Retransmit union of requested missing chunks for head and re-emit BLOCK_END.
+			if err := retransmitMissing(head, true); err != nil {
+				return err
+			}
+			// Avoid W=2 head-of-line stall: opportunistically service any NACKs already queued for slot N+1.
+			if tail := win.Tail(); tail != nil && anyBitSet(tail.missingMask[:bitmaskLen(tail.numChunks)]) {
+				if err := retransmitMissing(tail, true); err != nil {
+					return err
 				}
 			}
-
-			// Re-emit BLOCK_END to trigger ACK/NACK from remaining receivers.
-			_ = sendMulticast(Packet{
-				Type:     PacketBlockEnd,
-				Flags:    head.flags,
-				BlockID:  head.blockID,
-				ChunkIdx: uint16(head.numChunks),
-				Payload:  head.endPayload,
-			})
 			head.round++
 		}
 
@@ -1277,25 +1113,23 @@ rendezvousLoop:
 			BlockID: blockID,
 			Payload: eofPayload,
 		})
-		timer := time.NewTimer(ackTimeout)
+		resetTimer(ackTimer, rateCtrl.AckTimeout())
 	eofWait:
 		for len(donePeers) < len(receivers) {
 			select {
 			case <-ctx.Done():
-				timer.Stop()
 				return ctx.Err()
-			case <-timer.C:
+			case <-ackTimer.C:
 				break eofWait
 			case msg := <-ctrlCh:
 				if msg.pkt.Type == PacketDone {
-					if peer := findPeerByAddrOrID(receivers, msg.addr, string(msg.pkt.Payload)); peer != nil {
+					if peer := lookupPeer(msg.addr, string(msg.pkt.Payload)); peer != nil {
 						donePeers[peer.id] = true
 					}
 				}
 				releaseCtrlMsg(msg)
 			}
 		}
-		timer.Stop()
 	}
 
 	elapsed := time.Since(transferStart).Seconds()

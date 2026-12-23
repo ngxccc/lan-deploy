@@ -51,6 +51,12 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 		if c.State == contract.StateDeploying {
 			if ct := q.captureTasks[c.ID]; ct != nil {
 				cp := *ct
+				if cp.Engine == contract.EnginePartclone && strings.TrimSpace(cp.StreamUploadURL) == "" {
+					base := strings.TrimRight(strings.TrimSpace(serverBaseURL), "/")
+					if base != "" {
+						cp.StreamUploadURL = base + routeCapturesStream + "?name=" + url.QueryEscape(cp.OutputName)
+					}
+				}
 				resp.CaptureTask = &cp
 			}
 		}

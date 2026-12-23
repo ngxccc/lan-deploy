@@ -332,9 +332,10 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 
 	// Phase 1: Send JOIN periodically until JOIN_ACK, START, or block 0 DATA arrives.
 	joinPayload := []byte(cfg.ClientID)
+	const joinFlags = FlagPipelineW2
 	joinSentAt := time.Now()
 	var rttMs float64
-	sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
+	sendCtrl(Packet{Type: PacketJoin, Flags: joinFlags, Payload: joinPayload})
 
 	joined := false
 	started := false
@@ -355,7 +356,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			return fmt.Errorf("hết thời gian chờ đợt phát Multicast %s (%v)", cfg.SessionID, cfg.StartTimeout)
 		case <-joinTicker.C:
 			if !joined {
-				sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
+				sendCtrl(Packet{Type: PacketJoin, Flags: joinFlags, Payload: joinPayload})
 			}
 		case pp := <-pktCh:
 			pkt := pp.pkt
@@ -366,7 +367,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			case PacketAnnounce:
 				applyMeta(pkt)
 				if !joined {
-					sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
+					sendCtrl(Packet{Type: PacketJoin, Flags: joinFlags, Payload: joinPayload})
 				}
 			case PacketJoinAck:
 				if !joined {
@@ -377,12 +378,12 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			case PacketStart:
 				applyMeta(pkt)
 				if !joined {
-					sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
+					sendCtrl(Packet{Type: PacketJoin, Flags: joinFlags, Payload: joinPayload})
 				}
 				started = true
 			case PacketData, PacketFEC, PacketBlockEnd, PacketEOF:
 				if !joined {
-					sendCtrl(Packet{Type: PacketJoin, Payload: joinPayload})
+					sendCtrl(Packet{Type: PacketJoin, Flags: joinFlags, Payload: joinPayload})
 				}
 				bufferedFirst = append(bufferedFirst, pp)
 				keepBuf = true
@@ -396,12 +397,31 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	joinTicker.Stop()
 	startDeadline.Stop()
 
-	// Phase 2: Receive blocks in order, recover via XOR FEC, verify CRC32, write to dst, and ACK/NACK.
-	blockData := make([]byte, blockChunks*chunkSize)
-	chunkReceived := make([]bool, blockChunks)
-	chunkLens := make([]int, blockChunks)
+	// Phase 2: Receive blocks with a 2-slot sliding window (W=2), recover via XOR FEC,
+	// verify CRC32, write to dst in order, send ACK immediately, then update stream SHA-256.
+	type rxBlockState struct {
+		active       bool
+		blockID      uint32
+		parityCount  int
+		data         []byte
+		received     []bool
+		chunkLens    []int
+		fecDec       *fecDecoder
+		hasEnd       bool
+		endNumChunks int
+		endCRC       uint32
+		endFlags     uint16
+	}
+	newRXBlock := func() rxBlockState {
+		return rxBlockState{
+			data:      make([]byte, blockChunks*chunkSize),
+			received:  make([]bool, blockChunks),
+			chunkLens: make([]int, blockChunks),
+			fecDec:    newFECDecoder(fecParity, chunkSize),
+		}
+	}
+	rxBlocks := [2]rxBlockState{newRXBlock(), newRXBlock()}
 	nackMaskBuf := make([]byte, bitmaskLen(blockChunks))
-	fecDec := newFECDecoder(fecParity, chunkSize)
 	var (
 		expectedBlock       uint32
 		bytesWritten        int64
@@ -430,17 +450,130 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 		})
 	}
 
-	resetBlock := func() {
-		for i := range chunkReceived {
-			chunkReceived[i] = false
-			chunkLens[i] = 0
+	resetRXBlock := func(slot *rxBlockState, blockID uint32, parityCount int) {
+		for i := range slot.received {
+			slot.received[i] = false
+			slot.chunkLens[i] = 0
 		}
-		if fecParity > 0 || fecDec.parityCount > 0 {
-			resetCount := fecParity
-			if fecDec.parityCount > resetCount {
-				resetCount = fecDec.parityCount
+		slot.fecDec.Reset(parityCount, chunkSize)
+		slot.active = true
+		slot.blockID = blockID
+		slot.parityCount = parityCount
+		slot.hasEnd = false
+		slot.endNumChunks = 0
+		slot.endCRC = 0
+		slot.endFlags = 0
+	}
+
+	inWindow := func(blockID uint32) bool {
+		return blockID == expectedBlock || blockID == expectedBlock+1
+	}
+
+	blockParityFromFlags := func(flags uint16) int {
+		if flags&FlagFECEnabled == 0 {
+			return 0
+		}
+		if p := GetFECParityFlag(flags); p > 0 {
+			return p
+		}
+		return fecParity
+	}
+
+	prepareSlot := func(blockID uint32, flags uint16) *rxBlockState {
+		slot := &rxBlocks[blockID&1]
+		if !slot.active || slot.blockID != blockID {
+			resetRXBlock(slot, blockID, blockParityFromFlags(flags))
+		}
+		return slot
+	}
+
+	tryFinalizeExpected := func(numChunks int, wantCRC uint32, endFlags uint16) error {
+		slot := &rxBlocks[expectedBlock&1]
+		if !slot.active || slot.blockID != expectedBlock {
+			resetRXBlock(slot, expectedBlock, blockParityFromFlags(endFlags))
+		}
+		// Attempt local XOR FEC reconstruction before emitting any NACK.
+		if endFlags&FlagFECEnabled != 0 || slot.fecDec.parityCount > 0 {
+			slot.fecDec.Recover(slot.data, slot.received, slot.chunkLens, numChunks)
+		}
+
+		nackMask := nackMaskBuf[:bitmaskLen(numChunks)]
+		for i := range nackMask {
+			nackMask[i] = 0
+		}
+		missing := false
+		blockByteLen := 0
+		for ci := 0; ci < numChunks; ci++ {
+			if !slot.received[ci] {
+				setBit(nackMask, ci)
+				missing = true
+				continue
 			}
-			fecDec.Reset(resetCount, chunkSize)
+			if ci < numChunks-1 {
+				blockByteLen += chunkSize
+			} else {
+				blockByteLen += slot.chunkLens[ci]
+			}
+		}
+		if missing {
+			slot.hasEnd = false
+			nackChunks += countBits(nackMask)
+			sendCtrl(Packet{Type: PacketNack, BlockID: expectedBlock, Payload: nackMask})
+			return nil
+		}
+
+		// Verify full-block CRC32 before committing to dst.
+		assembled := slot.data[:blockByteLen]
+		if crc32.ChecksumIEEE(assembled) != wantCRC {
+			resetRXBlock(slot, expectedBlock, blockParityFromFlags(endFlags))
+			for ci := 0; ci < numChunks; ci++ {
+				setBit(nackMask, ci)
+			}
+			nackChunks += numChunks
+			sendCtrl(Packet{Type: PacketNack, BlockID: expectedBlock, Payload: nackMask})
+			return nil
+		}
+
+		if _, werr := dst.Write(assembled); werr != nil {
+			return fmt.Errorf("ghi dữ liệu Multicast block %d: %w", expectedBlock, werr)
+		}
+		bytesWritten += int64(blockByteLen)
+		// ACK/hash decoupling: send ACK before computing SHA-256 so hashing is off the ACK critical path.
+		ackBlockID := expectedBlock
+		sendCtrl(Packet{Type: PacketAck, BlockID: ackBlockID, Payload: joinPayload})
+		_, _ = streamHash.Write(assembled)
+
+		slot.active = false
+		slot.hasEnd = false
+		expectedBlock++
+
+		if cfg.OnProgress != nil && time.Since(lastProgress) >= 500*time.Millisecond {
+			lastProgress = time.Now()
+			elapsed := lastProgress.Sub(transferStart).Seconds()
+			var mbps float64
+			if elapsed > 0 {
+				mbps = (float64(bytesWritten) / (1024 * 1024)) / elapsed
+			}
+			cfg.OnProgress(bytesWritten, totalBytes, mbps)
+		}
+		return nil
+	}
+
+	drainReadyStashed := func() error {
+		for {
+			nextSlot := &rxBlocks[expectedBlock&1]
+			if !nextSlot.active || nextSlot.blockID != expectedBlock || !nextSlot.hasEnd {
+				return nil
+			}
+			nc, wc, ef := nextSlot.endNumChunks, nextSlot.endCRC, nextSlot.endFlags
+			nextSlot.hasEnd = false
+			prevBlock := expectedBlock
+			if err := tryFinalizeExpected(nc, wc, ef); err != nil {
+				return err
+			}
+			if expectedBlock == prevBlock {
+				return nil
+			}
 		}
 	}
 
@@ -450,37 +583,41 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			return false, fmt.Errorf("đợt Multicast %s bị hủy: %s", cfg.SessionID, strings.TrimSpace(string(pkt.Payload)))
 
 		case PacketData:
-			if pkt.BlockID != expectedBlock {
+			if !inWindow(pkt.BlockID) {
 				return false, nil
 			}
 			ci := int(pkt.ChunkIdx)
 			if ci < 0 || ci >= blockChunks {
 				return false, nil
 			}
-			if !chunkReceived[ci] {
+			slot := prepareSlot(pkt.BlockID, pkt.Flags)
+			if !slot.received[ci] {
 				off := ci * chunkSize
-				if off+len(pkt.Payload) > len(blockData) {
+				if off+len(pkt.Payload) > len(slot.data) {
 					return false, nil
 				}
-				copy(blockData[off:off+len(pkt.Payload)], pkt.Payload)
-				chunkLens[ci] = len(pkt.Payload)
-				chunkReceived[ci] = true
+				copy(slot.data[off:off+len(pkt.Payload)], pkt.Payload)
+				slot.chunkLens[ci] = len(pkt.Payload)
+				slot.received[ci] = true
 				dataPacketsReceived++
 			}
 			return false, nil
 
 		case PacketFEC:
-			if pkt.BlockID != expectedBlock {
+			if !inWindow(pkt.BlockID) {
 				return false, nil
 			}
 			stripe := int(pkt.ChunkIdx)
 			if stripe < 0 || stripe >= MaxFECParity {
 				return false, nil
 			}
-			if fecParity > 0 && fecDec.parityCount != fecParity {
-				fecDec.SetParityCount(fecParity, chunkSize)
+			slot := prepareSlot(pkt.BlockID, pkt.Flags)
+			// Only grow parity table without wiping in-progress stripes; block-boundary parity
+			// count is already set when the slot is prepared.
+			if p := GetFECParityFlag(pkt.Flags); p > 0 && slot.fecDec.parityCount != p && slot.fecDec.parityCount == 0 {
+				slot.fecDec.SetParityCount(p, chunkSize)
 			}
-			fecDec.AddParity(stripe, pkt.Payload)
+			slot.fecDec.AddParity(stripe, pkt.Payload)
 			return false, nil
 
 		case PacketBlockEnd:
@@ -489,7 +626,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 				sendCtrl(Packet{Type: PacketAck, BlockID: pkt.BlockID, Payload: joinPayload})
 				return false, nil
 			}
-			if pkt.BlockID != expectedBlock {
+			if !inWindow(pkt.BlockID) {
 				return false, nil
 			}
 			numChunks := int(pkt.ChunkIdx)
@@ -500,69 +637,28 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			if derr != nil {
 				return false, nil
 			}
-
-			// Attempt local XOR FEC reconstruction before emitting any NACK.
-			if pkt.Flags&FlagFECEnabled != 0 || fecDec.parityCount > 0 {
-				fecDec.Recover(blockData, chunkReceived, chunkLens, numChunks)
-			}
-
-			nackMask := nackMaskBuf[:bitmaskLen(numChunks)]
-			for i := range nackMask {
-				nackMask[i] = 0
-			}
-			missing := false
-			blockByteLen := 0
-			for ci := 0; ci < numChunks; ci++ {
-				if !chunkReceived[ci] {
-					setBit(nackMask, ci)
-					missing = true
-					continue
-				}
-				if ci < numChunks-1 {
-					blockByteLen += chunkSize
-				} else {
-					blockByteLen += chunkLens[ci]
-				}
-			}
-			if missing {
-				nackChunks += countBits(nackMask)
-				sendCtrl(Packet{Type: PacketNack, BlockID: expectedBlock, Payload: nackMask})
+			if pkt.BlockID == expectedBlock+1 {
+				// Stash out-of-order BLOCK_END until expectedBlock finishes so we never write
+				// or ACK blocks out of order.
+				slot := prepareSlot(pkt.BlockID, pkt.Flags)
+				slot.hasEnd = true
+				slot.endNumChunks = numChunks
+				slot.endCRC = wantCRC
+				slot.endFlags = pkt.Flags
 				return false, nil
 			}
-
-			// Verify full-block CRC32 before committing to dst.
-			assembled := blockData[:blockByteLen]
-			if crc32.ChecksumIEEE(assembled) != wantCRC {
-				resetBlock()
-				for ci := 0; ci < numChunks; ci++ {
-					setBit(nackMask, ci)
-				}
-				nackChunks += numChunks
-				sendCtrl(Packet{Type: PacketNack, BlockID: expectedBlock, Payload: nackMask})
-				return false, nil
+			if err := tryFinalizeExpected(numChunks, wantCRC, pkt.Flags); err != nil {
+				return false, err
 			}
-
-			if _, werr := dst.Write(assembled); werr != nil {
-				return false, fmt.Errorf("ghi dữ liệu Multicast block %d: %w", expectedBlock, werr)
-			}
-			_, _ = streamHash.Write(assembled)
-			bytesWritten += int64(blockByteLen)
-			sendCtrl(Packet{Type: PacketAck, BlockID: expectedBlock, Payload: joinPayload})
-			expectedBlock++
-			resetBlock()
-
-			if cfg.OnProgress != nil && time.Since(lastProgress) >= 500*time.Millisecond {
-				lastProgress = time.Now()
-				elapsed := lastProgress.Sub(transferStart).Seconds()
-				var mbps float64
-				if elapsed > 0 {
-					mbps = (float64(bytesWritten) / (1024 * 1024)) / elapsed
-				}
-				cfg.OnProgress(bytesWritten, totalBytes, mbps)
+			if err := drainReadyStashed(); err != nil {
+				return false, err
 			}
 			return false, nil
 
 		case PacketEOF:
+			if err := drainReadyStashed(); err != nil {
+				return false, err
+			}
 			if pkt.BlockID != expectedBlock {
 				return false, fmt.Errorf("nhận EOF ở block %d nhưng máy trạm mới ở block %d (thiếu dữ liệu)", pkt.BlockID, expectedBlock)
 			}

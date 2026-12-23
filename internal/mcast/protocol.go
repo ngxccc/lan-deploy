@@ -48,7 +48,40 @@ const (
 
 	// FlagFECEnabled indicates inline XOR FEC parity packets are active for the transfer/block.
 	FlagFECEnabled uint16 = 1 << 0
+
+	// flagFECParityShift and flagFECParityMask encode the active block parity count (0..MaxFECParity)
+	// in Packet.Flags bits [5:1] without colliding with FlagFECEnabled (bit 0) or FlagPipelineW2 (bit 6).
+	flagFECParityShift        = 1
+	flagFECParityMask  uint16 = 0x1F << flagFECParityShift
+
+	// FlagPipelineW2 advertises support for the 2-block pipelined sliding window (W=2).
+	FlagPipelineW2 uint16 = 1 << 6
 )
+
+// SetFECParityFlag encodes parityCount (0..MaxFECParity) into Packet.Flags bits [5:1]
+// and sets FlagFECEnabled iff parityCount > 0, preserving all other flag bits.
+func SetFECParityFlag(flags uint16, parityCount int) uint16 {
+	flags &^= FlagFECEnabled | flagFECParityMask
+	if parityCount <= 0 {
+		return flags
+	}
+	if parityCount > MaxFECParity {
+		parityCount = MaxFECParity
+	}
+	return flags | FlagFECEnabled | (uint16(parityCount) << flagFECParityShift)
+}
+
+// GetFECParityFlag extracts the encoded block parity count from Packet.Flags bits [5:1].
+func GetFECParityFlag(flags uint16) int {
+	if flags&FlagFECEnabled == 0 {
+		return 0
+	}
+	p := int((flags & flagFECParityMask) >> flagFECParityShift)
+	if p > MaxFECParity {
+		return MaxFECParity
+	}
+	return p
+}
 
 var magicBytes = [4]byte{'L', 'D', 'M', 'C'}
 

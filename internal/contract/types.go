@@ -551,6 +551,7 @@ type CaptureTask struct {
 	CaptureSMBURL   string     `json:"capture_smb_url"`
 	CaptureSMBUser  string     `json:"capture_smb_user,omitempty"`
 	CaptureSMBPass  string     `json:"capture_smb_pass,omitempty"`
+	StreamUploadURL string     `json:"stream_upload_url,omitempty"`
 	PostAction      PostAction `json:"post_action"`
 }
 

@@ -842,6 +842,14 @@ func writeMethodNotAllowed(w http.ResponseWriter, allow string) {
 	writeJSONError(w, http.StatusMethodNotAllowed, "phương thức HTTP không được hỗ trợ")
 }
 
+func writeCmdAttachment(w http.ResponseWriter, contentType, filename, script string) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, script)
+}
+
 func (h *HTTPHandler) serverBaseURL(r *http.Request) string {
 	serverIP, _ := h.currentServerNetwork()
 	if serverIP != "" && h.httpPort > 0 {

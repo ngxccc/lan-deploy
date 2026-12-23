@@ -298,12 +298,7 @@ func (h *HTTPHandler) handleOffice365InstallCmd(w http.ResponseWriter, r *http.R
 		serverIP, _ := h.currentServerNetwork()
 		postSMB = h.queue.PostInstallSMBShareURL(serverIP)
 	}
-	serverIP, _ := h.currentServerNetwork()
-	serverURL := fmt.Sprintf("http://%s:%d", serverIP, h.httpPort)
-	if host := strings.TrimSpace(r.Host); host != "" && serverIP == "" {
-		serverURL = "http://" + host
-	}
-	script, err := RenderOffice365InstallCmd(mode, serverURL, postSMB, smbUser, smbPass, cfg)
+	script, err := RenderOffice365InstallCmd(mode, h.serverBaseURL(r), postSMB, smbUser, smbPass, cfg)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -315,9 +310,5 @@ func (h *HTTPHandler) handleOffice365InstallCmd(w http.ResponseWriter, r *http.R
 	case "http":
 		filename = "install-office365-http.cmd"
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, script)
+	writeCmdAttachment(w, "text/plain; charset=utf-8", filename, script)
 }

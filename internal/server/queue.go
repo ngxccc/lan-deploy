@@ -227,7 +227,11 @@ func (q *QueueManager) UpdateConfig(cfg contract.DeployConfig) error {
 func (q *QueueManager) RegisterClient(reg contract.ClientRegistration) contract.ClientStatus {
 	cfg := q.configStore.Get()
 	mode := q.configStore.Mode()
-	imgSize := q.resolveImageSize(cfg.ImageName)
+	selectedImg, selectedImgOK := q.resolveSelectedImage(cfg.ImageName)
+	var imgSize int64
+	if selectedImgOK {
+		imgSize = selectedImg.SizeBytes
+	}
 	now := time.Now()
 	enriched := enrichRegistration(reg)
 
@@ -322,7 +326,8 @@ func (q *QueueManager) RegisterClient(reg contract.ClientRegistration) contract.
 		cfg.AutoApprove &&
 		len(internalDisks) > 0 &&
 		status.CapacityError == "" &&
-		q.isSelectedImageReadyLocked(cfg) {
+		strings.TrimSpace(cfg.ImageName) != "" &&
+		(q.scanner == nil || (selectedImgOK && selectedImg.EngineReady)) {
 		q.enqueueApprovedLocked(status, status.TargetDisk, "", cfg)
 		pending = q.scheduleLocked()
 	} else if status.State == contract.StatePendingApproval && status.NetworkProbe == nil {
@@ -1174,17 +1179,6 @@ func (q *QueueManager) removeFromWaitQueueLocked(id string) {
 	q.waitQueue = filtered
 }
 
-func (q *QueueManager) isSelectedImageReadyLocked(cfg contract.DeployConfig) bool {
-	if strings.TrimSpace(cfg.ImageName) == "" {
-		return false
-	}
-	if q.scanner == nil {
-		return true
-	}
-	img, ok := q.scanner.FindImage(cfg.ImageName)
-	return ok && img.EngineReady
-}
-
 func (q *QueueManager) findClientLocked(rawID string) (*contract.ClientStatus, bool) {
 	if c, ok := q.clients[rawID]; ok {
 		return c, true
@@ -1238,11 +1232,15 @@ func findDiskByPath(disks []contract.DiskInfo, path string) (contract.DiskInfo, 
 	return contract.DiskInfo{}, false
 }
 
-func (q *QueueManager) resolveImageSize(imageName string) int64 {
+func (q *QueueManager) resolveSelectedImage(imageName string) (contract.ImageFile, bool) {
 	if q == nil || q.scanner == nil || strings.TrimSpace(imageName) == "" {
-		return 0
+		return contract.ImageFile{}, false
 	}
-	if img, ok := q.scanner.FindImage(imageName); ok {
+	return q.scanner.FindImage(imageName)
+}
+
+func (q *QueueManager) resolveImageSize(imageName string) int64 {
+	if img, ok := q.resolveSelectedImage(imageName); ok {
 		return img.SizeBytes
 	}
 	return 0

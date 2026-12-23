@@ -57,6 +57,7 @@ func (q *QueueManager) pruneStaleClients(now time.Time, idleTimeout, deployTimeo
 	q.mu.Lock()
 	removed := 0
 	changed := false
+	waitQueueDirty := false
 	keptOrder := q.clientOrder[:0]
 	for _, id := range q.clientOrder {
 		c, ok := q.clients[id]
@@ -69,7 +70,7 @@ func (q *QueueManager) pruneStaleClients(now time.Time, idleTimeout, deployTimeo
 			delete(q.captureTasks, id)
 			q.detachClientFromWaveLocked(id)
 			q.logStore.Delete(id)
-			q.removeFromWaitQueueLocked(id)
+			waitQueueDirty = true
 			removed++
 			changed = true
 			continue
@@ -88,12 +89,15 @@ func (q *QueueManager) pruneStaleClients(now time.Time, idleTimeout, deployTimeo
 			delete(q.clientTasks, id)
 			delete(q.captureTasks, id)
 			q.detachClientFromWaveLocked(id)
-			q.removeFromWaitQueueLocked(id)
+			waitQueueDirty = true
 			changed = true
 		}
 		keptOrder = append(keptOrder, id)
 	}
 	q.clientOrder = keptOrder
+	if waitQueueDirty {
+		q.compactWaitQueueLocked()
+	}
 
 	var waveCancel context.CancelFunc
 	if q.waves.active != nil && len(q.waves.active.clients) == 0 {

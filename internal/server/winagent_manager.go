@@ -18,9 +18,10 @@ const (
 )
 
 type winAgentRecord struct {
-	status     contract.WinAgentStatus
-	pendingJob *contract.WinAgentJob
-	logText    string
+	status           contract.WinAgentStatus
+	displayNameLower string
+	pendingJob       *contract.WinAgentJob
+	logText          string
 }
 
 type winAgentSnapshotCache struct {
@@ -39,6 +40,7 @@ type WinAgentManager struct {
 	jobSeq    uint64
 	nowFunc   func() time.Time
 	snapCache atomic.Pointer[winAgentSnapshotCache]
+	snapDirty atomic.Bool
 }
 
 // NewWinAgentManager constructs a WinAgentManager optionally linked to QueueManager for machine naming & config.
@@ -108,12 +110,13 @@ func (m *WinAgentManager) Register(reg contract.WinAgentRegistration) (contract.
 		m.order = append(m.order, id)
 	}
 	rec.status.DisplayName = displayName
+	rec.displayNameLower = strings.ToLower(displayName)
 	rec.status.Registration = reg
 	rec.status.LastSeen = now
 	if rec.status.State == contract.WinAgentStateOffline || rec.status.State == "" {
 		rec.status.State = contract.WinAgentStateOnline
 	}
-	m.rebuildSnapshotLocked(now)
+	m.snapDirty.Store(true)
 	return cloneWinAgentStatus(rec.status), nil
 }
 
@@ -155,7 +158,7 @@ func (m *WinAgentManager) Poll(id string) (contract.WinAgentPollResponse, bool) 
 		dirty = true
 	}
 	if dirty {
-		m.rebuildSnapshotLocked(now)
+		m.snapDirty.Store(true)
 	}
 	return resp, true
 }
@@ -199,13 +202,7 @@ func (m *WinAgentManager) ReportProgress(id string, upd contract.WinAgentProgres
 	case "completed":
 		if rec.status.CurrentAction == contract.WinAgentActionUninstall {
 			delete(m.agents, normID)
-			for i, oid := range m.order {
-				if oid == normID {
-					m.order = append(m.order[:i], m.order[i+1:]...)
-					break
-				}
-			}
-			m.rebuildSnapshotLocked(now)
+			m.snapDirty.Store(true)
 			return cloneWinAgentStatus(rec.status), true
 		}
 		rec.status.State = contract.WinAgentStateOnline
@@ -219,7 +216,7 @@ func (m *WinAgentManager) ReportProgress(id string, upd contract.WinAgentProgres
 			rec.status.State = contract.WinAgentStateBusy
 		}
 	}
-	m.rebuildSnapshotLocked(now)
+	m.snapDirty.Store(true)
 	return cloneWinAgentStatus(rec.status), true
 }
 
@@ -237,7 +234,7 @@ func (m *WinAgentManager) SaveLog(id, content string) bool {
 	rec.logText = content
 	rec.status.HasLog = strings.TrimSpace(content) != ""
 	rec.status.LastSeen = now
-	m.rebuildSnapshotLocked(now)
+	m.snapDirty.Store(true)
 	return true
 }
 
@@ -431,7 +428,7 @@ func (m *WinAgentManager) Dispatch(
 		resp.Dispatched++
 	}
 	if offlineTransition {
-		m.rebuildSnapshotLocked(now)
+		m.snapDirty.Store(true)
 	}
 	return resp, nil
 }
@@ -450,7 +447,6 @@ func (m *WinAgentManager) needsSnapshotTransition(snap *winAgentSnapshotCache, n
 }
 
 func (m *WinAgentManager) rebuildSnapshotLocked(now time.Time) *winAgentSnapshotCache {
-	agents := make([]contract.WinAgentStatus, 0, len(m.order))
 	keptOrder := m.order[:0]
 	onlineCount := 0
 	busyCount := 0
@@ -474,29 +470,35 @@ func (m *WinAgentManager) rebuildSnapshotLocked(now time.Time) *winAgentSnapshot
 			busyCount++
 			onlineCount++
 		}
-		agents = append(agents, cloneWinAgentStatus(rec.status))
 	}
 	m.order = keptOrder
 
-	sort.SliceStable(agents, func(i, j int) bool {
-		return strings.ToLower(agents[i].DisplayName) < strings.ToLower(agents[j].DisplayName)
+	sort.SliceStable(m.order, func(i, j int) bool {
+		return m.agents[m.order[i]].displayNameLower < m.agents[m.order[j]].displayNameLower
 	})
+	agents := make([]contract.WinAgentStatus, 0, len(m.order))
+	for _, id := range m.order {
+		agents = append(agents, cloneWinAgentStatus(m.agents[id].status))
+	}
 	snap := &winAgentSnapshotCache{
 		agents:      agents,
 		onlineCount: onlineCount,
 		busyCount:   busyCount,
 	}
 	m.snapCache.Store(snap)
+	m.snapDirty.Store(false)
 	return snap
 }
 
 // Snapshot returns a sorted list of tracked Windows agents and live online/busy counters.
-// Fast path is wait-free via atomic.Pointer and avoids locking or sorting unless an agent
-// crosses an offline/purge time boundary.
+// Fast path is wait-free via atomic.Pointer and avoids locking or sorting unless a mutation
+// occurred or an agent crosses an offline/purge time boundary.
 func (m *WinAgentManager) Snapshot() (agents []contract.WinAgentStatus, onlineCount int, busyCount int) {
 	now := m.now()
-	if snap := m.snapCache.Load(); snap != nil && !m.needsSnapshotTransition(snap, now) {
-		return snap.agents, snap.onlineCount, snap.busyCount
+	if !m.snapDirty.Load() {
+		if snap := m.snapCache.Load(); snap != nil && !m.needsSnapshotTransition(snap, now) {
+			return snap.agents, snap.onlineCount, snap.busyCount
+		}
 	}
 
 	m.mu.Lock()

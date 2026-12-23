@@ -40,12 +40,13 @@ type UploadSaveMeta struct {
 
 // UploadStore persists client-uploaded files on disk with metadata indexing and ZIP export.
 type UploadStore struct {
-	mu       sync.Mutex
-	dir      string
-	maxBytes int64
-	items    map[string]contract.UploadedFile
-	loaded   bool
-	now      func() time.Time
+	mu        sync.Mutex
+	persistMu sync.Mutex
+	dir       string
+	maxBytes  int64
+	items     map[string]contract.UploadedFile
+	loaded    bool
+	now       func() time.Time
 }
 
 // NewUploadStore constructs an UploadStore rooted at uploadsDir.
@@ -90,44 +91,24 @@ func (s *UploadStore) ensureLoadedLocked() {
 	}
 }
 
-func (s *UploadStore) persistIndexLocked() error {
-	if s.dir == "" {
-		return nil
-	}
+func (s *UploadStore) snapshotForPersistLocked() (string, []contract.UploadedFile) {
 	list := make([]contract.UploadedFile, 0, len(s.items))
 	for _, it := range s.items {
 		list = append(list, it)
 	}
+	return s.dir, list
+}
+
+func (s *UploadStore) persistSnapshot(dir string, list []contract.UploadedFile) error {
+	if dir == "" {
+		return nil
+	}
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].UploadedAt.After(list[j].UploadedAt)
 	})
-	raw, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(s.dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(s.dir, ".index-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	_, wErr := tmp.Write(append(raw, '\n'))
-	cErr := tmp.Close()
-	if wErr != nil {
-		_ = os.Remove(tmpName)
-		return wErr
-	}
-	if cErr != nil {
-		_ = os.Remove(tmpName)
-		return cErr
-	}
-	if err := os.Rename(tmpName, filepath.Join(s.dir, uploadIndexFileName)); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	return writeJSONFileAtomic(filepath.Join(dir, uploadIndexFileName), ".index-*.tmp", "uploads index", list)
 }
 
 // Save streams r to disk under <dir>/<sender>/<timestamp>_<id>_<filename> while computing SHA-256.
@@ -216,10 +197,11 @@ func (s *UploadStore) Save(meta UploadSaveMeta, r io.Reader) (contract.UploadedF
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
 	s.items[item.ID] = item
-	_ = s.persistIndexLocked()
+	persistDir, persistList := s.snapshotForPersistLocked()
+	s.mu.Unlock()
+	_ = s.persistSnapshot(persistDir, persistList)
 	return item, nil
 }
 
@@ -256,10 +238,15 @@ func (s *UploadStore) List() ([]contract.UploadedFile, int64) {
 				changed = true
 			}
 		}
+		var persistDir string
+		var persistList []contract.UploadedFile
 		if changed {
-			_ = s.persistIndexLocked()
+			persistDir, persistList = s.snapshotForPersistLocked()
 		}
 		s.mu.Unlock()
+		if changed {
+			_ = s.persistSnapshot(persistDir, persistList)
+		}
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -271,27 +258,43 @@ func (s *UploadStore) List() ([]contract.UploadedFile, int64) {
 	return out, total
 }
 
+func (s *UploadStore) pruneIfSame(it contract.UploadedFile) {
+	s.mu.Lock()
+	changed := false
+	if cur, ok := s.items[it.ID]; ok && cur.StoredRelPath == it.StoredRelPath {
+		delete(s.items, it.ID)
+		changed = true
+	}
+	var persistDir string
+	var persistList []contract.UploadedFile
+	if changed {
+		persistDir, persistList = s.snapshotForPersistLocked()
+	}
+	s.mu.Unlock()
+	if changed {
+		_ = s.persistSnapshot(persistDir, persistList)
+	}
+}
+
 // Get returns metadata and the verified absolute on-disk path for an uploaded file ID.
 func (s *UploadStore) Get(id string) (contract.UploadedFile, string, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
-
+	dir := s.dir
 	it, ok := s.items[strings.TrimSpace(id)]
+	s.mu.Unlock()
 	if !ok {
 		return contract.UploadedFile{}, "", false
 	}
-	fullPath, err := s.resolveSafePathLocked(it.StoredRelPath)
+	fullPath, err := resolveUploadSafePath(dir, it.StoredRelPath)
 	if err != nil {
 		if errors.Is(err, errPathNotFound) || os.IsNotExist(err) {
-			delete(s.items, it.ID)
-			_ = s.persistIndexLocked()
+			s.pruneIfSame(it)
 		}
 		return contract.UploadedFile{}, "", false
 	}
 	if info, err := os.Stat(fullPath); err != nil || info.IsDir() {
-		delete(s.items, it.ID)
-		_ = s.persistIndexLocked()
+		s.pruneIfSame(it)
 		return contract.UploadedFile{}, "", false
 	}
 	return it, fullPath, true
@@ -300,47 +303,54 @@ func (s *UploadStore) Get(id string) (contract.UploadedFile, string, bool) {
 // Delete removes one uploaded file from disk and metadata index.
 func (s *UploadStore) Delete(id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
 
 	id = strings.TrimSpace(id)
 	it, ok := s.items[id]
 	if !ok {
+		s.mu.Unlock()
 		return errUploadNotFound
 	}
-	if fullPath, err := s.resolveSafePathLocked(it.StoredRelPath); err == nil {
+	delete(s.items, id)
+	persistDir, persistList := s.snapshotForPersistLocked()
+	s.mu.Unlock()
+
+	if fullPath, err := resolveUploadSafePath(persistDir, it.StoredRelPath); err == nil {
 		_ = os.Remove(fullPath)
 		parent := filepath.Dir(fullPath)
-		if parent != s.dir {
+		if parent != persistDir {
 			_ = os.Remove(parent) // only removes if empty
 		}
 	}
-	delete(s.items, id)
-	return s.persistIndexLocked()
+	return s.persistSnapshot(persistDir, persistList)
 }
 
 // ClearAll removes all stored upload files and resets the metadata index.
 func (s *UploadStore) ClearAll() (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
 
-	removed := 0
+	toRemove := make([]contract.UploadedFile, 0, len(s.items))
 	for id, it := range s.items {
-		if fullPath, err := s.resolveSafePathLocked(it.StoredRelPath); err == nil {
+		toRemove = append(toRemove, it)
+		delete(s.items, id)
+	}
+	persistDir, persistList := s.snapshotForPersistLocked()
+	s.mu.Unlock()
+
+	for _, it := range toRemove {
+		if fullPath, err := resolveUploadSafePath(persistDir, it.StoredRelPath); err == nil {
 			_ = os.Remove(fullPath)
 			parent := filepath.Dir(fullPath)
-			if parent != s.dir {
+			if parent != persistDir {
 				_ = os.Remove(parent)
 			}
 		}
-		delete(s.items, id)
-		removed++
 	}
-	if err := s.persistIndexLocked(); err != nil {
-		return removed, err
+	if err := s.persistSnapshot(persistDir, persistList); err != nil {
+		return len(toRemove), err
 	}
-	return removed, nil
+	return len(toRemove), nil
 }
 
 // WriteZipArchive streams all matching uploaded files into w as a ZIP archive.
@@ -359,8 +369,8 @@ func (s *UploadStore) WriteZipArchive(w io.Writer, filterSender string) (int, er
 				continue
 			}
 		}
-		_, fullPath, ok := s.Get(it.ID)
-		if !ok {
+		fullPath, err := resolveUploadSafePath(s.dir, it.StoredRelPath)
+		if err != nil {
 			continue
 		}
 		f, err := os.Open(fullPath)
@@ -406,11 +416,11 @@ func (s *UploadStore) WriteZipArchive(w io.Writer, filterSender string) (int, er
 	return added, nil
 }
 
-func (s *UploadStore) resolveSafePathLocked(relPath string) (string, error) {
-	if s.dir == "" || relPath == "" {
+func resolveUploadSafePath(dir, relPath string) (string, error) {
+	if dir == "" || relPath == "" {
 		return "", errUploadNotFound
 	}
-	full, _, err := resolveSafePath(s.dir, relPath)
+	full, _, err := resolveSafePath(dir, relPath)
 	return full, err
 }
 

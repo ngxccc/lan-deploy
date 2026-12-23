@@ -3,13 +3,11 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lan-deploy/internal/clientutil"
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/deploy"
 )
@@ -1080,28 +1079,9 @@ func stripTeraByteSourcePartArg(spec deploy.CommandSpec) (deploy.CommandSpec, bo
 
 // jitterDuration applies ±25% equal jitter to d to break synchronized polling storms.
 func jitterDuration(d time.Duration) time.Duration {
-	if d <= 0 {
-		return d
-	}
-	halfSpread := d / 4
-	if halfSpread <= 0 {
-		return d
-	}
-	maxSpan := 2*halfSpread + 1
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(maxSpan)))
-	if err != nil {
-		return d
-	}
-	return d - halfSpread + time.Duration(n.Int64())
+	return clientutil.JitterDuration(d)
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return clientutil.SleepWithContext(ctx, d)
 }

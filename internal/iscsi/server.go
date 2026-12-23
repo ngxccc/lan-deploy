@@ -416,6 +416,11 @@ func (st *sessionState) handleLogout(req *pdu) error {
 	binary.BigEndian.PutUint32(respBHS[28:32], st.expCmdSN)
 	binary.BigEndian.PutUint32(respBHS[32:36], st.expCmdSN+64)
 	_ = writePDU(st.conn, &respBHS, nil)
+	if tc, ok := st.conn.(*net.TCPConn); ok {
+		// Half-close write side before Close() so Windows Winsock delivers the final
+		// Logout Response bytes cleanly instead of resetting the peer with WSAECONNRESET.
+		_ = tc.CloseWrite()
+	}
 	return errSessionLogout
 }
 

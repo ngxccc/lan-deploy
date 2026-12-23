@@ -26,6 +26,7 @@ INITRAMFS_SCRIPTS_DIR="${SCRIPT_DIR}/initramfs"
 INIT_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/init"
 UDHCPC_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/udhcpc.script"
 HIVEXREGEDIT_SRC="${INITRAMFS_SCRIPTS_DIR}/hivexregedit.c"
+HIVEXGET_SRC="${INITRAMFS_SCRIPTS_DIR}/hivexget.c"
 OUT_DIR="${ROOT_DIR}/bootassets"
 OUT_FILE="${OUT_DIR}/initramfs.cpio.zst"
 
@@ -206,10 +207,11 @@ apk add --no-cache ${ALPINE_PKGS[*]}
 # Install build toolchain once for native C hivexregedit, pinned ms-sys, and optional WOF plugin.
 apk add --no-cache --virtual .initramfs-build build-base linux-headers hivex-dev ntfs-3g-dev pkgconf curl tar
 
-# 1. Build minimal native C hivexregedit against libhivex (zero Perl dependency).
+# 1. Build minimal native C hivexregedit & hivexget against libhivex (zero Perl dependency).
 gcc -O2 -Wall -Wextra -Werror /tmp/hivexregedit.c -lhivex -o /usr/bin/hivexregedit
-strip /usr/bin/hivexregedit 2>/dev/null || true
-rm -f /tmp/hivexregedit.c
+gcc -O2 -Wall -Wextra -Werror /tmp/hivexget.c -lhivex -o /usr/bin/hivexget
+strip /usr/bin/hivexregedit /usr/bin/hivexget 2>/dev/null || true
+rm -f /tmp/hivexregedit.c /tmp/hivexget.c
 
 # 2. Build pinned ms-sys commit directly (avoids mutable edge/testing repo drift).
 mkdir -p /tmp/ms-sys-src
@@ -384,6 +386,7 @@ prepare_rootfs_docker() {
 
     DOCKER_CID="$(docker create "alpine:${ALPINE_MINIROOT_VER}" /bin/sh -c "${ALPINE_PROVISION_SH}")"
     docker cp "${HIVEXREGEDIT_SRC}" "${DOCKER_CID}:/tmp/hivexregedit.c"
+    docker cp "${HIVEXGET_SRC}" "${DOCKER_CID}:/tmp/hivexget.c"
 
     echo "==> Installing Alpine packages & building minimal native tools inside temporary container..."
     docker start -a "${DOCKER_CID}"
@@ -422,6 +425,7 @@ prepare_rootfs_chroot() {
     tar -C "${rootfs}" -xzf "${WORK_DIR}/${tarball}"
 
     cp -f "${HIVEXREGEDIT_SRC}" "${rootfs}/tmp/hivexregedit.c"
+    cp -f "${HIVEXGET_SRC}" "${rootfs}/tmp/hivexget.c"
     cp -f /etc/resolv.conf "${rootfs}/etc/resolv.conf"
     mount --bind /proc "${rootfs}/proc"
     mount --bind /sys "${rootfs}/sys"

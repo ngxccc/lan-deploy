@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Disc3, Download, ExternalLink, HardDrive, Loader2, Upload } from "lucide-react";
+import { Disc3, ExternalLink, HardDrive, Loader2, Upload } from "lucide-react";
 import {
   Badge,
   Button,
@@ -29,35 +29,9 @@ export function PXEImagesTab({
   selectedImageName,
   onRefresh,
 }: PXEImagesTabProps) {
-  const [downloadingTB, setDownloadingTB] = useState(false);
   const [importingTB, setImportingTB] = useState(false);
   const [tbMessage, setTbMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  async function handleDownloadTeraByte() {
-    setDownloadingTB(true);
-    setTbMessage(null);
-    try {
-      const res = await serverClient.downloadTerabytePlugin();
-      const parts = [`Đã tải ${res.binary_path} (${formatBytes(res.size_bytes)})`];
-      if (res.fallback_binary_path && res.fallback_size_bytes) {
-        parts.push(
-          `+ bản 32-bit ${res.fallback_binary_path} (${formatBytes(res.fallback_size_bytes)}) cho CPU cũ`
-        );
-      } else if (res.fallback_warning) {
-        parts.push(`(${res.fallback_warning})`);
-      }
-      setTbMessage({ kind: "ok", text: `${parts.join(" ")}.` });
-      await onRefresh?.();
-    } catch (err) {
-      setTbMessage({
-        kind: "err",
-        text: err instanceof Error ? err.message : "Tải tự động plugin TeraByte thất bại.",
-      });
-    } finally {
-      setDownloadingTB(false);
-    }
-  }
 
   async function handleImportTeraByte(file: File) {
     setImportingTB(true);
@@ -67,9 +41,15 @@ export function PXEImagesTab({
       form.append("file", file);
       const res = await serverClient.importTerabytePlugin(form);
       const archTag = res.arch === "386" ? " (32-bit cho CPU cũ)" : res.arch === "amd64" ? " (64-bit)" : "";
+      const parts = [`Đã import ${res.binary_path}${archTag} (${formatBytes(res.size_bytes)}) từ ${res.source_entry}`];
+      if (res.fallback_binary_path && res.fallback_size_bytes) {
+        parts.push(
+          `+ ${res.fallback_binary_path} (${formatBytes(res.fallback_size_bytes)}) cho CPU cũ`
+        );
+      }
       setTbMessage({
         kind: "ok",
-        text: `Đã import ${res.binary_path}${archTag} (${formatBytes(res.size_bytes)}) từ ${res.source_entry}.`,
+        text: `${parts.join(" ")}.`,
       });
       await onRefresh?.();
     } catch (err) {
@@ -156,21 +136,8 @@ export function PXEImagesTab({
                   />
                   <Button
                     size="sm"
-                    variant={pl.available ? "outline" : "default"}
-                    disabled={downloadingTB || importingTB}
-                    onClick={() => void handleDownloadTeraByte()}
-                  >
-                    {downloadingTB ? (
-                      <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                    ) : (
-                      <Download className="mr-1.5 size-3.5" />
-                    )}
-                    {downloadingTB ? "Đang tải (64+32-bit)..." : "Tải tự động"}
-                  </Button>
-                  <Button
-                    size="sm"
                     variant="outline"
-                    disabled={downloadingTB || importingTB}
+                    disabled={importingTB}
                     onClick={() =>
                       window.open(
                         "https://www.terabyteunlimited.com/downloads-image-for-linux/",
@@ -184,8 +151,8 @@ export function PXEImagesTab({
                   </Button>
                   <Button
                     size="sm"
-                    variant="outline"
-                    disabled={downloadingTB || importingTB}
+                    variant={pl.available ? "outline" : "default"}
+                    disabled={importingTB}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     {importingTB ? (

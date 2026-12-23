@@ -299,3 +299,45 @@ func TestDownloadTeraByteImagelDual_AndCPUAVXFallback(t *testing.T) {
 		t.Fatalf("expected AVX client to receive /plugins/imagel, got %q", pollModern.Task.PluginURL)
 	}
 }
+
+func TestImportTeraByteImagelDual_SingleZipWithBoth64And32(t *testing.T) {
+	elf64 := buildMockELF(2, 0x64, 512)
+	elf32 := buildMockELF(1, 0x32, 384)
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	f64, err := zw.Create("x64/imagel64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f64.Write(elf64); err != nil {
+		t.Fatal(err)
+	}
+	f32, err := zw.Create("tbu/imagel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f32.Write(elf32); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rootDir := t.TempDir()
+	res, err := ImportTeraByteImagelDual(bytes.NewReader(zipBuf.Bytes()), "combined.zip", rootDir)
+	if err != nil {
+		t.Fatalf("ImportTeraByteImagelDual: %v", err)
+	}
+	if res.BinaryPath != contract.TeraBytePluginRelPath || res.FallbackBinaryPath != contract.TeraBytePlugin32RelPath {
+		t.Fatalf("expected both binaries extracted from single zip, got %+v", res)
+	}
+	got64, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(contract.TeraBytePluginRelPath)))
+	if err != nil || !bytes.Equal(got64, elf64) {
+		t.Fatalf("64-bit mismatch: err=%v", err)
+	}
+	got32, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(contract.TeraBytePlugin32RelPath)))
+	if err != nil || !bytes.Equal(got32, elf32) {
+		t.Fatalf("32-bit mismatch: err=%v", err)
+	}
+}

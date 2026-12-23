@@ -259,9 +259,10 @@ func TestMulticastLegacyReceiverFallsBackToW1(t *testing.T) {
 	}
 	defer func() { _ = dataConn.Close() }()
 
-	ctrlConn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: portBase + 1})
+	ctrlDst := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: portBase + 1}
+	ctrlConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
-		t.Fatalf("DialUDP ctrl: %v", err)
+		t.Fatalf("ListenUDP ctrl: %v", err)
 	}
 	defer func() { _ = ctrlConn.Close() }()
 
@@ -281,39 +282,40 @@ func TestMulticastLegacyReceiverFallsBackToW1(t *testing.T) {
 			if e != nil {
 				return
 			}
-			_, _ = ctrlConn.Write(enc)
+			_, _ = ctrlConn.WriteToUDP(enc, ctrlDst)
 		}
-		// Re-send legacy JOIN with Flags=0 (no FlagPipelineW2) until Sender starts
-		// sending data, avoiding the startup race before SendReader binds ctrlConn.
-		sendCtrl(Packet{Type: PacketJoin, Flags: 0, Payload: clientID})
+		// Reply to PacketAnnounce (and retry on 50ms timeout) with legacy JOIN (Flags=0,
+		// no FlagPipelineW2) until PacketData arrives, avoiding any startup race on Windows.
 		deadline := time.Now().Add(5 * time.Second)
-		gotFirstPkt := false
+		gotData := false
 		buf := make([]byte, HeaderSize+MaxChunkSize+64)
 		blockData := make([]byte, 16*1024)
 		blockLen := 0
 		chunkSize := 1024
 		for {
-			if !gotFirstPkt {
+			if !gotData {
 				_ = dataConn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 			} else {
 				_ = dataConn.SetReadDeadline(deadline)
 			}
 			n, rerr := dataConn.Read(buf)
 			if rerr != nil {
-				if !gotFirstPkt && time.Now().Before(deadline) {
+				if !gotData && time.Now().Before(deadline) {
 					sendCtrl(Packet{Type: PacketJoin, Flags: 0, Payload: clientID})
 					continue
 				}
 				rxErr = rerr
 				return
 			}
-			gotFirstPkt = true
 			pkt, derr := DecodePacket(buf[:n])
 			if derr != nil || pkt.SessionHash != sessHash {
 				continue
 			}
 			switch pkt.Type {
+			case PacketAnnounce:
+				sendCtrl(Packet{Type: PacketJoin, Flags: 0, Payload: clientID})
 			case PacketData:
+				gotData = true
 				off := int(pkt.ChunkIdx) * chunkSize
 				copy(blockData[off:off+len(pkt.Payload)], pkt.Payload)
 				if off+len(pkt.Payload) > blockLen {

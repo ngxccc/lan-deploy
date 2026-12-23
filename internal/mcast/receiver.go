@@ -84,7 +84,8 @@ func normalizeReceiverConfig(cfg ReceiverConfig) (ReceiverConfig, error) {
 	return cfg, nil
 }
 
-// ReceiveFile receives a complete verified multicast wave directly into destPath.
+// ReceiveFile receives a complete verified multicast wave into destPath using an
+// asynchronous bounded ring buffer so disk flushes stay off the PacketAck RTT critical path.
 func ReceiveFile(ctx context.Context, cfg ReceiverConfig, destPath string) error {
 	if strings.TrimSpace(destPath) == "" {
 		return errors.New("multicast destination path is required")
@@ -96,22 +97,49 @@ func ReceiveFile(ctx context.Context, cfg ReceiverConfig, destPath string) error
 	if err != nil {
 		return err
 	}
-	bw := bufio.NewWriterSize(f, 1<<20)
-	recvErr := ReceiveToWriter(ctx, cfg, bw)
+
+	ring := newPipeRing(8 << 20)
+	recvCtx, cancelRecv := context.WithCancel(ctx)
+	defer cancelRecv()
+
+	diskErrCh := make(chan error, 1)
+	go func() {
+		bw := bufio.NewWriterSize(f, 1<<20)
+		_, copyErr := io.Copy(bw, ring)
+		if copyErr != nil {
+			_ = ring.Close()
+			cancelRecv()
+			diskErrCh <- copyErr
+			return
+		}
+		if flushErr := bw.Flush(); flushErr != nil {
+			_ = ring.Close()
+			diskErrCh <- flushErr
+			return
+		}
+		if syncErr := f.Sync(); syncErr != nil {
+			diskErrCh <- syncErr
+			return
+		}
+		diskErrCh <- nil
+	}()
+
+	recvErr := ReceiveToWriter(recvCtx, cfg, ring)
+	_ = ring.CloseWithError(recvErr)
+	diskErr := <-diskErrCh
+
 	if recvErr != nil {
 		_ = f.Close()
 		_ = os.Remove(destPath)
+		if diskErr != nil {
+			return diskErr
+		}
 		return recvErr
 	}
-	if err := bw.Flush(); err != nil {
+	if diskErr != nil {
 		_ = f.Close()
 		_ = os.Remove(destPath)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(destPath)
-		return err
+		return diskErr
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(destPath)

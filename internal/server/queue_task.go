@@ -66,6 +66,7 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 
 	var needPostInstall bool
 	var postInstallModel, postInstallBase string
+	var clientHasAVX *bool
 
 	if c.State == contract.StateDeploying {
 		base := strings.TrimRight(strings.TrimSpace(serverBaseURL), "/")
@@ -112,6 +113,7 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 		needPostInstall = true
 		postInstallModel = c.Registration.Model
 		postInstallBase = base
+		clientHasAVX = c.Registration.CPUHasAVX
 	}
 
 	q.mu.Unlock()
@@ -135,7 +137,11 @@ func (q *QueueManager) PollClient(clientID string, serverBaseURL string) (contra
 		resp.Task.ImageSizeBytes = img.SizeBytes
 		resp.Task.Engine = engine
 		if engine == contract.EngineTeraByte {
-			resp.Task.PluginURL = postInstallBase + contract.TeraBytePluginRoute
+			pluginRoute := contract.TeraBytePluginRoute
+			if q.scanner != nil {
+				pluginRoute = q.scanner.ResolveTeraBytePluginRoute(clientHasAVX)
+			}
+			resp.Task.PluginURL = postInstallBase + pluginRoute
 		}
 		if imgName != "" {
 			resp.Task.ImageURL = postInstallBase + contract.RouteImagesPrefix + url.PathEscape(imgName)

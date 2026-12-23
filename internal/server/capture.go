@@ -173,6 +173,10 @@ func (q *QueueManager) StartCapture(
 		}
 	}
 
+	if engine == contract.EngineTeraByte && q.scanner != nil {
+		pluginURL = q.scanner.ResolveTeraBytePluginRoute(c.Registration.CPUHasAVX)
+	}
+
 	q.taskSeq++
 	taskID := fmt.Sprintf("capture-%d-%s", q.taskSeq, c.ID)
 	imgMetaName := strings.TrimSpace(req.ImageName)

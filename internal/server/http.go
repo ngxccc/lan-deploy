@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,38 +60,39 @@ type HTTPHandler struct {
 	pxeActive     func() bool
 	runtimeNet    RuntimeNetworkController
 
-	mux                 *http.ServeMux
-	auth                *adminAuthManager
-	smbProvisioner      *AutoSMBProvisioner
-	office365           *Office365Manager
-	lanScanner          *LANScanManager
-	winAgents           *WinAgentManager
-	discoveryActive     func() bool
-	serverUpdater       *ServerUpdater
-	onRestartRequested  func()
-	winRunner           *WindowsRunnerResolver
-	wingetResolver      *wingetpkg.Resolver
-	wingetCache         *WingetCacheManager
-	uploads             *UploadStore
-	consoleLogs         *ConsoleLogHub
-	terabyteMu          sync.Mutex
-	terabyteDownloadURL string
-	terabyteHTTPClient  *http.Client
-	winpeMu             sync.Mutex
-	pendingWinPE        map[string]pendingWinPEEntry
-	winpeISOCache       map[string]cachedWinPEISO
-	sseMu               sync.Mutex
-	sseClients          map[chan []byte]struct{}
-	sseLastBroadcast    time.Time
-	sseBroadcastTimer   *time.Timer
-	sseClosed           bool
-	sseMinInterval      time.Duration
-	snapCache           atomic.Pointer[cachedSnapshot]
-	snapBuildMu         sync.Mutex
-	globalRev           atomic.Uint64
-	broadcastHub        *ImageBroadcastHub
-	unsubscribeQueue    func()
-	closeOnce           sync.Once
+	mux                   *http.ServeMux
+	auth                  *adminAuthManager
+	smbProvisioner        *AutoSMBProvisioner
+	office365             *Office365Manager
+	lanScanner            *LANScanManager
+	winAgents             *WinAgentManager
+	discoveryActive       func() bool
+	serverUpdater         *ServerUpdater
+	onRestartRequested    func()
+	winRunner             *WindowsRunnerResolver
+	wingetResolver        *wingetpkg.Resolver
+	wingetCache           *WingetCacheManager
+	uploads               *UploadStore
+	consoleLogs           *ConsoleLogHub
+	terabyteMu            sync.Mutex
+	terabyteDownloadURL   string
+	terabyteDownload32URL string
+	terabyteHTTPClient    *http.Client
+	winpeMu               sync.Mutex
+	pendingWinPE          map[string]pendingWinPEEntry
+	winpeISOCache         map[string]cachedWinPEISO
+	sseMu                 sync.Mutex
+	sseClients            map[chan []byte]struct{}
+	sseLastBroadcast      time.Time
+	sseBroadcastTimer     *time.Timer
+	sseClosed             bool
+	sseMinInterval        time.Duration
+	snapCache             atomic.Pointer[cachedSnapshot]
+	snapBuildMu           sync.Mutex
+	globalRev             atomic.Uint64
+	broadcastHub          *ImageBroadcastHub
+	unsubscribeQueue      func()
+	closeOnce             sync.Once
 }
 
 type cachedSnapshot struct {
@@ -965,26 +965,34 @@ func (h *HTTPHandler) handleDownloadTeraBytePlugin(w http.ResponseWriter, r *htt
 	defer h.terabyteMu.Unlock()
 
 	downloadURL := strings.TrimSpace(h.terabyteDownloadURL)
+	download32URL := strings.TrimSpace(h.terabyteDownload32URL)
 	if downloadURL == "" {
 		downloadURL = contract.TeraByteDownloadURL
+		if download32URL == "" {
+			download32URL = contract.TeraByteDownload32URL
+		}
 	}
-	destPath := filepath.Join(h.scanner.RootDir(), filepath.FromSlash(contract.TeraBytePluginRelPath))
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 
-	res, err := DownloadTeraByteImagel(ctx, h.terabyteHTTPClient, downloadURL, destPath)
+	res, err := DownloadTeraByteImagelDual(ctx, h.terabyteHTTPClient, downloadURL, download32URL, h.scanner.RootDir())
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("không thể tải TeraByte imagel: %v", err))
 		return
 	}
 	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, contract.TeraByteDownloadResponse{
-		OK:          res.OK,
-		BinaryPath:  res.BinaryPath,
-		SizeBytes:   res.SizeBytes,
-		SourceEntry: res.SourceEntry,
-		UsedRange:   res.UsedRange,
-		Plugins:     h.scanner.ScanPlugins(),
+		OK:                  res.OK,
+		BinaryPath:          res.BinaryPath,
+		SizeBytes:           res.SizeBytes,
+		SourceEntry:         res.SourceEntry,
+		Arch:                res.Arch,
+		UsedRange:           res.UsedRange,
+		FallbackBinaryPath:  res.FallbackBinaryPath,
+		FallbackSizeBytes:   res.FallbackSizeBytes,
+		FallbackSourceEntry: res.FallbackSourceEntry,
+		FallbackWarning:     res.FallbackWarning,
+		Plugins:             h.scanner.ScanPlugins(),
 	})
 }
 
@@ -1021,8 +1029,7 @@ func (h *HTTPHandler) handleImportTeraBytePlugin(w http.ResponseWriter, r *http.
 	}
 	defer func() { _ = f.Close() }()
 
-	destPath := filepath.Join(h.scanner.RootDir(), filepath.FromSlash(contract.TeraBytePluginRelPath))
-	res, err := ImportTeraByteImagel(f, hdr.Filename, destPath)
+	res, err := ImportTeraByteImagelDual(f, hdr.Filename, h.scanner.RootDir())
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("import TeraByte imagel thất bại: %v", err))
 		return
@@ -1033,6 +1040,7 @@ func (h *HTTPHandler) handleImportTeraBytePlugin(w http.ResponseWriter, r *http.
 		BinaryPath:  res.BinaryPath,
 		SizeBytes:   res.SizeBytes,
 		SourceEntry: res.SourceEntry,
+		Arch:        res.Arch,
 		UsedRange:   res.UsedRange,
 		Plugins:     h.scanner.ScanPlugins(),
 	})

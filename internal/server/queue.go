@@ -1085,16 +1085,7 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 				continue
 			}
 			if c.ForceUnicast && active < maxSlots {
-				c.State = contract.StateDeploying
-				c.QueuePosition = 0
-				c.CurrentStep = "Đã cấp slot Unicast — đang gửi lệnh bung ảnh"
-				started := now
-				c.StartedAt = &started
-				c.FinishedAt = nil
-				delete(q.waves.clientTasks, c.ID)
-				q.taskSeq++
-				q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
-				q.admission.recordAdmit(now)
+				q.admitUnicastLocked(c, "Đã cấp slot Unicast — đang gửi lệnh bung ảnh", now)
 				active++
 				continue
 			}
@@ -1128,17 +1119,7 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 			continue
 		}
 
-		c.State = contract.StateDeploying
-		c.QueuePosition = 0
-		c.CurrentStep = "Đã cấp slot — đang gửi lệnh bung ảnh"
-		started := now
-		c.StartedAt = &started
-		c.FinishedAt = nil
-		delete(q.waves.clientTasks, c.ID)
-
-		q.taskSeq++
-		q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
-		q.admission.recordAdmit(now)
+		q.admitUnicastLocked(c, "Đã cấp slot — đang gửi lệnh bung ảnh", now)
 		active++
 		throttled, throttleReason = q.shouldThrottleUnicastLocked(cfg, active)
 		q.concurrencyThrottled = throttled
@@ -1151,6 +1132,23 @@ func (q *QueueManager) scheduleLocked() *pendingWaveLaunch {
 	}
 	q.compactWaitQueueLocked()
 	return nil
+}
+
+func (q *QueueManager) nextTaskIDLocked(clientID string) string {
+	q.taskSeq++
+	return fmt.Sprintf("task-%d-%s", q.taskSeq, clientID)
+}
+
+func (q *QueueManager) admitUnicastLocked(c *contract.ClientStatus, step string, now time.Time) {
+	c.State = contract.StateDeploying
+	c.QueuePosition = 0
+	c.CurrentStep = step
+	started := now
+	c.StartedAt = &started
+	c.FinishedAt = nil
+	delete(q.waves.clientTasks, c.ID)
+	q.clientTasks[c.ID] = q.nextTaskIDLocked(c.ID)
+	q.admission.recordAdmit(now)
 }
 
 func (q *QueueManager) countActiveLocked() int {

@@ -387,8 +387,7 @@ func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced
 		c.StartedAt = &started
 		c.FinishedAt = nil
 
-		q.taskSeq++
-		q.clientTasks[c.ID] = fmt.Sprintf("task-%d-%s", q.taskSeq, c.ID)
+		q.clientTasks[c.ID] = q.nextTaskIDLocked(c.ID)
 		q.waves.clientTasks[c.ID] = &contract.MulticastTask{
 			SessionID:      sessionID,
 			ServerIP:       q.serverIP,

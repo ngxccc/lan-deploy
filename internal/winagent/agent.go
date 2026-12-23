@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"lan-deploy/internal/clientutil"
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/postinstall"
 )
@@ -545,10 +546,16 @@ func CheckAndSelfUpdate(ctx context.Context, client *http.Client, serverURL, tok
 		return false, err
 	}
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
+	written, err := io.Copy(io.MultiWriter(f, h), resp.Body)
+	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(newPath)
 		return false, err
+	}
+	if resp.ContentLength > 0 && written != resp.ContentLength {
+		_ = f.Close()
+		_ = os.Remove(newPath)
+		return false, fmt.Errorf("tải binary mới thiếu dữ liệu (%d/%d bytes)", written, resp.ContentLength)
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(newPath)
@@ -704,18 +711,7 @@ func primaryMACAndIP() (string, string) {
 	return "", ""
 }
 
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
+func fileSHA256(path string) (string, error) { return clientutil.FileSHA256(path) }
 
 func getJSON(ctx context.Context, client *http.Client, rawURL, token string, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -768,17 +764,7 @@ func postJSON(ctx context.Context, client *http.Client, rawURL, token string, pa
 	return json.NewDecoder(resp.Body).Decode(dst)
 }
 
-// jitterPollInterval applies ±25% equal jitter to defaultPollInterval to break synchronized polling storms.
-func jitterPollInterval() time.Duration {
-	d := defaultPollInterval
-	halfSpread := d / 4
-	maxSpan := 2*halfSpread + 1
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(maxSpan)))
-	if err != nil {
-		return d
-	}
-	return d - halfSpread + time.Duration(n.Int64())
-}
+func jitterPollInterval() time.Duration { return clientutil.JitterDuration(defaultPollInterval) }
 
 func sleepCtx(ctx context.Context, d time.Duration) {
 	t := time.NewTimer(d)

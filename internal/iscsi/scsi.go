@@ -87,7 +87,7 @@ func clampAlloc(data []byte, allocLen uint32) []byte {
 	return data
 }
 
-func (l *cdromLUN) execute(cdb []byte, expectedLen uint32) scsiResult {
+func (l *cdromLUN) execute(cdb []byte, expectedLen uint32, scratch *[]byte) scsiResult {
 	if len(cdb) == 0 {
 		return checkCondition(senseIllegalRequest, ascInvalidCommandOpcode)
 	}
@@ -126,7 +126,7 @@ func (l *cdromLUN) execute(cdb []byte, expectedLen uint32) scsiResult {
 		if blocks == 0 {
 			blocks = 256
 		}
-		return l.handleRead(lba, blocks, expectedLen)
+		return l.handleRead(lba, blocks, expectedLen, scratch)
 
 	case 0x28: // READ (10)
 		if len(cdb) < 10 {
@@ -134,7 +134,7 @@ func (l *cdromLUN) execute(cdb []byte, expectedLen uint32) scsiResult {
 		}
 		lba := uint64(binary.BigEndian.Uint32(cdb[2:6]))
 		blocks := uint32(binary.BigEndian.Uint16(cdb[7:9]))
-		return l.handleRead(lba, blocks, expectedLen)
+		return l.handleRead(lba, blocks, expectedLen, scratch)
 
 	case 0x88: // READ (16)
 		if len(cdb) < 16 {
@@ -142,7 +142,7 @@ func (l *cdromLUN) execute(cdb []byte, expectedLen uint32) scsiResult {
 		}
 		lba := binary.BigEndian.Uint64(cdb[2:10])
 		blocks := binary.BigEndian.Uint32(cdb[10:14])
-		return l.handleRead(lba, blocks, expectedLen)
+		return l.handleRead(lba, blocks, expectedLen, scratch)
 
 	case 0x43: // READ TOC/PMA/ATIP (required by Windows cdrom.sys)
 		return l.handleReadTOC(cdb)
@@ -275,7 +275,7 @@ func (l *cdromLUN) handleReadCapacity16(cdb []byte) scsiResult {
 	return scsiResult{status: scsiStatusGood, data: clampAlloc(resp, alloc)}
 }
 
-func (l *cdromLUN) handleRead(lba uint64, blocks uint32, expectedLen uint32) scsiResult {
+func (l *cdromLUN) handleRead(lba uint64, blocks uint32, expectedLen uint32, scratch *[]byte) scsiResult {
 	if blocks == 0 {
 		return scsiResult{status: scsiStatusGood}
 	}
@@ -291,8 +291,17 @@ func (l *cdromLUN) handleRead(lba uint64, blocks uint32, expectedLen uint32) scs
 	if expectedLen > 0 && uint64(expectedLen) < byteLen {
 		byteLen = uint64(expectedLen)
 	}
-	buf := make([]byte, byteLen)
+	var buf []byte
+	if scratch != nil {
+		if cap(*scratch) < int(byteLen) {
+			*scratch = make([]byte, byteLen)
+		}
+		buf = (*scratch)[:byteLen]
+	} else {
+		buf = make([]byte, byteLen)
+	}
 	offset := int64(lba * cdBlockSize)
+	var filled int
 	if offset < l.size {
 		toRead := int64(byteLen)
 		if offset+toRead > l.size {
@@ -302,7 +311,10 @@ func (l *cdromLUN) handleRead(lba uint64, blocks uint32, expectedLen uint32) scs
 		if err != nil && !errors.Is(err, io.EOF) {
 			return checkCondition(senseIllegalRequest, ascLBAOutOfRange)
 		}
-		_ = n
+		filled = n
+	}
+	if filled < len(buf) {
+		clear(buf[filled:])
 	}
 	return scsiResult{status: scsiStatusGood, data: buf}
 }

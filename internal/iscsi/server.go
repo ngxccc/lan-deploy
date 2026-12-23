@@ -166,6 +166,7 @@ type sessionState struct {
 	expCmdSN          uint32
 	tsih              uint16
 	maxRecvDataSegLen int
+	readBuf           []byte
 }
 
 func (s *Server) serveConn(conn net.Conn) {
@@ -434,7 +435,7 @@ func (st *sessionState) handleSCSICmd(req *pdu) error {
 	if st.lun == nil {
 		res = checkCondition(senseIllegalRequest, ascInvalidCommandOpcode)
 	} else {
-		res = st.lun.execute(cdb, expectedLen)
+		res = st.lun.execute(cdb, expectedLen, &st.readBuf)
 	}
 
 	// If good status with data payload, stream SCSI Data-In PDUs and carry Status on the final chunk.

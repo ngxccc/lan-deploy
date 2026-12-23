@@ -283,19 +283,31 @@ func TestMulticastLegacyReceiverFallsBackToW1(t *testing.T) {
 			}
 			_, _ = ctrlConn.Write(enc)
 		}
-		// Send legacy JOIN with Flags=0 (no FlagPipelineW2).
+		// Re-send legacy JOIN with Flags=0 (no FlagPipelineW2) until Sender starts
+		// sending data, avoiding the startup race before SendReader binds ctrlConn.
 		sendCtrl(Packet{Type: PacketJoin, Flags: 0, Payload: clientID})
-		_ = dataConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		deadline := time.Now().Add(5 * time.Second)
+		gotFirstPkt := false
 		buf := make([]byte, HeaderSize+MaxChunkSize+64)
 		blockData := make([]byte, 16*1024)
 		blockLen := 0
 		chunkSize := 1024
 		for {
+			if !gotFirstPkt {
+				_ = dataConn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			} else {
+				_ = dataConn.SetReadDeadline(deadline)
+			}
 			n, rerr := dataConn.Read(buf)
 			if rerr != nil {
+				if !gotFirstPkt && time.Now().Before(deadline) {
+					sendCtrl(Packet{Type: PacketJoin, Flags: 0, Payload: clientID})
+					continue
+				}
 				rxErr = rerr
 				return
 			}
+			gotFirstPkt = true
 			pkt, derr := DecodePacket(buf[:n])
 			if derr != nil || pkt.SessionHash != sessHash {
 				continue

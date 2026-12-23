@@ -437,7 +437,7 @@ func printBanner(w io.Writer, st contract.RuntimeNetworkStatus, rootDir string, 
 	plugins := scanner.ScanPlugins()
 	isos := scanner.ScanWinPEISOs()
 
-	tbStatus := "CHƯA CÓ (tải tự động trên WebUI hoặc chép vào custom/plugins/imagel)"
+	tbStatus := "CHƯA CÓ (tải tự động trên WebUI hoặc chép vào custom/plugins/imagel64)"
 	for _, p := range plugins {
 		if p.Engine == contract.EngineTeraByte && p.Available {
 			tbStatus = "SẴN SÀNG"

@@ -165,7 +165,7 @@ func TestImportTeraByteImagelDual_SideBySide64And32(t *testing.T) {
 		return res
 	}
 
-	// 1. Import 64-bit zip -> custom/plugins/imagel
+	// 1. Import 64-bit zip -> custom/plugins/imagel64
 	res64 := upload("ifl_en_trial_x64.zip", zip64)
 	if res64.BinaryPath != contract.TeraBytePluginRelPath || res64.Arch != "amd64" {
 		t.Fatalf("unexpected 64-bit import result: %+v", res64)
@@ -301,8 +301,8 @@ func TestDownloadTeraByteImagelDual_AndCPUAVXFallback(t *testing.T) {
 	if err != nil || pollModern.Task == nil {
 		t.Fatalf("poll modern client: err=%v task=%v", err, pollModern.Task)
 	}
-	if pollModern.Task.PluginURL != "http://192.168.102.109:8080/plugins/imagel" {
-		t.Fatalf("expected AVX client to receive /plugins/imagel, got %q", pollModern.Task.PluginURL)
+	if pollModern.Task.PluginURL != "http://192.168.102.109:8080/plugins/imagel64" {
+		t.Fatalf("expected AVX client to receive /plugins/imagel64, got %q", pollModern.Task.PluginURL)
 	}
 }
 

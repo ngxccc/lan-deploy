@@ -29,8 +29,8 @@ const (
 	RouteLANScan                 = "/api/lan/scan"
 	RouteLANFixCmd               = "/lan/fix.cmd"
 	RouteRuntimeNetwork          = "/api/runtime/network"
-	TeraBytePluginRelPath        = "custom/plugins/imagel"
-	TeraBytePluginRoute          = "/plugins/imagel"
+	TeraBytePluginRelPath        = "custom/plugins/imagel64"
+	TeraBytePluginRoute          = "/plugins/imagel64"
 	TeraBytePlugin32RelPath      = "custom/plugins/imagel32"
 	TeraBytePlugin32Route        = "/plugins/imagel32"
 	TeraBytePlugin32LibsRelPath  = "custom/plugins/imagel32-libs.tar.gz"
@@ -433,7 +433,7 @@ type DeployTask struct {
 	ImageName          string              `json:"image_name"`
 	ImageSizeBytes     int64               `json:"image_size_bytes"`
 	Engine             EngineType          `json:"engine"`
-	PluginURL          string              `json:"plugin_url,omitempty"` // e.g. /plugins/imagel
+	PluginURL          string              `json:"plugin_url,omitempty"` // e.g. /plugins/imagel64 or /plugins/imagel32
 	TargetDisk         string              `json:"target_disk"`          // e.g. /dev/sda
 	AllowRemovableDisk bool                `json:"allow_removable_disk,omitempty"`
 	Firmware           FirmwareMode        `json:"firmware"`
@@ -539,7 +539,7 @@ type ProgressUpdate struct {
 type StartCaptureRequest struct {
 	OutputName      string     `json:"output_name"`
 	ImageName       string     `json:"image_name,omitempty"`
-	Engine          EngineType `json:"engine,omitempty"` // wimlib (default) or terabyte (.tbi, requires custom/plugins/imagel)
+	Engine          EngineType `json:"engine,omitempty"` // wimlib (default) or terabyte (.tbi, requires custom/plugins/imagel64 or imagel32)
 	SourcePartition string     `json:"source_partition,omitempty"`
 	Compression     string     `json:"compression,omitempty"`
 	PostAction      PostAction `json:"post_action,omitempty"`

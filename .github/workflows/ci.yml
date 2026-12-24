@@ -50,7 +50,7 @@ jobs:
         uses: ./.github/actions/setup-environment
         with:
           with-webui: "true"
-          force-webui-install: "${{ steps.changes.outputs.webui }}"
+          force-webui-install: "true"
 
       - name: Run architecture guardrails & check tests
         run: |

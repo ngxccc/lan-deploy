@@ -39,31 +39,31 @@ type regDWORDTaskSpec struct {
 }
 
 var builtinDWORDTasks = map[string]regDWORDTaskSpec{
-	contract.BuiltinTaskDisableFastStartup:             {"HKLM", `SYSTEM\CurrentControlSet\Control\Session Manager\Power`, "HiberbootEnabled", 0, "disable fast startup", ""},
-	contract.BuiltinTaskEnableLongPaths:                {"HKLM", `SYSTEM\CurrentControlSet\Control\FileSystem`, "LongPathsEnabled", 1, "enable long paths", ""},
-	contract.BuiltinTaskDisableAutoPlay:                {"HKCU", `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, "NoDriveTypeAutoRun", 0xFF, "disable AutoPlay", ""},
-	contract.BuiltinTaskExplorerShowFileExt:            {"HKCU", explorerAdvancedSubKey, "HideFileExt", 0, "show file extensions", ""},
-	contract.BuiltinTaskExplorerShowHiddenFiles:        {"HKCU", explorerAdvancedSubKey, "Hidden", 1, "show hidden files", ""},
-	contract.BuiltinTaskExplorerOpenThisPC:             {"HKCU", explorerAdvancedSubKey, "LaunchTo", 1, "open File Explorer to This PC", ""},
-	contract.BuiltinTaskExplorerCompactView:            {"HKCU", explorerAdvancedSubKey, "UseCompactMode", 1, "compact view", ""},
-	contract.BuiltinTaskExplorerIconsOnly:              {"HKCU", explorerAdvancedSubKey, "IconsOnly", 1, "explorer icons only", "Always show icons, never thumbnails"},
-	contract.BuiltinTaskExplorerShowTypeOverlay:        {"HKCU", explorerAdvancedSubKey, "ShowTypeOverlay", 1, "explorer show type overlay", "Display file icon on thumbnails"},
-	contract.BuiltinTaskExplorerFolderSizeTips:         {"HKCU", explorerAdvancedSubKey, "FolderContentsInfoTip", 1, "explorer folder size tips", "Display file size information in folder tips"},
-	contract.BuiltinTaskExplorerShowFullPath:           {"HKCU", `Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState`, "FullPath", 1, "explorer full path", "Display the full path in the title bar"},
-	contract.BuiltinTaskExplorerShowEmptyDrives:        {"HKCU", explorerAdvancedSubKey, "HideDrivesWithNoMedia", 0, "explorer show empty drives", "Show empty drives"},
-	contract.BuiltinTaskExplorerShowMergeConflicts:     {"HKCU", explorerAdvancedSubKey, "HideMergeConflicts", 0, "explorer show merge conflicts", "Show folder merge conflicts"},
+	contract.BuiltinTaskDisableFastStartup:               {"HKLM", `SYSTEM\CurrentControlSet\Control\Session Manager\Power`, "HiberbootEnabled", 0, "disable fast startup", ""},
+	contract.BuiltinTaskEnableLongPaths:                  {"HKLM", `SYSTEM\CurrentControlSet\Control\FileSystem`, "LongPathsEnabled", 1, "enable long paths", ""},
+	contract.BuiltinTaskDisableAutoPlay:                  {"HKCU", `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, "NoDriveTypeAutoRun", 0xFF, "disable AutoPlay", ""},
+	contract.BuiltinTaskExplorerShowFileExt:              {"HKCU", explorerAdvancedSubKey, "HideFileExt", 0, "show file extensions", ""},
+	contract.BuiltinTaskExplorerShowHiddenFiles:          {"HKCU", explorerAdvancedSubKey, "Hidden", 1, "show hidden files", ""},
+	contract.BuiltinTaskExplorerOpenThisPC:               {"HKCU", explorerAdvancedSubKey, "LaunchTo", 1, "open File Explorer to This PC", ""},
+	contract.BuiltinTaskExplorerCompactView:              {"HKCU", explorerAdvancedSubKey, "UseCompactMode", 1, "compact view", ""},
+	contract.BuiltinTaskExplorerIconsOnly:                {"HKCU", explorerAdvancedSubKey, "IconsOnly", 1, "explorer icons only", "Always show icons, never thumbnails"},
+	contract.BuiltinTaskExplorerShowTypeOverlay:          {"HKCU", explorerAdvancedSubKey, "ShowTypeOverlay", 1, "explorer show type overlay", "Display file icon on thumbnails"},
+	contract.BuiltinTaskExplorerFolderSizeTips:           {"HKCU", explorerAdvancedSubKey, "FolderContentsInfoTip", 1, "explorer folder size tips", "Display file size information in folder tips"},
+	contract.BuiltinTaskExplorerShowFullPath:             {"HKCU", `Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState`, "FullPath", 1, "explorer full path", "Display the full path in the title bar"},
+	contract.BuiltinTaskExplorerShowEmptyDrives:          {"HKCU", explorerAdvancedSubKey, "HideDrivesWithNoMedia", 0, "explorer show empty drives", "Show empty drives"},
+	contract.BuiltinTaskExplorerShowMergeConflicts:       {"HKCU", explorerAdvancedSubKey, "HideMergeConflicts", 0, "explorer show merge conflicts", "Show folder merge conflicts"},
 	contract.BuiltinTaskExplorerDisableSyncNotifications: {"HKCU", explorerAdvancedSubKey, "ShowSyncProviderNotifications", 0, "explorer disable sync notifications", ""},
-	contract.BuiltinTaskExplorerDisableSharingWizard:   {"HKCU", explorerAdvancedSubKey, "SharingWizardOn", 0, "explorer disable sharing wizard", ""},
-	contract.BuiltinTaskExplorerSeparateProcess:        {"HKCU", explorerAdvancedSubKey, "SeparateProcess", 1, "explorer separate process", ""},
-	contract.BuiltinTaskExplorerNavExpandCurrent:       {"HKCU", explorerAdvancedSubKey, "NavPaneExpandToCurrentFolder", 1, "explorer nav expand current folder", ""},
-	contract.BuiltinTaskExplorerNavShowAllFolders:      {"HKCU", explorerAdvancedSubKey, "NavPaneShowAllFolders", 1, "explorer nav show all folders", ""},
-	contract.BuiltinTaskExplorerShowProtectedOSFiles:   {"HKCU", explorerAdvancedSubKey, "ShowSuperHidden", 1, "explorer show protected OS files", ""},
-	contract.BuiltinTaskExplorerRestorePreviousFolders: {"HKCU", explorerAdvancedSubKey, "PersistBrowsers", 1, "explorer restore previous folders", ""},
-	contract.BuiltinTaskTaskbarAlignLeft:               {"HKCU", explorerAdvancedSubKey, "TaskbarAl", 0, "align taskbar left", ""},
-	contract.BuiltinTaskTaskbarEndTask:                 {"HKCU", explorerAdvancedSubKey + `\TaskbarDeveloperSettings`, "TaskbarEndTask", 1, "enable taskbar End Task", ""},
-	contract.BuiltinTaskTaskbarShowSeconds:             {"HKCU", explorerAdvancedSubKey, "ShowSecondsInSystemClock", 1, "show seconds in taskbar clock", ""},
-	contract.BuiltinTaskEnableClipboardHistory:         {"HKCU", `Software\Microsoft\Clipboard`, "EnableClipboardHistory", 1, "enable clipboard history", ""},
-	contract.BuiltinTaskDisableStartWebSearch:          {"HKCU", `Software\Policies\Microsoft\Windows\Explorer`, "DisableSearchBoxSuggestions", 1, "disable Start Menu Bing web search", ""},
+	contract.BuiltinTaskExplorerDisableSharingWizard:     {"HKCU", explorerAdvancedSubKey, "SharingWizardOn", 0, "explorer disable sharing wizard", ""},
+	contract.BuiltinTaskExplorerSeparateProcess:          {"HKCU", explorerAdvancedSubKey, "SeparateProcess", 1, "explorer separate process", ""},
+	contract.BuiltinTaskExplorerNavExpandCurrent:         {"HKCU", explorerAdvancedSubKey, "NavPaneExpandToCurrentFolder", 1, "explorer nav expand current folder", ""},
+	contract.BuiltinTaskExplorerNavShowAllFolders:        {"HKCU", explorerAdvancedSubKey, "NavPaneShowAllFolders", 1, "explorer nav show all folders", ""},
+	contract.BuiltinTaskExplorerShowProtectedOSFiles:     {"HKCU", explorerAdvancedSubKey, "ShowSuperHidden", 1, "explorer show protected OS files", ""},
+	contract.BuiltinTaskExplorerRestorePreviousFolders:   {"HKCU", explorerAdvancedSubKey, "PersistBrowsers", 1, "explorer restore previous folders", ""},
+	contract.BuiltinTaskTaskbarAlignLeft:                 {"HKCU", explorerAdvancedSubKey, "TaskbarAl", 0, "align taskbar left", ""},
+	contract.BuiltinTaskTaskbarEndTask:                   {"HKCU", explorerAdvancedSubKey + `\TaskbarDeveloperSettings`, "TaskbarEndTask", 1, "enable taskbar End Task", ""},
+	contract.BuiltinTaskTaskbarShowSeconds:               {"HKCU", explorerAdvancedSubKey, "ShowSecondsInSystemClock", 1, "show seconds in taskbar clock", ""},
+	contract.BuiltinTaskEnableClipboardHistory:           {"HKCU", `Software\Microsoft\Clipboard`, "EnableClipboardHistory", 1, "enable clipboard history", ""},
+	contract.BuiltinTaskDisableStartWebSearch:            {"HKCU", `Software\Policies\Microsoft\Windows\Explorer`, "DisableSearchBoxSuggestions", 1, "disable Start Menu Bing web search", ""},
 }
 
 func (r *runnerState) runRegDWORDTask(spec regDWORDTaskSpec) error {
@@ -536,4 +536,3 @@ func (r *runnerState) taskLANNetworkFix(ctx context.Context) error {
 	}
 	return nil
 }
-

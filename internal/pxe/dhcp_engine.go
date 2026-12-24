@@ -118,13 +118,13 @@ func (e *dhcpEngine) buildProxyReply(req *dhcpPacket, replyType byte, bootFile s
 	if req.clientArch() == ArchBIOSLegacy {
 		opts = append(opts, dhcpOption{Code: optVendorSpecific, Value: buildPXEVendorOptions()})
 	}
+	if guid, ok := req.Options[optClientGUID]; ok && len(guid) > 0 {
+		opts = append(opts, dhcpOption{Code: optClientGUID, Value: guid})
+	}
 	opts = append(opts,
 		dhcpOption{Code: optTFTPServerName, Value: []byte(serverIPStr)},
 		dhcpOption{Code: optBootfileName, Value: []byte(bootFile)},
 	)
-	if guid, ok := req.Options[optClientGUID]; ok && len(guid) > 0 {
-		opts = append(opts, dhcpOption{Code: optClientGUID, Value: guid})
-	}
 
 	return marshalDHCPPacket(reply, opts)
 }
@@ -239,8 +239,6 @@ func (e *dhcpEngine) buildStandaloneReply(req *dhcpPacket, replyType byte, yiadd
 		dhcpOption{Code: optSubnetMask, Value: subnetMask},
 		dhcpOption{Code: optRouter, Value: gateway},
 		dhcpOption{Code: optDNS, Value: dns},
-		dhcpOption{Code: optTFTPServerName, Value: []byte(serverIPStr)},
-		dhcpOption{Code: optBootfileName, Value: []byte(bootFile)},
 	)
 
 	if includeLease {
@@ -255,6 +253,11 @@ func (e *dhcpEngine) buildStandaloneReply(req *dhcpPacket, replyType byte, yiadd
 			opts = append(opts, dhcpOption{Code: optClientGUID, Value: guid})
 		}
 	}
+
+	opts = append(opts,
+		dhcpOption{Code: optTFTPServerName, Value: []byte(serverIPStr)},
+		dhcpOption{Code: optBootfileName, Value: []byte(bootFile)},
+	)
 
 	return marshalDHCPPacket(reply, opts)
 }

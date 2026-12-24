@@ -200,6 +200,15 @@ func marshalDHCPPacket(p *dhcpPacket, opts []dhcpOption) []byte {
 		buf.WriteByte(opt.Code)
 		buf.WriteByte(byte(len(val)))
 		buf.Write(val)
+		if opt.Code == optTFTPServerName || opt.Code == optBootfileName {
+			// Emit an RFC 2132 PAD (0x00) byte after Option 66/67 so UEFI PXE
+			// firmware (e.g. AMI Aptio V / ASUS EDK2) that reads Option 67
+			// directly from the packet buffer as a C-string stops cleanly at
+			// 0x00 instead of bleeding into subsequent options (e.g. Option 97
+			// 0x61 0x11 -> "shimx64.efia\x11") or Option 255 (0xFF). Strict
+			// RFC 2132 parsers skip 0x00 pad bytes without altering optLen.
+			buf.WriteByte(optPad)
+		}
 	}
 	buf.WriteByte(optEnd)
 

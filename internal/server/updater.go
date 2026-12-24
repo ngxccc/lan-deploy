@@ -676,9 +676,9 @@ var windowsRenameRetryDelays = []time.Duration{
 	300 * time.Millisecond,
 }
 
-func renameWithRetry(src, dst string, retry bool) error {
+func renameWithRetry(src, dst string) error {
 	err := os.Rename(src, dst)
-	if err == nil || !retry || os.IsNotExist(err) {
+	if err == nil || os.IsNotExist(err) {
 		return err
 	}
 	for _, delay := range windowsRenameRetryDelays {
@@ -695,7 +695,7 @@ func swapFileWindows(targetPath, tmpPath string) (string, error) {
 	// If the target does not exist yet (e.g. newly added lan-deploy-agent.exe or bootasset),
 	// move the downloaded temp file directly into place without an .old rename.
 	if _, err := os.Stat(targetPath); os.IsNotExist(err) {
-		if rErr := renameWithRetry(tmpPath, targetPath, true); rErr != nil {
+		if rErr := renameWithRetry(tmpPath, targetPath); rErr != nil {
 			return "", fmt.Errorf("đổi tên file mới sang %s thất bại: %w", filepath.Base(targetPath), rErr)
 		}
 		return "", nil
@@ -705,19 +705,19 @@ func swapFileWindows(targetPath, tmpPath string) (string, error) {
 	if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
 		oldPath = fmt.Sprintf("%s.old.%d", targetPath, time.Now().UnixNano())
 	}
-	if err := renameWithRetry(targetPath, oldPath, true); err != nil {
+	if err := renameWithRetry(targetPath, oldPath); err != nil {
 		// If the default .old destination became locked or non-replaceable, retry once with a unique timestamped suffix.
 		if oldPath == targetPath+".old" {
 			oldPath = fmt.Sprintf("%s.old.%d", targetPath, time.Now().UnixNano())
-			err = renameWithRetry(targetPath, oldPath, true)
+			err = renameWithRetry(targetPath, oldPath)
 		}
 		if err != nil {
 			return "", fmt.Errorf("đổi tên file cũ sang %s thất bại: %w", filepath.Base(oldPath), err)
 		}
 	}
-	if err := renameWithRetry(tmpPath, targetPath, true); err != nil {
+	if err := renameWithRetry(tmpPath, targetPath); err != nil {
 		// Roll back if final rename fails.
-		_ = renameWithRetry(oldPath, targetPath, true)
+		_ = renameWithRetry(oldPath, targetPath)
 		return "", fmt.Errorf("đổi tên file mới sang %s thất bại: %w", filepath.Base(targetPath), err)
 	}
 	return oldPath, nil
@@ -749,7 +749,7 @@ func replaceAssetFile(targetPath, tmpPath, goos string) error {
 			}
 			return nil
 		}
-		if err := renameWithRetry(tmpPath, targetPath, true); err != nil {
+		if err := renameWithRetry(tmpPath, targetPath); err != nil {
 			oldPath, swapErr := swapFileWindows(targetPath, tmpPath)
 			if swapErr != nil {
 				return swapErr

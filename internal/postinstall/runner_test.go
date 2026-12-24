@@ -675,26 +675,32 @@ func TestRunWithDepsOnlineDriversDisabledWUResumeAndRestore(t *testing.T) {
 		t.Fatalf("RunWithDeps failed: %v", err)
 	}
 
-	// Must have temporarily set wuauserv Start=3 and restored Start=4 via defer.
-	if len(regWrites) != 2 || regWrites[0].val != wuServiceStartManual || regWrites[1].val != wuServiceStartDisabled {
-		t.Fatalf("expected wuauserv Start=3 then restore Start=4, got %+v", regWrites)
+	// sc.exe config succeeded via SCM, so direct Registry fallback writes should not be needed.
+	if len(regWrites) != 0 {
+		t.Fatalf("expected zero direct registry writes when sc config succeeds, got %+v", regWrites)
 	}
 
-	// Verify command order: sc start -> powershell WU -> sc stop -> pnputil /enum-devices /problem
-	if len(cmds) != 4 {
-		t.Fatalf("expected 4 commands (sc start, ps WU, sc stop, pnputil audit), got %d: %+v", len(cmds), cmds)
+	// Verify command order: sc config demand -> sc start -> powershell WU -> sc stop -> sc config disabled -> pnputil audit
+	if len(cmds) != 6 {
+		t.Fatalf("expected 6 commands (sc config demand, sc start, ps WU, sc stop, sc config disabled, pnputil audit), got %d: %+v", len(cmds), cmds)
 	}
-	if !strings.HasSuffix(strings.ToLower(cmds[0].Name), "sc.exe") || strings.Join(cmds[0].Args, " ") != "start wuauserv" {
+	if !strings.HasSuffix(strings.ToLower(cmds[0].Name), "sc.exe") || strings.Join(cmds[0].Args, " ") != "config wuauserv start= demand" {
 		t.Errorf("unexpected cmd[0]: %+v", cmds[0])
 	}
-	if !strings.HasSuffix(strings.ToLower(cmds[1].Name), "powershell.exe") {
+	if !strings.HasSuffix(strings.ToLower(cmds[1].Name), "sc.exe") || strings.Join(cmds[1].Args, " ") != "start wuauserv" {
 		t.Errorf("unexpected cmd[1]: %+v", cmds[1])
 	}
-	if !strings.HasSuffix(strings.ToLower(cmds[2].Name), "sc.exe") || strings.Join(cmds[2].Args, " ") != "stop wuauserv" {
+	if !strings.HasSuffix(strings.ToLower(cmds[2].Name), "powershell.exe") {
 		t.Errorf("unexpected cmd[2]: %+v", cmds[2])
 	}
-	if !strings.HasSuffix(strings.ToLower(cmds[3].Name), "pnputil.exe") || strings.Join(cmds[3].Args, " ") != "/enum-devices /problem" {
+	if !strings.HasSuffix(strings.ToLower(cmds[3].Name), "sc.exe") || strings.Join(cmds[3].Args, " ") != "stop wuauserv" {
 		t.Errorf("unexpected cmd[3]: %+v", cmds[3])
+	}
+	if !strings.HasSuffix(strings.ToLower(cmds[4].Name), "sc.exe") || strings.Join(cmds[4].Args, " ") != "config wuauserv start= disabled" {
+		t.Errorf("unexpected cmd[4]: %+v", cmds[4])
+	}
+	if !strings.HasSuffix(strings.ToLower(cmds[5].Name), "pnputil.exe") || strings.Join(cmds[5].Args, " ") != "/enum-devices /problem" {
+		t.Errorf("unexpected cmd[5]: %+v", cmds[5])
 	}
 
 	ms.mu.Lock()
@@ -1504,5 +1510,46 @@ func TestRunWithDepsSchedulesSelfCleanupOnlyWhenOptInAgentDisabled(t *testing.T)
 	}
 	if dir := runCase(t, false, true); dir != "" {
 		t.Fatalf("expected ScheduleSelfCleanup to be skipped when KeepStagedFiles=true, got %q", dir)
+	}
+}
+
+func TestRunWithDepsOnlineDriversSucceedsWhenRegistryAccessDeniedViaSCConfig(t *testing.T) {
+	ms := newMockServer(t, nil, nil, nil)
+	baseDir := t.TempDir()
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion: contract.ManifestSchemaVersion,
+		ClientID:      "client-wu-acl",
+		ServerURL:     ms.srv.URL,
+		Hook:          contract.PostInstallHookRunOnce,
+		OnlineDrivers: true,
+	})
+
+	deps := RunnerDeps{
+		HTTPClient: ms.srv.Client(),
+		IsAdmin:    func() (bool, error) { return true, nil },
+		SystemRoot: `C:\Windows`,
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		GetRegistryDWORD: func(rootKey, subKey, valueName string) (uint32, bool, error) {
+			if subKey == wuauservRegKey && valueName == "Start" {
+				return wuServiceStartDisabled, true, nil
+			}
+			return 0, false, nil
+		},
+		SetRegistryDWORD: func(rootKey, subKey, valueName string, value uint32) error {
+			return fmt.Errorf("RegCreateKeyExW(%s\\%s): Access is denied.", rootKey, subKey)
+		},
+		RunCommand: func(_ context.Context, _ string, name string, args ...string) CommandResult {
+			lower := strings.ToLower(name)
+			switch {
+			case strings.HasSuffix(lower, "sc.exe"):
+				return CommandResult{Output: "[SC] ChangeServiceConfig SUCCESS\r\n", ExitCode: 0}
+			default:
+				return CommandResult{Output: "", ExitCode: 0}
+			}
+		},
+	}
+
+	if err := RunWithDeps(context.Background(), baseDir, deps); err != nil {
+		t.Fatalf("expected sc.exe config to bypass direct registry Access Denied, got: %v", err)
 	}
 }

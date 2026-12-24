@@ -172,6 +172,7 @@ func (r *AgentRunner) runPostDeploy(
 				var patchedBCD []byte
 				if plan.Firmware == contract.FirmwareUEFI {
 					diskGUID, winPartGUID, espPartGUID := r.resolveOnDiskUEFIGUIDs(ctx, plan)
+					r.log("[POST] Patching UEFI BCD (disk=%s win_p%d=%s esp_p1=%s)", diskGUID, plan.WindowsPartIndex, winPartGUID, espPartGUID)
 					patchedBCD, err = deploy.PatchUEFIBCDWithESP(templateBytes, diskGUID, winPartGUID, espPartGUID)
 				} else {
 					patchedBCD, err = deploy.PatchLegacyBCD(templateBytes, plan.DiskSignature, plan.WindowsPartStartBytes)

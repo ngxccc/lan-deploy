@@ -1034,44 +1034,46 @@ func (r *AgentRunner) resolveOnDiskUEFIGUIDs(ctx context.Context, plan *deploy.P
 		return diskGUID, winPartGUID, espPartGUID
 	}
 
-	args := []string{"-p"}
+	readPart := func(partIdx int, includeDisk bool) (string, string) {
+		args := make([]string, 0, 4)
+		if includeDisk {
+			args = append(args, "-p")
+		}
+		args = append(args, "-i", fmt.Sprintf("%d", partIdx), plan.DiskPath)
+		out, err := r.host.Run(ctx, deploy.CommandSpec{Name: "sgdisk", Args: args})
+		if err != nil {
+			r.log("[POST] WARN: failed to re-read GPT GUIDs via sgdisk for %s part %d: %v", plan.DiskPath, partIdx, err)
+			return "", ""
+		}
+		return deploy.ParseSgdiskGUIDs(string(out))
+	}
+
+	diskRead := false
 	if wantWin {
-		args = append(args, "-i", fmt.Sprintf("%d", plan.WindowsPartIndex))
-	}
-	if wantESP && (!wantWin || plan.WindowsPartIndex != 1) {
-		args = append(args, "-i", "1")
-	}
-	args = append(args, plan.DiskPath)
-
-	out, err := r.host.Run(ctx, deploy.CommandSpec{Name: "sgdisk", Args: args})
-	if err != nil {
-		r.log("[POST] WARN: failed to re-read GPT GUIDs via sgdisk for %s: %v", plan.DiskPath, err)
-		return diskGUID, winPartGUID, espPartGUID
-	}
-
-	actualDisk, partGUIDs := deploy.ParseSgdiskMultiGUIDs(string(out))
-	if actualDisk != "" && !strings.EqualFold(actualDisk, diskGUID) {
-		r.log("[POST] Disk GUID changed after restore: %s -> %s (using on-disk value)", diskGUID, actualDisk)
-		diskGUID = actualDisk
-	}
-	idx := 0
-	if wantWin && idx < len(partGUIDs) {
-		if actualWin := partGUIDs[idx]; actualWin != "" && !strings.EqualFold(actualWin, winPartGUID) {
+		actualDisk, actualWin := readPart(plan.WindowsPartIndex, true)
+		diskRead = true
+		if actualDisk != "" && !strings.EqualFold(actualDisk, diskGUID) {
+			r.log("[POST] Disk GUID changed after restore: %s -> %s (using on-disk value)", diskGUID, actualDisk)
+			diskGUID = actualDisk
+		}
+		if actualWin != "" && !strings.EqualFold(actualWin, winPartGUID) {
 			r.log("[POST] Windows partition %d GUID changed after restore: %s -> %s (using on-disk value)", plan.WindowsPartIndex, winPartGUID, actualWin)
 			winPartGUID = actualWin
 		}
-		idx++
 	}
 	if wantESP {
-		var actualESP string
-		if wantWin && plan.WindowsPartIndex == 1 && len(partGUIDs) > 0 {
-			actualESP = partGUIDs[0]
-		} else if idx < len(partGUIDs) {
-			actualESP = partGUIDs[idx]
-		}
-		if actualESP != "" && !strings.EqualFold(actualESP, espPartGUID) {
-			r.log("[POST] ESP partition 1 GUID changed after restore: %s -> %s (using on-disk value)", espPartGUID, actualESP)
-			espPartGUID = actualESP
+		if wantWin && plan.WindowsPartIndex == 1 {
+			espPartGUID = winPartGUID
+		} else {
+			actualDisk, actualESP := readPart(1, !diskRead)
+			if !diskRead && actualDisk != "" && !strings.EqualFold(actualDisk, diskGUID) {
+				r.log("[POST] Disk GUID changed after restore: %s -> %s (using on-disk value)", diskGUID, actualDisk)
+				diskGUID = actualDisk
+			}
+			if actualESP != "" && !strings.EqualFold(actualESP, espPartGUID) {
+				r.log("[POST] ESP partition 1 GUID changed after restore: %s -> %s (using on-disk value)", espPartGUID, actualESP)
+				espPartGUID = actualESP
+			}
 		}
 	}
 	return diskGUID, winPartGUID, espPartGUID

@@ -8,8 +8,6 @@ interface QueueToolbarProps {
   clientCount: number;
   pendingCount: number;
   isProbing: boolean;
-  togglingMulticast: boolean;
-  onToggleMulticast?: (enabled: boolean) => void;
   onProbeAllNetwork?: () => void;
   onProbeMulticast: () => void;
   onApproveAll: () => void;
@@ -20,8 +18,6 @@ export function QueueToolbar({
   clientCount,
   pendingCount,
   isProbing,
-  togglingMulticast,
-  onToggleMulticast,
   onProbeAllNetwork,
   onProbeMulticast,
   onApproveAll,
@@ -44,7 +40,7 @@ export function QueueToolbar({
             </Badge>
           ) : (
             <Badge variant="secondary" className="text-[11px]">
-              Unicast (tối đa {snapshot.max_slots} luồng)
+              Unicast
             </Badge>
           )}
         </>
@@ -59,28 +55,6 @@ export function QueueToolbar({
       }
       actions={
         <>
-          {onToggleMulticast && (
-            <Button
-              size="sm"
-              variant={multicastEnabled ? "secondary" : "outline"}
-              disabled={togglingMulticast || (!multicastEnabled && !mc.available)}
-              title={
-                !multicastEnabled && !mc.available
-                  ? mc.notes || "Multicast chưa sẵn sàng trên máy chủ này"
-                  : multicastEnabled
-                    ? "Chuyển về chế độ Unicast"
-                    : "Chuyển sang chế độ phát sóng Multicast (1 luồng cho cả phòng)"
-              }
-              onClick={() => onToggleMulticast(!multicastEnabled)}
-            >
-              {togglingMulticast ? (
-                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-              ) : (
-                <Radio className="mr-1.5 size-3.5" />
-              )}
-              {multicastEnabled ? "Chuyển Unicast" : "Chuyển Multicast"}
-            </Button>
-          )}
           {onProbeAllNetwork && (
             <Button
               size="sm"

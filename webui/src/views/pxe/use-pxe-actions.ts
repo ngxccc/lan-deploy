@@ -21,7 +21,6 @@ import type {
 interface UsePXEActionsParams {
   snapshot: ServerSnapshot;
   draft: DeployConfig;
-  dirty: boolean;
   isProxy: boolean;
   smbPasswordInput: string;
   clearSmbPassword: boolean;
@@ -44,7 +43,6 @@ const CLIENT_ACTION_LABELS: Record<PXEClientAction, string> = {
 export function usePXEActions({
   snapshot,
   draft,
-  dirty,
   isProxy,
   smbPasswordInput,
   clearSmbPassword,
@@ -57,7 +55,6 @@ export function usePXEActions({
 }: UsePXEActionsParams) {
   const [saving, setSaving] = useState(false);
   const [probingMulticast, setProbingMulticast] = useState(false);
-  const [togglingMulticast, setTogglingMulticast] = useState(false);
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [logModalTitle, setLogModalTitle] = useState("");
   const [logModalText, setLogModalText] = useState("");
@@ -137,30 +134,6 @@ export function usePXEActions({
         `Đã gửi lệnh đo tốc độ mạng tới ${res?.queued ?? 0} máy trạm`,
       errorMessage: "Lỗi đo mạng toàn phòng",
       onSuccess: onRefreshSnapshot,
-    });
-  }
-
-  async function handleToggleMulticast(enabled: boolean) {
-    setTogglingMulticast(true);
-    const payload: DeployConfig = {
-      ...snapshot.config,
-      auto_approve: isProxy ? false : snapshot.config.auto_approve,
-      multicast_enabled: enabled,
-      smb_password: "",
-      clear_smb_password: false,
-    };
-    await runServerAction(() => serverClient.saveConfig(payload), {
-      successMessage: enabled
-        ? "Đã bật chế độ phát sóng Multicast"
-        : "Đã chuyển sang chế độ Unicast",
-      errorMessage: "Không thể chuyển chế độ phát sóng",
-      onSuccess: () => {
-        if (dirty) {
-          patchDraft({ multicast_enabled: enabled });
-        }
-        onRefreshSnapshot();
-      },
-      onFinally: () => setTogglingMulticast(false),
     });
   }
 
@@ -301,7 +274,6 @@ export function usePXEActions({
   return {
     saving,
     probingMulticast,
-    togglingMulticast,
     logModalOpen,
     logModalTitle,
     logModalText,
@@ -310,7 +282,6 @@ export function usePXEActions({
     handleSetClientLayout,
     handleApproveClient,
     handleProbeAllNetwork,
-    handleToggleMulticast,
     handleStartCapture,
     handleAutoShareCapturesSMB,
     handleApproveAll,

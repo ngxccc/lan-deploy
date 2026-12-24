@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
-import { FolderArchive, Layers, Play, Save, Settings2 } from "lucide-react";
-import { Button, Tabs, TabsContent, TabsList, TabsTrigger } from "@/index";
+import { FolderArchive, Layers, Play, Settings2 } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/index";
 import { LogViewerDialog } from "@/components/log-viewer-dialog";
 import { useBeforeUnload } from "@/lib/router";
 import { useDraftConfig } from "@/lib/use-draft-config";
@@ -37,7 +37,6 @@ export function PXEWorkflowView({
     patchDraft,
     patchPostInstall,
     togglePostInstallItem,
-    resetDraft,
   } = useDraftConfig(snapshot.config);
 
   const [smbPasswordInput, setSmbPasswordInput] = useState("");
@@ -63,7 +62,6 @@ export function PXEWorkflowView({
   const actions = usePXEActions({
     snapshot,
     draft,
-    dirty,
     isProxy,
     smbPasswordInput,
     clearSmbPassword,
@@ -101,28 +99,6 @@ export function PXEWorkflowView({
               4. Kho ảnh ({images.length})
             </TabsTrigger>
           </TabsList>
-
-          {hasUnsavedChanges && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5">
-              <span className="text-xs font-medium text-foreground">
-                Có thay đổi cấu hình chưa lưu
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  resetDraft();
-                  clearPendingInputs();
-                }}
-              >
-                Hủy thay đổi
-              </Button>
-              <Button size="sm" onClick={actions.handleSaveConfig} disabled={actions.saving}>
-                <Save className="mr-1.5 size-4" />
-                {actions.saving ? "Đang lưu..." : "Lưu cấu hình"}
-              </Button>
-            </div>
-          )}
         </div>
 
         <TabsContent value="queue" className="space-y-4">
@@ -130,7 +106,6 @@ export function PXEWorkflowView({
             snapshot={snapshot}
             selectedDisks={selectedDisks}
             probingMulticast={actions.probingMulticast}
-            togglingMulticast={actions.togglingMulticast}
             onSelectDisk={handleSelectDisk}
             onApproveClient={actions.handleApproveClient}
             onSetClientLayout={actions.handleSetClientLayout}
@@ -140,7 +115,6 @@ export function PXEWorkflowView({
             onClientAction={actions.handleClientAction}
             onInspectHardware={setHwClient}
             onOpenLogs={actions.openClientLogs}
-            onToggleMulticast={actions.handleToggleMulticast}
             onMulticastAction={actions.handleMulticastAction}
             onProbeAllNetwork={actions.handleProbeAllNetwork}
           />

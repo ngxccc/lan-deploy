@@ -28,8 +28,6 @@ interface PXEQueueTabProps {
   snapshot: ServerSnapshot;
   selectedDisks: Record<string, string>;
   probingMulticast?: boolean;
-  togglingMulticast?: boolean;
-  onToggleMulticast?: (enabled: boolean) => void;
   onSelectDisk: (clientId: string, diskPath: string) => void;
   onApproveClient: (
     client: ClientStatus,
@@ -56,8 +54,6 @@ export function PXEQueueTab({
   snapshot,
   selectedDisks,
   probingMulticast = false,
-  togglingMulticast = false,
-  onToggleMulticast,
   onSelectDisk,
   onApproveClient,
   onSetClientLayout,
@@ -98,8 +94,6 @@ export function PXEQueueTab({
           clientCount={clients.length}
           pendingCount={pendingCount}
           isProbing={isProbing}
-          togglingMulticast={togglingMulticast}
-          onToggleMulticast={onToggleMulticast}
           onProbeAllNetwork={onProbeAllNetwork}
           onProbeMulticast={() =>
             onMulticastAction("/api/multicast/probe", "Đã chạy kiểm tra sẵn sàng Multicast")

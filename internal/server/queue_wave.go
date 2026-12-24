@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -289,6 +291,68 @@ func (q *QueueManager) scheduleMulticastLocked(cfg contract.DeployConfig) *pendi
 	return pending
 }
 
+// partitionMulticastCohort isolates clients whose negotiated NIC speed is less than half the
+// cohort median when at least 3 clients have known speeds and the median is >= 1000 Mbps.
+// If all clients are on a 100 Mbps switch, nobody is demoted.
+func partitionMulticastCohort(batch []*contract.ClientStatus) (fast, slow []*contract.ClientStatus) {
+	speeds := make([]int, 0, len(batch))
+	for _, c := range batch {
+		if c.Registration.NIC != nil && c.Registration.NIC.SpeedMbps > 0 {
+			speeds = append(speeds, c.Registration.NIC.SpeedMbps)
+		}
+	}
+	if len(speeds) < 3 {
+		return batch, nil
+	}
+	sort.Ints(speeds)
+	median := speeds[len(speeds)/2]
+	if median < 1000 {
+		return batch, nil
+	}
+	cutoff := median / 2
+	for _, c := range batch {
+		if c.Registration.NIC != nil && c.Registration.NIC.SpeedMbps > 0 && c.Registration.NIC.SpeedMbps < cutoff {
+			slow = append(slow, c)
+		} else {
+			fast = append(fast, c)
+		}
+	}
+	if len(fast) < 2 {
+		return batch, nil
+	}
+	return fast, slow
+}
+
+func (q *QueueManager) demoteMulticastClientToUnicast(sessionID, clientID, reason string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.waves.active == nil || q.waves.active.id != sessionID || !q.waves.active.clients[clientID] {
+		return
+	}
+	c, ok := q.clients[clientID]
+	if !ok {
+		return
+	}
+	q.waves.detachClient(clientID)
+	c.ForceUnicast = true
+	c.State = contract.StateQueued
+	c.StartedAt = nil
+	c.FinishedAt = nil
+	c.CurrentStep = "Chuyển sang Unicast HTTP (mạng chậm/mất gói)"
+	q.appendWaitQueueUniqueLocked(clientID)
+	log.Printf("[Multicast] Tự chuyển máy %s sang Unicast HTTP từ %s: %s", clientID, sessionID, reason)
+	_ = q.scheduleLocked()
+}
+
+func (q *QueueManager) appendWaitQueueUniqueLocked(clientID string) {
+	for _, id := range q.waitQueue {
+		if id == clientID {
+			return
+		}
+	}
+	q.waitQueue = append(q.waitQueue, clientID)
+}
+
 func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced bool, preImg *contract.ImageFile) (*pendingWaveLaunch, error) {
 	q.compactWaitQueueLocked()
 	if len(q.waitQueue) == 0 {
@@ -325,15 +389,28 @@ func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced
 	}
 
 	batch := make([]*contract.ClientStatus, 0, len(q.waitQueue))
-	batchIDs := make([]string, 0, len(q.waitQueue))
 	for _, id := range q.waitQueue {
 		if c, exists := q.clients[id]; exists && c.State == contract.StateQueued {
 			batch = append(batch, c)
-			batchIDs = append(batchIDs, id)
 		}
 	}
 	if len(batch) == 0 {
 		return nil, errors.New("chưa có máy trạm nào trong hàng đợi để phát Multicast")
+	}
+	fastBatch, slowBatch := partitionMulticastCohort(batch)
+	batch = fastBatch
+	batchIDs := make([]string, 0, len(batch))
+	for _, c := range batch {
+		batchIDs = append(batchIDs, c.ID)
+	}
+	slowIDs := make([]string, 0, len(slowBatch))
+	for _, c := range slowBatch {
+		c.ForceUnicast = true
+		c.CurrentStep = "Tự chuyển sang Unicast HTTP (link chậm hơn cả phòng)"
+		slowIDs = append(slowIDs, c.ID)
+		if c.Registration.NIC != nil {
+			log.Printf("[Multicast] Tách máy %s (%d Mbps) sang Unicast HTTP để không kéo chậm đợt 1 Gbps", c.ID, c.Registration.NIC.SpeedMbps)
+		}
 	}
 
 	sessionID := q.waves.nextID()
@@ -375,6 +452,9 @@ func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced
 		OnProgress: func(st mcast.SenderStats) {
 			q.updateMulticastWaveStats(sessionID, st)
 		},
+		OnEvict: func(peerID, reason string) {
+			q.demoteMulticastClientToUnicast(sessionID, peerID, reason)
+		},
 	}
 
 	now := time.Now()
@@ -407,7 +487,7 @@ func (q *QueueManager) planMulticastWaveLocked(cfg contract.DeployConfig, forced
 		clients:   waveClients,
 		cancel:    cancel,
 	})
-	q.waitQueue = q.waitQueue[:0]
+	q.waitQueue = append(q.waitQueue[:0], slowIDs...)
 
 	return &pendingWaveLaunch{
 		sessionID: sessionID,

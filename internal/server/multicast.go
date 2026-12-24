@@ -28,6 +28,7 @@ type MulticastRequest struct {
 	InitialBitrateBytesPerSec int64
 	AdaptiveBitrate           bool
 	OnProgress                func(mcast.SenderStats)
+	OnEvict                   func(peerID, reason string)
 }
 
 // BuildMulticastSenderConfig validates req and builds a mcast.SenderConfig for the native Go multicast engine.
@@ -70,6 +71,7 @@ func BuildMulticastSenderConfig(req MulticastRequest) (mcast.SenderConfig, error
 		InitialBitrateBytesPerSec: req.InitialBitrateBytesPerSec,
 		AdaptiveBitrate:           req.AdaptiveBitrate,
 		OnProgress:                req.OnProgress,
+		OnEvict:                   req.OnEvict,
 	}, nil
 }
 

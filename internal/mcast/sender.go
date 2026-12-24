@@ -36,6 +36,7 @@ type SenderConfig struct {
 	MaxBlockRetries           int
 	MaxSilentRounds           int
 	OnProgress                func(SenderStats)
+	OnEvict                   func(peerID, reason string)
 	Logf                      func(string, ...interface{})
 
 	// DataHook is an optional test hook invoked before each outbound data/control multicast packet.
@@ -251,6 +252,9 @@ type receiverPeer struct {
 	silentRounds int
 	silentScore  float64
 	nackCount    int64
+	blockNacks   int64
+	nackEWMA     float64
+	badBlocks    int
 }
 
 const maxSilentScore = 10.0
@@ -765,7 +769,9 @@ rendezvousLoop:
 							peer.silentScore = 0
 						}
 					}
-					peer.nackCount += int64(countBits(msg.pkt.Payload))
+					nackBits := int64(countBits(msg.pkt.Payload))
+					peer.nackCount += nackBits
+					peer.blockNacks += nackBits
 				}
 			}
 		}
@@ -905,10 +911,17 @@ rendezvousLoop:
 		if head.ackedCount < len(receivers) {
 			for id, peer := range receivers {
 				if head.ackedGen[peer.idx] != head.gen {
-					s.log("[Multicast][Cảnh báo] Loại máy trạm %s do không xác nhận block %d sau %d lần thử",
-						peer.id, head.blockID, s.cfg.MaxBlockRetries)
+					reason := fmt.Sprintf("không xác nhận block %d sau %d lần thử", head.blockID, s.cfg.MaxBlockRetries)
+					s.log("[Multicast][Cảnh báo] Loại máy trạm %s do %s", peer.id, reason)
+					if k, ok := makePeerAddrKey(peer.addr); ok {
+						kickedByAddr[k] = "DEMOTED_UNICAST: " + reason
+					}
+					sendUnicast(peer.addr, Packet{Type: PacketAbort, Payload: []byte("DEMOTED_UNICAST: " + reason)})
 					removePeer(id, peer)
 					evictedCount++
+					if s.cfg.OnEvict != nil {
+						s.cfg.OnEvict(peer.id, reason)
+					}
 				}
 			}
 			if len(receivers) == 0 {
@@ -917,6 +930,36 @@ rendezvousLoop:
 			win.RecomputeAllAcked(receivers, head)
 		}
 
+		outliers, cohortMedian := updatePeerStragglerStats(receivers, head.numChunks)
+		evictedOutlier := false
+		for _, id := range outliers {
+			peer, exists := receivers[id]
+			if !exists || len(receivers) <= 1 {
+				continue
+			}
+			reason := fmt.Sprintf("straggler: nack_ewma=%.1f%% vs median=%.1f%%", peer.nackEWMA*100, cohortMedian*100)
+			s.log("[Multicast][Cảnh báo] Loại máy trạm %s khỏi đợt %s (%s)", peer.id, s.cfg.SessionID, reason)
+			if k, ok := makePeerAddrKey(peer.addr); ok {
+				kickedByAddr[k] = "DEMOTED_UNICAST: " + reason
+			}
+			for i := 0; i < 3; i++ {
+				sendUnicast(peer.addr, Packet{Type: PacketAbort, Payload: []byte("DEMOTED_UNICAST: " + reason)})
+			}
+			removePeer(id, peer)
+			evictedCount++
+			evictedOutlier = true
+			if s.cfg.OnEvict != nil {
+				s.cfg.OnEvict(peer.id, reason)
+			}
+		}
+		if evictedOutlier {
+			win.RecomputeAllAcked(receivers, head)
+		}
+
+		cohortRetrans := head.retrans
+		if evictedOutlier {
+			cohortRetrans = 0
+		}
 		blockDur := head.txDur
 		if blockDur <= 0 {
 			blockDur = time.Since(head.blockStart)
@@ -925,8 +968,8 @@ rendezvousLoop:
 			head.n,
 			head.numChunks,
 			head.parityCount,
-			head.retrans,
-			head.hadTimeout,
+			cohortRetrans,
+			head.hadTimeout && !evictedOutlier,
 			blockDur,
 			head.blockRTT,
 			head.gotRTT,
@@ -1100,10 +1143,18 @@ rendezvousLoop:
 					peer.silentScore += 1.0
 				}
 				if peer.silentRounds >= s.cfg.MaxSilentRounds || (hasHealthyQuorum && peer.silentScore >= maxSilentScore) {
-					s.log("[Multicast][Cảnh báo] Loại máy trạm %s (%s) do mất phản hồi (rounds=%d, score=%.1f) tại block %d",
-						peer.id, peer.addr.String(), peer.silentRounds, peer.silentScore, head.blockID)
+					reason := fmt.Sprintf("mất phản hồi (rounds=%d, score=%.1f) tại block %d", peer.silentRounds, peer.silentScore, head.blockID)
+					s.log("[Multicast][Cảnh báo] Loại máy trạm %s (%s) do %s",
+						peer.id, peer.addr.String(), reason)
+					if k, ok := makePeerAddrKey(peer.addr); ok {
+						kickedByAddr[k] = "DEMOTED_UNICAST: " + reason
+					}
+					sendUnicast(peer.addr, Packet{Type: PacketAbort, Payload: []byte("DEMOTED_UNICAST: " + reason)})
 					removePeer(id, peer)
 					evictedCount++
+					if s.cfg.OnEvict != nil {
+						s.cfg.OnEvict(peer.id, reason)
+					}
 				}
 			}
 			if len(receivers) == 0 {

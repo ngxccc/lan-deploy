@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Download, KeyRound, RefreshCw } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Download, KeyRound, RefreshCw } from "lucide-react";
 import {
   Alert,
   AlertDescription,
@@ -30,6 +30,7 @@ export function SecurityUpdateTab({ snapshot, onRefreshSnapshot }: SecurityUpdat
   const [checkingUpd, setCheckingUpd] = useState(false);
   const [applyingUpd, setApplyingUpd] = useState(false);
   const [restartingUpd, setRestartingUpd] = useState(false);
+  const [showAllComponents, setShowAllComponents] = useState(false);
   const restartTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -223,29 +224,68 @@ export function SecurityUpdateTab({ snapshot, onRefreshSnapshot }: SecurityUpdat
             </Alert>
           )}
 
-          {upd?.components && upd.components.length > 0 && (
-            <div className="divide-y divide-border/60 border-t border-border pt-1 text-xs">
-              {upd.components.map((comp) => (
-                <div key={comp.name} className="flex items-center justify-between gap-2 py-1.5">
-                  <span className="font-mono">{comp.target_rel_path || comp.name}</span>
-                  <Badge
-                    variant={
-                      comp.update_available ? "default" : comp.updated ? "secondary" : "outline"
-                    }
-                    className="text-[11px]"
+          {upd?.components && upd.components.length > 0 && (() => {
+            const total = upd.components.length;
+            const changed = upd.components.filter(
+              (comp) => comp.update_available || comp.missing_locally || comp.updated
+            );
+            const matchedCount = upd.components.filter(
+              (comp) => !comp.update_available && !comp.missing_locally
+            ).length;
+            const visible = showAllComponents ? upd.components : changed;
+
+            return (
+              <div className="space-y-2 border-t border-border pt-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-muted-foreground">
+                    <CheckCircle2 className="size-3.5 text-emerald-500" />
+                    {matchedCount}/{total} tệp khớp SHA256
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllComponents((v) => !v)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
                   >
-                    {comp.update_available
-                      ? comp.missing_locally
-                        ? "Thiếu tệp"
-                        : "Cần cập nhật"
-                      : comp.updated
-                        ? "Đã cập nhật"
-                        : "Khớp SHA256"}
-                  </Badge>
+                    {showAllComponents ? (
+                      <>
+                        <ChevronDown className="size-3.5" />
+                        Thu gọn
+                      </>
+                    ) : (
+                      <>
+                        <ChevronRight className="size-3.5" />
+                        Xem chi tiết
+                      </>
+                    )}
+                  </button>
                 </div>
-              ))}
-            </div>
-          )}
+
+                {visible.length > 0 && (
+                  <div className="divide-y divide-border/60 border-t border-border/60 pt-1">
+                    {visible.map((comp) => (
+                      <div key={comp.name} className="flex items-center justify-between gap-2 py-1.5">
+                        <span className="font-mono">{comp.target_rel_path || comp.name}</span>
+                        <Badge
+                          variant={
+                            comp.update_available ? "default" : comp.updated ? "secondary" : "outline"
+                          }
+                          className="text-[11px]"
+                        >
+                          {comp.update_available
+                            ? comp.missing_locally
+                              ? "Thiếu tệp"
+                              : "Cần cập nhật"
+                            : comp.updated
+                              ? "Đã cập nhật"
+                              : "Khớp SHA256"}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="flex flex-wrap items-center gap-2">
             <Button

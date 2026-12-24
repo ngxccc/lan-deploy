@@ -201,14 +201,93 @@ func (l *LiveHost) MountNTFS(ctx context.Context, device, mountPoint string) (fu
 	if err := os.MkdirAll(mountPoint, 0o755); err != nil {
 		return nil, err
 	}
-	if _, err := l.Run(ctx, deploy.CommandSpec{Name: "ntfs-3g", Args: []string{device, mountPoint}}); err != nil {
-		return nil, fmt.Errorf("mount NTFS %s: %w", device, err)
+	readMounts := func() string {
+		raw, err := os.ReadFile("/proc/mounts")
+		if err != nil {
+			return ""
+		}
+		return string(raw)
+	}
+	if err := mountNTFSWritable(ctx, device, mountPoint, l.Run, readMounts, l.log); err != nil {
+		return nil, err
 	}
 	return func() {
 		if out, err := deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}}); err != nil {
 			l.log("[AGENT] WARN: umount %s failed: %v (%s)", mountPoint, err, strings.TrimSpace(string(out)))
 		}
 	}, nil
+}
+
+// mountNTFSWritable mounts an NTFS partition read-write with remove_hiberfile so Windows
+// Fast Startup images restored via partclone do not silently fall back to read-only.
+// If the initial mount fails or falls back to ro in /proc/mounts, it unmounts, runs
+// ntfsfix -d to clear the dirty/hibernated NTFS state, and remounts rw.
+func mountNTFSWritable(
+	ctx context.Context,
+	device string,
+	mountPoint string,
+	run func(context.Context, deploy.CommandSpec) ([]byte, error),
+	readMounts func() string,
+	logf func(string, ...interface{}),
+) error {
+	mountSpec := deploy.CommandSpec{
+		Name: "ntfs-3g",
+		Args: []string{"-o", "rw,remove_hiberfile", device, mountPoint},
+	}
+
+	_, firstErr := run(ctx, mountSpec)
+	if firstErr == nil {
+		if readMounts == nil || !isMountReadOnly(readMounts(), mountPoint) {
+			return nil
+		}
+		if logf != nil {
+			logf("[AGENT] WARN: NTFS mount %s (%s) fell back to read-only; unmounting and running ntfsfix -d", device, mountPoint)
+		}
+		if out, uErr := run(ctx, deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}}); uErr != nil && logf != nil {
+			logf("[AGENT] WARN: umount %s before ntfsfix failed: %v (%s)", mountPoint, uErr, strings.TrimSpace(string(out)))
+		}
+	} else if logf != nil {
+		logf("[AGENT] WARN: initial ntfs-3g mount of %s failed (%v); running ntfsfix -d and retrying", device, firstErr)
+	}
+
+	if out, fixErr := run(ctx, deploy.CommandSpec{Name: "ntfsfix", Args: []string{"-d", device}}); fixErr != nil && logf != nil {
+		logf("[AGENT] WARN: ntfsfix -d %s failed: %v (%s)", device, fixErr, strings.TrimSpace(string(out)))
+	}
+
+	if _, retryErr := run(ctx, mountSpec); retryErr != nil {
+		return fmt.Errorf("mount NTFS %s after ntfsfix: %w", device, retryErr)
+	}
+	if readMounts != nil && isMountReadOnly(readMounts(), mountPoint) {
+		if out, uErr := run(ctx, deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}}); uErr != nil && logf != nil {
+			logf("[AGENT] WARN: umount read-only %s failed: %v (%s)", mountPoint, uErr, strings.TrimSpace(string(out)))
+		}
+		return fmt.Errorf("mount NTFS %s: mounted read-only even after remove_hiberfile and ntfsfix -d", device)
+	}
+	return nil
+}
+
+// isMountReadOnly reports whether the latest /proc/mounts entry for mountPoint has the "ro" option.
+func isMountReadOnly(procMounts, mountPoint string) bool {
+	target := filepath.Clean(mountPoint)
+	matchedRO := false
+	for _, line := range strings.Split(procMounts, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		if filepath.Clean(fields[1]) != target {
+			continue
+		}
+		isRO := false
+		for _, opt := range strings.Split(fields[3], ",") {
+			if opt == "ro" {
+				isRO = true
+				break
+			}
+		}
+		matchedRO = isRO
+	}
+	return matchedRO
 }
 
 func (l *LiveHost) MountFAT(ctx context.Context, device, mountPoint string) (func(), error) {

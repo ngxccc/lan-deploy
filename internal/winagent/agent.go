@@ -82,9 +82,9 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 		configDir = contract.PostInstallWindowsBaseDir
 	}
 
-	// Clean up any leftover .old executable from a prior self-update.
-	if exePath, err := os.Executable(); err == nil {
-		_ = os.Remove(exePath + ".old")
+	// Clean up any leftover .old / .old.<ns> executables from prior self-updates.
+	if exePath, err := os.Executable(); err == nil && strings.TrimSpace(exePath) != "" {
+		cleanupStaleAgentOldBinaries(exePath)
 	}
 
 	if *uninstallSvc {
@@ -568,16 +568,59 @@ func CheckAndSelfUpdate(ctx context.Context, client *http.Client, serverURL, tok
 		return false, fmt.Errorf("SHA256 binary mới không khớp (got %s, want %s)", gotSHA, meta.SHA256)
 	}
 
-	_ = os.Remove(oldPath)
-	if err := os.Rename(exePath, oldPath); err != nil {
-		_ = os.Remove(newPath)
-		return false, fmt.Errorf("không thể đổi tên binary cũ: %w", err)
+	if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+		oldPath = fmt.Sprintf("%s.old.%d", exePath, time.Now().UnixNano())
 	}
-	if err := os.Rename(newPath, exePath); err != nil {
-		_ = os.Rename(oldPath, exePath)
+	if err := renameAgentFileWithRetry(exePath, oldPath); err != nil {
+		if oldPath == exePath+".old" {
+			oldPath = fmt.Sprintf("%s.old.%d", exePath, time.Now().UnixNano())
+			err = renameAgentFileWithRetry(exePath, oldPath)
+		}
+		if err != nil {
+			_ = os.Remove(newPath)
+			return false, fmt.Errorf("không thể đổi tên binary cũ: %w", err)
+		}
+	}
+	if err := renameAgentFileWithRetry(newPath, exePath); err != nil {
+		_ = renameAgentFileWithRetry(oldPath, exePath)
 		return false, fmt.Errorf("không thể thay thế binary mới: %w", err)
 	}
 	return true, nil
+}
+
+func renameAgentFileWithRetry(src, dst string) error {
+	err := os.Rename(src, dst)
+	if err == nil || os.IsNotExist(err) {
+		return err
+	}
+	for _, delay := range []time.Duration{
+		50 * time.Millisecond,
+		100 * time.Millisecond,
+		150 * time.Millisecond,
+		250 * time.Millisecond,
+	} {
+		time.Sleep(delay)
+		err = os.Rename(src, dst)
+		if err == nil || os.IsNotExist(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func cleanupStaleAgentOldBinaries(exePath string) {
+	exact := exePath + ".old"
+	prefix := exePath + ".old."
+	matches, err := filepath.Glob(exePath + ".old*")
+	if err != nil {
+		_ = os.Remove(exact)
+		return
+	}
+	for _, m := range matches {
+		if m == exact || strings.HasPrefix(m, prefix) {
+			_ = os.Remove(m)
+		}
+	}
 }
 
 func resolveServerURL(ctx context.Context, client *http.Client, token, fallbackURL string, discoveryPort int) (string, error) {

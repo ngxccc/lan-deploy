@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lan-deploy/internal/contract"
 )
 
 func TestParseSHA256Sums(t *testing.T) {
@@ -566,4 +568,162 @@ func TestDiscoverManagedBootAssetsIncludesNewReleaseAssets(t *testing.T) {
 			t.Fatalf("expected %s to be excluded from boot assets", excluded)
 		}
 	}
+}
+
+func TestServerUpdateCheckInvalidatesSnapshotCache(t *testing.T) {
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "lan-deploy.exe")
+	if err := os.WriteFile(exePath, []byte("old-server-bin"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newBin := []byte("new-server-bin-v2")
+	sumArr := sha256.Sum256(newBin)
+	newSum := hex.EncodeToString(sumArr[:])
+
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/ngxccc/lan-deploy/releases/tags/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "latest",
+				"name":     "48aecdf",
+				"assets": []map[string]any{
+					{"name": "lan-deploy.exe", "size": len(newBin), "browser_download_url": ts.URL + "/bin"},
+					{"name": "SHA256SUMS.txt", "size": 96, "browser_download_url": ts.URL + "/sums"},
+				},
+			})
+		case "/sums":
+			_, _ = w.Write([]byte(newSum + "  lan-deploy.exe\n"))
+		case "/bin":
+			_, _ = w.Write(newBin)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	var h *HTTPHandler
+	upd := NewServerUpdater(ServerUpdaterOptions{
+		CurrentVersion: "dev",
+		APIBaseURL:     ts.URL,
+		GOOS:           "windows",
+		ExecutablePath: func() (string, error) { return exePath, nil },
+		HTTPClient:     ts.Client(),
+		DownloadClient: ts.Client(),
+		OnChange: func() {
+			if h != nil {
+				h.NotifyStateChange()
+			}
+		},
+	})
+
+	h = NewHTTPHandler(NewQueueManager(QueueOptions{}), NewScanner(dir), HTTPOptions{
+		ServerUpdater: upd,
+	})
+	defer h.Close()
+
+	// Warm /api/snapshot cache at initial rev (state = idle).
+	getSnap := func() contract.ServerSnapshot {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/snapshot", nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/snapshot expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var snap contract.ServerSnapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+			t.Fatalf("decode snapshot: %v", err)
+		}
+		return snap
+	}
+
+	before := getSnap()
+	if before.ServerUpdate == nil || before.ServerUpdate.State != "idle" {
+		t.Fatalf("expected initial server_update state=idle, got %+v", before.ServerUpdate)
+	}
+
+	// Trigger POST /api/server/update/check.
+	checkReq := httptest.NewRequest(http.MethodPost, "/api/server/update/check", nil)
+	checkReq.RemoteAddr = "127.0.0.1:54321"
+	checkRec := httptest.NewRecorder()
+	h.ServeHTTP(checkRec, checkReq)
+	if checkRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/server/update/check expected 200, got %d: %s", checkRec.Code, checkRec.Body.String())
+	}
+
+	// Subsequent /api/snapshot MUST reflect the fresh update state rather than stale cached idle state.
+	after := getSnap()
+	if after.Rev <= before.Rev {
+		t.Fatalf("expected snapshot rev to advance after update check: before=%d after=%d", before.Rev, after.Rev)
+	}
+	if after.ServerUpdate == nil || after.ServerUpdate.State != "available" || !after.ServerUpdate.UpdateAvailable {
+		t.Fatalf("expected server_update state=available after check, got %+v", after.ServerUpdate)
+	}
+	if len(after.ServerUpdate.Components) == 0 {
+		t.Fatalf("expected server_update components to be populated after check")
+	}
+}
+
+func TestReplaceAssetFileWindowsExeSwap(t *testing.T) {
+	t.Run("replaces existing agent exe cleanly via .old swap", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "lan-deploy-agent.exe")
+		tmp := target + ".update.tmp"
+		if err := os.WriteFile(target, []byte("old-agent"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tmp, []byte("new-agent"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := replaceAssetFile(target, tmp, "windows"); err != nil {
+			t.Fatalf("replaceAssetFile failed: %v", err)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil || string(got) != "new-agent" {
+			t.Fatalf("expected new-agent at target, got %q (err=%v)", string(got), err)
+		}
+		if _, err := os.Stat(target + ".old"); !os.IsNotExist(err) {
+			t.Fatalf("expected unlocked .old backup to be removed immediately")
+		}
+	})
+
+	t.Run("falls back to timestamped .old when .old cannot be removed", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "lan-deploy-agent.exe")
+		tmp := target + ".update.tmp"
+		if err := os.WriteFile(target, []byte("old-agent"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tmp, []byte("new-agent-v2"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(target+".old", "blocker"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := replaceAssetFile(target, tmp, "windows"); err != nil {
+			t.Fatalf("replaceAssetFile failed with blocked .old: %v", err)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil || string(got) != "new-agent-v2" {
+			t.Fatalf("expected new-agent-v2 at target, got %q (err=%v)", string(got), err)
+		}
+	})
+
+	t.Run("moves new agent exe directly when target does not exist yet", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "lan-deploy-agent.exe")
+		tmp := target + ".update.tmp"
+		if err := os.WriteFile(tmp, []byte("fresh-agent"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := replaceAssetFile(target, tmp, "windows"); err != nil {
+			t.Fatalf("replaceAssetFile failed for new file: %v", err)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil || string(got) != "fresh-agent" {
+			t.Fatalf("expected fresh-agent at target, got %q (err=%v)", string(got), err)
+		}
+	})
 }

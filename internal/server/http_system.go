@@ -118,6 +118,7 @@ func (h *HTTPHandler) handleServerUpdateCheck(w http.ResponseWriter, r *http.Req
 		return
 	}
 	st, err := h.serverUpdater.Check(r.Context())
+	h.notifyStateChange()
 	if err != nil {
 		if errors.Is(err, errServerUpdateRunning) {
 			writeJSON(w, http.StatusConflict, st)
@@ -135,6 +136,7 @@ func (h *HTTPHandler) handleServerUpdateApply(w http.ResponseWriter, r *http.Req
 		return
 	}
 	st, err := h.serverUpdater.Apply(r.Context())
+	h.notifyStateChange()
 	if err != nil {
 		if errors.Is(err, errServerUpdateBusy) || errors.Is(err, errServerUpdateRunning) {
 			writeJSONError(w, http.StatusConflict, err.Error())

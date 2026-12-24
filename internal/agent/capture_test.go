@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -398,5 +399,73 @@ func TestRunCaptureStreamSuppressesRepeatedProgressLogs(t *testing.T) {
 	}
 	if !strings.Contains(logged, "[WIMLIB] Warning: skipped pagefile.sys") {
 		t.Fatalf("expected non-progress warning line to be logged, got:\n%s", logged)
+	}
+}
+
+func TestRunCaptureStreamPartcloneBitmapPhaseDoesNotPin99(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		updates []contract.ProgressUpdate
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var upd contract.ProgressUpdate
+		if err := json.NewDecoder(r.Body).Decode(&upd); err == nil {
+			mu.Lock()
+			updates = append(updates, upd)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	lines := []string{
+		"Partclone v0.3.55 http://partclone.org",
+		"Starting to clone device (/dev/sda3) to image (-)",
+		"Reading Super Block",
+		"Calculating bitmap... Please wait...",
+		"Elapsed: 00:00:01, Remaining: 00:00:00, Completed:   1.00%",
+		"Elapsed: 00:00:01, Remaining: 00:00:00, Completed: 100.00%",
+		"done!",
+		"File system:  NTFS",
+		"Device size:  107.4 GB = 26214400 Blocks",
+		"Elapsed: 00:00:02, Remaining: 00:01:00, Completed:   3.20%, Rate: 135.9MB/s",
+		"Elapsed: 00:00:10, Remaining: 00:00:40, Completed:  21.00%, Rate:  79.9MB/s",
+		"Elapsed: 00:00:30, Remaining: 00:00:15, Completed:  50.40%, Rate:  67.9MB/s",
+		"Elapsed: 00:01:00, Remaining: 00:00:00, Completed: 100.00%, Rate:  72.0MB/s",
+	}
+
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL: ts.URL,
+		WorkDir:   t.TempDir(),
+		Mode:      contract.AgentModeCapture,
+	}, &mockCaptureStreamHost{lines: lines}, nil)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if err := runner.runCaptureStream(context.Background(), "cid-pc", deploy.CommandSpec{Name: "partclone.ntfs"}, "PARTCLONE", "Đang capture /dev/sda3 -> windows-golden.img.zst"); err != nil {
+		t.Fatalf("runCaptureStream: %v", err)
+	}
+
+	mu.Lock()
+	got := append([]contract.ProgressUpdate(nil), updates...)
+	mu.Unlock()
+	if len(got) < 4 {
+		t.Fatalf("expected >=4 progress updates, got %d: %+v", len(got), got)
+	}
+	// Bitmap 100% must stay <= 30%, never jumping to 99%.
+	for _, u := range got {
+		if strings.Contains(u.CurrentStep, "đang tính bitmap") && u.ProgressPercent > 30.1 {
+			t.Errorf("bitmap phase jumped too high: %.1f%% (%s)", u.ProgressPercent, u.CurrentStep)
+		}
+		if strings.Contains(u.CurrentStep, "(21.0%)") && (u.ProgressPercent < 40 || u.ProgressPercent > 50) {
+			t.Errorf("capture 21.0%% reported %.1f%%, want ~44.5%% (not pinned at 99%%)", u.ProgressPercent)
+		}
+		if strings.Contains(u.CurrentStep, "(50.4%)") && (u.ProgressPercent < 60 || u.ProgressPercent > 70) {
+			t.Errorf("capture 50.4%% reported %.1f%%, want ~64.8%% (not pinned at 99%%)", u.ProgressPercent)
+		}
+	}
+	last := got[len(got)-1]
+	if last.ProgressPercent < 98.9 || last.ProgressPercent > 99.1 {
+		t.Errorf("final capture progress = %.1f%%, want 99.0%%", last.ProgressPercent)
 	}
 }

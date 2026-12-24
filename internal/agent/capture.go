@@ -725,11 +725,14 @@ func (r *AgentRunner) runCaptureStream(
 	lastPct := -1.0
 	lastOverall := 25.0
 	lastScanNotice := time.Time{}
+	partcloneBitmapPhase := false
+	partcloneSawBitmap := false
 
 	progressEmit := r.startAsyncProgressEmitter(ctx)
 	defer progressEmit.Close()
 	err := r.host.RunStream(ctx, spec, func(line string) {
 		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
 		pct, speed, isProgress := deploy.ParseProgress(trimmed)
 		if trimmed != "" {
 			var shouldLogRaw bool
@@ -744,15 +747,41 @@ func (r *AgentRunner) runCaptureStream(
 				lastLoggedLine = trimmed
 				shouldLogRaw = true
 			}
+			if logTag == "PARTCLONE" {
+				if strings.Contains(lower, "calculating bitmap") {
+					partcloneBitmapPhase = true
+					partcloneSawBitmap = true
+					lastPct = -1.0
+				} else if partcloneBitmapPhase && (lower == "done!" ||
+					strings.HasPrefix(lower, "file system:") ||
+					strings.HasPrefix(lower, "device size:") ||
+					strings.HasPrefix(lower, "space in use:")) {
+					partcloneBitmapPhase = false
+					lastPct = -1.0
+				}
+			}
 			mu.Unlock()
 			if shouldLogRaw {
 				r.log("[%s] %s", logTag, trimmed)
 			}
 		}
 		if isProgress {
-			overall := 25.0 + pct*0.74
 			now := r.now()
 			mu.Lock()
+			if logTag == "PARTCLONE" && partcloneBitmapPhase && speed > 0 {
+				partcloneBitmapPhase = false
+				lastPct = -1.0
+			}
+			inBitmap := logTag == "PARTCLONE" && partcloneBitmapPhase
+			var overall float64
+			switch {
+			case inBitmap:
+				overall = 25.0 + pct*0.05 // 25% -> 30% during NTFS bitmap scan
+			case logTag == "PARTCLONE" && partcloneSawBitmap:
+				overall = 30.0 + pct*0.69 // 30% -> 99% during actual partition clone
+			default:
+				overall = 25.0 + pct*0.74
+			}
 			shouldSend := pct >= 100 || lastPct < 0 || pct-lastPct >= 2.0 ||
 				(pct != lastPct && now.Sub(lastReport) >= time.Second) ||
 				now.Sub(lastReport) >= DefaultProgressHeartbeatInterval
@@ -766,12 +795,16 @@ func (r *AgentRunner) runCaptureStream(
 			}
 			mu.Unlock()
 			if shouldSend {
+				step := fmt.Sprintf("%s (%.1f%%)...", stepPrefix, pct)
+				if inBitmap {
+					step = fmt.Sprintf("%s (đang tính bitmap %.0f%%)...", stepPrefix, pct)
+				}
 				progressEmit.Emit(contract.ProgressUpdate{
 					ClientID:        clientID,
 					State:           contract.StateDeploying,
 					ProgressPercent: overall,
 					SpeedMBps:       speed,
-					CurrentStep:     fmt.Sprintf("%s (%.1f%%)...", stepPrefix, pct),
+					CurrentStep:     step,
 				})
 			}
 			return

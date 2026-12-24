@@ -939,10 +939,32 @@ func TestPlanRestoreTransportsAndPartitionOrder(t *testing.T) {
 			wantPartBefore: false,
 		},
 		{
-			name: "SMB zero-copy partitions after mount",
+			name: "partclone prefers direct HTTP stream over SMB when both ImageURL and SMBShareURL are present",
 			task: &contract.DeployTask{
 				Engine:      contract.EnginePartclone,
 				ImageName:   "win11.img.zst",
+				ImageURL:    "/images/win11.img.zst",
+				SMBShareURL: "//192.168.1.10/images",
+			},
+			wantTransport:  RestoreTransportHTTPStream,
+			wantPartBefore: false,
+		},
+		{
+			name: "partclone falls back to SMB when only SMBShareURL is set",
+			task: &contract.DeployTask{
+				Engine:      contract.EnginePartclone,
+				ImageName:   "win11.img.zst",
+				SMBShareURL: "//192.168.1.10/images",
+			},
+			wantTransport:  RestoreTransportSMB,
+			wantPartBefore: false,
+		},
+		{
+			name: "wimlib keeps SMB zero-copy when both ImageURL and SMBShareURL are present",
+			task: &contract.DeployTask{
+				Engine:      contract.EngineWimlib,
+				ImageName:   "install.wim",
+				ImageURL:    "/images/install.wim",
 				SMBShareURL: "//192.168.1.10/images",
 			},
 			wantTransport:  RestoreTransportSMB,

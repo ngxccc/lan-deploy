@@ -65,6 +65,7 @@ func PlanRestore(
 
 	_, canStream := engine.(StreamingEngine)
 	smbShare := strings.TrimSpace(task.SMBShareURL)
+	imageURL := strings.TrimSpace(task.ImageURL)
 
 	var transport RestoreTransport
 	var partitionBeforeAcquire bool
@@ -72,7 +73,10 @@ func PlanRestore(
 	case task.Multicast != nil && task.Multicast.StreamToEngine && canStream:
 		transport = RestoreTransportMulticastStream
 		partitionBeforeAcquire = false
-	case task.Multicast == nil && smbShare == "" && canStream:
+	case task.Multicast == nil && canStream && (imageURL != "" || smbShare == ""):
+		// Sequential streaming engines (partclone) read the image in a single forward pass;
+		// direct HTTP streaming avoids CIFS/SMB protocol overhead and latency sensitivity
+		// whenever an HTTP ImageURL is available, falling back to SMB only if ImageURL is empty.
 		transport = RestoreTransportHTTPStream
 		partitionBeforeAcquire = false
 	case task.Multicast == nil && smbShare != "":

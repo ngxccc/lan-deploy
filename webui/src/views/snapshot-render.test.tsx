@@ -182,8 +182,8 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
       />
     );
 
-    expect(html).toContain("lan-deploy.exe");
-    expect(html).toContain("bootassets/initramfs.cpio.gz");
+    expect(html).toContain("tệp khớp SHA256");
+    expect(html).toContain("bootassets/linux/initramfs.cpio.zst");
     expect(html).toContain("Cần cập nhật");
   });
 

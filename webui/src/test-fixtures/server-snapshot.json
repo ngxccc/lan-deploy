@@ -485,7 +485,7 @@
         "update_available": false
       },
       {
-        "name": "bootassets/initramfs.cpio.gz",
+        "name": "bootassets/linux/initramfs.cpio.zst",
         "local_sha256": "old",
         "remote_sha256": "new",
         "update_available": true

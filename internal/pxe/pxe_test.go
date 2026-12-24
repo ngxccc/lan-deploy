@@ -1161,3 +1161,119 @@ func TestListenDHCPPacketConn(t *testing.T) {
 		t.Fatalf("received %q, want %q", string(buf[:n]), string(payload))
 	}
 }
+
+func TestDHCPWireOption66And67FollowedByNULPad(t *testing.T) {
+	srvIP := net.IPv4(192, 168, 20, 121).To4()
+	mac := net.HardwareAddr{0x08, 0xbf, 0xb8, 0x86, 0xc4, 0x71}
+	guid := append([]byte{0x00}, make([]byte, 16)...)
+	for i := 1; i < len(guid); i++ {
+		guid[i] = byte(i)
+	}
+
+	req := &dhcpPacket{
+		Op:     bootpOpRequest,
+		HType:  1,
+		HLen:   6,
+		XID:    0xdeadbeef,
+		CHAddr: mac,
+		Options: map[byte][]byte{
+			optMessageType: {dhcpRequest},
+			optVendorClass: []byte("PXEClient:Arch:00007:UNDI:003016"),
+			optClientArch:  {0x00, 0x07},
+			optClientGUID:  guid,
+		},
+	}
+
+	readCStringAtOpt := func(wire []byte, targetCode byte) string {
+		t.Helper()
+		off := dhcpMinPacketLen
+		for off < len(wire) {
+			code := wire[off]
+			off++
+			if code == optPad {
+				continue
+			}
+			if code == optEnd {
+				break
+			}
+			optLen := int(wire[off])
+			off++
+			if code == targetCode {
+				// Simulate buggy UEFI firmware reading Option 66/67 as a C-string directly
+				// from the wire buffer without bounding by optLen.
+				nul := bytes.IndexByte(wire[off:], 0)
+				if nul < 0 {
+					t.Fatalf("option %d has no NUL terminator in wire packet", targetCode)
+				}
+				return string(wire[off : off+nul])
+			}
+			off += optLen
+		}
+		t.Fatalf("option %d not found in wire packet", targetCode)
+		return ""
+	}
+
+	t.Run("ProxyDHCP ACK", func(t *testing.T) {
+		eng := newDHCPEngine(Config{
+			Mode:     contract.DHCPModeProxy,
+			ServerIP: srvIP,
+			HTTPPort: 8080,
+		}, nil, nil)
+		wire := eng.handleProxyPort4011(req)
+		if len(wire) == 0 {
+			t.Fatal("expected non-empty ProxyDHCP ACK")
+		}
+		if got := readCStringAtOpt(wire, optTFTPServerName); got != "192.168.20.121" {
+			t.Fatalf("wire C-string Option 66 = %q, want %q", got, "192.168.20.121")
+		}
+		if got := readCStringAtOpt(wire, optBootfileName); got != "shimx64.efi" {
+			t.Fatalf("wire C-string Option 67 = %q, want %q", got, "shimx64.efi")
+		}
+		parsed, err := parseDHCPPacket(wire)
+		if err != nil {
+			t.Fatalf("parseDHCPPacket failed: %v", err)
+		}
+		if string(parsed.Options[optBootfileName]) != "shimx64.efi" {
+			t.Fatalf("parsed Option 67 = %q, want shimx64.efi", string(parsed.Options[optBootfileName]))
+		}
+		if !bytes.Equal(parsed.Options[optClientGUID], guid) {
+			t.Fatalf("parsed Option 97 mismatch")
+		}
+	})
+
+	t.Run("Standalone DHCP OFFER", func(t *testing.T) {
+		pool, err := newLeasePool(net.IPv4(192, 168, 20, 50), net.IPv4(192, 168, 20, 200), srvIP)
+		if err != nil {
+			t.Fatalf("newLeasePool: %v", err)
+		}
+		eng := newDHCPEngine(Config{
+			Mode:     contract.DHCPModeStandalone,
+			ServerIP: srvIP,
+			HTTPPort: 8080,
+		}, pool, nil)
+		disc := *req
+		disc.Options = map[byte][]byte{
+			optMessageType: {dhcpDiscover},
+			optVendorClass: []byte("PXEClient:Arch:00007:UNDI:003016"),
+			optClientArch:  {0x00, 0x07},
+			optClientGUID:  guid,
+		}
+		wire := eng.handleStandaloneDHCP(&disc)
+		if len(wire) == 0 {
+			t.Fatal("expected non-empty Standalone OFFER")
+		}
+		if got := readCStringAtOpt(wire, optBootfileName); got != "shimx64.efi" {
+			t.Fatalf("wire C-string Option 67 = %q, want %q", got, "shimx64.efi")
+		}
+		parsed, err := parseDHCPPacket(wire)
+		if err != nil {
+			t.Fatalf("parseDHCPPacket failed: %v", err)
+		}
+		if string(parsed.Options[optBootfileName]) != "shimx64.efi" {
+			t.Fatalf("parsed Option 67 = %q, want shimx64.efi", string(parsed.Options[optBootfileName]))
+		}
+		if !bytes.Equal(parsed.Options[optClientGUID], guid) {
+			t.Fatalf("parsed Option 97 mismatch")
+		}
+	})
+}

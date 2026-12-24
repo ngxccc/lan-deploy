@@ -478,13 +478,16 @@ func TestTFTPEndToEndTransfer(t *testing.T) {
 
 	// Multi-block file (3072 bytes = exact multiple of 1024 to test zero-length trailing block!).
 	exactMultiple := bytes.Repeat([]byte("LAN-DEPLOY-PXE-BLOCK-DATA-012345"), 96) // 32 * 96 = 3072 bytes
-	if err := os.WriteFile(filepath.Join(assetsDir, "undionly.kpxe"), exactMultiple, 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(assetsDir, "pxe"), 0o755); err != nil {
+		t.Fatalf("mkdir pxe: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "pxe", "undionly.kpxe"), exactMultiple, 0o644); err != nil {
 		t.Fatalf("write undionly.kpxe: %v", err)
 	}
 
 	// Standard non-multiple file (1500 bytes).
 	nonMultiple := bytes.Repeat([]byte("A"), 1500)
-	if err := os.WriteFile(filepath.Join(assetsDir, "shimx64.efi"), nonMultiple, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(assetsDir, "pxe", "shimx64.efi"), nonMultiple, 0o644); err != nil {
 		t.Fatalf("write shimx64.efi: %v", err)
 	}
 
@@ -586,8 +589,8 @@ func TestGenerateIPXEScript(t *testing.T) {
 		"#!ipxe",
 		"timeout",
 		"Linux Deploy Agent",
-		"http://192.168.1.50:8080/boot/assets/vmlinuz server=http://192.168.1.50:8080 quiet",
-		"initrd --name initramfs.cpio.zst http://192.168.1.50:8080/boot/assets/initramfs.cpio.zst",
+		"http://192.168.1.50:8080/boot/assets/linux/vmlinuz server=http://192.168.1.50:8080 quiet",
+		"initrd --name initramfs.cpio.zst http://192.168.1.50:8080/boot/assets/linux/initramfs.cpio.zst",
 		"Win10PE.iso",
 		"Hirens%20Boot.iso",
 		"sanboot",
@@ -613,8 +616,8 @@ func TestGenerateGRUBConfig(t *testing.T) {
 		"set gfxmode=auto",
 		"set gfxpayload=keep",
 		"set timeout=5",
-		"linux (http,192.168.1.50:8080)/boot/assets/vmlinuz server=http://192.168.1.50:8080 quiet",
-		"initrd (http,192.168.1.50:8080)/boot/assets/initramfs.cpio.zst",
+		"linux (http,192.168.1.50:8080)/boot/assets/linux/vmlinuz server=http://192.168.1.50:8080 quiet",
+		"initrd (http,192.168.1.50:8080)/boot/assets/linux/initramfs.cpio.zst",
 		"Win10PE.iso",
 		"chainloader (http,192.168.1.50:8080)/boot/winpe-uefi/Win10PE.iso/ipxe.efi",
 		"Boot Local Disk",
@@ -983,7 +986,7 @@ func TestStandaloneDHCPUEFIPXEAndHTTPClient(t *testing.T) {
 	if got := string(httpOffer.Options[optVendorClass]); got != "HTTPClient" {
 		t.Fatalf("standalone UEFI HTTP OFFER Option 60 = %q, want HTTPClient", got)
 	}
-	wantURL := "http://192.168.55.1:8080/boot/assets/shimx64.efi"
+	wantURL := "http://192.168.55.1:8080/boot/assets/pxe/shimx64.efi"
 	if httpOffer.File != wantURL || string(httpOffer.Options[optBootfileName]) != wantURL {
 		t.Fatalf("httpOffer bootfile = %q / opt67=%q, want %q", httpOffer.File, string(httpOffer.Options[optBootfileName]), wantURL)
 	}
@@ -1282,7 +1285,10 @@ func TestDHCPWireOption66And67FollowedByNULPad(t *testing.T) {
 func TestTFTPCaseInsensitiveAssetLookupAndTraversalGuard(t *testing.T) {
 	assetsDir := t.TempDir()
 	wantPayload := []byte("UEFI-SHIM-BINARY")
-	if err := os.WriteFile(filepath.Join(assetsDir, "shimx64.efi"), wantPayload, 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(assetsDir, "pxe"), 0o755); err != nil {
+		t.Fatalf("mkdir pxe: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "pxe", "shimx64.efi"), wantPayload, 0o644); err != nil {
 		t.Fatalf("write shimx64.efi: %v", err)
 	}
 	subDir := filepath.Join(assetsDir, "efi", "boot")

@@ -62,6 +62,13 @@ func TestTFTPAssetCacheHitAndInvalidation(t *testing.T) {
 	}
 
 	// Verify openTFTPTarget serves cached content and updates on rewrite.
+	pxeDir := filepath.Join(dir, "pxe")
+	if err := os.MkdirAll(pxeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pxeDir, "ipxe.efi"), updated, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	svc := &Service{cfg: Config{BootAssetsDir: dir}}
 	rc, size, errCode, errMsg := svc.openTFTPTarget("ipxe.efi")
 	if errCode != 0 || rc == nil {

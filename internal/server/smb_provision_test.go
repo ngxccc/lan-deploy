@@ -118,7 +118,7 @@ func TestAutoSMBProvisioner_UnsupportedOS(t *testing.T) {
 
 func TestHTTPAutoSMBShareEndpoint(t *testing.T) {
 	workDir := t.TempDir()
-	imagesDir := filepath.Join(workDir, "images")
+	imagesDir := filepath.Join(workDir, "data", "images")
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll images: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestHTTPAutoSMBShareEndpoint(t *testing.T) {
 
 func TestHandleSMBAutoShareCapturesRefreshesSnapshotCache(t *testing.T) {
 	workDir := t.TempDir()
-	capturesDir := filepath.Join(workDir, "captures")
+	capturesDir := filepath.Join(workDir, "data", "captures")
 	scanner := NewScanner(workDir)
 
 	cfg := contract.DefaultDeployConfig()

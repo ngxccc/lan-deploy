@@ -162,7 +162,7 @@ func TestHandleDownloadTeraBytePluginEndpoint(t *testing.T) {
 	}
 
 	// Verify file exists at custom/plugins/imagel64 and ScanPlugins reports Available=true.
-	savedPath := filepath.Join(rootDir, "custom", "plugins", "imagel64")
+	savedPath := filepath.Join(rootDir, "data", "custom", "plugins", "imagel64")
 	if _, err := os.Stat(savedPath); err != nil {
 		t.Fatalf("expected saved plugin at %s: %v", savedPath, err)
 	}

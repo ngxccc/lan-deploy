@@ -55,7 +55,7 @@ func SelectBootFile(arch ClientArch, isIPXE bool, serverIP string, httpPort int)
 	case ArchUEFI64, ArchUEFIBCS:
 		return "shimx64.efi"
 	case ArchUEFIHTTP64:
-		return fmt.Sprintf("http://%s:%d%sshimx64.efi", serverIP, httpPort, contract.RouteBootAssetsPrefix)
+		return fmt.Sprintf("http://%s:%d%spxe/shimx64.efi", serverIP, httpPort, contract.RouteBootAssetsPrefix)
 	default:
 		return "undionly.kpxe"
 	}
@@ -99,15 +99,15 @@ func GenerateIPXEScript(serverIP string, httpPort int, winpeISOs []string) strin
 	b.WriteString(":linux-deploy\n")
 	b.WriteString("imgfree\n")
 	b.WriteString("echo Booting Linux Deploy Agent...\n")
-	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
-	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.zst %s%sinitramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("kernel %s%slinux/vmlinuz server=%s quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
+	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.zst %s%slinux/initramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix))
 	b.WriteString("boot || goto failed\n\n")
 
 	b.WriteString(":linux-capture\n")
 	b.WriteString("imgfree\n")
 	b.WriteString("echo Booting Linux Capture Agent (Protected WIM Capture Mode)...\n")
-	b.WriteString(fmt.Sprintf("kernel %s%svmlinuz server=%s lan_mode=capture quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
-	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.zst %s%sinitramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("kernel %s%slinux/vmlinuz server=%s lan_mode=capture quiet console=ttyS0 console=tty0 initrd=initramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix, baseURL))
+	b.WriteString(fmt.Sprintf("initrd --name initramfs.cpio.zst %s%slinux/initramfs.cpio.zst\n", baseURL, contract.RouteBootAssetsPrefix))
 	b.WriteString("boot || goto failed\n\n")
 
 	for i, iso := range winpeISOs {
@@ -172,16 +172,16 @@ func GenerateGRUBConfig(serverIP string, httpPort int, winpeISOs []string) strin
 
 	b.WriteString("menuentry 'Linux Deploy Agent' {\n")
 	b.WriteString("    echo 'Loading Linux Deploy Agent kernel...'\n")
-	b.WriteString(fmt.Sprintf("    linux %s%svmlinuz server=%s quiet console=ttyS0 console=tty0\n", httpHost, contract.RouteBootAssetsPrefix, serverURL))
+	b.WriteString(fmt.Sprintf("    linux %s%slinux/vmlinuz server=%s quiet console=ttyS0 console=tty0\n", httpHost, contract.RouteBootAssetsPrefix, serverURL))
 	b.WriteString("    echo 'Loading initial ramdisk...'\n")
-	b.WriteString(fmt.Sprintf("    initrd %s%sinitramfs.cpio.zst\n", httpHost, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("    initrd %s%slinux/initramfs.cpio.zst\n", httpHost, contract.RouteBootAssetsPrefix))
 	b.WriteString("}\n")
 
 	b.WriteString("\nmenuentry 'Capture Windows Image' {\n")
 	b.WriteString("    echo 'Loading Linux Capture Agent (Protected Capture Mode)...'\n")
-	b.WriteString(fmt.Sprintf("    linux %s%svmlinuz server=%s lan_mode=capture quiet console=ttyS0 console=tty0\n", httpHost, contract.RouteBootAssetsPrefix, serverURL))
+	b.WriteString(fmt.Sprintf("    linux %s%slinux/vmlinuz server=%s lan_mode=capture quiet console=ttyS0 console=tty0\n", httpHost, contract.RouteBootAssetsPrefix, serverURL))
 	b.WriteString("    echo 'Loading initial ramdisk...'\n")
-	b.WriteString(fmt.Sprintf("    initrd %s%sinitramfs.cpio.zst\n", httpHost, contract.RouteBootAssetsPrefix))
+	b.WriteString(fmt.Sprintf("    initrd %s%slinux/initramfs.cpio.zst\n", httpHost, contract.RouteBootAssetsPrefix))
 	b.WriteString("}\n")
 
 	for _, iso := range winpeISOs {
@@ -280,7 +280,7 @@ func GenerateWinPEWimbootIPXE(serverIP string, httpPort int, isoName, platform s
 			b.WriteString("set keep-san 1\n")
 			b.WriteString(fmt.Sprintf("sanhook --drive 0x81 %s || echo Warning: iSCSI sanhook failed, continuing wimboot...\n", cleanSAN))
 		}
-		b.WriteString(fmt.Sprintf("kernel %s%swimboot || goto failed\n", baseURL, contract.RouteBootAssetsPrefix))
+		b.WriteString(fmt.Sprintf("kernel %s%spxe/wimboot || goto failed\n", baseURL, contract.RouteBootAssetsPrefix))
 		if bootMgr != nil {
 			bmName := "bootmgfw.efi"
 			if isBIOS {

@@ -105,75 +105,80 @@ func (s *Scanner) RootDir() string {
 	return s.rootDir
 }
 
-// ConfigPath returns the default persisted configuration file path (config.json) inside rootDir.
+// ConfigPath returns the default persisted configuration file path (state/config.json) inside rootDir.
 func (s *Scanner) ConfigPath() string {
-	return filepath.Join(s.rootDir, "config.json")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.ConfigFileRel))
 }
 
-// MachinesPath returns the persistent machine identity directory path (machines.json) inside rootDir.
+// MachinesPath returns the persistent machine identity directory path (state/machines.json) inside rootDir.
 func (s *Scanner) MachinesPath() string {
-	return filepath.Join(s.rootDir, "machines.json")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.MachinesFileRel))
 }
 
-// ImagesDir returns the directory containing deployable images.
+// BinDir returns the directory containing auxiliary host binaries (bin/lan-deploy-agent.exe).
+func (s *Scanner) BinDir() string {
+	return filepath.Join(s.rootDir, contract.BinDirRel)
+}
+
+// ImagesDir returns the directory containing deployable images (data/images).
 func (s *Scanner) ImagesDir() string {
-	return filepath.Join(s.rootDir, "images")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.ImagesDirRel))
 }
 
-// CapturesDir returns the writable staging directory for PXE-captured WIM files.
+// CapturesDir returns the writable staging directory for PXE-captured WIM files (data/captures).
 func (s *Scanner) CapturesDir() string {
-	return filepath.Join(s.rootDir, "captures")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.CapturesDirRel))
 }
 
-// UploadsDir returns the writable directory for files uploaded from clients and Windows agents.
+// UploadsDir returns the writable directory for files uploaded from clients and Windows agents (data/uploads).
 func (s *Scanner) UploadsDir() string {
-	return filepath.Join(s.rootDir, "uploads")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.UploadsDirRel))
 }
 
 // CustomDir returns the unified root directory for optional user-supplied assets
 // (WinPE ISOs, external plugins, and Windows post-install packs/scripts).
 func (s *Scanner) CustomDir() string {
-	return filepath.Join(s.rootDir, "custom")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.CustomDirRel))
 }
 
-// PluginsDir returns the directory containing optional external engine plugins (custom/plugins).
+// PluginsDir returns the directory containing optional external engine plugins (data/custom/plugins).
 func (s *Scanner) PluginsDir() string {
-	return filepath.Join(s.rootDir, "custom", "plugins")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.PluginsDirRel))
 }
 
-// BootAssetsDir returns the directory containing system-managed PXE boot assets.
+// BootAssetsDir returns the directory containing system-managed PXE boot assets (bootassets).
 func (s *Scanner) BootAssetsDir() string {
-	return filepath.Join(s.rootDir, "bootassets")
+	return filepath.Join(s.rootDir, contract.BootAssetsDirRel)
 }
 
-// WinPEDir returns the directory containing optional WinPE rescue ISOs (custom/winpe).
+// WinPEDir returns the directory containing optional WinPE rescue ISOs (data/custom/winpe).
 func (s *Scanner) WinPEDir() string {
-	return filepath.Join(s.rootDir, "custom", "winpe")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.WinPEDirRel))
 }
 
-// BCDDir returns the directory containing prebuilt BCD templates.
+// BCDDir returns the directory containing prebuilt BCD templates (bootassets/bcd).
 func (s *Scanner) BCDDir() string {
-	return filepath.Join(s.rootDir, "bootassets", "bcd")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.BootAssetsBCDDirRel))
 }
 
-// PostInstallDir returns the root directory containing Windows post-install packs and scripts (custom/postinstall).
+// PostInstallDir returns the root directory containing Windows post-install packs and scripts (data/custom/postinstall).
 func (s *Scanner) PostInstallDir() string {
-	return filepath.Join(s.rootDir, "custom", "postinstall")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.PostInstallDirRel))
 }
 
 // PostInstallDriversDir returns the directory containing Windows driver packs (folders or .zip).
 func (s *Scanner) PostInstallDriversDir() string {
-	return filepath.Join(s.rootDir, "custom", "postinstall", "drivers")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.PostInstallDriversDirRel))
 }
 
 // PostInstallToolsDir returns the directory containing BYOB Windows driver tools (e.g. SDIO).
 func (s *Scanner) PostInstallToolsDir() string {
-	return filepath.Join(s.rootDir, "custom", "postinstall", "tools")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.PostInstallToolsDirRel))
 }
 
 // PostInstallScriptsDir returns the directory containing ordered Windows post-install scripts.
 func (s *Scanner) PostInstallScriptsDir() string {
-	return filepath.Join(s.rootDir, "custom", "postinstall", "scripts")
+	return filepath.Join(s.rootDir, filepath.FromSlash(contract.PostInstallScriptsDirRel))
 }
 
 // HasTeraByteBinaries reports whether the 64-bit (imagel) and/or 32-bit fallback (imagel32) binaries exist.

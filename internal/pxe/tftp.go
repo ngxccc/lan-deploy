@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"lan-deploy/internal/contract"
 )
 
 // TFTP opcodes (RFC 1350 & RFC 2347).
@@ -604,14 +606,15 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 		return nil, 0, tftpErrFileNotFound, "file not found"
 	}
 
-	targetPath := filepath.Join(baseAbs, filepath.FromSlash(cleaned))
+	resolvedRel := contract.ResolveBootAssetRelPath(cleaned)
+	targetPath := filepath.Join(baseAbs, filepath.FromSlash(resolvedRel))
 	rel, err := filepath.Rel(baseAbs, targetPath)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return nil, 0, tftpErrAccessViolation, "path traversal denied"
 	}
 
 	// Fast path: serve recently validated hot assets directly without EvalSymlinks + Stat syscalls.
-	hotKey := baseAbs + "\x00" + cleaned
+	hotKey := baseAbs + "\x00" + resolvedRel
 	if data, ok := defaultTFTPAssetCache.getHot(hotKey, time.Now()); ok {
 		return io.NopCloser(bytes.NewReader(data)), int64(len(data)), 0, ""
 	}
@@ -626,7 +629,7 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 	}
 	resolvedTarget, err := filepath.EvalSymlinks(targetPath)
 	if err != nil && os.IsNotExist(err) {
-		if ciPath, found := findTFTPPathCaseInsensitive(resolvedBase, strings.Split(cleaned, "/")); found {
+		if ciPath, found := findTFTPPathCaseInsensitive(resolvedBase, strings.Split(resolvedRel, "/")); found {
 			resolvedTarget, err = filepath.EvalSymlinks(ciPath)
 		}
 	}

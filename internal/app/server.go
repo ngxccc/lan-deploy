@@ -36,8 +36,8 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	ifaceFlag := fs.String("iface", "", "Tên card mạng (ví dụ: eth0, Ethernet)")
 	httpPortFlag := fs.Int("http-port", 8080, "Cổng HTTP cho Web UI và tải ảnh")
 	iscsiPortFlag := fs.Int("iscsi-port", iscsi.DefaultPort, "Cổng TCP iSCSI read-only để mount WinPE ISO qua sanhook (0 = tắt)")
-	dirFlag := fs.String("dir", ".", "Thư mục gốc chứa images/, bootassets/, custom/")
-	configFlag := fs.String("config", "", "Đường dẫn file lưu cấu hình JSON (mặc định: <dir>/config.json)")
+	dirFlag := fs.String("dir", ".", "Thư mục gốc chứa bin/, bootassets/, state/, data/")
+	configFlag := fs.String("config", "", "Đường dẫn file lưu cấu hình JSON (mặc định: <dir>/state/config.json)")
 	poolStartFlag := fs.String("pool-start", "", "IP đầu dải cấp phát (chỉ dùng cho chế độ standalone)")
 	poolEndFlag := fs.String("pool-end", "", "IP cuối dải cấp phát (chỉ dùng cho chế độ standalone)")
 	maskFlag := fs.String("mask", "255.255.255.0", "Subnet mask (chỉ dùng cho chế độ standalone)")
@@ -70,6 +70,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	defer log.SetOutput(origLogOut)
 
 	scanner := server.NewScanner(rootDir)
+	_, _ = hostops.InitRuntimeDirs(rootDir)
 	configPath := strings.TrimSpace(*configFlag)
 	if configPath == "" {
 		configPath = scanner.ConfigPath()
@@ -209,6 +210,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	srvUpdater := server.NewServerUpdater(server.ServerUpdaterOptions{
 		CurrentVersion: version,
 		BootAssetsDir:  scanner.BootAssetsDir(),
+		RuntimeDir:     rootDir,
 		ExecutablePath: func() (string, error) {
 			if startupExePath != "" {
 				return startupExePath, nil
@@ -267,16 +269,17 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	})
 	defer httpHandler.Close()
 
-	// Non-blocking background update check (fails silently on air-gapped LANs).
+	// Non-blocking startup bootstrap for missing bin/ or bootassets/ files, plus update check.
+	// Never overwrites existing local files and fails quietly on air-gapped LANs.
 	go func() {
 		select {
-		case <-time.After(3 * time.Second):
+		case <-time.After(1500 * time.Millisecond):
 		case <-runCtx.Done():
 			return
 		}
-		checkCtx, cancel := context.WithTimeout(runCtx, 10*time.Second)
+		bootCtx, cancel := context.WithTimeout(runCtx, 10*time.Second)
 		defer cancel()
-		if st, err := srvUpdater.Check(checkCtx); err == nil && st.UpdateAvailable {
+		if st, err := srvUpdater.BootstrapMissing(bootCtx); err == nil && st.UpdateAvailable {
 			log.Printf("[Update] Phát hiện bản cập nhật mới: %s (mở Web UI để cập nhật 1-click).", st.ReleaseName)
 		}
 	}()

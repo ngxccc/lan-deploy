@@ -29,9 +29,9 @@ func setupTestDataDir(t *testing.T, withImagel bool) string {
 	dir := t.TempDir()
 
 	for _, sub := range []string{
-		"images",
-		filepath.Join("custom", "plugins"),
-		filepath.Join("custom", "winpe"),
+		filepath.Join("data", "images"),
+		filepath.Join("data", "custom", "plugins"),
+		filepath.Join("data", "custom", "winpe"),
 		filepath.Join("bootassets", "bcd"),
 	} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
@@ -41,18 +41,18 @@ func setupTestDataDir(t *testing.T, withImagel bool) string {
 
 	// Create dummy images.
 	dummyTBI := bytes.Repeat([]byte("TERABYTE-IMAGE-BLOCK-0123456789!"), 4) // 128 bytes
-	if err := os.WriteFile(filepath.Join(dir, "images", "NVT.TBI"), dummyTBI, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "data", "images", "NVT.TBI"), dummyTBI, 0o644); err != nil {
 		t.Fatalf("write NVT.TBI: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "images", "win10.wim"), []byte("wim-data"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "data", "images", "win10.wim"), []byte("wim-data"), 0o644); err != nil {
 		t.Fatalf("write win10.wim: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "images", "lab.img.zst"), []byte("zst-data"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "data", "images", "lab.img.zst"), []byte("zst-data"), 0o644); err != nil {
 		t.Fatalf("write lab.img.zst: %v", err)
 	}
 
 	// Create dummy WinPE ISO and BCD templates.
-	if err := os.WriteFile(filepath.Join(dir, "custom", "winpe", "Anhdv_Boot.iso"), []byte("iso"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "data", "custom", "winpe", "Anhdv_Boot.iso"), []byte("iso"), 0o644); err != nil {
 		t.Fatalf("write winpe iso: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "bootassets", "bcd", "bcd_legacy.template"), []byte("LEGACY-BCD"), 0o644); err != nil {
@@ -63,7 +63,7 @@ func setupTestDataDir(t *testing.T, withImagel bool) string {
 	}
 
 	if withImagel {
-		if err := os.WriteFile(filepath.Join(dir, "custom", "plugins", "imagel64"), []byte("#!/bin/sh\necho imagel\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "data", "custom", "plugins", "imagel64"), []byte("#!/bin/sh\necho imagel\n"), 0o755); err != nil {
 			t.Fatalf("write imagel: %v", err)
 		}
 	}
@@ -488,7 +488,7 @@ func TestHTTPEndpointsRangeAndSSE(t *testing.T) {
 
 func TestSafeFileSymlinkAndDirectoryProtection(t *testing.T) {
 	dir := setupTestDataDir(t, true)
-	imagesDir := filepath.Join(dir, "images")
+	imagesDir := filepath.Join(dir, "data", "images")
 	outsideSecret := filepath.Join(dir, "secret.bin")
 	if err := os.WriteFile(outsideSecret, []byte("TOP-SECRET"), 0o644); err != nil {
 		t.Fatal(err)
@@ -617,7 +617,7 @@ func TestQueueManagerSubscribeRaceAndDeadlockFree(t *testing.T) {
 
 func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 	dir := setupTestDataDir(t, true)
-	piRoot := filepath.Join(dir, "custom", "postinstall")
+	piRoot := filepath.Join(dir, "data", "custom", "postinstall")
 	driversDir := filepath.Join(piRoot, "drivers")
 	toolsDir := filepath.Join(piRoot, "tools")
 	scriptsDir := filepath.Join(piRoot, "scripts")
@@ -638,19 +638,19 @@ func TestPostInstallScannerRoutesSecurityAndWalkBounds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("custom/postinstall/drivers/README.md", "# docs")
-	write("custom/postinstall/drivers/.gitkeep", "")
-	write("custom/postinstall/drivers/nic-lan.zip", "PK-fake-zip")
-	write("custom/postinstall/drivers/AllDrivers/GPU/igdlh64.inf", "[Version]")
-	write("custom/postinstall/drivers/AllDrivers/Audio/rtk.inf", "[Version]")
-	write("custom/postinstall/drivers/AllDrivers/.hidden", "skip")
-	write("custom/postinstall/drivers/AllDrivers/bad..name.inf", "skip-double-dot")
-	write("custom/postinstall/tools/README.md", "# tools")
-	write("custom/postinstall/tools/SDIO_R752/SDIO_x64_R752.exe", "MZ")
-	write("custom/postinstall/scripts/README.md", "# scripts")
-	write("custom/postinstall/scripts/01-apps.ps1", "Write-Host ok")
-	write("custom/postinstall/scripts/02-tweaks.cmd", "@echo off")
-	write("custom/postinstall/scripts/ignored.txt", "skip")
+	write("data/custom/postinstall/drivers/README.md", "# docs")
+	write("data/custom/postinstall/drivers/.gitkeep", "")
+	write("data/custom/postinstall/drivers/nic-lan.zip", "PK-fake-zip")
+	write("data/custom/postinstall/drivers/AllDrivers/GPU/igdlh64.inf", "[Version]")
+	write("data/custom/postinstall/drivers/AllDrivers/Audio/rtk.inf", "[Version]")
+	write("data/custom/postinstall/drivers/AllDrivers/.hidden", "skip")
+	write("data/custom/postinstall/drivers/AllDrivers/bad..name.inf", "skip-double-dot")
+	write("data/custom/postinstall/tools/README.md", "# tools")
+	write("data/custom/postinstall/tools/SDIO_R752/SDIO_x64_R752.exe", "MZ")
+	write("data/custom/postinstall/scripts/README.md", "# scripts")
+	write("data/custom/postinstall/scripts/01-apps.ps1", "Write-Host ok")
+	write("data/custom/postinstall/scripts/02-tweaks.cmd", "@echo off")
+	write("data/custom/postinstall/scripts/ignored.txt", "skip")
 	write("outside-secret.txt", "TOP-SECRET")
 
 	_ = os.Symlink(filepath.Join(dir, "outside-secret.txt"), filepath.Join(driversDir, "AllDrivers", "leak.inf"))

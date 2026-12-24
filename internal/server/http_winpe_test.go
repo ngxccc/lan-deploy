@@ -88,7 +88,7 @@ func buildMinimalTestISO(files map[string][]byte) []byte {
 
 func TestHTTPWinPEUEFIHandoffAndWimbootStreaming(t *testing.T) {
 	rootDir := t.TempDir()
-	winpeDir := filepath.Join(rootDir, "custom", "winpe")
+	winpeDir := filepath.Join(rootDir, "data", "custom", "winpe")
 	bootDir := filepath.Join(rootDir, "bootassets")
 	if err := os.MkdirAll(winpeDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -98,7 +98,10 @@ func TestHTTPWinPEUEFIHandoffAndWimbootStreaming(t *testing.T) {
 	}
 
 	snponlyBytes := []byte("FAKE-SNPONLY-EFI-BINARY")
-	if err := os.WriteFile(filepath.Join(bootDir, "ipxe.efi"), snponlyBytes, 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(bootDir, "pxe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bootDir, "pxe", "ipxe.efi"), snponlyBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -160,7 +163,7 @@ func TestHTTPWinPEUEFIHandoffAndWimbootStreaming(t *testing.T) {
 	}
 	body4 := rec4.Body.String()
 	for _, want := range []string{
-		"kernel http://192.168.50.1:8080/boot/assets/wimboot",
+		"kernel http://192.168.50.1:8080/boot/assets/pxe/wimboot",
 		"initrd --name BCD ",
 		"initrd --name boot.sdi ",
 		"initrd --name W11x64.wim ",

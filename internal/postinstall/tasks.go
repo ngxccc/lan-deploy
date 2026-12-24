@@ -10,8 +10,39 @@ import (
 	"lan-deploy/internal/contract"
 )
 
+func orderBuiltinTasks(tasks []string) []string {
+	// Ensure power plan activation (High Performance) runs before power timeout edits
+	// (No Sleep) so powercfg /change applies to the newly activated scheme.
+	noSleepIdx, highPerfIdx := -1, -1
+	for i, id := range tasks {
+		switch id {
+		case contract.BuiltinTaskPowerLabNoSleep:
+			if noSleepIdx == -1 {
+				noSleepIdx = i
+			}
+		case contract.BuiltinTaskPowerHighPerformance:
+			if highPerfIdx == -1 {
+				highPerfIdx = i
+			}
+		}
+	}
+	if noSleepIdx == -1 || highPerfIdx == -1 || highPerfIdx < noSleepIdx {
+		return tasks
+	}
+	out := make([]string, 0, len(tasks))
+	out = append(out, tasks[:noSleepIdx]...)
+	out = append(out, tasks[highPerfIdx])
+	for i := noSleepIdx; i < len(tasks); i++ {
+		if i == highPerfIdx {
+			continue
+		}
+		out = append(out, tasks[i])
+	}
+	return out
+}
+
 func (r *runnerState) runBuiltinTasks(ctx context.Context, manifest contract.PostInstallManifest, reachable bool) {
-	for _, taskID := range manifest.BuiltinTasks {
+	for _, taskID := range orderBuiltinTasks(manifest.BuiltinTasks) {
 		if ctx.Err() != nil {
 			r.errs = append(r.errs, fmt.Sprintf("builtin task %s: %v", taskID, ctx.Err()))
 			return
@@ -137,6 +168,8 @@ func (r *runnerState) taskPowerLabNoSleep(ctx context.Context) error {
 	}
 
 	settings := [][]string{
+		{"/change", "monitor-timeout-ac", "0"},
+		{"/change", "monitor-timeout-dc", "0"},
 		{"/change", "standby-timeout-ac", "0"},
 		{"/change", "standby-timeout-dc", "0"},
 		{"/change", "hibernate-timeout-ac", "0"},

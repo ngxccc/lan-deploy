@@ -21,8 +21,13 @@ func (r *AgentRunner) runRestoreStage(
 	task *contract.DeployTask,
 	plan *deploy.PartitionPlan,
 	rp *deploy.RestorePlan,
+	nicName string,
 	ensurePartitioned func() error,
 ) error {
+	var telemetry *deployTelemetrySampler
+	if _, isLive := r.host.(*LiveHost); isLive {
+		telemetry = newLiveDeployTelemetrySampler(plan.DiskPath, nicName)
+	}
 	switch rp.Transport {
 	case deploy.RestoreTransportMulticastStream:
 		if rp.Multicast == nil {
@@ -50,7 +55,7 @@ func (r *AgentRunner) runRestoreStage(
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Multicast streaming %s", rp.ImageFileName),
 		})
-		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Multicast streaming", counter); err != nil {
+		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Multicast streaming", counter, telemetry); err != nil {
 			return fmt.Errorf("multicast image restore failed: %w", err)
 		}
 		return nil
@@ -77,7 +82,7 @@ func (r *AgentRunner) runRestoreStage(
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Streaming %s (zero staging)", rp.ImageFileName),
 		})
-		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Streaming & restoring", counter); err != nil {
+		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Streaming & restoring", counter, telemetry); err != nil {
 			return fmt.Errorf("streaming image restore failed: %w", err)
 		}
 		return nil
@@ -138,11 +143,11 @@ func (r *AgentRunner) runRestoreStage(
 		CurrentStep:     fmt.Sprintf("Restoring image (%s)", rp.Engine.Name()),
 	})
 
-	err = r.runEngineWithProgress(ctx, clientID, cmdSpec, 30, "Restoring image", nil)
+	err = r.runEngineWithProgress(ctx, clientID, cmdSpec, 30, "Restoring image", nil, telemetry)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "source partition not allowed") {
 		if retrySpec, changed := stripTeraByteSourcePartArg(cmdSpec); changed {
 			r.log("[DEPLOY] Retrying TeraByte restore without --sp: %s", retrySpec.String())
-			err = r.runEngineWithProgress(ctx, clientID, retrySpec, 30, "Restoring image", nil)
+			err = r.runEngineWithProgress(ctx, clientID, retrySpec, 30, "Restoring image", nil, telemetry)
 		}
 	}
 	if err != nil {
@@ -206,10 +211,14 @@ func (r *AgentRunner) runEngineWithProgress(
 	startPct float64,
 	stepLabel string,
 	netCounter *countingReader,
+	telemetry *deployTelemetrySampler,
 ) error {
 	var mu sync.Mutex
 	var tailLines []string
 	startedAt := r.now()
+	if telemetry != nil {
+		telemetry.Sample(startedAt)
+	}
 	lastReport := startedAt
 	lastSpeedLog := startedAt
 	lastPct := -1.0
@@ -283,17 +292,25 @@ func (r *AgentRunner) runEngineWithProgress(
 		}
 
 		if shouldLogSpeed {
+			telemetrySuffix := ""
+			if telemetry != nil {
+				if snap, ok := telemetry.Sample(now); ok {
+					if formatted := snap.Format(netCounter == nil); formatted != "" {
+						telemetrySuffix = " | " + formatted
+					}
+				}
+			}
 			switch {
 			case netCounter != nil && engineSpeed > 0:
-				r.log("[DEPLOY] %s: %.1f%% | net %.1f MB/s (avg %.1f MB/s, %s) | disk %.1f MB/s",
-					phaseLabel, pct, netInst, netAvg, formatTransferBytes(netWritten), engineSpeed)
+				r.log("[DEPLOY] %s: %.1f%% | net %.1f MB/s (avg %.1f MB/s, %s) | disk %.1f MB/s%s",
+					phaseLabel, pct, netInst, netAvg, formatTransferBytes(netWritten), engineSpeed, telemetrySuffix)
 			case netCounter != nil:
-				r.log("[DEPLOY] %s: %.1f%% | net %.1f MB/s (avg %.1f MB/s, %s)",
-					phaseLabel, pct, netInst, netAvg, formatTransferBytes(netWritten))
+				r.log("[DEPLOY] %s: %.1f%% | net %.1f MB/s (avg %.1f MB/s, %s)%s",
+					phaseLabel, pct, netInst, netAvg, formatTransferBytes(netWritten), telemetrySuffix)
 			case engineSpeed > 0:
-				r.log("[DEPLOY] %s: %.1f%% | disk %.1f MB/s", phaseLabel, pct, engineSpeed)
+				r.log("[DEPLOY] %s: %.1f%% | disk %.1f MB/s%s", phaseLabel, pct, engineSpeed, telemetrySuffix)
 			default:
-				r.log("[DEPLOY] %s: %.1f%%", phaseLabel, pct)
+				r.log("[DEPLOY] %s: %.1f%%%s", phaseLabel, pct, telemetrySuffix)
 			}
 		}
 

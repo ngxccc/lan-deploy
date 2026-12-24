@@ -180,6 +180,11 @@ func (l *LiveHost) mountSMBMode(ctx context.Context, shareURL, username, passwor
 			Args: []string{"-t", "cifs", share, mountPoint, "-o", opt},
 		}
 		if _, err := l.Run(ctx, spec); err == nil {
+			if rawMounts, rErr := os.ReadFile("/proc/mounts"); rErr == nil {
+				if negotiated := parseSMBMountOptions(string(rawMounts), mountPoint); negotiated != "" {
+					l.log("[AGENT] SMB mount negotiated (%s): %s", mountPoint, negotiated)
+				}
+			}
 			return func() {
 				if out, err := deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}}); err != nil {
 					l.log("[AGENT] WARN: umount %s failed: %v (%s)", mountPoint, err, strings.TrimSpace(string(out)))

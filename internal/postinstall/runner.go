@@ -40,25 +40,26 @@ type CommandResult struct {
 
 // RunnerDeps holds injectable OS/network dependencies for cross-platform unit testing.
 type RunnerDeps struct {
-	HTTPClient        *http.Client
-	DownloadClient    *http.Client
-	IsAdmin           func() (bool, error)
-	RunCommand        func(ctx context.Context, workDir, name string, args ...string) CommandResult
-	GetRegistryDWORD  func(rootKey, subKey, valueName string) (uint32, bool, error)
-	SetRegistryDWORD  func(rootKey, subKey, valueName string, value uint32) error
-	SetRegistryString func(rootKey, subKey, valueName, value string) error
-	FindWinget        func() (string, error)
-	ResolveWingetLite func(ctx context.Context, serverURL string, reachable bool, pkgID string) (wingetpkg.ResolvedInstaller, error)
-	EnsureRDPFirewall func(ctx context.Context) error
-	GetFreeDiskSpace  func(path string) (int64, error)
-	TempDirs          func() []string
-	Sleep             func(ctx context.Context, d time.Duration) error
-	Now               func() time.Time
-	SystemRoot        string
-	ProbeAttempts     int
-	ProbeDelay        time.Duration
-	Stdout            io.Writer
-	Stderr            io.Writer
+	HTTPClient          *http.Client
+	DownloadClient      *http.Client
+	IsAdmin             func() (bool, error)
+	RunCommand          func(ctx context.Context, workDir, name string, args ...string) CommandResult
+	GetRegistryDWORD    func(rootKey, subKey, valueName string) (uint32, bool, error)
+	SetRegistryDWORD    func(rootKey, subKey, valueName string, value uint32) error
+	SetRegistryString   func(rootKey, subKey, valueName, value string) error
+	FindWinget          func() (string, error)
+	ResolveWingetLite   func(ctx context.Context, serverURL string, reachable bool, pkgID string) (wingetpkg.ResolvedInstaller, error)
+	EnsureRDPFirewall   func(ctx context.Context) error
+	GetFreeDiskSpace    func(path string) (int64, error)
+	TempDirs            func() []string
+	ScheduleSelfCleanup func(baseDir string) error
+	Sleep               func(ctx context.Context, d time.Duration) error
+	Now                 func() time.Time
+	SystemRoot          string
+	ProbeAttempts       int
+	ProbeDelay          time.Duration
+	Stdout              io.Writer
+	Stderr              io.Writer
 }
 
 // DefaultDeps returns production Windows dependencies for `lan-deploy.exe postinstall`.
@@ -68,24 +69,25 @@ func DefaultDeps(stdout, stderr io.Writer) RunnerDeps {
 		sysRoot = `C:\Windows`
 	}
 	return RunnerDeps{
-		HTTPClient:        &http.Client{Timeout: 30 * time.Second},
-		DownloadClient:    &http.Client{Timeout: 10 * time.Minute},
-		IsAdmin:           hostops.IsAdministrator,
-		RunCommand:        defaultRunCommand,
-		GetRegistryDWORD:  hostops.GetRegistryDWORD,
-		SetRegistryDWORD:  hostops.SetRegistryDWORD,
-		SetRegistryString: hostops.SetRegistryString,
-		FindWinget:        defaultFindWinget,
-		EnsureRDPFirewall: hostops.EnsureRDPFirewallRule,
-		GetFreeDiskSpace:  defaultGetFreeDiskSpace,
-		TempDirs:          func() []string { return defaultTempDirs(sysRoot) },
-		Sleep:             sleepWithContext,
-		Now:               time.Now,
-		SystemRoot:        sysRoot,
-		ProbeAttempts:     defaultProbeAttempts,
-		ProbeDelay:        defaultProbeDelay,
-		Stdout:            stdout,
-		Stderr:            stderr,
+		HTTPClient:          &http.Client{Timeout: 30 * time.Second},
+		DownloadClient:      &http.Client{Timeout: 10 * time.Minute},
+		IsAdmin:             hostops.IsAdministrator,
+		RunCommand:          defaultRunCommand,
+		GetRegistryDWORD:    hostops.GetRegistryDWORD,
+		SetRegistryDWORD:    hostops.SetRegistryDWORD,
+		SetRegistryString:   hostops.SetRegistryString,
+		FindWinget:          defaultFindWinget,
+		EnsureRDPFirewall:   hostops.EnsureRDPFirewallRule,
+		GetFreeDiskSpace:    defaultGetFreeDiskSpace,
+		TempDirs:            func() []string { return defaultTempDirs(sysRoot) },
+		ScheduleSelfCleanup: defaultScheduleSelfCleanup,
+		Sleep:               sleepWithContext,
+		Now:                 time.Now,
+		SystemRoot:          sysRoot,
+		ProbeAttempts:       defaultProbeAttempts,
+		ProbeDelay:          defaultProbeDelay,
+		Stdout:              stdout,
+		Stderr:              stderr,
 	}
 }
 
@@ -346,8 +348,13 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 	}
 
 	if len(r.errs) == 0 {
+		shouldSelfClean := !manifest.KeepStagedFiles && !manifest.InstallWinAgent
 		if !manifest.KeepStagedFiles {
-			r.writeLog("Cleaning up staged post-install payloads (preserving postinstall.log and lan-deploy-agent.exe)")
+			if shouldSelfClean {
+				r.writeLog("Cleaning up staged post-install payloads (scheduling removal of runner directory after exit)")
+			} else {
+				r.writeLog("Cleaning up staged post-install payloads (preserving postinstall.log and lan-deploy-agent.exe for LanDeployAgent service)")
+			}
 			for _, item := range []string{"nic-drivers", "drivers", "tools", "scripts", "online-installers", "office365", "manifest.json"} {
 				_ = os.RemoveAll(filepath.Join(r.baseDir, item))
 			}
@@ -362,6 +369,11 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		r.writeLog(doneMsg)
 		r.sendLog(ctx, manifest)
 		r.sendProgress(ctx, manifest, contract.StateCompleted, 100, doneMsg, "")
+		if shouldSelfClean && r.deps.ScheduleSelfCleanup != nil {
+			if err := r.deps.ScheduleSelfCleanup(r.baseDir); err != nil {
+				r.writeLog(fmt.Sprintf("Self-cleanup scheduling warning: %v", err))
+			}
+		}
 		if manifest.RebootAfter {
 			r.writeLog("Scheduling Windows reboot in 15 seconds")
 			shutdownExe := filepath.Join(r.deps.SystemRoot, "System32", "shutdown.exe")
@@ -425,6 +437,9 @@ func fillDefaultDeps(d RunnerDeps) RunnerDeps {
 	if d.TempDirs == nil {
 		sysRoot := d.SystemRoot
 		d.TempDirs = func() []string { return defaultTempDirs(sysRoot) }
+	}
+	if d.ScheduleSelfCleanup == nil {
+		d.ScheduleSelfCleanup = def.ScheduleSelfCleanup
 	}
 	if d.Sleep == nil {
 		d.Sleep = def.Sleep

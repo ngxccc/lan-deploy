@@ -1447,3 +1447,62 @@ func TestPowerLabNoSleepDisablesMonitorAndStandbyAfterHighPerformance(t *testing
 			setActiveIdx, monitorACIdx, standbyACIdx)
 	}
 }
+
+func TestBuildDetachedSelfCleanupCmdLine(t *testing.T) {
+	got := buildDetachedSelfCleanupCmdLine(`C:\ProgramData\LanDeploy`)
+	if !strings.Contains(got, `rmdir /s /q "C:\ProgramData\LanDeploy"`) {
+		t.Fatalf("unexpected cleanup cmdline: %s", got)
+	}
+	fallback := buildDetachedSelfCleanupCmdLine("")
+	if !strings.Contains(fallback, contract.PostInstallWindowsBaseDir) {
+		t.Fatalf("expected default base dir fallback, got: %s", fallback)
+	}
+}
+
+func TestRunWithDepsSchedulesSelfCleanupOnlyWhenOptInAgentDisabled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	runCase := func(t *testing.T, installAgent, keepStaged bool) string {
+		t.Helper()
+		baseDir := t.TempDir()
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion:   contract.ManifestSchemaVersion,
+			ClientID:        "client-selfclean",
+			ServerURL:       srv.URL,
+			Hook:            contract.PostInstallHookRunOnce,
+			InstallWinAgent: installAgent,
+			WinAgentToken:   "tok-123",
+			KeepStagedFiles: keepStaged,
+		})
+		cleanedDir := ""
+		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+			HTTPClient: srv.Client(),
+			IsAdmin:    func() (bool, error) { return true, nil },
+			RunCommand: func(_ context.Context, _ string, _ string, _ ...string) CommandResult {
+				return CommandResult{ExitCode: 0}
+			},
+			Sleep: func(context.Context, time.Duration) error { return nil },
+			ScheduleSelfCleanup: func(dir string) error {
+				cleanedDir = dir
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("RunWithDeps failed: %v", err)
+		}
+		return cleanedDir
+	}
+
+	if dir := runCase(t, false, false); dir == "" {
+		t.Fatalf("expected ScheduleSelfCleanup to be invoked when InstallWinAgent=false and KeepStagedFiles=false")
+	}
+	if dir := runCase(t, true, false); dir != "" {
+		t.Fatalf("expected ScheduleSelfCleanup to be skipped when InstallWinAgent=true, got %q", dir)
+	}
+	if dir := runCase(t, false, true); dir != "" {
+		t.Fatalf("expected ScheduleSelfCleanup to be skipped when KeepStagedFiles=true, got %q", dir)
+	}
+}

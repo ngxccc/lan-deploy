@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"os"
 	"os/exec"
@@ -188,7 +189,9 @@ func (p *AutoSMBProvisioner) provisionShare(ctx context.Context, opts smbShareOp
 		return AutoSMBResult{}, fmt.Errorf("chia sẻ SMB thư mục %s thất bại: %s (%w)", dir, out, err)
 	}
 	// Open TCP 445 explicitly under unified LanDeploy-SMB-In rule (locale-independent).
-	_ = hostops.ApplyWindowsFirewallRules(ctx, run, []hostops.FirewallRuleSpec{hostops.SMBFirewallRule()})
+	if err := hostops.ApplyWindowsFirewallRules(ctx, run, []hostops.FirewallRuleSpec{hostops.SMBFirewallRule()}); err != nil {
+		log.Printf("[SMB] WARN: mở Firewall TCP 445 thất bại: %v", err)
+	}
 
 	return AutoSMBResult{
 		ShareURL:  fmt.Sprintf("//%s/%s", ip, opts.shareName),

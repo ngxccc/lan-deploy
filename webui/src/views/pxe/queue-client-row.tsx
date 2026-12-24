@@ -322,7 +322,7 @@ export const QueueClientRow = memo(function QueueClientRow({
               {c.has_postinstall_log && (
                 <DropdownMenuItem onClick={() => onOpenLogs(c)}>
                   <FileText />
-                  Xem Log Post-Install
+                  Xem Log máy trạm
                 </DropdownMenuItem>
               )}
               {["pending_approval", "queued", "failed"].includes(c.state) && (

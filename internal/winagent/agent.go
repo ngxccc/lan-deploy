@@ -249,7 +249,9 @@ func runAgentLoop(ctx context.Context, version, configDir, initialServerURL, tok
 			}
 			if resolved != serverURL {
 				serverURL = resolved
-				_ = saveAgentConfig(configDir, SavedConfig{ServerURL: serverURL, ClusterToken: token})
+				if err := saveAgentConfig(configDir, SavedConfig{ServerURL: serverURL, ClusterToken: token}); err != nil {
+					logger.Printf("WARN: lưu cấu hình agent thất bại: %v", err)
+				}
 				logger.Printf("Đã phát hiện LAN Deploy Server tại %s", serverURL)
 			}
 
@@ -333,7 +335,9 @@ func executeRemoteJob(
 			UWFState:        uwfState,
 		}
 		u := fmt.Sprintf("%s%s/%s/progress", serverURL, contract.RouteWinAgentsPrefix, url.PathEscape(agentID))
-		_ = postJSON(ctx, client, u, token, upd, nil)
+		if err := postJSON(ctx, client, u, token, upd, nil); err != nil {
+			logger.Printf("WARN: gửi tiến độ job %s (%s) thất bại: %v", job.JobID, state, err)
+		}
 	}
 	report := func(state string, pct float64, step, errMsg string) {
 		reportWithUWF(state, pct, step, errMsg, "")
@@ -345,31 +349,45 @@ func executeRemoteJob(
 		logURL := fmt.Sprintf("%s%s/%s/logs", serverURL, contract.RouteWinAgentsPrefix, url.PathEscape(agentID))
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, logURL, bytes.NewReader(data))
 		if err != nil {
+			logger.Printf("WARN: tạo request gửi log job %s thất bại: %v", job.JobID, err)
 			return
 		}
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 		if token != "" {
 			req.Header.Set(contract.HeaderAgentToken, token)
 		}
-		if resp, err := client.Do(req); err == nil {
-			_ = resp.Body.Close()
+		resp, err := client.Do(req)
+		if err != nil {
+			logger.Printf("WARN: gửi log job %s thất bại: %v", job.JobID, err)
+			return
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			logger.Printf("WARN: gửi log job %s trả về HTTP %d", job.JobID, resp.StatusCode)
 		}
 	}
 
 	switch job.Action {
 	case contract.WinAgentActionReboot:
 		report("completed", 100, "Đang khởi động lại máy...", "")
-		_ = triggerWindowsPowerAction("reboot")
+		if err := triggerWindowsPowerAction("reboot"); err != nil {
+			logger.Printf("WARN: kích hoạt khởi động lại máy thất bại: %v", err)
+		}
 		return false, ""
 
 	case contract.WinAgentActionShutdown:
 		report("completed", 100, "Đang tắt máy...", "")
-		_ = triggerWindowsPowerAction("shutdown")
+		if err := triggerWindowsPowerAction("shutdown"); err != nil {
+			logger.Printf("WARN: kích hoạt tắt máy thất bại: %v", err)
+		}
 		return false, ""
 
 	case contract.WinAgentActionUninstall:
 		report("completed", 100, "Đang gỡ sạch LanDeployAgent và dọn thư mục...", "")
-		_ = scheduleDetachedUninstall(configDir)
+		if err := scheduleDetachedUninstall(configDir); err != nil {
+			logger.Printf("WARN: lập lịch gỡ LanDeployAgent thất bại: %v", err)
+		}
 		return true, ""
 
 	case contract.WinAgentActionUWFFreeze:
@@ -383,7 +401,9 @@ func executeRemoteJob(
 		}
 		reportWithUWF("completed", 100, "Đã bật đóng băng UWF — đang khởi động lại...", "", newState)
 		if needReboot {
-			_ = triggerWindowsPowerAction("reboot")
+			if err := triggerWindowsPowerAction("reboot"); err != nil {
+				logger.Printf("WARN: khởi động lại sau khi bật UWF thất bại: %v", err)
+			}
 		}
 		return false, newState
 
@@ -398,7 +418,9 @@ func executeRemoteJob(
 		}
 		reportWithUWF("completed", 100, "Đã tắt đóng băng UWF — đang khởi động lại...", "", newState)
 		if needReboot {
-			_ = triggerWindowsPowerAction("reboot")
+			if err := triggerWindowsPowerAction("reboot"); err != nil {
+				logger.Printf("WARN: khởi động lại sau khi tắt UWF thất bại: %v", err)
+			}
 		}
 		return false, newState
 

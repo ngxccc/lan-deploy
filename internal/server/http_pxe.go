@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -455,7 +456,7 @@ func (h *HTTPHandler) handleClientLogs(w http.ResponseWriter, r *http.Request, c
 		}
 		entry, ok := h.queue.GetClientLog(clientID)
 		if !ok {
-			writeJSONError(w, http.StatusNotFound, "chưa có nhật ký Post-Install cho máy trạm này")
+			writeJSONError(w, http.StatusNotFound, "chưa có nhật ký cho máy trạm này")
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -482,7 +483,7 @@ func (h *HTTPHandler) handleClientLogs(w http.ResponseWriter, r *http.Request, c
 			}
 			raw = []byte(body.Log)
 		}
-		sizeBytes, truncated, err := h.queue.UpdateClientLog(clientID, raw)
+		sizeBytes, truncated, err := h.queue.UpdateClientLogWithSource(clientID, r.Header.Get(contract.HeaderClientLogSource), raw)
 		if err != nil {
 			switch {
 			case errors.Is(err, errClientNotFound):
@@ -595,7 +596,9 @@ func (h *HTTPHandler) handleSMBAutoShareCaptures(w http.ResponseWriter, r *http.
 		cfg.SMBUsername = res.Username
 		cfg.SMBPassword = res.Password
 		cfg.ClearSMBPassword = false
-		_ = h.queue.UpdateConfig(cfg)
+		if err := h.queue.UpdateConfig(cfg); err != nil {
+			log.Printf("[SMB] WARN: lưu cấu hình SMB captures thất bại: %v", err)
+		}
 	}
 	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, res)

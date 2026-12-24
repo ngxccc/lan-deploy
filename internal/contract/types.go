@@ -40,6 +40,12 @@ const (
 	TeraByteDownloadsPageURL     = "https://www.terabyteunlimited.com/downloads/"
 	TeraByteDownloadURL          = "https://www.terabyteunlimited.com/downloads/ifl_en_trial_x64.zip"
 	TeraByteDownload32URL        = "https://www.terabyteunlimited.com/downloads/ifl_en_trial.zip"
+
+	// HeaderClientLogSource distinguishes Linux PXE client deploy logs from
+	// Windows Post-Install logs uploaded to POST /api/clients/{id}/logs.
+	HeaderClientLogSource      = "X-Log-Source"
+	ClientLogSourcePXE         = "pxe"
+	ClientLogSourcePostInstall = "postinstall"
 )
 
 // FirmwareMode indicates whether a client booted in Legacy BIOS or UEFI mode.

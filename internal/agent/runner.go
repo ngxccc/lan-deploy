@@ -58,7 +58,8 @@ type AgentRunner struct {
 	now               func() time.Time
 	logf              func(string, ...interface{})
 	console           *ConsoleLogger
-	bootNICName       string
+	bootNICName        string
+	cachedCaptureParts []LinuxPartitionCandidate
 }
 
 // NewRunner creates an AgentRunner backed by host and transport.
@@ -195,6 +196,7 @@ func (r *AgentRunner) ProbeHardware() (contract.ClientRegistration, error) {
 		if parts, pErr := r.probeCapturePartitions(context.Background(), ""); pErr != nil {
 			r.log("[CAPTURE] Initial partition scan failed: %v", pErr)
 		} else {
+			r.cachedCaptureParts = parts
 			reg.CapturePartitions = toContractCapturePartitions(parts)
 			r.log("[CAPTURE] Initial scan found %d Windows/NTFS/BitLocker partition(s)", len(reg.CapturePartitions))
 		}
@@ -1024,31 +1026,48 @@ func (r *AgentRunner) resolveOnDiskUEFIGUIDs(ctx context.Context, plan *deploy.P
 		return diskGUID, winPartGUID, espPartGUID
 	}
 
-	readPart := func(partIdx int) (string, string) {
-		out, err := r.host.Run(ctx, deploy.CommandSpec{
-			Name: "sgdisk",
-			Args: []string{"-p", "-i", fmt.Sprintf("%d", partIdx), plan.DiskPath},
-		})
-		if err != nil {
-			r.log("[POST] WARN: failed to re-read GPT GUIDs via sgdisk for %s part %d: %v", plan.DiskPath, partIdx, err)
-			return "", ""
-		}
-		return deploy.ParseSgdiskGUIDs(string(out))
+	wantWin := plan.WindowsPartIndex > 0
+	wantESP := plan.ESPPartPath != ""
+	if !wantWin && !wantESP {
+		return diskGUID, winPartGUID, espPartGUID
 	}
 
-	if plan.WindowsPartIndex > 0 {
-		actualDisk, actualWin := readPart(plan.WindowsPartIndex)
-		if actualDisk != "" && !strings.EqualFold(actualDisk, diskGUID) {
-			r.log("[POST] Disk GUID changed after restore: %s -> %s (using on-disk value)", diskGUID, actualDisk)
-			diskGUID = actualDisk
-		}
-		if actualWin != "" && !strings.EqualFold(actualWin, winPartGUID) {
+	args := []string{"-p"}
+	if wantWin {
+		args = append(args, "-i", fmt.Sprintf("%d", plan.WindowsPartIndex))
+	}
+	if wantESP && (!wantWin || plan.WindowsPartIndex != 1) {
+		args = append(args, "-i", "1")
+	}
+	args = append(args, plan.DiskPath)
+
+	out, err := r.host.Run(ctx, deploy.CommandSpec{Name: "sgdisk", Args: args})
+	if err != nil {
+		r.log("[POST] WARN: failed to re-read GPT GUIDs via sgdisk for %s: %v", plan.DiskPath, err)
+		return diskGUID, winPartGUID, espPartGUID
+	}
+
+	actualDisk, partGUIDs := deploy.ParseSgdiskMultiGUIDs(string(out))
+	if actualDisk != "" && !strings.EqualFold(actualDisk, diskGUID) {
+		r.log("[POST] Disk GUID changed after restore: %s -> %s (using on-disk value)", diskGUID, actualDisk)
+		diskGUID = actualDisk
+	}
+	idx := 0
+	if wantWin && idx < len(partGUIDs) {
+		if actualWin := partGUIDs[idx]; actualWin != "" && !strings.EqualFold(actualWin, winPartGUID) {
 			r.log("[POST] Windows partition %d GUID changed after restore: %s -> %s (using on-disk value)", plan.WindowsPartIndex, winPartGUID, actualWin)
 			winPartGUID = actualWin
 		}
+		idx++
 	}
-	if plan.ESPPartPath != "" {
-		if _, actualESP := readPart(1); actualESP != "" && !strings.EqualFold(actualESP, espPartGUID) {
+	if wantESP {
+		var actualESP string
+		if wantWin && plan.WindowsPartIndex == 1 && len(partGUIDs) > 0 {
+			actualESP = partGUIDs[0]
+		} else if idx < len(partGUIDs) {
+			actualESP = partGUIDs[idx]
+		}
+		if actualESP != "" && !strings.EqualFold(actualESP, espPartGUID) {
 			r.log("[POST] ESP partition 1 GUID changed after restore: %s -> %s (using on-disk value)", espPartGUID, actualESP)
 			espPartGUID = actualESP
 		}

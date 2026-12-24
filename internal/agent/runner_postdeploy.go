@@ -192,7 +192,10 @@ func (r *AgentRunner) runPostDeploy(
 				ProgressPercent: 95,
 				CurrentStep:     fmt.Sprintf("Setting hostname %s", task.AssignedHostname),
 			})
-			systemHive := filepath.Join(winMount, "Windows", "System32", "config", "SYSTEM")
+			systemHive, _, hiveErr := deploy.ResolvePathCaseInsensitive(winMount, "Windows", "System32", "config", "SYSTEM")
+			if hiveErr != nil {
+				systemHive = filepath.Join(winMount, "Windows", "System32", "config", "SYSTEM")
+			}
 			if err := deploy.PatchOfflineHostname(ctx, r.host, systemHive, task.AssignedHostname); err != nil {
 				return fmt.Errorf("patch offline hostname: %w", err)
 			}

@@ -235,7 +235,7 @@ DEVNAME=/dev/sda2
 LABEL=Windows
 TYPE=ntfs
 `
-	bmap := parseBlkidExport(blkidSample)
+	bmap := ParseBlkidExport(blkidSample)
 	if bmap["/dev/sda2"].FSType != "ntfs" || bmap["/dev/sda2"].Label != "Windows" {
 		t.Fatalf("unexpected blkid parse: %+v", bmap)
 	}
@@ -278,7 +278,7 @@ TYPE=ntfs
 	_ = os.WriteFile(filepath.Join(sdaDir, "sda1", "partition"), []byte("1\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(sdaDir, "sda1", "size"), []byte("209715200\n"), 0o644)
 
-	disks := scanBlockDevicesWithBlkid(sysBlock, "/dev", map[string]blkidEntry{
+	disks := scanBlockDevicesWithBlkid(sysBlock, "/dev", map[string]BlkidEntry{
 		"/dev/sda1": {FSType: "ntfs", Label: "Windows"},
 	})
 	if len(disks) != 1 {

@@ -65,7 +65,8 @@ type ConsoleLogger struct {
 	mu               sync.Mutex
 	writers          []io.Writer
 	closers          []io.Closer
-	buf              bytes.Buffer
+	buf              []byte
+	truncated        bool
 	maxBufBytes      int
 	progressInterval time.Duration
 	now              func() time.Time
@@ -272,7 +273,22 @@ func (l *ConsoleLogger) Snapshot() string {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.buf.String()
+	if !l.truncated || l.maxBufBytes <= len(truncationNotice) {
+		return string(l.buf)
+	}
+	keep := l.maxBufBytes - len(truncationNotice)
+	tail := l.buf
+	if len(tail) > keep {
+		tail = tail[len(tail)-keep:]
+		if nl := bytes.IndexByte(tail, '\n'); nl >= 0 && nl+1 < len(tail) {
+			tail = tail[nl+1:]
+		}
+	}
+	var sb strings.Builder
+	sb.Grow(len(truncationNotice) + len(tail))
+	sb.WriteString(truncationNotice)
+	sb.Write(tail)
+	return sb.String()
 }
 
 func (l *ConsoleLogger) writeRaw(data []byte) {
@@ -288,28 +304,33 @@ func (l *ConsoleLogger) appendBufferLocked(data []byte) {
 	if len(data) == 0 || l.maxBufBytes <= 0 {
 		return
 	}
-	_, _ = l.buf.Write(data)
-	if l.buf.Len() <= l.maxBufBytes {
-		return
-	}
-	raw := l.buf.Bytes()
+	l.buf = append(l.buf, data...)
 	noticeLen := len(truncationNotice)
 	if l.maxBufBytes <= noticeLen {
-		tail := append([]byte(nil), raw[len(raw)-l.maxBufBytes:]...)
-		l.buf.Reset()
-		_, _ = l.buf.Write(tail)
+		if len(l.buf) > l.maxBufBytes {
+			copy(l.buf, l.buf[len(l.buf)-l.maxBufBytes:])
+			l.buf = l.buf[:l.maxBufBytes]
+		}
 		return
 	}
+	if !l.truncated && len(l.buf) <= l.maxBufBytes {
+		return
+	}
+	l.truncated = true
 	keep := l.maxBufBytes - noticeLen
-	tail := raw[len(raw)-keep:]
+	slack := l.maxBufBytes / 4
+	if slack < 4096 {
+		slack = 4096
+	}
+	if len(l.buf) <= keep+slack {
+		return
+	}
+	tail := l.buf[len(l.buf)-keep:]
 	if nl := bytes.IndexByte(tail, '\n'); nl >= 0 && nl+1 < len(tail) {
 		tail = tail[nl+1:]
 	}
-	trimmed := make([]byte, 0, noticeLen+len(tail))
-	trimmed = append(trimmed, truncationNotice...)
-	trimmed = append(trimmed, tail...)
-	l.buf.Reset()
-	_, _ = l.buf.Write(trimmed)
+	copy(l.buf, tail)
+	l.buf = l.buf[:len(tail)]
 }
 
 func readFileTail(path string, maxBytes int) ([]byte, error) {

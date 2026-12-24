@@ -338,6 +338,7 @@ func InstallBootloader(
 		if err := os.WriteFile(bcdDst, patchedBCD, 0o644); err != nil {
 			return fmt.Errorf("write UEFI BCD: %w", err)
 		}
+		log("[BOOT] Installed UEFI boot files (bootx64.efi + BCD bytes=%d)", len(patchedBCD))
 
 		const (
 			windowsBootLabel  = "Windows Boot Manager"
@@ -431,6 +432,7 @@ func InstallBootloader(
 		if err := os.WriteFile(bcdDst, patchedBCD, 0o644); err != nil {
 			return fmt.Errorf("write Legacy BCD: %w", err)
 		}
+		log("[BOOT] Installed Legacy boot files (bootmgr + BCD bytes=%d)", len(patchedBCD))
 		return nil
 
 	default:
@@ -594,6 +596,15 @@ func isStaleWindowsBootEntry(entry efiBootEntry, targetLabel, targetLoader strin
 func logEFIBootSummary(log func(string, ...any), output, targetLabel, targetLoader string) {
 	if strings.TrimSpace(output) == "" {
 		return
+	}
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "BootOrder:") {
+			if order := strings.TrimSpace(strings.TrimPrefix(line, "BootOrder:")); order != "" {
+				log("[BOOT] UEFI BootOrder: %s", order)
+			}
+			break
+		}
 	}
 	matches := make([]string, 0, 2)
 	for _, entry := range parseEFIBootEntries(output) {

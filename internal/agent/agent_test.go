@@ -1828,3 +1828,58 @@ func TestRunEngineWithProgressPrefersPerClientNetSpeedAndLogsNetAndDisk(t *testi
 		}
 	}
 }
+
+func TestExecuteDeploymentLogsStartMountsAndTimings(t *testing.T) {
+	task := &contract.DeployTask{
+		TaskID:         "task-trace-legacy",
+		ImageName:      "win10.img.zst",
+		ImageURL:       "/images/win10.img.zst",
+		ImageSizeBytes: 2 * 1024 * 1024 * 1024,
+		Engine:         contract.EnginePartclone,
+		Firmware:       contract.FirmwareLegacy,
+		LayoutMode:     contract.LayoutFullC,
+		PostAction:     contract.PostActionIdle,
+	}
+	ctrl := newTestControlServer(t, task, 1734300000, http.StatusNotFound, nil)
+	recHost := &recordingHost{
+		DryRunHost: &DryRunHost{
+			FreeBytes: 8 * 1024 * 1024 * 1024,
+		},
+	}
+	recTransport := &recordingTransport{
+		DryRunTransport: &DryRunTransport{HTTPClient: ctrl.srv.Client()},
+	}
+	var logMu sync.Mutex
+	var logs []string
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:    ctrl.srv.URL,
+		WorkDir:      t.TempDir(),
+		MockFirmware: "legacy",
+		DryRun:       true,
+		HTTPClient:   ctrl.srv.Client(),
+		Logf: func(format string, args ...any) {
+			logMu.Lock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+			logMu.Unlock()
+		},
+	}, recHost, recTransport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(context.Background()); err != nil {
+		t.Fatalf("runner.Run failed: %v", err)
+	}
+	logMu.Lock()
+	joined := strings.Join(logs, "\n")
+	logMu.Unlock()
+	for _, want := range []string{
+		"[AGENT] Deploy start: transport=http_stream | nic_link=",
+		"[POST] Mounting NTFS Windows partition ",
+		"[POST] Mounted NTFS Windows partition ",
+		"[AGENT] Deploy timings: partition=",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected agent logs to contain %q, got:\n%s", want, joined)
+		}
+	}
+}

@@ -374,12 +374,17 @@ func TestRunWithDepsScriptFailureAndServerUnreachable(t *testing.T) {
 			KeepStagedFiles: false,
 		})
 
+		cleanedDir := ""
 		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
 			HTTPClient: ms.srv.Client(),
 			IsAdmin:    func() (bool, error) { return true, nil },
 			Sleep:      func(context.Context, time.Duration) error { return nil },
 			RunCommand: func(_ context.Context, _, _ string, _ ...string) CommandResult {
 				return CommandResult{Output: "BOOM_STEP\r\n", ExitCode: 7}
+			},
+			ScheduleSelfCleanup: func(dir string) error {
+				cleanedDir = dir
+				return nil
 			},
 		})
 		if err == nil || !strings.Contains(err.Error(), "99-fail.cmd exited with code 7") {
@@ -395,9 +400,50 @@ func TestRunWithDepsScriptFailureAndServerUnreachable(t *testing.T) {
 		if !strings.Contains(logBody, "BOOM_STEP") {
 			t.Fatalf("expected uploaded log to include script output, got %q", logBody)
 		}
-		// Failed runs must NOT delete manifest.json so operator can inspect or retry.
+		// When KeepStagedFiles=false and InstallWinAgent=false, failed runs still clean up
+		// staged payloads and schedule self-cleanup after uploading the error log.
+		if _, err := os.Stat(filepath.Join(baseDir, "manifest.json")); !os.IsNotExist(err) {
+			t.Errorf("manifest.json should be cleaned up on failure when KeepStagedFiles=false and InstallWinAgent=false")
+		}
+		if cleanedDir != baseDir {
+			t.Errorf("expected ScheduleSelfCleanup(%q) on failure when InstallWinAgent=false, got %q", baseDir, cleanedDir)
+		}
+	})
+
+	t.Run("KeepStagedFiles=true preserves manifest.json and skips self-cleanup on failure", func(t *testing.T) {
+		ms := newMockServer(t, nil, nil, map[string]string{
+			"99-fail.cmd": "@echo off\r\nexit /b 7\r\n",
+		})
+		baseDir := t.TempDir()
+		writeManifest(t, baseDir, contract.PostInstallManifest{
+			SchemaVersion:   contract.ManifestSchemaVersion,
+			ClientID:        "client-fail-keep",
+			ServerURL:       ms.srv.URL,
+			Hook:            contract.PostInstallHookRunOnce,
+			Scripts:         []string{"99-fail.cmd"},
+			KeepStagedFiles: true,
+		})
+		cleanedDir := ""
+		err := RunWithDeps(context.Background(), baseDir, RunnerDeps{
+			HTTPClient: ms.srv.Client(),
+			IsAdmin:    func() (bool, error) { return true, nil },
+			Sleep:      func(context.Context, time.Duration) error { return nil },
+			RunCommand: func(_ context.Context, _, _ string, _ ...string) CommandResult {
+				return CommandResult{Output: "FAIL\r\n", ExitCode: 7}
+			},
+			ScheduleSelfCleanup: func(dir string) error {
+				cleanedDir = dir
+				return nil
+			},
+		})
+		if err == nil {
+			t.Fatalf("expected script failure error")
+		}
 		if _, err := os.Stat(filepath.Join(baseDir, "manifest.json")); err != nil {
-			t.Errorf("manifest.json should remain on failure for debugging")
+			t.Errorf("manifest.json should remain when KeepStagedFiles=true")
+		}
+		if cleanedDir != "" {
+			t.Errorf("ScheduleSelfCleanup should be skipped when KeepStagedFiles=true, got %q", cleanedDir)
 		}
 	})
 
@@ -1551,5 +1597,58 @@ func TestRunWithDepsOnlineDriversSucceedsWhenRegistryAccessDeniedViaSCConfig(t *
 
 	if err := RunWithDeps(context.Background(), baseDir, deps); err != nil {
 		t.Fatalf("expected sc.exe config to bypass direct registry Access Denied, got: %v", err)
+	}
+}
+
+func TestRunWithDepsLogsConfigHeaderAndStepTimings(t *testing.T) {
+	ms := newMockServer(t, nil, nil, nil)
+	baseDir := t.TempDir()
+	writeManifest(t, baseDir, contract.PostInstallManifest{
+		SchemaVersion:   contract.ManifestSchemaVersion,
+		ClientID:        "client-trace",
+		ServerURL:       ms.srv.URL,
+		Hook:            contract.PostInstallHookRunOnce,
+		OnlineDrivers:   true,
+		InstallWinAgent: false,
+		BuiltinTasks:    []string{contract.BuiltinTaskExplorerShowFileExt},
+	})
+
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	deps := RunnerDeps{
+		HTTPClient: ms.srv.Client(),
+		IsAdmin:    func() (bool, error) { return true, nil },
+		SystemRoot: `C:\Windows`,
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		Now: func() time.Time {
+			now = now.Add(3 * time.Second)
+			return now
+		},
+		GetRegistryDWORD: func(rootKey, subKey, valueName string) (uint32, bool, error) {
+			return 3, true, nil
+		},
+		SetRegistryDWORD: func(rootKey, subKey, valueName string, value uint32) error {
+			return nil
+		},
+		RunCommand: func(_ context.Context, _ string, _ string, _ ...string) CommandResult {
+			return CommandResult{ExitCode: 0}
+		},
+		ScheduleSelfCleanup: func(string) error { return nil },
+	}
+
+	if err := RunWithDeps(context.Background(), baseDir, deps); err != nil {
+		t.Fatalf("RunWithDeps failed: %v", err)
+	}
+	ms.mu.Lock()
+	logBody := ms.logBody
+	ms.mu.Unlock()
+	for _, want := range []string{
+		"Config: client=client-trace server=" + ms.srv.URL + " online_drivers=true install_win_agent=false builtin_tasks=1 scripts=0 winget=0",
+		"Online Windows Update driver scan completed (exit 0, elapsed=",
+		"Builtin task explorer_show_file_ext completed (elapsed=",
+		"Windows Post-Install completed (elapsed=",
+	} {
+		if !strings.Contains(logBody, want) {
+			t.Errorf("expected uploaded log to contain %q, got:\n%s", want, logBody)
+		}
 	}
 }

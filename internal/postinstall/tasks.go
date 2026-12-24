@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"lan-deploy/internal/contract"
 )
@@ -51,11 +52,22 @@ func (r *runnerState) runBuiltinTasks(ctx context.Context, manifest contract.Pos
 			r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: builtin task "+taskID, "")
 		}
 		r.writeLog("Running builtin task: " + taskID)
+		taskStart := r.deps.Now()
 		if err := r.executeBuiltinTask(ctx, taskID); err != nil {
-			r.writeLog(fmt.Sprintf("Builtin task %s failed: %v", taskID, err))
+			elapsed := r.deps.Now().Sub(taskStart)
+			if elapsed >= 2*time.Second {
+				r.writeLog(fmt.Sprintf("Builtin task %s failed (elapsed=%s): %v", taskID, elapsed.Round(100*time.Millisecond), err))
+			} else {
+				r.writeLog(fmt.Sprintf("Builtin task %s failed: %v", taskID, err))
+			}
 			r.errs = append(r.errs, fmt.Sprintf("builtin task %s: %v", taskID, err))
 		} else {
-			r.writeLog(fmt.Sprintf("Builtin task %s completed", taskID))
+			elapsed := r.deps.Now().Sub(taskStart)
+			if elapsed >= 2*time.Second {
+				r.writeLog(fmt.Sprintf("Builtin task %s completed (elapsed=%s)", taskID, elapsed.Round(100*time.Millisecond)))
+			} else {
+				r.writeLog(fmt.Sprintf("Builtin task %s completed", taskID))
+			}
 		}
 	}
 }

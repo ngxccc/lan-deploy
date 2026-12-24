@@ -673,6 +673,8 @@ func (r *AgentRunner) ExecuteDeployment(
 	stopHeartbeat := r.startDeployHeartbeat(ctx, clientID, cancelTask)
 	defer stopHeartbeat()
 
+	deployStart := r.now()
+
 	fw := task.Firmware
 	if fw == "" {
 		fw = reg.Firmware
@@ -728,26 +730,54 @@ func (r *AgentRunner) ExecuteDeployment(
 		return err
 	}
 
+	nicLink := "unknown"
+	if reg.NIC != nil && reg.NIC.SpeedMbps > 0 {
+		if reg.NIC.Name != "" {
+			nicLink = fmt.Sprintf("%s %d Mbps", reg.NIC.Name, reg.NIC.SpeedMbps)
+		} else {
+			nicLink = fmt.Sprintf("%d Mbps", reg.NIC.SpeedMbps)
+		}
+	}
+	r.log("[AGENT] Deploy start: transport=%s | nic_link=%s | disk=%s | firmware=%s",
+		restorePlan.Transport, nicLink, targetDisk.Path, fw)
+
+	var partDur time.Duration
 	partitioned := false
 	ensurePartitioned := func() error {
 		if partitioned {
 			return nil
 		}
+		partStart := r.now()
 		if err := deploy.ExecutePlan(ctx, r.host, plan, r.log); err != nil {
 			return fmt.Errorf("execute partition plan: %w", err)
 		}
+		partDur = r.now().Sub(partStart)
 		partitioned = true
 		return nil
 	}
 
+	restoreStart := r.now()
 	if err := r.runRestoreStage(ctx, clientID, task, plan, restorePlan, ensurePartitioned); err != nil {
 		return err
 	}
+	restoreDur := r.now().Sub(restoreStart) - partDur
+	if restoreDur < 0 {
+		restoreDur = 0
+	}
 
+	postDeployStart := r.now()
 	postInstallPending, err := r.runPostDeploy(ctx, clientID, task, plan, serverUnixTime, pollReceivedAt)
 	if err != nil {
 		return err
 	}
+	postDeployDur := r.now().Sub(postDeployStart)
+	totalDur := r.now().Sub(deployStart)
+	r.log("[AGENT] Deploy timings: partition=%s | restore=%s | postdeploy=%s | total=%s",
+		partDur.Round(100*time.Millisecond),
+		restoreDur.Round(100*time.Millisecond),
+		postDeployDur.Round(100*time.Millisecond),
+		totalDur.Round(100*time.Millisecond),
+	)
 
 	if postInstallPending {
 		_ = r.ReportProgress(ctx, contract.ProgressUpdate{
@@ -813,11 +843,13 @@ func (r *AgentRunner) prepareStagingPath(
 	}
 
 	if staging.UseDataPartition {
+		r.log("[AGENT] Mounting NTFS staging partition %s at %s", plan.StagingPartPath, staging.DataMountPoint)
 		unmountData, err := r.host.MountNTFS(ctx, plan.StagingPartPath, staging.DataMountPoint)
 		if err != nil {
 			return "", func() {}, fmt.Errorf("low RAM (%d MB free) and failed to mount D: %s for staging: %w",
 				freeSpace/(1024*1024), plan.StagingPartPath, err)
 		}
+		r.log("[AGENT] Mounted NTFS staging partition %s", plan.StagingPartPath)
 		if unmountData != nil {
 			cleanupStack = append(cleanupStack, unmountData)
 		}
@@ -874,10 +906,12 @@ func (r *AgentRunner) acquireImage(
 			ProgressPercent: 10,
 			CurrentStep:     fmt.Sprintf("Mounting SMB share %s", task.SMBShareURL),
 		})
+		r.log("[AGENT] Mounting SMB share %s at %s", task.SMBShareURL, smbMount)
 		unmount, err := r.host.MountSMB(ctx, task.SMBShareURL, task.SMBUsername, task.SMBPassword, smbMount)
 		if err != nil {
 			return "", func() {}, err
 		}
+		r.log("[AGENT] Mounted SMB share %s", task.SMBShareURL)
 		return filepath.Join(smbMount, rp.ImageFileName), wrapOnce(func() {
 			if unmount != nil {
 				unmount()

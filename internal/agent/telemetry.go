@@ -23,13 +23,15 @@ type procStatSnapshot struct {
 }
 
 type diskStatSample struct {
+	readsCompleted  uint64
+	sectorsRead     uint64
 	writesCompleted uint64
 	sectorsWritten  uint64
 	msDoingIO       uint64
 }
 
 // deployTelemetrySnapshot holds a single delta-sampled view of client CPU,
-// target disk write throughput/utilization, and NIC RX rate during restore.
+// target disk throughput/utilization, NIC RX/TX rate, and available RAM.
 type deployTelemetrySnapshot struct {
 	HasCPU         bool
 	CPUBusyPct     float64
@@ -37,12 +39,20 @@ type deployTelemetrySnapshot struct {
 	IOWaitPct      float64
 
 	HasDisk       bool
+	DiskReadMBps  float64
+	DiskReadIOPS  float64
 	DiskWriteMBps float64
 	DiskWriteIOPS float64
 	DiskUtilPct   float64
 
 	HasNICRx  bool
 	NICRxMBps float64
+
+	HasNICTx  bool
+	NICTxMBps float64
+
+	HasMem          bool
+	MemAvailableMiB uint64
 }
 
 // Format renders the sampled telemetry into a compact log suffix.
@@ -67,12 +77,40 @@ func (s deployTelemetrySnapshot) Format(includeNICRx bool) string {
 	return strings.Join(parts, " | ")
 }
 
+// FormatCapture renders sampled telemetry for capture operations (disk read,
+// CPU, NIC TX upload rate, and available RAM).
+func (s deployTelemetrySnapshot) FormatCapture() string {
+	var parts []string
+	if s.HasDisk {
+		parts = append(parts, fmt.Sprintf("rd %.1f MB/s (util %.0f%%, %.0f iops)",
+			s.DiskReadMBps, s.DiskUtilPct, s.DiskReadIOPS))
+	}
+	if s.HasCPU {
+		if s.MaxCoreBusyPct > 0 {
+			parts = append(parts, fmt.Sprintf("cpu %.0f%% (max_core %.0f%%, iowait %.0f%%)",
+				s.CPUBusyPct, s.MaxCoreBusyPct, s.IOWaitPct))
+		} else {
+			parts = append(parts, fmt.Sprintf("cpu %.0f%% (iowait %.0f%%)",
+				s.CPUBusyPct, s.IOWaitPct))
+		}
+	}
+	if s.HasNICTx {
+		parts = append(parts, fmt.Sprintf("nic_tx %.1f MB/s", s.NICTxMBps))
+	}
+	if s.HasMem {
+		parts = append(parts, fmt.Sprintf("mem_avail %d MiB", s.MemAvailableMiB))
+	}
+	return strings.Join(parts, " | ")
+}
+
 type deployTelemetrySampler struct {
 	mu             sync.Mutex
 	diskDev        string
 	readProcStat   func() (string, error)
 	readDiskStats  func() (string, error)
 	readNICRxBytes func() (uint64, error)
+	readNICTxBytes func() (uint64, error)
+	readMemInfo    func() (string, error)
 
 	initialized bool
 	prevTime    time.Time
@@ -82,6 +120,8 @@ type deployTelemetrySampler struct {
 	prevDisk    diskStatSample
 	hasPrevNIC  bool
 	prevNICRx   uint64
+	hasPrevTx   bool
+	prevNICTx   uint64
 }
 
 func newLiveDeployTelemetrySampler(diskPath, nicName string) *deployTelemetrySampler {
@@ -93,11 +133,19 @@ func newLiveDeployTelemetrySampler(diskPath, nicName string) *deployTelemetrySam
 		dev = ""
 	}
 	nic := strings.TrimSpace(nicName)
-	var readNIC func() (uint64, error)
+	var readNICRx, readNICTx func() (uint64, error)
 	if nic != "" && !strings.ContainsAny(nic, "/\\") {
 		rxPath := filepath.Join("/sys/class/net", nic, "statistics", "rx_bytes")
-		readNIC = func() (uint64, error) {
+		txPath := filepath.Join("/sys/class/net", nic, "statistics", "tx_bytes")
+		readNICRx = func() (uint64, error) {
 			raw, err := os.ReadFile(rxPath)
+			if err != nil {
+				return 0, err
+			}
+			return strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+		}
+		readNICTx = func() (uint64, error) {
+			raw, err := os.ReadFile(txPath)
 			if err != nil {
 				return 0, err
 			}
@@ -114,7 +162,12 @@ func newLiveDeployTelemetrySampler(diskPath, nicName string) *deployTelemetrySam
 			raw, err := os.ReadFile("/proc/diskstats")
 			return string(raw), err
 		},
-		readNICRxBytes: readNIC,
+		readNICRxBytes: readNICRx,
+		readNICTxBytes: readNICTx,
+		readMemInfo: func() (string, error) {
+			raw, err := os.ReadFile("/proc/meminfo")
+			return string(raw), err
+		},
 	}
 }
 
@@ -132,6 +185,10 @@ func (s *deployTelemetrySampler) Sample(now time.Time) (deployTelemetrySnapshot,
 		hasCurDisk bool
 		curNICRx   uint64
 		hasCurNIC  bool
+		curNICTx   uint64
+		hasCurTx   bool
+		memAvail   uint64
+		hasMem     bool
 	)
 	if s.readProcStat != nil {
 		if raw, err := s.readProcStat(); err == nil {
@@ -149,6 +206,17 @@ func (s *deployTelemetrySampler) Sample(now time.Time) (deployTelemetrySnapshot,
 			hasCurNIC = true
 		}
 	}
+	if s.readNICTxBytes != nil {
+		if tx, err := s.readNICTxBytes(); err == nil {
+			curNICTx = tx
+			hasCurTx = true
+		}
+	}
+	if s.readMemInfo != nil {
+		if raw, err := s.readMemInfo(); err == nil {
+			memAvail, hasMem = parseMemAvailableMiB(raw)
+		}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -159,6 +227,7 @@ func (s *deployTelemetrySampler) Sample(now time.Time) (deployTelemetrySnapshot,
 		s.hasPrevCPU, s.prevCPU = hasCurCPU, curCPU
 		s.hasPrevDisk, s.prevDisk = hasCurDisk, curDisk
 		s.hasPrevNIC, s.prevNICRx = hasCurNIC, curNICRx
+		s.hasPrevTx, s.prevNICTx = hasCurTx, curNICTx
 		return deployTelemetrySnapshot{}, false
 	}
 
@@ -185,9 +254,13 @@ func (s *deployTelemetrySampler) Sample(now time.Time) (deployTelemetrySnapshot,
 		}
 	}
 	if hasCurDisk && s.hasPrevDisk &&
+		curDisk.sectorsRead >= s.prevDisk.sectorsRead &&
+		curDisk.readsCompleted >= s.prevDisk.readsCompleted &&
 		curDisk.sectorsWritten >= s.prevDisk.sectorsWritten &&
 		curDisk.writesCompleted >= s.prevDisk.writesCompleted &&
 		curDisk.msDoingIO >= s.prevDisk.msDoingIO {
+		dReadSectors := curDisk.sectorsRead - s.prevDisk.sectorsRead
+		dReads := curDisk.readsCompleted - s.prevDisk.readsCompleted
 		dSectors := curDisk.sectorsWritten - s.prevDisk.sectorsWritten
 		dWrites := curDisk.writesCompleted - s.prevDisk.writesCompleted
 		dMsIO := curDisk.msDoingIO - s.prevDisk.msDoingIO
@@ -196,6 +269,8 @@ func (s *deployTelemetrySampler) Sample(now time.Time) (deployTelemetrySnapshot,
 			util = 100
 		}
 		out.HasDisk = true
+		out.DiskReadMBps = (float64(dReadSectors) * 512.0 / (1024.0 * 1024.0)) / dt
+		out.DiskReadIOPS = float64(dReads) / dt
 		out.DiskWriteMBps = (float64(dSectors) * 512.0 / (1024.0 * 1024.0)) / dt
 		out.DiskWriteIOPS = float64(dWrites) / dt
 		out.DiskUtilPct = util
@@ -204,13 +279,22 @@ func (s *deployTelemetrySampler) Sample(now time.Time) (deployTelemetrySnapshot,
 		out.HasNICRx = true
 		out.NICRxMBps = (float64(curNICRx-s.prevNICRx) / (1024.0 * 1024.0)) / dt
 	}
+	if hasCurTx && s.hasPrevTx && curNICTx >= s.prevNICTx {
+		out.HasNICTx = true
+		out.NICTxMBps = (float64(curNICTx-s.prevNICTx) / (1024.0 * 1024.0)) / dt
+	}
+	if hasMem {
+		out.HasMem = true
+		out.MemAvailableMiB = memAvail
+	}
 
 	s.prevTime = now
 	s.hasPrevCPU, s.prevCPU = hasCurCPU, curCPU
 	s.hasPrevDisk, s.prevDisk = hasCurDisk, curDisk
 	s.hasPrevNIC, s.prevNICRx = hasCurNIC, curNICRx
+	s.hasPrevTx, s.prevNICTx = hasCurTx, curNICTx
 
-	return out, out.HasCPU || out.HasDisk || out.HasNICRx
+	return out, out.HasCPU || out.HasDisk || out.HasNICRx || out.HasNICTx || out.HasMem
 }
 
 func parseCPUStatLine(fields []string) (cpuStatSample, bool) {
@@ -281,23 +365,46 @@ func parseProcDiskStats(raw, devName string) (diskStatSample, bool) {
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(line)
 		// /proc/diskstats has at least 14 fields; index 2 is device name,
-		// 7 is writes completed, 9 is sectors written, 12 is ms spent doing I/Os.
+		// 3 is reads completed, 5 is sectors read, 7 is writes completed,
+		// 9 is sectors written, 12 is ms spent doing I/Os.
 		if len(fields) < 13 || fields[2] != devName {
 			continue
 		}
+		readsCompleted, errR1 := strconv.ParseUint(fields[3], 10, 64)
+		sectorsRead, errR2 := strconv.ParseUint(fields[5], 10, 64)
 		writesCompleted, err1 := strconv.ParseUint(fields[7], 10, 64)
 		sectorsWritten, err2 := strconv.ParseUint(fields[9], 10, 64)
 		msDoingIO, err3 := strconv.ParseUint(fields[12], 10, 64)
-		if err1 != nil || err2 != nil || err3 != nil {
+		if errR1 != nil || errR2 != nil || err1 != nil || err2 != nil || err3 != nil {
 			return diskStatSample{}, false
 		}
 		return diskStatSample{
+			readsCompleted:  readsCompleted,
+			sectorsRead:     sectorsRead,
 			writesCompleted: writesCompleted,
 			sectorsWritten:  sectorsWritten,
 			msDoingIO:       msDoingIO,
 		}, true
 	}
 	return diskStatSample{}, false
+}
+
+func parseMemAvailableMiB(raw string) (uint64, bool) {
+	for _, line := range strings.Split(raw, "\n") {
+		if !strings.HasPrefix(line, "MemAvailable:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return 0, false
+		}
+		kb, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return kb / 1024, true
+	}
+	return 0, false
 }
 
 // parseSMBMountOptions extracts negotiated vers, rsize, wsize, and cache mount

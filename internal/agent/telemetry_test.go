@@ -211,3 +211,54 @@ func TestRunEngineWithProgressEmitsTelemetrySuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureTelemetrySampleAndFormat(t *testing.T) {
+	base := time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC)
+	stats := []string{
+		"cpu  100 0 100 800 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0\n",
+		"cpu  200 0 150 900 50 0 0 0\ncpu0 120 0 80 430 20 0 0 0\n",
+	}
+	disks := []string{
+		"   8       3 sda3 100 0 20000 0 0 0 0 0 0 1000 1000\n",
+		"   8       3 sda3 1600 0 1068576 0 0 0 0 0 0 4500 4500\n",
+	}
+	tx := []uint64{0, 200 * 1024 * 1024}
+	mem := "MemTotal:        4096000 kB\nMemAvailable:    1572864 kB\n"
+
+	idx := 0
+	s := &deployTelemetrySampler{
+		diskDev: "sda3",
+		readProcStat: func() (string, error) {
+			return stats[idx], nil
+		},
+		readDiskStats: func() (string, error) {
+			return disks[idx], nil
+		},
+		readNICTxBytes: func() (uint64, error) {
+			return tx[idx], nil
+		},
+		readMemInfo: func() (string, error) {
+			return mem, nil
+		},
+	}
+
+	if _, ok := s.Sample(base); ok {
+		t.Fatal("first sample should establish baseline")
+	}
+	idx = 1
+	snap, ok := s.Sample(base.Add(5 * time.Second))
+	if !ok {
+		t.Fatal("second sample should return telemetry")
+	}
+	got := snap.FormatCapture()
+	for _, want := range []string{
+		"rd 102.4 MB/s (util 70%, 300 iops)",
+		"cpu 50% (max_core 67%, iowait 17%)",
+		"nic_tx 40.0 MB/s",
+		"mem_avail 1536 MiB",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("FormatCapture() = %q, missing %q", got, want)
+		}
+	}
+}

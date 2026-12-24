@@ -730,6 +730,8 @@ func (r *AgentRunner) ExecuteCapture(
 	if threadCap > 0 {
 		r.log("[CAPTURE] RAM-aware thread cap (%d MiB, %s): limiting compression to %d thread(s)", reg.RAMBytes/(1024*1024), strings.ToUpper(task.Compression), threadCap)
 	}
+	stopTelemetry := r.startCaptureTelemetry(ctx, part.Path, reg)
+	defer stopTelemetry()
 
 	outFile := filepath.Join(smbMount, task.OutputName)
 	if task.Engine == contract.EngineTeraByte {
@@ -971,6 +973,44 @@ func (r *AgentRunner) finishCapture(
 	return nil
 }
 
+func (r *AgentRunner) startCaptureTelemetry(ctx context.Context, diskPath string, reg contract.ClientRegistration) func() {
+	if _, isLive := r.host.(*LiveHost); !isLive {
+		return func() {}
+	}
+	nicName := ""
+	if reg.NIC != nil {
+		nicName = strings.TrimSpace(reg.NIC.Name)
+	}
+	sampler := newLiveDeployTelemetrySampler(diskPath, nicName)
+	if sampler == nil {
+		return func() {}
+	}
+	sampler.Sample(r.now())
+	tCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-tCtx.Done():
+				return
+			case <-ticker.C:
+				if snap, ok := sampler.Sample(r.now()); ok {
+					if line := snap.FormatCapture(); line != "" {
+						r.log("[CAPTURE] Stats: %s", line)
+					}
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 func (r *AgentRunner) executePartcloneHTTPStream(
 	ctx context.Context,
 	clientID string,
@@ -988,6 +1028,8 @@ func (r *AgentRunner) executePartcloneHTTPStream(
 			return err
 		}
 	}
+	stopTelemetry := r.startCaptureTelemetry(ctx, part.Path, reg)
+	defer stopTelemetry()
 	report(15, fmt.Sprintf("Đang stream HTTP capture %s -> %s (partclone)...", part.Path, task.OutputName))
 
 	pr, pw := io.Pipe()

@@ -572,20 +572,20 @@ rendezvousLoop:
 	rateCtrl := newRateController(s.cfg, curRateBytes, minRateBytes, ceilingBytes, fecCtrl)
 	win := newWaveWindow(maxWindow, s.cfg.BlockChunks, nextPeerIdx)
 
-	peersByAddr := make(map[string]*receiverPeer, len(receivers))
+	peersByAddr := make(map[peerAddrKey]*receiverPeer, len(receivers))
 	for _, p := range receivers {
-		if p.addr != nil {
-			peersByAddr[p.addr.String()] = p
+		if k, ok := makePeerAddrKey(p.addr); ok {
+			peersByAddr[k] = p
 		}
 	}
-	lookupPeer := func(addr *net.UDPAddr, idHint string) *receiverPeer {
+	lookupPeer := func(addr *net.UDPAddr, key peerAddrKey, hasKey bool, idHint string) *receiverPeer {
 		if hint := strings.TrimSpace(idHint); hint != "" {
 			if p, ok := receivers[hint]; ok {
 				return p
 			}
 		}
-		if addr != nil {
-			if p, ok := peersByAddr[addr.String()]; ok {
+		if hasKey {
+			if p, ok := peersByAddr[key]; ok {
 				return p
 			}
 		}
@@ -593,8 +593,10 @@ rendezvousLoop:
 	}
 	removePeer := func(id string, peer *receiverPeer) {
 		delete(receivers, id)
-		if peer != nil && peer.addr != nil {
-			delete(peersByAddr, peer.addr.String())
+		if peer != nil {
+			if k, ok := makePeerAddrKey(peer.addr); ok {
+				delete(peersByAddr, k)
+			}
 		}
 	}
 
@@ -608,7 +610,7 @@ rendezvousLoop:
 		lastProgress  = transferStart
 	)
 
-	kickedByAddr := make(map[string]string)
+	kickedByAddr := make(map[peerAddrKey]string)
 	applyKick := func(kr kickRequest) {
 		peer, ok := receivers[kr.peerID]
 		if !ok {
@@ -621,8 +623,8 @@ rendezvousLoop:
 		if len(reason) > 256 {
 			reason = reason[:256]
 		}
-		if peer.addr != nil {
-			kickedByAddr[peer.addr.String()] = reason
+		if k, ok := makePeerAddrKey(peer.addr); ok {
+			kickedByAddr[k] = reason
 		}
 		for i := 0; i < 3; i++ {
 			sendUnicast(peer.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
@@ -700,12 +702,12 @@ rendezvousLoop:
 					key = msg.addr.String()
 				}
 				if peer, ok := receivers[key]; ok {
-					if peer.addr != nil {
-						delete(peersByAddr, peer.addr.String())
+					if oldK, ok := makePeerAddrKey(peer.addr); ok {
+						delete(peersByAddr, oldK)
 					}
 					peer.addr = msg.addr
-					if msg.addr != nil {
-						peersByAddr[msg.addr.String()] = peer
+					if newK, ok := makePeerAddrKey(msg.addr); ok {
+						peersByAddr[newK] = peer
 					}
 					jf := rateCtrl.FECFlags()
 					if peer.supportsW2 {
@@ -715,11 +717,14 @@ rendezvousLoop:
 				}
 			}
 		case PacketAck:
-			if reason, wasKicked := kickedByAddr[msg.addr.String()]; wasKicked {
-				sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
-				return
+			addrKey, hasKey := makePeerAddrKey(msg.addr)
+			if len(kickedByAddr) > 0 && hasKey {
+				if reason, wasKicked := kickedByAddr[addrKey]; wasKicked {
+					sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
+					return
+				}
 			}
-			if peer := lookupPeer(msg.addr, string(msg.pkt.Payload)); peer != nil {
+			if peer := lookupPeer(msg.addr, addrKey, hasKey, string(msg.pkt.Payload)); peer != nil {
 				now := time.Now()
 				if rttSample, gotRTT, matched := win.RecordAck(msg.pkt.BlockID, peer.idx, now); matched {
 					if gotRTT {
@@ -729,11 +734,14 @@ rendezvousLoop:
 				}
 			}
 		case PacketNack:
-			if reason, wasKicked := kickedByAddr[msg.addr.String()]; wasKicked {
-				sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
-				return
+			addrKey, hasKey := makePeerAddrKey(msg.addr)
+			if len(kickedByAddr) > 0 && hasKey {
+				if reason, wasKicked := kickedByAddr[addrKey]; wasKicked {
+					sendUnicast(msg.addr, Packet{Type: PacketAbort, Payload: []byte(reason)})
+					return
+				}
 			}
-			if peer := lookupPeer(msg.addr, ""); peer != nil {
+			if peer := lookupPeer(msg.addr, addrKey, hasKey, ""); peer != nil {
 				if win.RecordNack(msg.pkt.BlockID, peer.idx, msg.pkt.Payload) {
 					peer.silentRounds = 0
 					peer.nackCount += int64(countBits(msg.pkt.Payload))
@@ -1123,7 +1131,8 @@ rendezvousLoop:
 				break eofWait
 			case msg := <-ctrlCh:
 				if msg.pkt.Type == PacketDone {
-					if peer := lookupPeer(msg.addr, string(msg.pkt.Payload)); peer != nil {
+					k, hasK := makePeerAddrKey(msg.addr)
+					if peer := lookupPeer(msg.addr, k, hasK, string(msg.pkt.Payload)); peer != nil {
 						donePeers[peer.id] = true
 					}
 				}
@@ -1179,4 +1188,23 @@ func maxInt64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+type peerAddrKey struct {
+	ip   [4]byte
+	port uint16
+}
+
+func makePeerAddrKey(addr *net.UDPAddr) (peerAddrKey, bool) {
+	if addr == nil || addr.Port < 0 || addr.Port > 65535 {
+		return peerAddrKey{}, false
+	}
+	ip4 := addr.IP.To4()
+	if ip4 == nil {
+		return peerAddrKey{}, false
+	}
+	return peerAddrKey{
+		ip:   [4]byte{ip4[0], ip4[1], ip4[2], ip4[3]},
+		port: uint16(addr.Port),
+	}, true
 }

@@ -22,14 +22,17 @@ type dhcpLease struct {
 
 // leasePool manages an in-memory IPv4 lease pool for Standalone DHCP mode with an injectable clock.
 type leasePool struct {
-	mu            sync.Mutex
-	start         uint32
-	end           uint32
-	serverIP      uint32
-	leaseDuration time.Duration
-	now           func() time.Time
-	byMAC         map[string]*dhcpLease
-	byIP          map[uint32]string
+	mu             sync.Mutex
+	start          uint32
+	end            uint32
+	nextCandidate  uint32
+	serverIP       uint32
+	leaseDuration  time.Duration
+	now            func() time.Time
+	lastPurge      time.Time
+	committedCount int
+	byMAC          map[string]*dhcpLease
+	byIP           map[uint32]string
 }
 
 func newLeasePool(startIP, endIP, serverIP net.IP) (*leasePool, error) {
@@ -61,6 +64,7 @@ func newLeasePoolWithClock(
 	return &leasePool{
 		start:         start,
 		end:           end,
+		nextCandidate: start,
 		serverIP:      srv,
 		leaseDuration: leaseDuration,
 		now:           nowFn,
@@ -72,10 +76,27 @@ func newLeasePoolWithClock(
 func (p *leasePool) purgeExpiredLocked(now time.Time) {
 	for mac, lease := range p.byMAC {
 		if !now.Before(lease.expiresAt) {
+			if lease.committed {
+				p.committedCount--
+			}
 			delete(p.byIP, lease.ip)
 			delete(p.byMAC, mac)
 		}
 	}
+	p.lastPurge = now
+}
+
+func (p *leasePool) maybePurgeExpiredLocked(now time.Time) {
+	if p.lastPurge.IsZero() || now.Sub(p.lastPurge) >= time.Second || now.Before(p.lastPurge) {
+		p.purgeExpiredLocked(now)
+	}
+}
+
+func (p *leasePool) advanceCandidate(cur uint32) uint32 {
+	if cur >= p.end || cur == 0xFFFFFFFF {
+		return p.start
+	}
+	return cur + 1
 }
 
 func (p *leasePool) offer(mac string, requestedIP net.IP) (net.IP, bool) {
@@ -83,8 +104,13 @@ func (p *leasePool) offer(mac string, requestedIP net.IP) (net.IP, bool) {
 	defer p.mu.Unlock()
 
 	now := p.now()
-	p.purgeExpiredLocked(now)
+	p.maybePurgeExpiredLocked(now)
 
+	if existing, ok := p.byMAC[mac]; ok {
+		if !now.Before(existing.expiresAt) {
+			p.purgeExpiredLocked(now)
+		}
+	}
 	if existing, ok := p.byMAC[mac]; ok {
 		if !existing.committed {
 			existing.expiresAt = now.Add(pendingOfferTTL)
@@ -109,23 +135,28 @@ func (p *leasePool) offer(mac string, requestedIP net.IP) (net.IP, bool) {
 		}
 	}
 
-	for candidate := p.start; candidate <= p.end; candidate++ {
-		if candidate == p.serverIP {
-			continue
-		}
-		if _, taken := p.byIP[candidate]; !taken {
-			lease := &dhcpLease{
-				ip:        candidate,
-				mac:       mac,
-				expiresAt: now.Add(pendingOfferTTL),
-				committed: false,
+	poolSize := uint64(p.end) - uint64(p.start) + 1
+	for pass := 0; pass < 2; pass++ {
+		candidate := p.nextCandidate
+		for checked := uint64(0); checked < poolSize; checked++ {
+			if candidate != p.serverIP {
+				if _, taken := p.byIP[candidate]; !taken {
+					lease := &dhcpLease{
+						ip:        candidate,
+						mac:       mac,
+						expiresAt: now.Add(pendingOfferTTL),
+						committed: false,
+					}
+					p.byMAC[mac] = lease
+					p.byIP[candidate] = mac
+					p.nextCandidate = p.advanceCandidate(candidate)
+					return uint32ToIP(candidate), true
+				}
 			}
-			p.byMAC[mac] = lease
-			p.byIP[candidate] = mac
-			return uint32ToIP(candidate), true
+			candidate = p.advanceCandidate(candidate)
 		}
-		if candidate == 0xFFFFFFFF {
-			break
+		if pass == 0 {
+			p.purgeExpiredLocked(now)
 		}
 	}
 
@@ -156,8 +187,12 @@ func (p *leasePool) commit(mac string, requestedIP net.IP) (net.IP, bool) {
 		return nil, false
 	}
 
-	if prev, ok := p.byMAC[mac]; ok && prev.ip != target {
-		delete(p.byIP, prev.ip)
+	wasCommitted := false
+	if prev, ok := p.byMAC[mac]; ok {
+		wasCommitted = prev.committed
+		if prev.ip != target {
+			delete(p.byIP, prev.ip)
+		}
 	}
 
 	lease := &dhcpLease{
@@ -168,6 +203,9 @@ func (p *leasePool) commit(mac string, requestedIP net.IP) (net.IP, bool) {
 	}
 	p.byMAC[mac] = lease
 	p.byIP[target] = mac
+	if !wasCommitted {
+		p.committedCount++
+	}
 	return uint32ToIP(target), true
 }
 
@@ -176,6 +214,9 @@ func (p *leasePool) release(mac string) {
 	defer p.mu.Unlock()
 
 	if lease, ok := p.byMAC[mac]; ok {
+		if lease.committed {
+			p.committedCount--
+		}
 		delete(p.byIP, lease.ip)
 		delete(p.byMAC, mac)
 	}
@@ -187,11 +228,5 @@ func (p *leasePool) activeCount() int {
 
 	now := p.now()
 	p.purgeExpiredLocked(now)
-	count := 0
-	for _, lease := range p.byMAC {
-		if lease.committed {
-			count++
-		}
-	}
-	return count
+	return p.committedCount
 }

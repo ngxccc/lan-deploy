@@ -359,47 +359,89 @@ func pickBestWIM(wims []*WinPEISOFile, preferX64 bool) *WinPEISOFile {
 	return best
 }
 
-// extractBCDWIMRefs scans a Windows BCD registry hive for UTF-16LE strings ending in ".wim".
+// walkBCDUTF16Paths scans both even and odd UTF-16LE alignments for printable ASCII path runs.
+func walkBCDUTF16Paths(data []byte, fn func(runStart int, run []byte)) {
+	var cur [264]byte
+	for align := 0; align < 2; align++ {
+		n := 0
+		runStart := align
+		flush := func() {
+			if n >= 5 {
+				fn(runStart, cur[:n])
+			}
+			n = 0
+		}
+		for i := align; i+1 < len(data); i += 2 {
+			if data[i+1] == 0 && isValidWIMPathChar(uint16(data[i])) {
+				if n == 0 {
+					runStart = i
+				}
+				if n == 260 {
+					copy(cur[:259], cur[1:260])
+					n = 259
+					runStart += 2
+				}
+				cur[n] = data[i]
+				n++
+				continue
+			}
+			flush()
+		}
+		flush()
+	}
+}
+
+func hasASCIIExtFold(b []byte, ext4 string) bool {
+	if len(b) < 4 {
+		return false
+	}
+	s := b[len(b)-4:]
+	for i := 0; i < 4; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != ext4[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func indexASCIIExt4Fold(b []byte, ext4 string) int {
+	for i := 0; i+4 <= len(b); i++ {
+		if b[i] == '.' && hasASCIIExtFold(b[i:i+4], ext4) {
+			return i
+		}
+	}
+	return -1
+}
+
+// extractBCDWIMRefs scans a Windows BCD registry hive for UTF-16LE strings referencing ".wim"/".esd".
 func extractBCDWIMRefs(data []byte) []string {
 	if len(data) < 8 {
 		return nil
 	}
 	var out []string
 	seen := make(map[string]struct{})
-	// Scan both even and odd alignments because registry values can start at any offset.
-	for align := 0; align < 2; align++ {
-		var cur []uint16
-		for i := align; i+1 < len(data); i += 2 {
-			u := binary.LittleEndian.Uint16(data[i : i+2])
-			if isValidWIMPathChar(u) {
-				cur = append(cur, u)
-				if len(cur) > 260 {
-					cur = cur[len(cur)-260:]
-				}
-				continue
-			}
-			if len(cur) >= 5 {
-				s := string(utf16.Decode(cur))
-				lowerS := strings.ToLower(s)
-				idx := strings.Index(lowerS, ".wim")
-				if idx < 0 {
-					idx = strings.Index(lowerS, ".esd")
-				}
-				if idx >= 0 {
-					cand := strings.TrimSpace(s[:idx+4])
-					if slash := strings.IndexAny(cand, "\\/"); slash >= 0 {
-						cand = cand[slash:]
-					}
-					key := strings.ToLower(cand)
-					if _, ok := seen[key]; !ok && len(cand) >= 5 {
-						seen[key] = struct{}{}
-						out = append(out, cand)
-					}
-				}
-			}
-			cur = cur[:0]
+	walkBCDUTF16Paths(data, func(_ int, run []byte) {
+		idx := indexASCIIExt4Fold(run, ".wim")
+		if idx < 0 {
+			idx = indexASCIIExt4Fold(run, ".esd")
 		}
-	}
+		if idx < 0 {
+			return
+		}
+		cand := strings.TrimSpace(string(run[:idx+4]))
+		if slash := strings.IndexAny(cand, "\\/"); slash >= 0 {
+			cand = cand[slash:]
+		}
+		key := strings.ToLower(cand)
+		if _, ok := seen[key]; !ok && len(cand) >= 5 {
+			seen[key] = struct{}{}
+			out = append(out, cand)
+		}
+	})
 	return out
 }
 
@@ -795,52 +837,31 @@ func flattenBCDWimbootPaths(data []byte) bool {
 		return false
 	}
 	changed := false
-	for align := 0; align < 2; align++ {
-		var cur []uint16
-		runStart := align
-		flush := func() {
-			if len(cur) >= 5 {
-				s := string(utf16.Decode(cur))
-				lowerS := strings.ToLower(s)
-				if strings.HasSuffix(lowerS, ".wim") || strings.HasSuffix(lowerS, ".esd") || strings.HasSuffix(lowerS, ".sdi") {
-					if slash := strings.IndexByte(s, '\\'); slash >= 0 {
-						relPath := s[slash:]
-						if lastSlash := strings.LastIndexByte(relPath, '\\'); lastSlash > 0 {
-							dir := relPath[1:lastSlash]
-							if !isStandardWimbootDir(dir) {
-								for k := 1; k <= lastSlash; k++ {
-									if relPath[k] == '\\' {
-										byteOff := runStart + (slash+k)*2
-										data[byteOff] = '_'
-										data[byteOff+1] = 0
-										changed = true
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-			cur = cur[:0]
+	walkBCDUTF16Paths(data, func(runStart int, run []byte) {
+		if !hasASCIIExtFold(run, ".wim") && !hasASCIIExtFold(run, ".esd") && !hasASCIIExtFold(run, ".sdi") {
+			return
 		}
-		for i := align; i+1 < len(data); i += 2 {
-			u := binary.LittleEndian.Uint16(data[i : i+2])
-			if isValidWIMPathChar(u) {
-				if len(cur) == 0 {
-					runStart = i
-				}
-				cur = append(cur, u)
-				if len(cur) > 260 {
-					drop := len(cur) - 260
-					cur = cur[drop:]
-					runStart += drop * 2
-				}
-				continue
-			}
-			flush()
+		slash := bytes.IndexByte(run, '\\')
+		if slash < 0 {
+			return
 		}
-		flush()
-	}
+		relPath := run[slash:]
+		lastSlash := bytes.LastIndexByte(relPath, '\\')
+		if lastSlash <= 0 {
+			return
+		}
+		if isStandardWimbootDir(string(relPath[1:lastSlash])) {
+			return
+		}
+		for k := 1; k <= lastSlash; k++ {
+			if relPath[k] == '\\' {
+				byteOff := runStart + (slash+k)*2
+				data[byteOff] = '_'
+				data[byteOff+1] = 0
+				changed = true
+			}
+		}
+	})
 	return changed
 }
 
@@ -850,7 +871,17 @@ func containsUTF16LEFold(data []byte, needle string) bool {
 		return false
 	}
 	lower := strings.ToLower(needle)
-	for i := 0; i+nLen <= len(data); i++ {
+	firstLo := lower[0]
+	firstHi := firstLo
+	if firstHi >= 'a' && firstHi <= 'z' {
+		firstHi -= 'a' - 'A'
+	}
+	limit := len(data) - nLen
+	for i := 0; i <= limit; i++ {
+		c := data[i]
+		if (c != firstLo && c != firstHi) || data[i+1] != 0 {
+			continue
+		}
 		if matchUTF16LEASCIIFold(data[i:i+nLen], lower) {
 			return true
 		}
@@ -867,8 +898,18 @@ func replaceUTF16LEFold(data []byte, oldASCII, newASCII string) bool {
 		return false
 	}
 	lowerOld := strings.ToLower(oldASCII)
+	firstLo := lowerOld[0]
+	firstHi := firstLo
+	if firstHi >= 'a' && firstHi <= 'z' {
+		firstHi -= 'a' - 'A'
+	}
 	changed := false
-	for i := 0; i+nLen <= len(data); i++ {
+	limit := len(data) - nLen
+	for i := 0; i <= limit; i++ {
+		c := data[i]
+		if (c != firstLo && c != firstHi) || data[i+1] != 0 {
+			continue
+		}
 		if matchUTF16LEASCIIFold(data[i:i+nLen], lowerOld) {
 			for j := 0; j < len(newASCII); j++ {
 				data[i+2*j] = newASCII[j]
@@ -979,17 +1020,47 @@ func containsASCIIFold(data []byte, needle string) bool {
 	return false
 }
 
+func matchASCIIFoldAt(slice []byte, lower string) bool {
+	for j := 1; j < len(lower); j++ {
+		c := slice[j]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[j] {
+			return false
+		}
+	}
+	return true
+}
+
 func isWindowsBootMgrEFI(r io.ReaderAt, f *WinPEISOFile) bool {
 	raw, ok := readISOFileIfPrefix(r, f, []byte{'M', 'Z'}, isoMaxBootMgrBytes)
-	if !ok || len(raw) < 2 {
+	if !ok || len(raw) < 12 {
 		return false
 	}
-	if containsASCIIFold(raw, "bootmgfw.pdb") ||
-		containsASCIIFold(raw, "bootmgfw.efi") ||
-		containsASCIIFold(raw, "windows boot manager") ||
-		containsUTF16LEFold(raw, "Windows Boot Manager") ||
-		containsUTF16LEFold(raw, "bootmgfw.efi") {
-		return true
+	const (
+		aPDB = "bootmgfw.pdb"
+		aEFI = "bootmgfw.efi"
+		aWBM = "windows boot manager"
+	)
+	n := len(raw)
+	for i := 0; i < n; i++ {
+		switch raw[i] {
+		case 'b', 'B':
+			if i+len(aPDB) <= n && (matchASCIIFoldAt(raw[i:i+len(aPDB)], aPDB) || matchASCIIFoldAt(raw[i:i+len(aEFI)], aEFI)) {
+				return true
+			}
+			if i+len(aEFI)*2 <= n && raw[i+1] == 0 && matchUTF16LEASCIIFold(raw[i:i+len(aEFI)*2], aEFI) {
+				return true
+			}
+		case 'w', 'W':
+			if i+len(aWBM) <= n && matchASCIIFoldAt(raw[i:i+len(aWBM)], aWBM) {
+				return true
+			}
+			if i+len(aWBM)*2 <= n && raw[i+1] == 0 && matchUTF16LEASCIIFold(raw[i:i+len(aWBM)*2], aWBM) {
+				return true
+			}
+		}
 	}
 	return false
 }

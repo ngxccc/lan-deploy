@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 )
 
@@ -66,51 +67,65 @@ func setDataSegmentLength(bhs *[bhsSize]byte, n int) {
 
 func readPDU(r io.Reader) (*pdu, error) {
 	var p pdu
-	if _, err := io.ReadFull(r, p.bhs[:]); err != nil {
+	var scratch []byte
+	if err := readPDUInto(r, &p, &scratch); err != nil {
 		return nil, err
-	}
-	ahsLen := int(p.bhs[4]) * 4
-	if ahsLen > 4096 {
-		return nil, fmt.Errorf("iscsi: AHS length too large: %d", ahsLen)
-	}
-	if ahsLen > 0 {
-		if _, err := io.CopyN(io.Discard, r, int64(ahsLen)); err != nil {
-			return nil, err
-		}
-	}
-	dataLen := p.dataSegmentLength()
-	if dataLen > maxDataSegLength {
-		return nil, fmt.Errorf("iscsi: data segment too large: %d", dataLen)
-	}
-	if dataLen > 0 {
-		pad := (4 - (dataLen % 4)) % 4
-		buf := make([]byte, dataLen+pad)
-		if _, err := io.ReadFull(r, buf); err != nil {
-			return nil, err
-		}
-		p.data = buf[:dataLen]
 	}
 	return &p, nil
 }
 
-func writePDU(w io.Writer, bhs *[bhsSize]byte, data []byte) error {
-	setDataSegmentLength(bhs, len(data))
-	if _, err := w.Write(bhs[:]); err != nil {
+func readPDUInto(r io.Reader, dst *pdu, scratch *[]byte) error {
+	dst.data = nil
+	if _, err := io.ReadFull(r, dst.bhs[:]); err != nil {
 		return err
 	}
-	if len(data) == 0 {
-		return nil
+	ahsLen := int(dst.bhs[4]) * 4
+	if ahsLen > 4096 {
+		return fmt.Errorf("iscsi: AHS length too large: %d", ahsLen)
 	}
-	if _, err := w.Write(data); err != nil {
-		return err
-	}
-	if pad := (4 - (len(data) % 4)) % 4; pad > 0 {
-		var zeros [4]byte
-		if _, err := w.Write(zeros[:pad]); err != nil {
+	if ahsLen > 0 {
+		if _, err := io.CopyN(io.Discard, r, int64(ahsLen)); err != nil {
 			return err
 		}
 	}
+	dataLen := dst.dataSegmentLength()
+	if dataLen > maxDataSegLength {
+		return fmt.Errorf("iscsi: data segment too large: %d", dataLen)
+	}
+	if dataLen > 0 {
+		pad := (4 - (dataLen % 4)) % 4
+		need := int(dataLen + pad)
+		if cap(*scratch) < need {
+			*scratch = make([]byte, need)
+		}
+		buf := (*scratch)[:need]
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return err
+		}
+		dst.data = buf[:dataLen]
+	}
 	return nil
+}
+
+func writePDU(w io.Writer, bhs *[bhsSize]byte, data []byte) error {
+	setDataSegmentLength(bhs, len(data))
+	if len(data) == 0 {
+		_, err := w.Write(bhs[:])
+		return err
+	}
+	pad := (4 - (len(data) % 4)) % 4
+	var zeros [4]byte
+	var vecs [3][]byte
+	vecs[0] = bhs[:]
+	vecs[1] = data
+	n := 2
+	if pad > 0 {
+		vecs[2] = zeros[:pad]
+		n = 3
+	}
+	bufs := net.Buffers(vecs[:n])
+	_, err := bufs.WriteTo(w)
+	return err
 }
 
 // parseTextParams decodes NUL-separated "Key=Value" pairs from Login/Text PDUs.

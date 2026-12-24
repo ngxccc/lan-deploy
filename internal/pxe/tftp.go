@@ -3,6 +3,7 @@ package pxe
 import (
 	"bufio"
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -83,20 +84,21 @@ func (s *Service) serveTFTPConn(ctx context.Context, conn net.PacketConn) {
 			continue
 		}
 
-		rrq, err := parseTFTPRRQ(buf[:n])
-		if err != nil {
-			_, _ = conn.WriteTo(buildTFTPError(tftpErrIllegalOp, err.Error()), remoteAddr)
-			continue
-		}
-
-		atomic.AddUint64(&s.tftpRequests, 1)
-
 		select {
 		case sem <- struct{}{}:
 		default:
 			_, _ = conn.WriteTo(buildTFTPError(tftpErrUndefined, "tftp server busy"), remoteAddr)
 			continue
 		}
+
+		rrq, err := parseTFTPRRQ(buf[:n])
+		if err != nil {
+			<-sem
+			_, _ = conn.WriteTo(buildTFTPError(tftpErrIllegalOp, err.Error()), remoteAddr)
+			continue
+		}
+
+		atomic.AddUint64(&s.tftpRequests, 1)
 
 		s.wg.Add(1)
 		go func(req *tftpRRQ, peer net.Addr) {
@@ -117,14 +119,19 @@ func parseTFTPRRQ(data []byte) (*tftpRRQ, error) {
 		return nil, errors.New("unexpected opcode")
 	}
 
-	parts := bytes.Split(data[2:], []byte{0})
-	// Expect at least: filename, mode, and trailing empty element after mode's NUL.
-	if len(parts) < 3 {
+	rest := data[2:]
+	fnEnd := bytes.IndexByte(rest, 0)
+	if fnEnd < 0 {
 		return nil, errors.New("malformed rrq packet")
 	}
-
-	filename := string(parts[0])
-	mode := strings.ToLower(string(parts[1]))
+	filename := string(rest[:fnEnd])
+	rest = rest[fnEnd+1:]
+	modeEnd := bytes.IndexByte(rest, 0)
+	if modeEnd < 0 {
+		return nil, errors.New("malformed rrq packet")
+	}
+	mode := strings.ToLower(string(rest[:modeEnd]))
+	rest = rest[modeEnd+1:]
 	if filename == "" {
 		return nil, errors.New("empty filename")
 	}
@@ -139,13 +146,22 @@ func parseTFTPRRQ(data []byte) (*tftpRRQ, error) {
 	}
 
 	// RFC 2347 option pairs follow mode NUL.
-	optTokens := parts[2:]
-	for i := 0; i+1 < len(optTokens); i += 2 {
-		key := strings.ToLower(string(optTokens[i]))
-		if key == "" {
+	for len(rest) > 0 {
+		kEnd := bytes.IndexByte(rest, 0)
+		if kEnd <= 0 {
 			break
 		}
-		val := string(optTokens[i+1])
+		key := strings.ToLower(string(rest[:kEnd]))
+		rest = rest[kEnd+1:]
+		vEnd := bytes.IndexByte(rest, 0)
+		var val string
+		if vEnd < 0 {
+			val = string(rest)
+			rest = nil
+		} else {
+			val = string(rest[:vEnd])
+			rest = rest[vEnd+1:]
+		}
 		if _, exists := rrq.Options[key]; !exists {
 			rrq.OptOrder = append(rrq.OptOrder, key)
 		}
@@ -680,6 +696,7 @@ type tftpAssetCacheKey struct {
 type tftpAssetCacheEntry struct {
 	key  tftpAssetCacheKey
 	data []byte
+	elem *list.Element
 }
 
 type tftpHotPathEntry struct {
@@ -693,11 +710,13 @@ type tftpAssetFlight struct {
 	err  error
 }
 
+const tftpAssetMaxHotPaths = 512
+
 type tftpAssetCache struct {
 	mu       sync.RWMutex
-	entries  map[string]tftpAssetCacheEntry
+	entries  map[string]*tftpAssetCacheEntry
 	hotPaths map[string]tftpHotPathEntry
-	order    []string
+	order    *list.List
 	curBytes int64
 	maxBytes int64
 
@@ -709,8 +728,9 @@ var defaultTFTPAssetCache = newTFTPAssetCache(tftpAssetCacheMaxTotalBytes)
 
 func newTFTPAssetCache(maxBytes int64) *tftpAssetCache {
 	return &tftpAssetCache{
-		entries:  make(map[string]tftpAssetCacheEntry),
+		entries:  make(map[string]*tftpAssetCacheEntry),
 		hotPaths: make(map[string]tftpHotPathEntry),
+		order:    list.New(),
 		flights:  make(map[string]*tftpAssetFlight),
 		maxBytes: maxBytes,
 	}
@@ -736,6 +756,16 @@ func (c *tftpAssetCache) putHot(hotKey string, key tftpAssetCacheKey, data []byt
 		return
 	}
 	c.mu.Lock()
+	if len(c.hotPaths) >= tftpAssetMaxHotPaths {
+		for k, v := range c.hotPaths {
+			if now.After(v.expiresAt) {
+				delete(c.hotPaths, k)
+			}
+		}
+		if len(c.hotPaths) >= tftpAssetMaxHotPaths {
+			clear(c.hotPaths)
+		}
+	}
 	c.hotPaths[hotKey] = tftpHotPathEntry{
 		key:       key,
 		expiresAt: now.Add(tftpAssetHotPathTTL),
@@ -788,26 +818,29 @@ func (c *tftpAssetCache) put(key tftpAssetCacheKey, data []byte) {
 
 	if prev, ok := c.entries[key.path]; ok {
 		c.curBytes -= int64(len(prev.data))
-		delete(c.entries, key.path)
-		for i, p := range c.order {
-			if p == key.path {
-				c.order = append(c.order[:i], c.order[i+1:]...)
-				break
-			}
+		if prev.elem != nil {
+			c.order.Remove(prev.elem)
 		}
+		delete(c.entries, key.path)
 	}
 
-	for len(c.order) > 0 && c.curBytes+int64(len(data)) > c.maxBytes {
-		oldest := c.order[0]
-		c.order = c.order[1:]
+	for c.order.Len() > 0 && c.curBytes+int64(len(data)) > c.maxBytes {
+		front := c.order.Front()
+		c.order.Remove(front)
+		oldest := front.Value.(string)
 		if ent, ok := c.entries[oldest]; ok {
 			c.curBytes -= int64(len(ent.data))
 			delete(c.entries, oldest)
 		}
+		for hk, hv := range c.hotPaths {
+			if hv.key.path == oldest {
+				delete(c.hotPaths, hk)
+			}
+		}
 	}
 
-	c.entries[key.path] = tftpAssetCacheEntry{key: key, data: data}
-	c.order = append(c.order, key.path)
+	elem := c.order.PushBack(key.path)
+	c.entries[key.path] = &tftpAssetCacheEntry{key: key, data: data, elem: elem}
 	c.curBytes += int64(len(data))
 }
 

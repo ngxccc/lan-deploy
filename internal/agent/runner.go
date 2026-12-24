@@ -756,8 +756,12 @@ func (r *AgentRunner) ExecuteDeployment(
 		return nil
 	}
 
+	nicName := ""
+	if reg.NIC != nil {
+		nicName = strings.TrimSpace(reg.NIC.Name)
+	}
 	restoreStart := r.now()
-	if err := r.runRestoreStage(ctx, clientID, task, plan, restorePlan, ensurePartitioned); err != nil {
+	if err := r.runRestoreStage(ctx, clientID, task, plan, restorePlan, nicName, ensurePartitioned); err != nil {
 		return err
 	}
 	restoreDur := r.now().Sub(restoreStart) - partDur

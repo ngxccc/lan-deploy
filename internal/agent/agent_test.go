@@ -1804,7 +1804,7 @@ func TestRunEngineWithProgressPrefersPerClientNetSpeedAndLogsNetAndDisk(t *testi
 	}
 	r.now = func() time.Time { return cur }
 
-	if err := r.runEngineWithProgress(context.Background(), "client-speed", deploy.CommandSpec{Name: "partclone.ntfs"}, 8, "Streaming & restoring", netCounter); err != nil {
+	if err := r.runEngineWithProgress(context.Background(), "client-speed", deploy.CommandSpec{Name: "partclone.ntfs"}, 8, "Streaming & restoring", netCounter, nil); err != nil {
 		t.Fatalf("runEngineWithProgress: %v", err)
 	}
 

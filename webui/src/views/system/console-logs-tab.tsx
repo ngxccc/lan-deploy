@@ -3,10 +3,9 @@ import { RefreshCw, Trash2 } from "lucide-react";
 import { Button, Card, CardContent, Input, Switch } from "@/index";
 import { SectionCardHeader } from "@/components/section-card-header";
 import { SelectField } from "@/components/select-field";
-import type { ConsoleLogEntry } from "@/types/api";
+import { useConsoleLogs } from "@/lib/console-log-store";
 
 interface ConsoleLogsTabProps {
-  consoleLogs: ConsoleLogEntry[];
   active: boolean;
   onRefreshConsole: () => void;
   onClearConsole: () => void;
@@ -21,11 +20,11 @@ const LOG_LEVEL_OPTIONS = [
 ];
 
 export function ConsoleLogsTab({
-  consoleLogs,
   active,
   onRefreshConsole,
   onClearConsole,
 }: ConsoleLogsTabProps) {
+  const consoleLogs = useConsoleLogs();
   const [logSearch, setLogSearch] = useState("");
   const [logLevel, setLogLevel] = useState("all");
   const [autoScroll, setAutoScroll] = useState(true);

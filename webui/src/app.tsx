@@ -33,6 +33,7 @@ import {
 import { ClientPortal } from "@/components/client-portal";
 import { PxeStatusBadge } from "@/components/pxe-status-badge";
 import { apiRequest, formatDhcpMode, getOnlineWinCount } from "@/lib/api";
+import { consoleLogStore } from "@/lib/console-log-store";
 import { runServerAction, serverClient } from "@/lib/server-client";
 import { useAppRoute } from "@/lib/router";
 import type { AuthStatus, ClientDelta, ConsoleLogEntry, ServerSnapshot } from "@/types/api";
@@ -143,8 +144,6 @@ export function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<ServerSnapshot | null>(null);
-  const [consoleLogs, setConsoleLogs] = useState<ConsoleLogEntry[]>([]);
-  const maxConsoleEntriesRef = useRef(500);
   const snapshotRevRef = useRef<number | null>(null);
   const { section, subtab, navigate: handleNavigate } = useAppRoute();
   const [dark, setDark] = useState(() => {
@@ -184,10 +183,10 @@ export function App() {
         "/api/console/logs"
       );
       if (typeof data?.max_entries === "number" && data.max_entries > 0) {
-        maxConsoleEntriesRef.current = data.max_entries;
+        consoleLogStore.setMaxEntries(data.max_entries);
       }
       if (Array.isArray(data?.entries)) {
-        setConsoleLogs(data.entries);
+        consoleLogStore.replace(data.entries);
       }
     } catch {
       // Ignore transient console fetch errors
@@ -198,7 +197,7 @@ export function App() {
     await runServerAction(() => serverClient.clearConsoleLogs(), {
       successMessage: "Đã xóa màn hình Console Server",
       errorMessage: "Lỗi xóa Console",
-      onSuccess: () => setConsoleLogs([]),
+      onSuccess: () => consoleLogStore.clear(),
     });
   }, []);
 
@@ -305,7 +304,7 @@ export function App() {
     es.addEventListener("console", (ev) => {
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as ConsoleLogEntry;
-        setConsoleLogs((prev) => [...prev.slice(-(maxConsoleEntriesRef.current - 1)), entry]);
+        consoleLogStore.append(entry);
       } catch {
         // ignore
       }
@@ -430,7 +429,6 @@ export function App() {
               snapshot={snapshot}
               activeSubtab={subtab}
               onSubtabChange={(t) => handleNavigate("system", t)}
-              consoleLogs={consoleLogs}
               onRefreshConsole={loadConsoleLogs}
               onClearConsole={clearConsoleLogs}
               onRefreshSnapshot={loadSnapshot}

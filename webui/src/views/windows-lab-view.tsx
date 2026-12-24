@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Download, MonitorCheck, Radar, Upload } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger, toast } from "@/index";
 import { LogViewerDialog } from "@/components/log-viewer-dialog";
@@ -59,14 +59,15 @@ export function WindowsLabView({
     [agents]
   );
   const onlineCount = getOnlineWinCount(snapshot);
+  const agentIDSet = useMemo(() => new Set(agents.map((a) => a.id)), [agents]);
   const effectiveSelected = useMemo(
-    () => selectedIDs.filter((id) => agents.some((a) => a.id === id)),
-    [selectedIDs, agents]
+    () => selectedIDs.filter((id) => agentIDSet.has(id)),
+    [selectedIDs, agentIDSet]
   );
 
-  function toggleAgent(id: string) {
+  const toggleAgent = useCallback((id: string) => {
     setSelectedIDs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  }
+  }, []);
 
   function toggleAllOnline() {
     if (effectiveSelected.length === onlineAgentIDs.length && onlineAgentIDs.length > 0) {

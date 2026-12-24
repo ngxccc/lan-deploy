@@ -176,7 +176,6 @@ describe("Golden Go ServerSnapshot render smoke tests", () => {
         snapshot={snapshot}
         activeSubtab="security"
         onSubtabChange={noop}
-        consoleLogs={[]}
         onRefreshConsole={noop}
         onClearConsole={noop}
         onRefreshSnapshot={noop}

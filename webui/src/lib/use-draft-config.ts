@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DeployConfig } from "@/types/api";
 
 function stableStringify(value: unknown): string {
@@ -17,15 +17,18 @@ export function useDraftConfig(source: DeployConfig) {
   const [draft, setDraft] = useState<DeployConfig>(() => structuredClone(source));
   const [forceDirty, setForceDirty] = useState(false);
 
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+
   const sourceKey = useMemo(() => stableStringify(source), [source]);
   const draftKey = useMemo(() => stableStringify(draft), [draft]);
   const dirty = forceDirty || draftKey !== sourceKey;
 
   useEffect(() => {
     if (!dirty) {
-      setDraft(structuredClone(source));
+      setDraft(structuredClone(sourceRef.current));
     }
-  }, [source, dirty]);
+  }, [sourceKey, dirty]);
 
   function patchDraft(patch: Partial<DeployConfig>) {
     setDraft((prev) => ({ ...prev, ...patch }));

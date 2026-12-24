@@ -169,6 +169,7 @@ func DefaultWimScriptINI(extraExcludes []string) string {
 		`\Windows\Temp\*`,
 		`\Windows\Prefetch\*`,
 		`\Windows\SoftwareDistribution\Download\*`,
+		`\Windows\Logs\WindowsUpdate`,
 		`\ProgramData\USOShared\Logs`,
 		`\ProgramData\LanDeploy\*`,
 		`\Recovery\*`,

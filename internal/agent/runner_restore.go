@@ -337,7 +337,7 @@ func (e *asyncProgressEmitter) Close() {
 	<-e.done
 }
 
-var reANSIEscape = regexp.MustCompile(`(?:\[[0-9;?]*[ -/]*[@-~]|\][^]*(?:|\)|[@-Z\-_]|\([0-9A-Za-z])`)
+var reANSIEscape = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|[()][0-9A-Za-z]|[@-Z\\\\-_])")
 
 func sanitizeEngineOutputLine(line string) string {
 	cleaned := reANSIEscape.ReplaceAllString(line, "")

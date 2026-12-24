@@ -589,12 +589,14 @@ func (h *HTTPHandler) handleSMBAutoShareCaptures(w http.ResponseWriter, r *http.
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	h.queue.InvalidateSMBDetection()
 	// Persist credentials if the server did not yet have an SMB user configured.
 	if strings.TrimSpace(cfg.SMBUsername) == "" || cfg.SMBPassword == "" {
 		cfg.SMBUsername = res.Username
 		cfg.SMBPassword = res.Password
+		cfg.ClearSMBPassword = false
 		_ = h.queue.UpdateConfig(cfg)
 	}
-	h.queue.InvalidateSMBDetection()
+	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, res)
 }

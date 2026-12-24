@@ -97,3 +97,11 @@ func TestPrepareImagel32Runtime_UsesBuiltinGlibc(t *testing.T) {
 		t.Fatalf("expected imagel32LibDir=%q, got %q", libDir, runner.imagel32LibDir)
 	}
 }
+
+func TestSanitizeEngineOutputLine_StripsANSI(t *testing.T) {
+	raw := ")0[1;24r[m[39;49mProgram exiting with error code 12[K"
+	got := sanitizeEngineOutputLine(raw)
+	if got != "Program exiting with error code 12" {
+		t.Fatalf("unexpected sanitized output: %q", got)
+	}
+}

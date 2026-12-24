@@ -1,8 +1,11 @@
 package app
 
 import (
+	"context"
+	"net"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestBuildRestartArgs(t *testing.T) {
@@ -41,6 +44,26 @@ func TestBuildRestartArgs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestListenTCPWithRetrySucceedsAfterPortRelease(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	addr := occupied.Addr().String()
+
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		_ = occupied.Close()
+	}()
+
+	ln, err := listenTCPWithRetry(context.Background(), addr, 10, 25*time.Millisecond)
+	if err != nil {
+		_ = occupied.Close()
+		t.Fatalf("listenTCPWithRetry(%q) failed: %v", addr, err)
+	}
+	_ = ln.Close()
 }
 
 func TestSuggestPoolForCIDR(t *testing.T) {

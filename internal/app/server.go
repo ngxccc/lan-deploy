@@ -284,14 +284,14 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 	httpSrv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", *httpPortFlag),
 		Handler:           httpHandler,
+		BaseContext:       func(net.Listener) context.Context { return runCtx },
 		ReadHeaderTimeout: 15 * time.Second,
 		ReadTimeout:       0,
 		WriteTimeout:      0,
 		IdleTimeout:       60 * time.Second,
 	}
 
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", httpSrv.Addr)
+	ln, err := listenTCPWithRetry(ctx, httpSrv.Addr, 15, 200*time.Millisecond)
 	if err != nil {
 		_ = rtNet.Stop()
 		if firewallApplied {
@@ -338,10 +338,12 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 
 	cancelRun()
 
+	httpHandler.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("Lỗi tắt HTTP server: %v", err)
+		_ = httpSrv.Close()
 	}
 
 	if err := rtNet.Stop(); err != nil {
@@ -355,7 +357,6 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		}
 	}
 	queueMgr.CancelMulticast()
-	httpHandler.Close()
 	if machineStore != nil {
 		if err := machineStore.Close(); err != nil {
 			log.Printf("Cảnh báo flush danh bạ máy khi tắt server: %v", err)
@@ -393,6 +394,30 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 
 	log.Println("LAN Deploy đã dừng an toàn.")
 	return nil
+}
+
+func listenTCPWithRetry(ctx context.Context, addr string, attempts int, delay time.Duration) (net.Listener, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var lc net.ListenConfig
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		ln, err := lc.Listen(ctx, "tcp", addr)
+		if err == nil {
+			return ln, nil
+		}
+		lastErr = err
+		if i == attempts-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return nil, lastErr
 }
 
 func resolveStandalonePool(serverIP net.IP, startFlag, endFlag string) (net.IP, net.IP) {

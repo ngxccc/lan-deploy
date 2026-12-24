@@ -1,6 +1,6 @@
 import { Network, ScrollText, Shield } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/index";
-import type { ConsoleLogEntry, ServerSnapshot } from "@/types/api";
+import type { ServerSnapshot } from "@/types/api";
 import { ConsoleLogsTab } from "@/views/system/console-logs-tab";
 import { NetworkTab } from "@/views/system/network-tab";
 import { SecurityUpdateTab } from "@/views/system/security-update-tab";
@@ -9,7 +9,6 @@ interface SystemViewProps {
   snapshot: ServerSnapshot;
   activeSubtab: string;
   onSubtabChange: (tab: string) => void;
-  consoleLogs: ConsoleLogEntry[];
   onRefreshConsole: () => void;
   onClearConsole: () => void;
   onRefreshSnapshot: () => void;
@@ -19,7 +18,6 @@ export function SystemView({
   snapshot,
   activeSubtab,
   onSubtabChange,
-  consoleLogs,
   onRefreshConsole,
   onClearConsole,
   onRefreshSnapshot,
@@ -55,7 +53,6 @@ export function SystemView({
 
       <TabsContent value="logs" className="space-y-4">
         <ConsoleLogsTab
-          consoleLogs={consoleLogs}
           active={tabValue === "logs"}
           onRefreshConsole={onRefreshConsole}
           onClearConsole={onClearConsole}

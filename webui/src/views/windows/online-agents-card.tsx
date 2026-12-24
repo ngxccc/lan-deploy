@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import { FileText, Flame, Play, Snowflake, Trash2 } from "lucide-react";
 import {
   Badge,
@@ -40,6 +41,8 @@ export function OnlineAgentsCard({
   onDispatchAction,
   onOpenAgentLog,
 }: OnlineAgentsCardProps) {
+  const selectedSet = useMemo(() => new Set(effectiveSelected), [effectiveSelected]);
+
   return (
     <Card>
       <SectionCardHeader
@@ -111,103 +114,16 @@ export function OnlineAgentsCard({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {agents.map((a) => {
-                const reg = a.registration || ({} as typeof a.registration);
-                const uwf = getUWFBadge(reg.uwf_state);
-                const checked = effectiveSelected.includes(a.id);
-                return (
-                  <TableRow key={a.id}>
-                    <TableCell className="pr-2">
-                      <Checkbox checked={checked} onCheckedChange={() => onToggleAgent(a.id)} />
-                    </TableCell>
-                    <TableCell>
-                      <div className="font-medium">{a.display_name || reg.hostname || a.id}</div>
-                      <div className="font-mono text-xs text-muted-foreground">
-                        {reg.ip || "--"} · v{reg.agent_version || "?"}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <div className="text-xs">{reg.os_version || "--"}</div>
-                      <div className="mt-1">
-                        <Badge
-                          variant={
-                            uwf.tone === "danger"
-                              ? "destructive"
-                              : uwf.tone === "positive"
-                                ? "default"
-                                : "secondary"
-                          }
-                          className="text-[11px]"
-                        >
-                          {uwf.label}
-                        </Badge>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Badge
-                          variant={
-                            a.state === "busy"
-                              ? "default"
-                              : a.last_error
-                                ? "destructive"
-                                : "outline"
-                          }
-                        >
-                          {a.state === "busy"
-                            ? "Đang chạy"
-                            : a.state === "online"
-                              ? "Sẵn sàng"
-                              : a.state === "uninstalling"
-                                ? "Đang gỡ"
-                                : "Offline"}
-                        </Badge>
-                      </div>
-                      {a.current_step && (
-                        <div className="mt-1 max-w-lg break-words whitespace-pre-wrap text-xs text-muted-foreground">
-                          {a.current_step}
-                        </div>
-                      )}
-                      {a.state === "busy" && (
-                        <Progress
-                          value={Math.round(a.progress_percent || 0)}
-                          className="mt-1.5 h-1.5 w-40"
-                        />
-                      )}
-                      {a.last_error && (
-                        <div
-                          title={a.last_error}
-                          className="mt-1 max-w-md break-words text-xs text-destructive"
-                        >
-                          {a.last_error}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="pr-0 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={!a.has_log}
-                          onClick={() =>
-                            onOpenAgentLog(a.id, a.display_name || reg.hostname || a.id)
-                          }
-                        >
-                          <FileText className="mr-1 size-3.5" />
-                          Log
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => onDispatchAction([a.id], "uninstall")}
-                        >
-                          Gỡ
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
+              {agents.map((a) => (
+                <OnlineAgentRow
+                  key={a.id}
+                  agent={a}
+                  checked={selectedSet.has(a.id)}
+                  onToggleAgent={onToggleAgent}
+                  onDispatchAction={onDispatchAction}
+                  onOpenAgentLog={onOpenAgentLog}
+                />
+              ))}
             </TableBody>
           </Table>
         )}
@@ -215,3 +131,114 @@ export function OnlineAgentsCard({
     </Card>
   );
 }
+
+interface OnlineAgentRowProps {
+  agent: WinAgentStatus;
+  checked: boolean;
+  onToggleAgent: (id: string) => void;
+  onDispatchAction: (agentIDs: string[], action: WinAgentAction) => void;
+  onOpenAgentLog: (id: string, name: string) => void;
+}
+
+const OnlineAgentRow = memo(function OnlineAgentRow({
+  agent: a,
+  checked,
+  onToggleAgent,
+  onDispatchAction,
+  onOpenAgentLog,
+}: OnlineAgentRowProps) {
+  const reg = a.registration || ({} as typeof a.registration);
+  const uwf = getUWFBadge(reg.uwf_state);
+  return (
+    <TableRow>
+      <TableCell className="pr-2">
+        <Checkbox checked={checked} onCheckedChange={() => onToggleAgent(a.id)} />
+      </TableCell>
+      <TableCell>
+        <div className="font-medium">{a.display_name || reg.hostname || a.id}</div>
+        <div className="font-mono text-xs text-muted-foreground">
+          {reg.ip || "--"} · v{reg.agent_version || "?"}
+        </div>
+      </TableCell>
+      <TableCell>
+        <div className="text-xs">{reg.os_version || "--"}</div>
+        <div className="mt-1">
+          <Badge
+            variant={
+              uwf.tone === "danger"
+                ? "destructive"
+                : uwf.tone === "positive"
+                  ? "default"
+                  : "secondary"
+            }
+            className="text-[11px]"
+          >
+            {uwf.label}
+          </Badge>
+        </div>
+      </TableCell>
+      <TableCell>
+        <div className="flex items-center gap-2">
+          <Badge
+            variant={
+              a.state === "busy"
+                ? "default"
+                : a.last_error
+                  ? "destructive"
+                  : "outline"
+            }
+          >
+            {a.state === "busy"
+              ? "Đang chạy"
+              : a.state === "online"
+                ? "Sẵn sàng"
+                : a.state === "uninstalling"
+                  ? "Đang gỡ"
+                  : "Offline"}
+          </Badge>
+        </div>
+        {a.current_step && (
+          <div className="mt-1 max-w-lg break-words whitespace-pre-wrap text-xs text-muted-foreground">
+            {a.current_step}
+          </div>
+        )}
+        {a.state === "busy" && (
+          <Progress
+            value={Math.round(a.progress_percent || 0)}
+            className="mt-1.5 h-1.5 w-40"
+          />
+        )}
+        {a.last_error && (
+          <div
+            title={a.last_error}
+            className="mt-1 max-w-md break-words text-xs text-destructive"
+          >
+            {a.last_error}
+          </div>
+        )}
+      </TableCell>
+      <TableCell className="pr-0 text-right">
+        <div className="inline-flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!a.has_log}
+            onClick={() =>
+              onOpenAgentLog(a.id, a.display_name || reg.hostname || a.id)
+            }
+          >
+            <FileText className="mr-1 size-3.5" />
+            Log
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => onDispatchAction([a.id], "uninstall")}
+          >
+            Gỡ
+          </Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+});

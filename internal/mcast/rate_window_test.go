@@ -81,3 +81,97 @@ func TestWaveWindow_W2HeadAndTailAckNack(t *testing.T) {
 		t.Fatalf("unexpected window state after PopHead: count=%d", win.Count())
 	}
 }
+
+func TestRateController_Sustained1PctLossStaysAtCeiling(t *testing.T) {
+	const (
+		ceiling = int64(10_000_000) // 80 Mbps on a 100 Mbps link
+		minRate = int64(256 * 1024)
+	)
+	cfg := SenderConfig{
+		AdaptiveBitrate: true,
+		AckTimeout:      100 * time.Millisecond,
+		FECParity:       8,
+	}
+	rc := newRateController(cfg, ceiling, minRate, ceiling, newFECController(cfg.FECParity))
+	rc.RecordRTT(5*time.Millisecond, time.Now())
+
+	// Simulate 500 blocks with 1% random unrecovered chunk loss (1-2 chunks periodically)
+	// and sporadic pure timeouts (every 50th block). Rate must never collapse to minRate.
+	for i := 0; i < 500; i++ {
+		var retrans int64
+		if i%10 == 3 {
+			retrans = 1
+		}
+		if i%25 == 7 {
+			retrans = 2
+		}
+		hadTO := i > 0 && i%50 == 0
+		dur := 18 * time.Millisecond
+		if hadTO {
+			dur = 120 * time.Millisecond
+		}
+		rc.OnBlockComplete(128*1400, 128, 8, retrans, hadTO, dur, 5*time.Millisecond, !hadTO)
+	}
+	if got := rc.CurRateBytes(); got < 9_000_000 {
+		t.Fatalf("expected rate to stay near 10 MB/s ceiling under 1%% loss, got %d B/s", got)
+	}
+}
+
+func TestRateController_RealThrottleTo5MbpsBacksOff(t *testing.T) {
+	const (
+		ceiling   = int64(10_000_000)
+		minRate   = int64(256 * 1024)
+		linkCapBS = int64(625_000) // 5 Mbps
+	)
+	cfg := SenderConfig{
+		AdaptiveBitrate: true,
+		AckTimeout:      100 * time.Millisecond,
+		FECParity:       8,
+	}
+	rc := newRateController(cfg, ceiling, minRate, ceiling, newFECController(cfg.FECParity))
+
+	for i := 0; i < 40; i++ {
+		cur := rc.CurRateBytes()
+		var retrans int64
+		if cur > linkCapBS {
+			lossFrac := float64(cur-linkCapBS) / float64(cur)
+			retrans = int64(lossFrac * 128)
+		}
+		blockBytes := 128 * 1400
+		dur := time.Duration(float64(blockBytes) / float64(cur) * float64(time.Second))
+		rc.OnBlockComplete(blockBytes, 128, 8, retrans, false, dur, 10*time.Millisecond, true)
+	}
+	if got := rc.CurRateBytes(); got > 1_000_000 {
+		t.Fatalf("expected rate to back off below 1 MB/s on 5 Mbps throttle, got %d B/s", got)
+	}
+}
+
+func TestRateController_PureTimeoutDoesNotPolluteAndFECIgnoresTinyLoss(t *testing.T) {
+	cfg := SenderConfig{
+		AdaptiveBitrate: true,
+		AckTimeout:      100 * time.Millisecond,
+		FECParity:       8,
+	}
+	fec := newFECController(cfg.FECParity)
+	rc := newRateController(cfg, 10_000_000, 256*1024, 10_000_000, fec)
+
+	// 2 pure timeouts must not cut rate or jump FEC parity from 8 to 16.
+	for i := 0; i < 2; i++ {
+		out := rc.OnBlockComplete(128*1400, 128, 8, 0, true, 120*time.Millisecond, 0, false)
+		if out.RateChanged || rc.CurRateBytes() != 10_000_000 {
+			t.Fatalf("pure timeout %d should not cut rate, got %+v", i+1, out)
+		}
+		if fec.Parity() != 8 {
+			t.Fatalf("pure timeout %d should not step up FEC parity from 8, got %d", i+1, fec.Parity())
+		}
+	}
+	// Single 1-chunk loss (0.78%) must not step up FEC parity.
+	if p, changed := fec.RecordBlock(1, 128, false); changed || p != 8 {
+		t.Fatalf("single 1-chunk loss should keep FEC=8, got %d (changed=%v)", p, changed)
+	}
+	// 3rd consecutive pure timeout triggers a single soft x0.90 backoff.
+	out := rc.OnBlockComplete(128*1400, 128, 8, 0, true, 120*time.Millisecond, 0, false)
+	if !out.RateChanged || out.NewRate != 9_000_000 {
+		t.Fatalf("3rd consecutive pure timeout should cut rate to 9_000_000, got %+v", out)
+	}
+}

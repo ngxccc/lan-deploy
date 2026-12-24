@@ -244,25 +244,23 @@ func (c *fecController) LossEWMA() float64 {
 }
 
 // RecordBlock updates the EWMA loss controller after a completed block.
-// On any retransmission or timeout, parity steps up immediately (0 -> 4 -> 8 -> 16).
+// Parity steps up only on sustained (>2% EWMA) or heavy (>5% block) data loss rather than
+// single random chunk drops or pure control-packet timeouts.
 // After AdaptiveFECCooldown consecutive clean blocks, parity steps down (16 -> 8 -> 4 -> 0).
 func (c *fecController) RecordBlock(retransmits int64, numChunks int, hadTimeout bool) (newParity int, changed bool) {
 	sample := 0.0
 	if numChunks > 0 && retransmits > 0 {
 		sample = float64(retransmits) / float64(numChunks)
 	}
-	if hadTimeout && sample < 0.05 {
-		sample = 0.05
-	}
 	c.lossEWMA = 0.7*c.lossEWMA + 0.3*sample
 
-	if retransmits > 0 || hadTimeout {
+	if retransmits > 0 && (c.lossEWMA > 0.02 || sample > 0.05) {
 		c.cleanBlocks = 0
 		if c.levelIdx < len(adaptiveFECSteps)-1 {
 			c.levelIdx++
 			changed = true
 		}
-	} else {
+	} else if retransmits == 0 && !hadTimeout {
 		c.cleanBlocks++
 		if c.cleanBlocks >= AdaptiveFECCooldown && c.levelIdx > 0 {
 			c.cleanBlocks = 0
@@ -321,6 +319,12 @@ func (d *fecDecoder) AddParity(stripe int, payload []byte) {
 // Recover reconstructs any single missing chunk per parity stripe directly into blockData,
 // updating received and chunkLens in place. Returns the number of chunks recovered.
 func (d *fecDecoder) Recover(blockData []byte, received []bool, chunkLens []int, numChunks int) int {
+	return d.RecoverMark(blockData, received, chunkLens, nil, numChunks)
+}
+
+// RecoverMark is identical to Recover and also marks recovered chunk indices in fecRecovered
+// when non-nil so CRC mismatch handling can invalidate only parity-reconstructed chunks first.
+func (d *fecDecoder) RecoverMark(blockData []byte, received []bool, chunkLens []int, fecRecovered []bool, numChunks int) int {
 	if d.parityCount <= 0 || numChunks <= 0 {
 		return 0
 	}
@@ -389,6 +393,9 @@ func (d *fecDecoder) Recover(blockData []byte, received []bool, chunkLens []int,
 
 		chunkLens[missingIdx] = origLen
 		received[missingIdx] = true
+		if missingIdx < len(fecRecovered) {
+			fecRecovered[missingIdx] = true
+		}
 		recovered++
 	}
 	return recovered

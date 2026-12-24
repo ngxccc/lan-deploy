@@ -124,13 +124,13 @@ func NewSender(cfg SenderConfig) (*Sender, error) {
 		cfg.BlockChunks = MaxBlockChunks
 	}
 	if cfg.AckTimeout <= 0 {
-		cfg.AckTimeout = 250 * time.Millisecond
+		cfg.AckTimeout = 100 * time.Millisecond
 	}
 	if cfg.MaxBlockRetries <= 0 {
-		cfg.MaxBlockRetries = 60
+		cfg.MaxBlockRetries = 24
 	}
 	if cfg.MaxSilentRounds <= 0 {
-		cfg.MaxSilentRounds = 40
+		cfg.MaxSilentRounds = 12
 	}
 	if cfg.FECParity < 0 {
 		cfg.FECParity = 0
@@ -249,8 +249,11 @@ type receiverPeer struct {
 	addr         *net.UDPAddr
 	supportsW2   bool
 	silentRounds int
+	silentScore  float64
 	nackCount    int64
 }
+
+const maxSilentScore = 10.0
 
 // SendReader streams src (of expected size totalBytes, or 0 if unknown) over reliable UDP multicast.
 func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64) error {
@@ -275,8 +278,8 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 	minRateBytes := s.cfg.MinBitrateBytesPerSec
 	if minRateBytes <= 0 {
 		minRateBytes = ceilingBytes / 8
-		if minRateBytes < 1*1024*1024 {
-			minRateBytes = 1 * 1024 * 1024
+		if minRateBytes < 256*1024 {
+			minRateBytes = 256 * 1024
 		}
 		if minRateBytes > 10*1024*1024 {
 			minRateBytes = 10 * 1024 * 1024
@@ -303,8 +306,10 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 		return fmt.Errorf("mở socket phát Multicast (%s:%d): %w", s.cfg.GroupAddr, s.cfg.PortBase, err)
 	}
 	defer func() { _ = dataConn.Close() }()
-	if err := dataConn.SetWriteBuffer(4 << 20); err != nil {
+	if actual, clamped, err := setAndVerifyUDPBuffer(dataConn, false, 4<<20); err != nil {
 		s.log("[Multicast][Cảnh báo] SetWriteBuffer(4 MiB) trên dataConn thất bại: %v", err)
+	} else if clamped {
+		s.log("[Multicast][Cảnh báo] SO_SNDBUF trên dataConn bị kernel giới hạn: yêu cầu 4096 KiB, thực tế %d KiB (hãy tăng sysctl -w net.core.wmem_max=16777216)", actual/1024)
 	}
 
 	ctrlConn, err := net.ListenUDP("udp4", ctrlBindAddr)
@@ -312,11 +317,15 @@ func (s *Sender) SendReader(ctx context.Context, src io.Reader, totalBytes int64
 		return fmt.Errorf("mở cổng điều khiển Multicast UDP :%d: %w", s.cfg.PortBase+1, err)
 	}
 	defer func() { _ = ctrlConn.Close() }()
-	if err := ctrlConn.SetReadBuffer(256 << 10); err != nil {
+	if actual, clamped, err := setAndVerifyUDPBuffer(ctrlConn, true, 256<<10); err != nil {
 		s.log("[Multicast][Cảnh báo] SetReadBuffer(256 KiB) trên ctrlConn thất bại: %v", err)
+	} else if clamped {
+		s.log("[Multicast][Cảnh báo] SO_RCVBUF trên ctrlConn bị kernel giới hạn: yêu cầu 256 KiB, thực tế %d KiB (hãy tăng sysctl -w net.core.rmem_max=16777216)", actual/1024)
 	}
-	if err := ctrlConn.SetWriteBuffer(256 << 10); err != nil {
+	if actual, clamped, err := setAndVerifyUDPBuffer(ctrlConn, false, 256<<10); err != nil {
 		s.log("[Multicast][Cảnh báo] SetWriteBuffer(256 KiB) trên ctrlConn thất bại: %v", err)
+	} else if clamped {
+		s.log("[Multicast][Cảnh báo] SO_SNDBUF trên ctrlConn bị kernel giới hạn: yêu cầu 256 KiB, thực tế %d KiB (hãy tăng sysctl -w net.core.wmem_max=16777216)", actual/1024)
 	}
 
 	sessHash := SessionHash(s.cfg.SessionID)
@@ -731,6 +740,12 @@ rendezvousLoop:
 						rateCtrl.RecordRTT(rttSample, now)
 					}
 					peer.silentRounds = 0
+					if peer.silentScore > 0 {
+						peer.silentScore -= 0.5
+						if peer.silentScore < 0 {
+							peer.silentScore = 0
+						}
+					}
 				}
 			}
 		case PacketNack:
@@ -744,23 +759,38 @@ rendezvousLoop:
 			if peer := lookupPeer(msg.addr, addrKey, hasKey, ""); peer != nil {
 				if win.RecordNack(msg.pkt.BlockID, peer.idx, msg.pkt.Payload) {
 					peer.silentRounds = 0
+					if peer.silentScore > 0 {
+						peer.silentScore -= 0.5
+						if peer.silentScore < 0 {
+							peer.silentScore = 0
+						}
+					}
 					peer.nackCount += int64(countBits(msg.pkt.Payload))
 				}
 			}
 		}
 	}
 
+	emitBlockEndTwice := func(b *inFlightBlock) error {
+		endPkt := Packet{
+			Type:     PacketBlockEnd,
+			Flags:    b.flags,
+			BlockID:  b.blockID,
+			ChunkIdx: uint16(b.numChunks),
+			Payload:  b.endPayload,
+		}
+		if err := sendMulticast(endPkt); err != nil {
+			return err
+		}
+		_ = sendMulticast(endPkt)
+		return nil
+	}
+
 	retransmitMissing := func(b *inFlightBlock, reemitBlockEnd bool) error {
 		mm := b.missingMask[:bitmaskLen(b.numChunks)]
 		if !anyBitSet(mm) {
 			if reemitBlockEnd {
-				_ = sendMulticast(Packet{
-					Type:     PacketBlockEnd,
-					Flags:    b.flags,
-					BlockID:  b.blockID,
-					ChunkIdx: uint16(b.numChunks),
-					Payload:  b.endPayload,
-				})
+				_ = emitBlockEndTwice(b)
 			}
 			return nil
 		}
@@ -793,13 +823,7 @@ rendezvousLoop:
 			mm[i] = 0
 		}
 		if reemitBlockEnd {
-			_ = sendMulticast(Packet{
-				Type:     PacketBlockEnd,
-				Flags:    b.flags,
-				BlockID:  b.blockID,
-				ChunkIdx: uint16(b.numChunks),
-				Payload:  b.endPayload,
-			})
+			_ = emitBlockEndTwice(b)
 		}
 		return nil
 	}
@@ -863,14 +887,8 @@ rendezvousLoop:
 			}
 		}
 
-		b.endSentAt = time.Now()
-		if err := sendMulticast(Packet{
-			Type:     PacketBlockEnd,
-			Flags:    b.flags,
-			BlockID:  b.blockID,
-			ChunkIdx: uint16(b.numChunks),
-			Payload:  b.endPayload,
-		}); err != nil {
+		RecordBlockEndSent(b, time.Now())
+		if err := emitBlockEndTwice(b); err != nil {
 			broadcastAbort(err.Error())
 			return fmt.Errorf("phát gói BLOCK_END block %d: %w", b.blockID, err)
 		}
@@ -899,13 +917,17 @@ rendezvousLoop:
 			win.RecomputeAllAcked(receivers, head)
 		}
 
+		blockDur := head.txDur
+		if blockDur <= 0 {
+			blockDur = time.Since(head.blockStart)
+		}
 		outcome := rateCtrl.OnBlockComplete(
 			head.n,
 			head.numChunks,
 			head.parityCount,
 			head.retrans,
 			head.hadTimeout,
-			time.Since(head.blockStart),
+			blockDur,
 			head.blockRTT,
 			head.gotRTT,
 		)
@@ -1063,15 +1085,23 @@ rendezvousLoop:
 				break
 			}
 
-			// Track silent receivers and evict completely dead ones if other receivers are healthy.
+			// Track silent/flapping receivers and evict only when healthy quorum exists
+			// (or when a sole receiver exceeds MaxSilentRounds).
+			hasHealthyQuorum := head.ackedCount > 0
+			if len(receivers) >= 3 {
+				hasHealthyQuorum = head.ackedCount >= (len(receivers)+1)/2
+			}
 			for id, peer := range receivers {
 				if head.ackedGen[peer.idx] == head.gen || head.respGen[peer.idx] == head.roundGen {
 					continue
 				}
-				peer.silentRounds++
-				if peer.silentRounds >= s.cfg.MaxSilentRounds {
-					s.log("[Multicast][Cảnh báo] Loại máy trạm %s (%s) do mất phản hồi liên tiếp (%d vòng) tại block %d",
-						peer.id, peer.addr.String(), peer.silentRounds, head.blockID)
+				if hasHealthyQuorum || len(receivers) == 1 {
+					peer.silentRounds++
+					peer.silentScore += 1.0
+				}
+				if peer.silentRounds >= s.cfg.MaxSilentRounds || (hasHealthyQuorum && peer.silentScore >= maxSilentScore) {
+					s.log("[Multicast][Cảnh báo] Loại máy trạm %s (%s) do mất phản hồi (rounds=%d, score=%.1f) tại block %d",
+						peer.id, peer.addr.String(), peer.silentRounds, peer.silentScore, head.blockID)
 					removePeer(id, peer)
 					evictedCount++
 				}

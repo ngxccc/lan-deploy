@@ -16,6 +16,7 @@ type inFlightBlock struct {
 	endPayload  []byte
 	blockStart  time.Time
 	endSentAt   time.Time
+	txDur       time.Duration
 	retrans     int64
 	hadTimeout  bool
 	blockRTT    time.Duration
@@ -143,6 +144,8 @@ func (w *waveWindow) Push(
 	}
 	binary.BigEndian.PutUint32(b.endPayload[:4], crc)
 	b.blockStart = now
+	b.endSentAt = time.Time{}
+	b.txDur = 0
 	b.retrans = 0
 	b.hadTimeout = false
 	b.blockRTT = 0
@@ -185,13 +188,20 @@ func (w *waveWindow) RecomputeAllAcked(receivers map[string]*receiverPeer, skip 
 	}
 }
 
-// RecordAck registers a peer ACK for blockID and returns the first-round RTT sample when applicable.
+// RecordBlockEndSent freezes endSentAt and pure first-pass transmit duration before W=2 tail overlap.
+func RecordBlockEndSent(b *inFlightBlock, now time.Time) {
+	b.endSentAt = now
+	b.txDur = now.Sub(b.blockStart)
+}
+
+// RecordAck registers a peer ACK for blockID and returns the first-round RTT sample when applicable
+// (Karn's rule: skips samples from retried or timed-out blocks).
 func (w *waveWindow) RecordAck(blockID uint32, peerIdx int, now time.Time) (rttSample time.Duration, gotRTT bool, matched bool) {
 	target := w.FindByBlockID(blockID)
 	if target == nil {
 		return 0, false, false
 	}
-	if target.round == 0 && !target.gotRTT && !target.endSentAt.IsZero() {
+	if target.round == 0 && !target.hadTimeout && !target.gotRTT && !target.endSentAt.IsZero() {
 		target.blockRTT = now.Sub(target.endSentAt)
 		target.gotRTT = true
 		rttSample = target.blockRTT

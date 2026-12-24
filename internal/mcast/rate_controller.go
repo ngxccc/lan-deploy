@@ -20,10 +20,12 @@ type rateController struct {
 	ackTimeout   time.Duration
 	minRTTWindow time.Duration
 
-	cleanBlocks int
-	fecCtrl     *fecController
-	fecParity   int
-	fecFlags    uint16
+	cleanBlocks    int
+	lossEWMA       float64
+	consecTimeouts int
+	fecCtrl        *fecController
+	fecParity      int
+	fecFlags       uint16
 }
 
 type blockControlOutcome struct {
@@ -83,11 +85,11 @@ func (c *rateController) RecordRTT(sample time.Duration, now time.Time) {
 	}
 	if c.adaptive {
 		dyn := 3*c.srtt + 4*c.rttvar
-		if dyn < 35*time.Millisecond {
-			dyn = 35 * time.Millisecond
+		if dyn < 20*time.Millisecond {
+			dyn = 20 * time.Millisecond
 		}
-		if dyn > 250*time.Millisecond {
-			dyn = 250 * time.Millisecond
+		if dyn > 120*time.Millisecond {
+			dyn = 120 * time.Millisecond
 		}
 		c.ackTimeout = dyn
 	}
@@ -133,26 +135,34 @@ func (c *rateController) OnBlockComplete(
 	}
 
 	var deliveryRate int64
-	if blockDur > 0 {
+	if !hadTimeout && retrans == 0 && blockDur > 0 {
 		deliveryRate = int64(float64(blockBytes) / blockDur.Seconds())
 	}
-	blockRetPct := (float64(retrans) * 100.0) / float64(numChunks)
+	blockLoss := float64(retrans) / float64(numChunks)
+	c.lossEWMA = 0.8*c.lossEWMA + 0.2*blockLoss
+	blockRetPct := blockLoss * 100.0
 	rttRatio := 1.0
 	if c.hasRTT && c.minRTT > 0 && gotRTT {
 		rttRatio = float64(blockRTT) / float64(c.minRTT)
 	}
 	out.RetPct = blockRetPct
 	out.RTTRatio = rttRatio
+	if out.LossEWMA == 0 {
+		out.LossEWMA = c.lossEWMA
+	}
 
-	if blockRetPct > 5.0 || hadTimeout {
+	if hadTimeout && retrans == 0 {
+		c.consecTimeouts++
+	} else {
+		c.consecTimeouts = 0
+	}
+
+	if c.lossEWMA > 0.05 || blockRetPct > 10.0 || c.consecTimeouts >= 3 {
 		c.cleanBlocks = 0
-		nextRate := int64(float64(c.curRateBytes) * 0.88)
-		if deliveryRate > 0 {
-			drainTarget := int64(float64(deliveryRate) * 0.90)
-			if drainTarget > nextRate && drainTarget < c.curRateBytes {
-				nextRate = drainTarget
-			}
+		if c.consecTimeouts >= 3 {
+			c.consecTimeouts = 0
 		}
+		nextRate := int64(float64(c.curRateBytes) * 0.90)
 		if nextRate < c.minRateBytes {
 			nextRate = c.minRateBytes
 		}
@@ -162,7 +172,7 @@ func (c *rateController) OnBlockComplete(
 			out.NewRate = nextRate
 			out.BackoffLog = true
 		}
-	} else if retrans > 0 && rttRatio > 1.5 {
+	} else if c.lossEWMA > 0.02 && rttRatio > 1.5 {
 		c.cleanBlocks = 0
 		nextRate := int64(float64(c.curRateBytes) * 0.95)
 		if nextRate < c.minRateBytes {
@@ -173,12 +183,12 @@ func (c *rateController) OnBlockComplete(
 			out.RateChanged = true
 			out.NewRate = nextRate
 		}
-	} else if retrans == 0 && rttRatio <= 1.25 {
+	} else if blockRetPct <= 2.0 && rttRatio <= 1.35 && !hadTimeout {
 		c.cleanBlocks++
 		if c.cleanBlocks >= 4 && c.curRateBytes < c.ceilingBytes {
 			c.cleanBlocks = 0
 			nextRate := (c.curRateBytes * 105) / 100
-			if deliveryRate > 0 {
+			if deliveryRate > 0 && retrans == 0 {
 				probeTarget := int64(float64(deliveryRate) * 1.10)
 				if probeTarget > nextRate {
 					nextRate = probeTarget

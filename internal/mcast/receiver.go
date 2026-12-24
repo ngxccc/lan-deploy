@@ -245,8 +245,11 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			return fmt.Errorf("mở cổng nhận UDP %s:%d: %w", cfg.GroupAddr, cfg.PortBase, err)
 		}
 	}
-	if err := dataConn.SetReadBuffer(4 << 20); err != nil && cfg.Logf != nil {
-		cfg.Logf("[Multicast][Cảnh báo] SetReadBuffer(4 MiB) trên dataConn thất bại: %v", err)
+	dataActualBuf, dataClamped, dataBufErr := setAndVerifyUDPBuffer(dataConn, true, 4<<20)
+	if dataBufErr != nil && cfg.Logf != nil {
+		cfg.Logf("[Multicast][Cảnh báo] SetReadBuffer(4 MiB) trên dataConn thất bại: %v", dataBufErr)
+	} else if dataClamped && cfg.Logf != nil {
+		cfg.Logf("[Multicast][Cảnh báo] SO_RCVBUF trên dataConn bị kernel giới hạn: yêu cầu 4096 KiB, thực tế %d KiB (hãy tăng sysctl -w net.core.rmem_max=16777216)", dataActualBuf/1024)
 	}
 
 	ctrlDst := &net.UDPAddr{IP: net.ParseIP(cfg.ServerIP).To4(), Port: cfg.PortBase + 1}
@@ -255,11 +258,15 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 		_ = dataConn.Close()
 		return fmt.Errorf("kết nối cổng điều khiển Multicast %s:%d: %w", cfg.ServerIP, cfg.PortBase+1, err)
 	}
-	if err := ctrlConn.SetReadBuffer(256 << 10); err != nil && cfg.Logf != nil {
+	if actual, clamped, err := setAndVerifyUDPBuffer(ctrlConn, true, 256<<10); err != nil && cfg.Logf != nil {
 		cfg.Logf("[Multicast][Cảnh báo] SetReadBuffer(256 KiB) trên ctrlConn thất bại: %v", err)
+	} else if clamped && cfg.Logf != nil {
+		cfg.Logf("[Multicast][Cảnh báo] SO_RCVBUF trên ctrlConn bị kernel giới hạn: yêu cầu 256 KiB, thực tế %d KiB (hãy tăng sysctl -w net.core.rmem_max=16777216)", actual/1024)
 	}
-	if err := ctrlConn.SetWriteBuffer(256 << 10); err != nil && cfg.Logf != nil {
+	if actual, clamped, err := setAndVerifyUDPBuffer(ctrlConn, false, 256<<10); err != nil && cfg.Logf != nil {
 		cfg.Logf("[Multicast][Cảnh báo] SetWriteBuffer(256 KiB) trên ctrlConn thất bại: %v", err)
+	} else if clamped && cfg.Logf != nil {
+		cfg.Logf("[Multicast][Cảnh báo] SO_SNDBUF trên ctrlConn bị kernel giới hạn: yêu cầu 256 KiB, thực tế %d KiB (hãy tăng sysctl -w net.core.wmem_max=16777216)", actual/1024)
 	}
 
 	sessHash := SessionHash(cfg.SessionID)
@@ -360,7 +367,13 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 
 	// Phase 1: Send JOIN periodically until JOIN_ACK, START, or block 0 DATA arrives.
 	joinPayload := []byte(cfg.ClientID)
-	const joinFlags = FlagPipelineW2
+	var joinFlags uint16 = FlagPipelineW2
+	if dataClamped && dataActualBuf < 350*1024 {
+		joinFlags = 0
+		if cfg.Logf != nil {
+			cfg.Logf("[Multicast][Cảnh báo] Tắt pipeline W=2 do SO_RCVBUF thực tế (%d KiB) < 350 KiB", dataActualBuf/1024)
+		}
+	}
 	joinSentAt := time.Now()
 	var rttMs float64
 	sendCtrl(Packet{Type: PacketJoin, Flags: joinFlags, Payload: joinPayload})
@@ -428,24 +441,28 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	// Phase 2: Receive blocks with a 2-slot sliding window (W=2), recover via XOR FEC,
 	// verify CRC32, write to dst in order, send ACK immediately, then update stream SHA-256.
 	type rxBlockState struct {
-		active       bool
-		blockID      uint32
-		parityCount  int
-		data         []byte
-		received     []bool
-		chunkLens    []int
-		fecDec       *fecDecoder
-		hasEnd       bool
-		endNumChunks int
-		endCRC       uint32
-		endFlags     uint16
+		active        bool
+		blockID       uint32
+		parityCount   int
+		data          []byte
+		received      []bool
+		fecRecovered  []bool
+		chunkLens     []int
+		fecDec        *fecDecoder
+		hasEnd        bool
+		endNumChunks  int
+		endCRC        uint32
+		endFlags      uint16
+		crcMismatches uint8
+		lastNackAt    time.Time
 	}
 	newRXBlock := func() rxBlockState {
 		return rxBlockState{
-			data:      make([]byte, blockChunks*chunkSize),
-			received:  make([]bool, blockChunks),
-			chunkLens: make([]int, blockChunks),
-			fecDec:    newFECDecoder(fecParity, chunkSize),
+			data:         make([]byte, blockChunks*chunkSize),
+			received:     make([]bool, blockChunks),
+			fecRecovered: make([]bool, blockChunks),
+			chunkLens:    make([]int, blockChunks),
+			fecDec:       newFECDecoder(fecParity, chunkSize),
 		}
 	}
 	rxBlocks := [2]rxBlockState{newRXBlock(), newRXBlock()}
@@ -481,6 +498,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 	resetRXBlock := func(slot *rxBlockState, blockID uint32, parityCount int) {
 		for i := range slot.received {
 			slot.received[i] = false
+			slot.fecRecovered[i] = false
 			slot.chunkLens[i] = 0
 		}
 		slot.fecDec.Reset(parityCount, chunkSize)
@@ -491,6 +509,8 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 		slot.endNumChunks = 0
 		slot.endCRC = 0
 		slot.endFlags = 0
+		slot.crcMismatches = 0
+		slot.lastNackAt = time.Time{}
 	}
 
 	inWindow := func(blockID uint32) bool {
@@ -522,7 +542,7 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 		}
 		// Attempt local XOR FEC reconstruction before emitting any NACK.
 		if endFlags&FlagFECEnabled != 0 || slot.fecDec.parityCount > 0 {
-			slot.fecDec.Recover(slot.data, slot.received, slot.chunkLens, numChunks)
+			slot.fecDec.RecoverMark(slot.data, slot.received, slot.chunkLens, slot.fecRecovered, numChunks)
 		}
 
 		nackMask := nackMaskBuf[:bitmaskLen(numChunks)]
@@ -545,18 +565,48 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 		}
 		if missing {
 			slot.hasEnd = false
+			now := time.Now()
+			if !slot.lastNackAt.IsZero() && now.Sub(slot.lastNackAt) < 5*time.Millisecond {
+				return nil
+			}
+			slot.lastNackAt = now
 			nackChunks += countBits(nackMask)
 			sendCtrl(Packet{Type: PacketNack, BlockID: expectedBlock, Payload: nackMask})
 			return nil
 		}
 
 		// Verify full-block CRC32 before committing to dst.
+		// On first mismatch with FEC-recovered chunks, re-request only those chunks first.
 		assembled := slot.data[:blockByteLen]
 		if crc32.ChecksumIEEE(assembled) != wantCRC {
+			hasFECRecovered := false
+			for ci := 0; ci < numChunks && ci < len(slot.fecRecovered); ci++ {
+				if slot.fecRecovered[ci] {
+					hasFECRecovered = true
+					break
+				}
+			}
+			if slot.crcMismatches == 0 && hasFECRecovered {
+				slot.crcMismatches++
+				slot.hasEnd = false
+				for ci := 0; ci < numChunks && ci < len(slot.fecRecovered); ci++ {
+					if slot.fecRecovered[ci] {
+						slot.received[ci] = false
+						slot.fecRecovered[ci] = false
+						slot.chunkLens[ci] = 0
+						setBit(nackMask, ci)
+					}
+				}
+				slot.lastNackAt = time.Now()
+				nackChunks += countBits(nackMask)
+				sendCtrl(Packet{Type: PacketNack, BlockID: expectedBlock, Payload: nackMask})
+				return nil
+			}
 			resetRXBlock(slot, expectedBlock, blockParityFromFlags(endFlags))
 			for ci := 0; ci < numChunks; ci++ {
 				setBit(nackMask, ci)
 			}
+			slot.lastNackAt = time.Now()
 			nackChunks += numChunks
 			sendCtrl(Packet{Type: PacketNack, BlockID: expectedBlock, Payload: nackMask})
 			return nil
@@ -566,9 +616,10 @@ func ReceiveToWriter(ctx context.Context, cfg ReceiverConfig, dst io.Writer) err
 			return fmt.Errorf("ghi dữ liệu Multicast block %d: %w", expectedBlock, werr)
 		}
 		bytesWritten += int64(blockByteLen)
-		// ACK/hash decoupling: send ACK before computing SHA-256 so hashing is off the ACK critical path.
-		ackBlockID := expectedBlock
-		sendCtrl(Packet{Type: PacketAck, BlockID: ackBlockID, Payload: joinPayload})
+		// ACK/hash decoupling: send 2x ACK before computing SHA-256 so hashing is off the ACK critical path.
+		ackPkt := Packet{Type: PacketAck, BlockID: expectedBlock, Payload: joinPayload}
+		sendCtrl(ackPkt)
+		sendCtrl(ackPkt)
 		_, _ = streamHash.Write(assembled)
 
 		slot.active = false

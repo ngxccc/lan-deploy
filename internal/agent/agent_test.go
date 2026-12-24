@@ -1712,3 +1712,119 @@ func TestResolveOnDiskUEFIGUIDs_IsolatesWindowsAndESPPartitions(t *testing.T) {
 		}
 	})
 }
+
+func TestCountingReaderWindowedSpeedReflectsDropImmediately(t *testing.T) {
+	cur := time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
+	cr := &countingReader{
+		r:       strings.NewReader(""),
+		started: cur,
+		now:     func() time.Time { return cur },
+	}
+
+	// First 5 seconds: 250 MiB received -> 50 MB/s instant and avg.
+	cr.bytes = 250 * 1024 * 1024
+	cur = cur.Add(5 * time.Second)
+	w1, inst1, avg1 := cr.Sample()
+	if w1 != 250*1024*1024 || inst1 < 49.5 || inst1 > 50.5 || avg1 < 49.5 || avg1 > 50.5 {
+		t.Fatalf("window 1 got written=%d inst=%.2f avg=%.2f, want 250MiB / 50.0 / 50.0", w1, inst1, avg1)
+	}
+
+	// Next 5 seconds: only 10 MiB received -> instant drops to 2 MB/s while cumulative avg is 26 MB/s.
+	cr.bytes += 10 * 1024 * 1024
+	cur = cur.Add(5 * time.Second)
+	w2, inst2, avg2 := cr.Sample()
+	if w2 != 260*1024*1024 || inst2 < 1.9 || inst2 > 2.1 || avg2 < 25.5 || avg2 > 26.5 {
+		t.Fatalf("window 2 got written=%d inst=%.2f avg=%.2f, want 260MiB / 2.0 / 26.0", w2, inst2, avg2)
+	}
+}
+
+type streamLinesHost struct {
+	*DryRunHost
+	lines  []string
+	onLine func(i int)
+}
+
+func (h *streamLinesHost) RunStream(_ context.Context, _ deploy.CommandSpec, onLine func(string)) error {
+	for i, ln := range h.lines {
+		if h.onLine != nil {
+			h.onLine(i)
+		}
+		onLine(ln)
+	}
+	return nil
+}
+
+func TestRunEngineWithProgressPrefersPerClientNetSpeedAndLogsNetAndDisk(t *testing.T) {
+	var mu sync.Mutex
+	var updates []contract.ProgressUpdate
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var upd contract.ProgressUpdate
+		if err := json.NewDecoder(r.Body).Decode(&upd); err == nil {
+			mu.Lock()
+			updates = append(updates, upd)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cur := time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
+	netCounter := &countingReader{
+		r:       strings.NewReader(""),
+		started: cur,
+		now:     func() time.Time { return cur },
+	}
+
+	host := &streamLinesHost{
+		DryRunHost: &DryRunHost{},
+		lines: []string{
+			"Elapsed: 00:00:05, Remaining: 00:00:05, Completed: 50.0%, Rate: 95.0MB/s",
+			"Elapsed: 00:00:10, Remaining: 00:00:00, Completed: 100.0%, Rate: 90.0MB/s",
+		},
+		onLine: func(i int) {
+			cur = cur.Add(5 * time.Second)
+			if i == 0 {
+				netCounter.bytes = 50 * 1024 * 1024 // 10 MB/s net
+			} else {
+				netCounter.bytes += 15 * 1024 * 1024 // 3 MB/s net
+			}
+		},
+	}
+
+	var logs []string
+	r, err := NewRunner(RunnerConfig{
+		ServerURL:  srv.URL,
+		HTTPClient: srv.Client(),
+		Logf: func(format string, args ...interface{}) {
+			logs = append(logs, fmt.Sprintf(format, args...))
+		},
+	}, host, nil)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	r.now = func() time.Time { return cur }
+
+	if err := r.runEngineWithProgress(context.Background(), "client-speed", deploy.CommandSpec{Name: "partclone.ntfs"}, 8, "Streaming & restoring", netCounter); err != nil {
+		t.Fatalf("runEngineWithProgress: %v", err)
+	}
+
+	joinedLogs := strings.Join(logs, "\n")
+	if !strings.Contains(joinedLogs, "net 10.0 MB/s") || !strings.Contains(joinedLogs, "disk 95.0 MB/s") {
+		t.Fatalf("expected net 10.0 MB/s and disk 95.0 MB/s in logs, got:\n%s", joinedLogs)
+	}
+	if !strings.Contains(joinedLogs, "net 3.0 MB/s") || !strings.Contains(joinedLogs, "finished:") {
+		t.Fatalf("expected instant net drop to 3.0 MB/s and completion summary in logs, got:\n%s", joinedLogs)
+	}
+
+	mu.Lock()
+	gotUpdates := append([]contract.ProgressUpdate(nil), updates...)
+	mu.Unlock()
+	if len(gotUpdates) == 0 {
+		t.Fatalf("expected at least one ProgressUpdate")
+	}
+	for _, u := range gotUpdates {
+		if u.SpeedMBps > 15.0 {
+			t.Fatalf("expected ProgressUpdate SpeedMBps to report per-client net speed (<=15 MB/s), not inflated disk speed: %+v", u)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package agent
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,7 +93,7 @@ func TestPrepareImagel32Runtime_UsesBuiltinGlibc(t *testing.T) {
 
 	runner := &AgentRunner{workDir: tmp}
 	// transport is nil: if prepareImagel32Runtime attempted an HTTP download, this would panic.
-	runner.prepareImagel32Runtime(t.Context(), "http://127.0.0.1:8080/plugins/imagel32", "/tmp/bin/imagel32")
+	runner.prepareImagel32Runtime(context.Background(), "http://127.0.0.1:8080/plugins/imagel32", "/tmp/bin/imagel32")
 	if runner.imagel32LibDir != libDir {
 		t.Fatalf("expected imagel32LibDir=%q, got %q", libDir, runner.imagel32LibDir)
 	}

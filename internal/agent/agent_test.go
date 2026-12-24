@@ -1578,7 +1578,7 @@ func TestStartDeployHeartbeatSendsKeepaliveProgress(t *testing.T) {
 		t.Fatalf("NewRunner: %v", err)
 	}
 
-	stop := runner.startDeployHeartbeat(context.Background(), "client-hb-1")
+	stop := runner.startDeployHeartbeat(context.Background(), "client-hb-1", nil)
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
@@ -1600,5 +1600,32 @@ func TestStartDeployHeartbeatSendsKeepaliveProgress(t *testing.T) {
 	}
 	if got.ClientID != "client-hb-1" || got.State != "" || got.ProgressPercent != -1 || got.SpeedMBps != -1 {
 		t.Fatalf("unexpected heartbeat payload: %+v", got)
+	}
+}
+
+func TestStartDeployHeartbeat_CancelsOnHTTP409(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer srv.Close()
+
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:         srv.URL,
+		HeartbeatInterval: 10 * time.Millisecond,
+		HTTPClient:        srv.Client(),
+	}, &recordingHost{}, nil)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	taskCtx, cancelTask := context.WithCancel(context.Background())
+	defer cancelTask()
+	stop := runner.startDeployHeartbeat(taskCtx, "client-cancel-1", cancelTask)
+	defer stop()
+
+	select {
+	case <-taskCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("expected HTTP 409 heartbeat response to cancel active task context")
 	}
 }

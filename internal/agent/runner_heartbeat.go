@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -10,12 +11,13 @@ import (
 	"lan-deploy/internal/contract"
 )
 
-const defaultDeployHeartbeatInterval = 10 * time.Second
+const defaultDeployHeartbeatInterval = 5 * time.Second
 
 // startDeployHeartbeat sends lightweight periodic keepalive POSTs to /progress while an active
 // deploy or capture is running so silent stages do not trip stale-disconnect detection
-// such as disk sync, ntfsfix, or wimlib finalization.
-func (r *AgentRunner) startDeployHeartbeat(ctx context.Context, clientID string) func() {
+// (disk sync, ntfsfix, wimlib finalization) and remote operator cancellations (HTTP 409)
+// immediately abort the running imaging process.
+func (r *AgentRunner) startDeployHeartbeat(ctx context.Context, clientID string, onRemoteCancel context.CancelFunc) func() {
 	if strings.TrimSpace(clientID) == "" {
 		return func() {}
 	}
@@ -34,7 +36,13 @@ func (r *AgentRunner) startDeployHeartbeat(ctx context.Context, clientID string)
 			case <-hbCtx.Done():
 				return
 			case <-ticker.C:
-				r.sendDeployHeartbeat(hbCtx, clientID)
+				if r.sendDeployHeartbeat(hbCtx, clientID) {
+					r.log("[AGENT] Task cancelled on server (HTTP 409); aborting active process")
+					if onRemoteCancel != nil {
+						onRemoteCancel()
+					}
+					return
+				}
 			}
 		}
 	}()
@@ -44,7 +52,7 @@ func (r *AgentRunner) startDeployHeartbeat(ctx context.Context, clientID string)
 	}
 }
 
-func (r *AgentRunner) sendDeployHeartbeat(ctx context.Context, clientID string) {
+func (r *AgentRunner) sendDeployHeartbeat(ctx context.Context, clientID string) (remoteCancelled bool) {
 	hbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -54,7 +62,10 @@ func (r *AgentRunner) sendDeployHeartbeat(ctx context.Context, clientID string) 
 		SpeedMBps:       -1,
 	}
 	endpoint := fmt.Sprintf("%s%s/%s/progress", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
-	if resp, err := r.postJSON(hbCtx, endpoint, upd); err == nil {
-		_ = resp.Body.Close()
+	resp, err := r.postJSON(hbCtx, endpoint, upd)
+	if err != nil {
+		return false
 	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode == http.StatusConflict
 }

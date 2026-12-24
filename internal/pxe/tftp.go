@@ -827,7 +827,10 @@ func (c *tftpAssetCache) put(key tftpAssetCacheKey, data []byte) {
 	for c.order.Len() > 0 && c.curBytes+int64(len(data)) > c.maxBytes {
 		front := c.order.Front()
 		c.order.Remove(front)
-		oldest := front.Value.(string)
+		oldest, ok := front.Value.(string)
+		if !ok {
+			continue
+		}
 		if ent, ok := c.entries[oldest]; ok {
 			c.curBytes -= int64(len(ent.data))
 			delete(c.entries, oldest)

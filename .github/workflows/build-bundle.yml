@@ -86,21 +86,21 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
-            bootassets/vmlinuz
+            bootassets/linux/vmlinuz
             /tmp/trimmed-mods
-          key: kernel-v3-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/trim-kernel-modules.sh') }}
+          key: kernel-v4-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/trim-kernel-modules.sh') }}
 
       - name: Restore bootassets cache
         id: bootassets-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
-            bootassets/undionly.kpxe
-            bootassets/ipxe.efi
-            bootassets/wimboot
-            bootassets/shimx64.efi
-            bootassets/grubx64.efi
-          key: bootassets-v2-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/fetch-bootassets.sh') }}
+            bootassets/pxe/undionly.kpxe
+            bootassets/pxe/ipxe.efi
+            bootassets/pxe/wimboot
+            bootassets/pxe/shimx64.efi
+            bootassets/pxe/grubx64.efi
+          key: bootassets-v3-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/fetch-bootassets.sh') }}
 
       - name: Prepare APT cache & base tools
         run: |
@@ -137,15 +137,15 @@ jobs:
               dpkg-deb -x "${deb}" "${KDIR}/root"
             done
           )
-          mkdir -p bootassets
+          mkdir -p bootassets/linux
           VMLINUZ_PATH="$(ls -1t "${KDIR}/root/boot/vmlinuz-"* | head -n 1)"
           KCFG_PATH="$(ls -1t "${KDIR}/root/boot/config-"* 2>/dev/null | head -n 1 || true)"
           if [[ -n "${KCFG_PATH}" ]]; then
             echo "==> Verifying CONFIG_RD_ZSTD=y in ${KCFG_PATH}"
             grep -q '^CONFIG_RD_ZSTD=y' "${KCFG_PATH}"
           fi
-          cp -f "${VMLINUZ_PATH}" bootassets/vmlinuz
-          chmod 644 bootassets/vmlinuz
+          cp -f "${VMLINUZ_PATH}" bootassets/linux/vmlinuz
+          chmod 644 bootassets/linux/vmlinuz
           if [[ -d "${KDIR}/root/usr/lib/modules/${KVER}" && ! -d "${KDIR}/root/lib/modules/${KVER}" ]]; then
             mkdir -p "${KDIR}/root/lib"
             ln -s ../usr/lib/modules "${KDIR}/root/lib/modules"
@@ -174,8 +174,8 @@ jobs:
         id: initramfs-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: bootassets/initramfs.cpio.zst
-          key: initramfs-v6-${{ runner.os }}-${{ steps.cache-meta.outputs.go_ver }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/clientutil/**', '!internal/clientutil/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
+          path: bootassets/linux/initramfs.cpio.zst
+          key: initramfs-v7-${{ runner.os }}-${{ steps.cache-meta.outputs.go_ver }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/clientutil/**', '!internal/clientutil/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
 
       - name: Build initramfs
         if: steps.initramfs-cache.outputs.cache-hit != 'true'
@@ -195,7 +195,7 @@ jobs:
           check_elf dist/lan-deploy
           INSPECT_DIR="$(mktemp -d /tmp/isa-check.XXXXXX)"
           trap 'rm -rf "${INSPECT_DIR}"' EXIT
-          zstd -dc bootassets/initramfs.cpio.zst | (cd "${INSPECT_DIR}" && cpio -idmu --quiet \
+          zstd -dc bootassets/linux/initramfs.cpio.zst | (cd "${INSPECT_DIR}" && cpio -idmu --quiet \
             'usr/local/bin/lan-deploy' './usr/local/bin/lan-deploy' \
             'lib64/ld-linux-x86-64.so.2' './lib64/ld-linux-x86-64.so.2' \
             'lib/x86_64-linux-gnu/*' './lib/x86_64-linux-gnu/*' \
@@ -232,13 +232,13 @@ jobs:
           test -s dist/lan-deploy.exe
           test -s dist/lan-deploy-agent.exe
           test -s dist/lan-deploy
-          test -s bootassets/undionly.kpxe
-          test -s bootassets/ipxe.efi
-          test -s bootassets/wimboot
-          test -s bootassets/shimx64.efi
-          test -s bootassets/grubx64.efi
-          test -s bootassets/vmlinuz
-          test -s bootassets/initramfs.cpio.zst
+          test -s bootassets/pxe/undionly.kpxe
+          test -s bootassets/pxe/ipxe.efi
+          test -s bootassets/pxe/wimboot
+          test -s bootassets/pxe/shimx64.efi
+          test -s bootassets/pxe/grubx64.efi
+          test -s bootassets/linux/vmlinuz
+          test -s bootassets/linux/initramfs.cpio.zst
 
       - name: Upload Linux bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -434,6 +434,14 @@ jobs:
         with:
           name: bcd-templates
           path: bundle/bootassets/bcd
+
+      - name: Stage canonical bundle layout
+        run: |
+          mkdir -p bundle/bin bundle/state bundle/data/images bundle/data/captures bundle/data/uploads \
+            bundle/data/custom/plugins bundle/data/custom/winpe \
+            bundle/data/custom/postinstall/drivers bundle/data/custom/postinstall/tools bundle/data/custom/postinstall/scripts
+          cp -f bundle/dist/lan-deploy.exe bundle/lan-deploy.exe
+          cp -f bundle/dist/lan-deploy-agent.exe bundle/bin/lan-deploy-agent.exe
 
       - name: Upload bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

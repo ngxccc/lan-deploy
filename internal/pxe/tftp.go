@@ -173,7 +173,16 @@ func parseTFTPRRQ(data []byte) (*tftpRRQ, error) {
 
 func (s *Service) handleTFTPRRQ(ctx context.Context, req *tftpRRQ, peer net.Addr) {
 	var transferLC net.ListenConfig
-	transferConn, err := transferLC.ListenPacket(ctx, "udp4", ":0")
+	bindAddr := ":0"
+	if s.cfg.ServerIP != nil {
+		if ip4 := s.cfg.ServerIP.To4(); ip4 != nil && !ip4.IsUnspecified() {
+			bindAddr = net.JoinHostPort(ip4.String(), "0")
+		}
+	}
+	transferConn, err := transferLC.ListenPacket(ctx, "udp4", bindAddr)
+	if err != nil && bindAddr != ":0" {
+		transferConn, err = transferLC.ListenPacket(ctx, "udp4", ":0")
+	}
 	if err != nil {
 		s.logf("TFTP transfer socket error: %v", err)
 		return
@@ -616,6 +625,11 @@ func (s *Service) openTFTPTarget(rawName string) (io.ReadCloser, int64, uint16, 
 		return nil, 0, tftpErrAccessViolation, "access denied"
 	}
 	resolvedTarget, err := filepath.EvalSymlinks(targetPath)
+	if err != nil && os.IsNotExist(err) {
+		if ciPath, found := findTFTPPathCaseInsensitive(resolvedBase, strings.Split(cleaned, "/")); found {
+			resolvedTarget, err = filepath.EvalSymlinks(ciPath)
+		}
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, 0, tftpErrFileNotFound, "file not found"
@@ -879,4 +893,34 @@ func buildTFTPError(code uint16, msg string) []byte {
 	buf.WriteString(msg)
 	buf.WriteByte(0)
 	return buf.Bytes()
+}
+
+func findTFTPPathCaseInsensitive(baseDir string, segments []string) (string, bool) {
+	curr := baseDir
+	for _, seg := range segments {
+		entries, err := os.ReadDir(curr)
+		if err != nil {
+			return "", false
+		}
+		matched := ""
+		for _, e := range entries {
+			if e.Name() == seg {
+				matched = e.Name()
+				break
+			}
+		}
+		if matched == "" {
+			for _, e := range entries {
+				if strings.EqualFold(e.Name(), seg) {
+					matched = e.Name()
+					break
+				}
+			}
+		}
+		if matched == "" {
+			return "", false
+		}
+		curr = filepath.Join(curr, matched)
+	}
+	return curr, true
 }

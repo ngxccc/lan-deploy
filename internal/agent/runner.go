@@ -590,11 +590,18 @@ func selectTargetDisk(reg contract.ClientRegistration, requestedPath string) (co
 	return internal[0], nil
 }
 
+const transferSpeedLogInterval = 5 * time.Second
+
 type countingReader struct {
 	r       io.Reader
 	bytes   int64
 	started time.Time
 	now     func() time.Time
+
+	sampleMu   sync.Mutex
+	lastBytes  int64
+	lastSample time.Time
+	lastInst   float64
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
@@ -605,12 +612,51 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *countingReader) MBps() float64 {
-	elapsed := c.now().Sub(c.started).Seconds()
-	if elapsed <= 0 {
-		return 0
+// Sample returns total bytes read, instantaneous per-client speed (MB/s over the recent
+// sample window), and cumulative average speed (MB/s since start). Read() remains lock-free.
+func (c *countingReader) Sample() (written int64, instantMBps float64, avgMBps float64) {
+	now := c.now()
+	written = atomic.LoadInt64(&c.bytes)
+	if elapsed := now.Sub(c.started).Seconds(); elapsed > 0 {
+		avgMBps = (float64(written) / (1024 * 1024)) / elapsed
 	}
-	return (float64(atomic.LoadInt64(&c.bytes)) / (1024 * 1024)) / elapsed
+
+	c.sampleMu.Lock()
+	defer c.sampleMu.Unlock()
+	if c.lastSample.IsZero() {
+		c.lastSample = c.started
+	}
+	if dt := now.Sub(c.lastSample).Seconds(); dt >= 0.5 {
+		delta := written - c.lastBytes
+		if delta < 0 {
+			delta = 0
+		}
+		c.lastInst = (float64(delta) / (1024 * 1024)) / dt
+		c.lastBytes = written
+		c.lastSample = now
+	} else if c.lastInst == 0 {
+		c.lastInst = avgMBps
+	}
+	return written, c.lastInst, avgMBps
+}
+
+func (c *countingReader) MBps() float64 {
+	_, inst, avg := c.Sample()
+	if inst > 0 {
+		return inst
+	}
+	return avg
+}
+
+func formatTransferBytes(b int64) string {
+	const (
+		mib = 1024 * 1024
+		gib = 1024 * mib
+	)
+	if b >= gib {
+		return fmt.Sprintf("%.2f GB", float64(b)/float64(gib))
+	}
+	return fmt.Sprintf("%.1f MB", float64(b)/float64(mib))
 }
 
 // ExecuteDeployment runs the unified deployment pipeline through HostAdapter and ArtifactTransport.
@@ -851,12 +897,24 @@ func (r *AgentRunner) acquireImage(
 			CurrentStep:     fmt.Sprintf("Downloading image %s", rp.ImageFileName),
 		})
 
-		lastReport := r.now()
+		dlStart := r.now()
+		lastReport := dlStart
+		lastLog := dlStart
+		var prevReportBytes int64
+		var finalWritten int64
 		if err := r.transport.DownloadFile(ctx, r.resolveURL(task.ImageURL), localImagePath, 0o644, func(written, total int64, mbps float64) {
-			if r.now().Sub(lastReport) < time.Second {
+			finalWritten = written
+			now := r.now()
+			dt := now.Sub(lastReport).Seconds()
+			if dt < 1.0 {
 				return
 			}
-			lastReport = r.now()
+			instMBps := mbps
+			if delta := written - prevReportBytes; delta >= 0 && dt > 0 {
+				instMBps = (float64(delta) / (1024 * 1024)) / dt
+			}
+			prevReportBytes = written
+			lastReport = now
 			var pct float64 = 10
 			if total > 0 {
 				pct = 8 + (float64(written)/float64(total))*22.0
@@ -865,12 +923,28 @@ func (r *AgentRunner) acquireImage(
 				ClientID:        clientID,
 				State:           contract.StateDeploying,
 				ProgressPercent: pct,
-				SpeedMBps:       mbps,
+				SpeedMBps:       instMBps,
 				CurrentStep:     fmt.Sprintf("Downloading %s", rp.ImageFileName),
 			})
+			if now.Sub(lastLog) >= transferSpeedLogInterval {
+				lastLog = now
+				if total > 0 {
+					dlPct := (float64(written) / float64(total)) * 100.0
+					r.log("[DEPLOY] Downloading %s: %.1f%% (%s / %s) | net %.1f MB/s (avg %.1f MB/s)",
+						rp.ImageFileName, dlPct, formatTransferBytes(written), formatTransferBytes(total), instMBps, mbps)
+				} else {
+					r.log("[DEPLOY] Downloading %s: %s | net %.1f MB/s (avg %.1f MB/s)",
+						rp.ImageFileName, formatTransferBytes(written), instMBps, mbps)
+				}
+			}
 		}); err != nil {
 			runCleanup()
 			return "", func() {}, fmt.Errorf("download image: %w", err)
+		}
+		if elapsed := r.now().Sub(dlStart); finalWritten > 0 && elapsed > 0 {
+			avgMBps := (float64(finalWritten) / (1024 * 1024)) / elapsed.Seconds()
+			r.log("[DEPLOY] Download complete (%s): %s in %s (avg net %.1f MB/s)",
+				rp.ImageFileName, formatTransferBytes(finalWritten), elapsed.Round(time.Second), avgMBps)
 		}
 
 		return localImagePath, runCleanup, nil
@@ -890,12 +964,24 @@ func (r *AgentRunner) receiveMulticastFile(
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return err
 	}
-	lastReport := r.now()
+	mcStart := r.now()
+	lastReport := mcStart
+	lastLog := mcStart
+	var prevReportBytes int64
+	var finalWritten int64
 	err := r.transport.ReceiveMulticastFile(ctx, clientID, rp.Multicast, destPath, func(written, total int64, mbps float64) {
-		if r.now().Sub(lastReport) < time.Second {
+		finalWritten = written
+		now := r.now()
+		dt := now.Sub(lastReport).Seconds()
+		if dt < 1.0 {
 			return
 		}
-		lastReport = r.now()
+		instMBps := mbps
+		if delta := written - prevReportBytes; delta >= 0 && dt > 0 {
+			instMBps = (float64(delta) / (1024 * 1024)) / dt
+		}
+		prevReportBytes = written
+		lastReport = now
 		expected := total
 		if expected <= 0 {
 			expected = totalBytes
@@ -912,10 +998,31 @@ func (r *AgentRunner) receiveMulticastFile(
 			ClientID:        clientID,
 			State:           contract.StateDeploying,
 			ProgressPercent: pct,
-			SpeedMBps:       mbps,
+			SpeedMBps:       instMBps,
 			CurrentStep:     fmt.Sprintf("Receiving Multicast %s", rp.ImageFileName),
 		})
+		if now.Sub(lastLog) >= transferSpeedLogInterval {
+			lastLog = now
+			if expected > 0 {
+				mcPct := (float64(written) / float64(expected)) * 100.0
+				if mcPct > 100 {
+					mcPct = 100
+				}
+				r.log("[DEPLOY] Multicast %s: %.1f%% (%s / %s) | net %.1f MB/s (avg %.1f MB/s)",
+					rp.ImageFileName, mcPct, formatTransferBytes(written), formatTransferBytes(expected), instMBps, mbps)
+			} else {
+				r.log("[DEPLOY] Multicast %s: %s | net %.1f MB/s (avg %.1f MB/s)",
+					rp.ImageFileName, formatTransferBytes(written), instMBps, mbps)
+			}
+		}
 	})
+	if err == nil {
+		if elapsed := r.now().Sub(mcStart); finalWritten > 0 && elapsed > 0 {
+			avgMBps := (float64(finalWritten) / (1024 * 1024)) / elapsed.Seconds()
+			r.log("[DEPLOY] Multicast receive complete (%s): %s in %s (avg net %.1f MB/s)",
+				rp.ImageFileName, formatTransferBytes(finalWritten), elapsed.Round(time.Second), avgMBps)
+		}
+	}
 	if err != nil {
 		_ = os.Remove(destPath)
 		return err

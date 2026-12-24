@@ -50,7 +50,7 @@ func (r *AgentRunner) runRestoreStage(
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Multicast streaming %s", rp.ImageFileName),
 		})
-		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Multicast streaming", counter.MBps); err != nil {
+		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Multicast streaming", counter); err != nil {
 			return fmt.Errorf("multicast image restore failed: %w", err)
 		}
 		return nil
@@ -77,7 +77,7 @@ func (r *AgentRunner) runRestoreStage(
 			ProgressPercent: 8,
 			CurrentStep:     fmt.Sprintf("Streaming %s (zero staging)", rp.ImageFileName),
 		})
-		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Streaming & restoring", counter.MBps); err != nil {
+		if err := r.runEngineWithProgress(ctx, clientID, cmdSpec, 8, "Streaming & restoring", counter); err != nil {
 			return fmt.Errorf("streaming image restore failed: %w", err)
 		}
 		return nil
@@ -205,11 +205,13 @@ func (r *AgentRunner) runEngineWithProgress(
 	spec deploy.CommandSpec,
 	startPct float64,
 	stepLabel string,
-	fallbackSpeed func() float64,
+	netCounter *countingReader,
 ) error {
 	var mu sync.Mutex
 	var tailLines []string
-	lastReport := r.now()
+	startedAt := r.now()
+	lastReport := startedAt
+	lastSpeedLog := startedAt
 	lastPct := -1.0
 	lastPhase := ""
 	lastOverall := startPct
@@ -237,12 +239,9 @@ func (r *AgentRunner) runEngineWithProgress(
 			}
 			mu.Unlock()
 		}
-		pct, speed, ok := deploy.ParseProgress(line)
+		pct, engineSpeed, ok := deploy.ParseProgress(line)
 		if !ok {
 			return
-		}
-		if speed <= 0 && fallbackSpeed != nil {
-			speed = fallbackSpeed()
 		}
 		phase, phaseLabel, pStart, pSpan := resolveRestoreProgressPhase(line, stepLabel, startPct, span)
 		overall := pStart + (pct/100.0)*pSpan
@@ -252,6 +251,7 @@ func (r *AgentRunner) runEngineWithProgress(
 		shouldSend := phaseChanged || pct >= 100 || pct-lastPct >= 2.0 ||
 			(pct != lastPct && now.Sub(lastReport) >= time.Second) ||
 			now.Sub(lastReport) >= DefaultProgressHeartbeatInterval
+		shouldLogSpeed := phaseChanged || pct >= 100 || now.Sub(lastSpeedLog) >= transferSpeedLogInterval
 		if shouldSend {
 			if overall < lastOverall {
 				overall = lastOverall
@@ -259,15 +259,50 @@ func (r *AgentRunner) runEngineWithProgress(
 			lastOverall = overall
 			lastPct = pct
 			lastPhase = phase
-			lastReport = r.now()
+			lastReport = now
+		}
+		if shouldLogSpeed {
+			lastSpeedLog = now
 		}
 		mu.Unlock()
+
+		var (
+			netWritten int64
+			netInst    float64
+			netAvg     float64
+		)
+		reportedSpeed := engineSpeed
+		if netCounter != nil && (shouldSend || shouldLogSpeed) {
+			netWritten, netInst, netAvg = netCounter.Sample()
+			// Prefer actual per-client network throughput over decompressed disk write speed.
+			if netInst > 0 {
+				reportedSpeed = netInst
+			} else if netAvg > 0 {
+				reportedSpeed = netAvg
+			}
+		}
+
+		if shouldLogSpeed {
+			switch {
+			case netCounter != nil && engineSpeed > 0:
+				r.log("[DEPLOY] %s: %.1f%% | net %.1f MB/s (avg %.1f MB/s, %s) | disk %.1f MB/s",
+					phaseLabel, pct, netInst, netAvg, formatTransferBytes(netWritten), engineSpeed)
+			case netCounter != nil:
+				r.log("[DEPLOY] %s: %.1f%% | net %.1f MB/s (avg %.1f MB/s, %s)",
+					phaseLabel, pct, netInst, netAvg, formatTransferBytes(netWritten))
+			case engineSpeed > 0:
+				r.log("[DEPLOY] %s: %.1f%% | disk %.1f MB/s", phaseLabel, pct, engineSpeed)
+			default:
+				r.log("[DEPLOY] %s: %.1f%%", phaseLabel, pct)
+			}
+		}
+
 		if shouldSend {
 			progressEmit.Emit(contract.ProgressUpdate{
 				ClientID:        clientID,
 				State:           contract.StateDeploying,
 				ProgressPercent: overall,
-				SpeedMBps:       speed,
+				SpeedMBps:       reportedSpeed,
 				CurrentStep:     fmt.Sprintf("%s (%.1f%%)", phaseLabel, pct),
 			})
 		}
@@ -279,8 +314,18 @@ func (r *AgentRunner) runEngineWithProgress(
 		if tail != "" {
 			return fmt.Errorf("%w [output: %s]", err, tail)
 		}
+		return err
 	}
-	return err
+	if elapsed := r.now().Sub(startedAt); elapsed > 0 {
+		if netCounter != nil {
+			written, _, avg := netCounter.Sample()
+			r.log("[DEPLOY] %s finished: %s received in %s (avg net %.1f MB/s)",
+				stepLabel, formatTransferBytes(written), elapsed.Round(time.Second), avg)
+		} else {
+			r.log("[DEPLOY] %s finished in %s", stepLabel, elapsed.Round(time.Second))
+		}
+	}
+	return nil
 }
 
 // resolveRestoreProgressPhase splits wimlib-imagex apply's two 0..100% passes into

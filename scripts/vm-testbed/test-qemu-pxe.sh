@@ -299,13 +299,13 @@ else
             -device "${NIC_MODEL},netdev=net0,mac=${MAC_ADDR}${NIC_EXTRA}"
         )
     else
-        echo "==> Using QEMU built-in TFTP user-mode PXE sandbox (bootassets/)"
+        echo "==> Using QEMU built-in TFTP user-mode PXE sandbox (bootassets/pxe/)"
         BOOTFILE="undionly.kpxe"
         if [[ "${MODE}" == "uefi" ]]; then
             BOOTFILE="shimx64.efi"
         fi
-        if [[ ! -f "${BOOT_DIR}/${BOOTFILE}" ]]; then
-            echo "WARN: ${BOOT_DIR}/${BOOTFILE} not found. Run ./scripts/fetch-bootassets.sh first." >&2
+        if [[ ! -f "${BOOT_DIR}/pxe/${BOOTFILE}" ]]; then
+            echo "WARN: ${BOOT_DIR}/pxe/${BOOTFILE} not found. Run ./scripts/fetch-bootassets.sh first." >&2
         fi
         QEMU_ARGS+=(
             -netdev "user,id=net0,tftp=${BOOT_DIR},bootfile=${BOOTFILE}"
@@ -316,8 +316,8 @@ fi
 
 # Direct kernel+initramfs boot option for quick agent testing without DHCP/TFTP
 if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
-    if [[ ! -f "${BOOT_DIR}/vmlinuz" || ! -f "${BOOT_DIR}/initramfs.cpio.zst" ]]; then
-        echo "ERROR: Direct boot requires bootassets/vmlinuz and bootassets/initramfs.cpio.zst." >&2
+    if [[ ! -f "${BOOT_DIR}/linux/vmlinuz" || ! -f "${BOOT_DIR}/linux/initramfs.cpio.zst" ]]; then
+        echo "ERROR: Direct boot requires bootassets/linux/vmlinuz and bootassets/linux/initramfs.cpio.zst." >&2
         exit 1
     fi
     CMDLINE="console=tty0 server=${SERVER_URL}"
@@ -329,8 +329,8 @@ if [[ "${DIRECT_BOOT}" -eq 1 ]]; then
         [[ "${DRY_RUN}" -eq 1 ]] && CMDLINE="${CMDLINE} dryrun=1"
     fi
     QEMU_ARGS+=(
-        -kernel "${BOOT_DIR}/vmlinuz"
-        -initrd "${BOOT_DIR}/initramfs.cpio.zst"
+        -kernel "${BOOT_DIR}/linux/vmlinuz"
+        -initrd "${BOOT_DIR}/linux/initramfs.cpio.zst"
         -append "${CMDLINE}"
     )
 else

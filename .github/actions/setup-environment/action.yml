@@ -26,6 +26,21 @@ runs:
         check-latest: true
         cache: false
 
+    - name: Resolve Go build cache path
+      id: gocache-meta
+      shell: bash
+      run: |
+        echo "path=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+        echo "ver=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.gocache-meta.outputs.path }}
+        key: gocache-${{ runner.os }}-${{ steps.gocache-meta.outputs.ver }}-${{ hashFiles('go.mod', 'cmd/**/*.go', 'internal/**/*.go') }}
+        restore-keys: |
+          gocache-${{ runner.os }}-${{ steps.gocache-meta.outputs.ver }}-
+
     - name: Restore Web UI dist cache
       id: webui-dist-cache
       if: inputs.with-webui == 'true'

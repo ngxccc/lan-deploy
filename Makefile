@@ -56,7 +56,7 @@ test-webui:
 	cd webui && ./node_modules/.bin/tsc -p tsconfig.json --noEmit && bun test
 
 test-race:
-	go test -race -p 1 -count=1 ./internal/server ./internal/mcast ./internal/winagent ./internal/app ./internal/contract ./internal/agent ./internal/deploy ./internal/pxe ./internal/netdiag ./internal/desktop
+	go test -race -count=1 ./...
 
 vet:
 	go vet ./...

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -201,7 +202,9 @@ func (s *UploadStore) Save(meta UploadSaveMeta, r io.Reader) (contract.UploadedF
 	s.items[item.ID] = item
 	persistDir, persistList := s.snapshotForPersistLocked()
 	s.mu.Unlock()
-	_ = s.persistSnapshot(persistDir, persistList)
+	if err := s.persistSnapshot(persistDir, persistList); err != nil {
+		log.Printf("[UPLOADS] WARN: lưu metadata uploads thất bại: %v", err)
+	}
 	return item, nil
 }
 
@@ -245,7 +248,9 @@ func (s *UploadStore) List() ([]contract.UploadedFile, int64) {
 		}
 		s.mu.Unlock()
 		if changed {
-			_ = s.persistSnapshot(persistDir, persistList)
+			if err := s.persistSnapshot(persistDir, persistList); err != nil {
+				log.Printf("[UPLOADS] WARN: lưu metadata uploads sau khi dọn tệp thiếu thất bại: %v", err)
+			}
 		}
 	}
 
@@ -272,7 +277,9 @@ func (s *UploadStore) pruneIfSame(it contract.UploadedFile) {
 	}
 	s.mu.Unlock()
 	if changed {
-		_ = s.persistSnapshot(persistDir, persistList)
+		if err := s.persistSnapshot(persistDir, persistList); err != nil {
+			log.Printf("[UPLOADS] WARN: lưu metadata uploads sau khi xóa mục thất bại: %v", err)
+		}
 	}
 }
 

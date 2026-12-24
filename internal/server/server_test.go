@@ -1182,6 +1182,102 @@ func TestPostInstallLogsAPIAndLifecycle(t *testing.T) {
 	}
 }
 
+func TestClientLogsPXEAndPostInstallSeparation(t *testing.T) {
+	dir := setupTestDataDir(t, true)
+	scanner := NewScanner(dir)
+	cfg := contract.DefaultDeployConfig()
+	cfg.ImageName = "NVT.TBI"
+	qm := NewQueueManager(QueueOptions{ConfigStore: NewConfigStore(contract.DHCPModeProxy, cfg, nil), Scanner: scanner})
+	h := NewHTTPHandler(qm, scanner, HTTPOptions{HTTPPort: 8080})
+	defer h.Close()
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	reg := contract.ClientRegistration{
+		MAC:      "aa:bb:cc:dd:ee:88",
+		Model:    "Dell OptiPlex 7010",
+		Firmware: contract.FirmwareUEFI,
+		Disks:    []contract.DiskInfo{{Path: "/dev/sda", SizeBytes: 250 * 1000 * 1000 * 1000, Transport: "sata"}},
+	}
+	c := qm.RegisterClient(reg)
+	if err := qm.ApproveClient(c.ID, contract.ApproveClientRequest{TargetDisk: "/dev/sda", Hostname: "PC-08"}); err != nil {
+		t.Fatal(err)
+	}
+	// ApproveClient puts client in queued; advance to deploying as the PXE agent does.
+	if err := qm.UpdateProgress(contract.ProgressUpdate{ClientID: c.ID, State: contract.StateDeploying, ProgressPercent: 45, CurrentStep: "Đang bung ảnh"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Upload PXE client log during StateDeploying with X-Log-Source: pxe.
+	pxeReq, err := http.NewRequest(http.MethodPost, ts.URL+"/api/clients/"+c.ID+"/logs", strings.NewReader("[AGENT] Deploy start: image=NVT.TBI\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pxeReq.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	pxeReq.Header.Set(contract.HeaderClientLogSource, contract.ClientLogSourcePXE)
+	pxeResp, err := http.DefaultClient.Do(pxeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pxeResp.Body.Close()
+	if pxeResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST PXE log during deploying = %d, want 200", pxeResp.StatusCode)
+	}
+
+	// Only PXE log present -> GET returns raw PXE log without combined headers.
+	getOnlyPXE, err := http.Get(ts.URL + "/api/clients/" + c.ID + "/logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onlyPXE contract.ClientLogResponse
+	if err := json.NewDecoder(getOnlyPXE.Body).Decode(&onlyPXE); err != nil {
+		t.Fatal(err)
+	}
+	getOnlyPXE.Body.Close()
+	if onlyPXE.Log != "[AGENT] Deploy start: image=NVT.TBI\n" {
+		t.Fatalf("GET PXE-only log = %q", onlyPXE.Log)
+	}
+
+	// Advance to post_install and upload Post-Install log -> both logs must be preserved.
+	if err := qm.UpdateProgress(contract.ProgressUpdate{ClientID: c.ID, State: contract.StatePostInstall, ProgressPercent: 99, CurrentStep: "PostInstall"}); err != nil {
+		t.Fatal(err)
+	}
+	piReq, err := http.NewRequest(http.MethodPost, ts.URL+"/api/clients/"+c.ID+"/logs", strings.NewReader("[POSTINSTALL] Driver install elapsed=12.3s\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	piReq.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	piReq.Header.Set(contract.HeaderClientLogSource, contract.ClientLogSourcePostInstall)
+	piResp, err := http.DefaultClient.Do(piReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	piResp.Body.Close()
+	if piResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST Post-Install log = %d, want 200", piResp.StatusCode)
+	}
+
+	getBoth, err := http.Get(ts.URL + "/api/clients/" + c.ID + "/logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var both contract.ClientLogResponse
+	if err := json.NewDecoder(getBoth.Body).Decode(&both); err != nil {
+		t.Fatal(err)
+	}
+	getBoth.Body.Close()
+	for _, want := range []string{
+		"=== [1/2] NHẬT KÝ BUNG ẢNH (PXE CLIENT) ===",
+		"[AGENT] Deploy start: image=NVT.TBI",
+		"=== [2/2] NHẬT KÝ WINDOWS POST-INSTALL ===",
+		"[POSTINSTALL] Driver install elapsed=12.3s",
+	} {
+		if !strings.Contains(both.Log, want) {
+			t.Errorf("combined log missing %q:\n%s", want, both.Log)
+		}
+	}
+}
+
 func TestDriverModelRulesPollClientResolution(t *testing.T) {
 	dir := setupTestDataDir(t, true)
 	scanner := NewScanner(dir)

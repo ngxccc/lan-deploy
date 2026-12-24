@@ -931,8 +931,14 @@ func (q *QueueManager) PostInstallSMBShareURL(serverIP string) string {
 	return shareURL
 }
 
-// UpdateClientLog stores a bounded 64 KiB UTF-8-safe tail of a client's Windows Post-Install log.
+// UpdateClientLog stores a bounded 64 KiB UTF-8-safe tail of a client's log under the default stream.
 func (q *QueueManager) UpdateClientLog(clientID string, raw []byte) (int, bool, error) {
+	return q.UpdateClientLogWithSource(clientID, "", raw)
+}
+
+// UpdateClientLogWithSource stores a bounded 64 KiB UTF-8-safe tail of a client's
+// PXE deploy or Windows Post-Install log.
+func (q *QueueManager) UpdateClientLogWithSource(clientID, source string, raw []byte) (int, bool, error) {
 	q.mu.Lock()
 
 	c, ok := q.findClientLocked(clientID)
@@ -940,13 +946,17 @@ func (q *QueueManager) UpdateClientLog(clientID string, raw []byte) (int, bool, 
 		q.mu.Unlock()
 		return 0, false, fmt.Errorf("%w: %s", errClientNotFound, clientID)
 	}
-	if c.State != contract.StatePostInstall && c.State != contract.StateCompleted && c.State != contract.StateFailed {
+	if c.State != contract.StateDeploying &&
+		c.State != contract.StatePostDeploy &&
+		c.State != contract.StatePostInstall &&
+		c.State != contract.StateCompleted &&
+		c.State != contract.StateFailed {
 		q.mu.Unlock()
 		return 0, false, fmt.Errorf("%w (%s)", errClientLogInvalidState, c.State)
 	}
 
 	now := time.Now()
-	sizeBytes, truncated := q.logStore.Put(c.ID, raw, now)
+	sizeBytes, truncated := q.logStore.PutWithSource(c.ID, source, raw, now)
 	c.HasPostInstallLog = true
 	c.PostInstallLogUpdatedAt = &now
 	c.LastSeen = now

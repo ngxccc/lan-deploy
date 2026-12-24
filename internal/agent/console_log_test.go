@@ -157,6 +157,7 @@ func TestAgentRunnerUploadLogs(t *testing.T) {
 		gotPath      string
 		gotBody      string
 		gotMediaType string
+		gotLogSource string
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -164,6 +165,7 @@ func TestAgentRunnerUploadLogs(t *testing.T) {
 		gotPath = r.URL.Path
 		gotBody = string(body)
 		gotMediaType = r.Header.Get("Content-Type")
+		gotLogSource = r.Header.Get(contract.HeaderClientLogSource)
 		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -196,8 +198,40 @@ func TestAgentRunnerUploadLogs(t *testing.T) {
 	if !strings.HasPrefix(gotMediaType, "text/plain") {
 		t.Errorf("Content-Type = %q, want text/plain*", gotMediaType)
 	}
+	if gotLogSource != contract.ClientLogSourcePXE {
+		t.Errorf("%s = %q, want %q", contract.HeaderClientLogSource, gotLogSource, contract.ClientLogSourcePXE)
+	}
 	if !strings.Contains(gotBody, "[RESTORE] Failed: simulated error") {
 		t.Errorf("uploaded body missing expected log line:\n%s", gotBody)
+	}
+}
+
+func TestAgentRunnerUploadLogsLogsWarningOnHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":"invalid state"}`)
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	cl := NewConsoleLogger(ConsoleLoggerOptions{Primary: &out})
+	cl.Logf("[AGENT] Booted in deploy mode")
+
+	runner, err := NewRunner(RunnerConfig{
+		ServerURL:  srv.URL,
+		DryRun:     true,
+		HTTPClient: srv.Client(),
+		Console:    cl,
+	}, &DryRunHost{}, nil)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	if err := runner.UploadLogs(context.Background(), "client-42"); err == nil {
+		t.Fatalf("expected error on HTTP 409, got nil")
+	}
+	if !strings.Contains(out.String(), "[AGENT] WARN: upload client logs HTTP 409") {
+		t.Errorf("expected console warning on HTTP 409, got:\n%s", out.String())
 	}
 }
 

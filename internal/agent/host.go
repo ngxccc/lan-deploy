@@ -181,7 +181,9 @@ func (l *LiveHost) mountSMBMode(ctx context.Context, shareURL, username, passwor
 		}
 		if _, err := l.Run(ctx, spec); err == nil {
 			return func() {
-				_, _ = deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}})
+				if out, err := deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}}); err != nil {
+					l.log("[AGENT] WARN: umount %s failed: %v (%s)", mountPoint, err, strings.TrimSpace(string(out)))
+				}
 			}, nil
 		} else {
 			errs = append(errs, err.Error())
@@ -198,7 +200,9 @@ func (l *LiveHost) MountNTFS(ctx context.Context, device, mountPoint string) (fu
 		return nil, fmt.Errorf("mount NTFS %s: %w", device, err)
 	}
 	return func() {
-		_, _ = deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}})
+		if out, err := deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}}); err != nil {
+			l.log("[AGENT] WARN: umount %s failed: %v (%s)", mountPoint, err, strings.TrimSpace(string(out)))
+		}
 	}, nil
 }
 
@@ -210,7 +214,9 @@ func (l *LiveHost) MountFAT(ctx context.Context, device, mountPoint string) (fun
 		return nil, fmt.Errorf("mount FAT %s: %w", device, err)
 	}
 	return func() {
-		_, _ = deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}})
+		if out, err := deploy.RunCommand(context.Background(), deploy.CommandSpec{Name: "umount", Args: []string{mountPoint}}); err != nil {
+			l.log("[AGENT] WARN: umount %s failed: %v (%s)", mountPoint, err, strings.TrimSpace(string(out)))
+		}
 	}, nil
 }
 

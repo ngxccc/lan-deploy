@@ -560,15 +560,25 @@ func (r *AgentRunner) UploadLogs(ctx context.Context, clientID string) error {
 	endpoint := fmt.Sprintf("%s%s/%s/logs", r.serverURL, contract.RouteClientsPrefix, url.PathEscape(clientID))
 	req, err := http.NewRequestWithContext(uploadCtx, http.MethodPost, endpoint, strings.NewReader(snapshot))
 	if err != nil {
+		r.log("[AGENT] WARN: upload client logs request failed: %v", err)
 		return err
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	req.Header.Set(contract.HeaderClientLogSource, contract.ClientLogSourcePXE)
 	resp, err := r.http.Do(req)
 	if err != nil {
+		r.log("[AGENT] WARN: upload client logs failed: %v", err)
 		return err
 	}
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet := strings.TrimSpace(string(bodyBytes))
+		if snippet != "" {
+			r.log("[AGENT] WARN: upload client logs HTTP %d: %s", resp.StatusCode, snippet)
+		} else {
+			r.log("[AGENT] WARN: upload client logs HTTP %d", resp.StatusCode)
+		}
 		return fmt.Errorf("upload client logs HTTP %d", resp.StatusCode)
 	}
 	return nil

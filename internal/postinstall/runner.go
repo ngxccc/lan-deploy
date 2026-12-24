@@ -564,7 +564,11 @@ func (r *runnerState) sendLog(ctx context.Context, m contract.PostInstallManifes
 		return
 	}
 	raw, err := readLogFileTail(r.logFile, contract.MaxPostInstallLogBytes+4)
-	if err != nil || len(raw) == 0 {
+	if err != nil {
+		r.writeLog(fmt.Sprintf("WARN: cannot read log file %s for upload: %v", r.logFile, err))
+		return
+	}
+	if len(raw) == 0 {
 		return
 	}
 	trimmed := contract.TrimUTF8Tail(raw, contract.MaxPostInstallLogBytes)
@@ -579,6 +583,7 @@ func (r *runnerState) sendLog(ctx context.Context, m contract.PostInstallManifes
 		return
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	req.Header.Set(contract.HeaderClientLogSource, contract.ClientLogSourcePostInstall)
 	resp, err := r.deps.HTTPClient.Do(req)
 	if err != nil {
 		r.writeLog(fmt.Sprintf("Log upload failed: %v", err))

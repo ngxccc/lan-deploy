@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -203,7 +204,9 @@ func (h *HTTPHandler) handleSMBAutoSharePostInstall(w http.ResponseWriter, r *ht
 		cfg.SMBUsername = res.Username
 		cfg.SMBPassword = res.Password
 		cfg.ClearSMBPassword = false
-		_ = h.queue.UpdateConfig(cfg)
+		if err := h.queue.UpdateConfig(cfg); err != nil {
+			log.Printf("[SMB] WARN: lưu cấu hình SMB thất bại: %v", err)
+		}
 	}
 	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, contract.AutoShareSMBResponse{

@@ -5,21 +5,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"lan-deploy/internal/contract"
 )
 
 // RuntimeSubdirs returns the canonical relative directories inside a lan-deploy
 // runtime root (-dir), matching internal/server.Scanner and scripts/package-release.sh.
 func RuntimeSubdirs() []string {
 	return []string{
-		"images",
-		"captures",
-		"uploads",
-		filepath.Join("bootassets", "bcd"),
-		filepath.Join("custom", "plugins"),
-		filepath.Join("custom", "winpe"),
-		filepath.Join("custom", "postinstall", "drivers"),
-		filepath.Join("custom", "postinstall", "tools"),
-		filepath.Join("custom", "postinstall", "scripts"),
+		contract.BinDirRel,
+		contract.StateDirRel,
+		filepath.FromSlash(contract.BootAssetsPXEDirRel),
+		filepath.FromSlash(contract.BootAssetsLinuxDirRel),
+		filepath.FromSlash(contract.BootAssetsBCDDirRel),
+		filepath.FromSlash(contract.ImagesDirRel),
+		filepath.FromSlash(contract.CapturesDirRel),
+		filepath.FromSlash(contract.UploadsDirRel),
+		filepath.FromSlash(contract.PluginsDirRel),
+		filepath.FromSlash(contract.WinPEDirRel),
+		filepath.FromSlash(contract.PostInstallDriversDirRel),
+		filepath.FromSlash(contract.PostInstallToolsDirRel),
+		filepath.FromSlash(contract.PostInstallScriptsDirRel),
 	}
 }
 

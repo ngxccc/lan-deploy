@@ -184,7 +184,7 @@ func TestE2EConfigStorePermissionsCorruptionAndProxyDHCP(t *testing.T) {
 
 func TestE2ESafeFileTraversalSymlinkAndPermission(t *testing.T) {
 	root := t.TempDir()
-	imagesDir := filepath.Join(root, "images")
+	imagesDir := filepath.Join(root, "data", "images")
 	outsideDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(imagesDir, "nested-dir"), 0o755); err != nil {
 		t.Fatal(err)
@@ -278,7 +278,7 @@ func TestE2ESafeFileTraversalSymlinkAndPermission(t *testing.T) {
 
 func TestE2EQueueFailureRetentionSlotReleaseAndUTF8Logs(t *testing.T) {
 	root := t.TempDir()
-	imagesDir := filepath.Join(root, "images")
+	imagesDir := filepath.Join(root, "data", "images")
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +383,7 @@ func TestE2EQueueFailureRetentionSlotReleaseAndUTF8Logs(t *testing.T) {
 
 func TestE2EMulticastLaunchFailureRollsBackCleanly(t *testing.T) {
 	root := t.TempDir()
-	imagesDir := filepath.Join(root, "images")
+	imagesDir := filepath.Join(root, "data", "images")
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

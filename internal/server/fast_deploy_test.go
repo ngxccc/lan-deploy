@@ -22,7 +22,7 @@ import (
 
 func TestScannerRecognizesESDImages(t *testing.T) {
 	root := t.TempDir()
-	imgDir := filepath.Join(root, "images")
+	imgDir := filepath.Join(root, "data", "images")
 	if err := os.MkdirAll(imgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ comment=LAN Deploy Images
 
 func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 	root := t.TempDir()
-	imgDir := filepath.Join(root, "images")
+	imgDir := filepath.Join(root, "data", "images")
 	_ = os.MkdirAll(imgDir, 0o755)
 	_ = os.WriteFile(filepath.Join(imgDir, "win11.wim"), []byte("WIM"), 0o644)
 
@@ -219,7 +219,7 @@ func TestSMBCredentialsPreserveMaskClearAndPollDelivery(t *testing.T) {
 
 func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 	root := t.TempDir()
-	imgDir := filepath.Join(root, "images")
+	imgDir := filepath.Join(root, "data", "images")
 	_ = os.MkdirAll(imgDir, 0o755)
 	_ = os.WriteFile(filepath.Join(imgDir, "lab.img.zst"), []byte("ZST-DATA"), 0o644)
 
@@ -381,7 +381,7 @@ func TestMulticastWaveAutoStartForceStartAndCancel(t *testing.T) {
 
 func TestMulticastLaunchFailureRollsBackClientsToQueued(t *testing.T) {
 	root := t.TempDir()
-	imgDir := filepath.Join(root, "images")
+	imgDir := filepath.Join(root, "data", "images")
 	_ = os.MkdirAll(imgDir, 0o755)
 	_ = os.WriteFile(filepath.Join(imgDir, "lab.img.zst"), []byte("ZST-DATA"), 0o644)
 

@@ -82,7 +82,7 @@ func RunDoctor(opts DoctorOptions) DoctorReport {
 	}
 
 	// 2. Images directory check.
-	imagesDir := filepath.Join(root, "images")
+	imagesDir := filepath.Join(root, filepath.FromSlash(contract.ImagesDirRel))
 	if fi, err := os.Stat(imagesDir); err == nil && fi.IsDir() {
 		entries, _ := os.ReadDir(imagesDir)
 		rep.Checks = append(rep.Checks, DoctorCheck{
@@ -154,6 +154,7 @@ func RunDoctor(opts DoctorOptions) DoctorReport {
 
 func checkWindowsRunnerBinary(root, goos string) DoctorCheck {
 	candidates := []string{
+		filepath.Join(root, filepath.FromSlash(contract.AgentExeRel)),
 		filepath.Join(root, "dist", contract.PostInstallWindowsExeName),
 		filepath.Join(root, contract.PostInstallWindowsExeName),
 	}
@@ -174,7 +175,7 @@ func checkWindowsRunnerBinary(root, goos string) DoctorCheck {
 	return DoctorCheck{
 		Name:   "windows_runner",
 		Status: "warn",
-		Detail: "lan-deploy-agent.exe not found under dist/ or workspace root (needed for Windows Post-Install staging)",
+		Detail: "lan-deploy-agent.exe not found under bin/, dist/, or workspace root (needed for Windows Post-Install staging)",
 	}
 }
 

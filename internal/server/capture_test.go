@@ -27,8 +27,8 @@ func TestValidateCaptureOutputName(t *testing.T) {
 
 func TestPromoteCapturedWIM(t *testing.T) {
 	root := t.TempDir()
-	capDir := filepath.Join(root, "captures")
-	imgDir := filepath.Join(root, "images")
+	capDir := filepath.Join(root, "data", "captures")
+	imgDir := filepath.Join(root, "data", "images")
 	if err := os.MkdirAll(capDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -58,8 +58,8 @@ func TestPromoteCapturedWIM(t *testing.T) {
 
 func TestCaptureModeHardSafetyLockAndPromote(t *testing.T) {
 	root := t.TempDir()
-	imgDir := filepath.Join(root, "images")
-	capDir := filepath.Join(root, "captures")
+	imgDir := filepath.Join(root, "data", "images")
+	capDir := filepath.Join(root, "data", "captures")
 	if err := os.MkdirAll(imgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

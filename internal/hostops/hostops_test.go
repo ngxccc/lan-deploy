@@ -76,7 +76,7 @@ func TestRemoveWindowsFirewallRulesLocaleIndependentVietnamese(t *testing.T) {
 
 func TestRunDoctorChecksWorkspaceAssets(t *testing.T) {
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "images"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "data", "images"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	bcdDir := filepath.Join(root, "bootassets", "bcd")

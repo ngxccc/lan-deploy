@@ -78,7 +78,7 @@ func TestBroadcastSnapshotSkipsWhenNoSSEClientsAndCoalescesBursts(t *testing.T) 
 
 func TestScannerFindImageFastPathAndCaseFallback(t *testing.T) {
 	dir := t.TempDir()
-	imagesDir := filepath.Join(dir, "images")
+	imagesDir := filepath.Join(dir, "data", "images")
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
 		t.Fatalf("mkdir images: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestScannerFindImageFastPathAndCaseFallback(t *testing.T) {
 
 func TestQueueSnapshotAndPollClientConcurrentRaceSafety(t *testing.T) {
 	dir := t.TempDir()
-	imagesDir := filepath.Join(dir, "images")
+	imagesDir := filepath.Join(dir, "data", "images")
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
 		t.Fatalf("mkdir images: %v", err)
 	}

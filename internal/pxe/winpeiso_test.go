@@ -214,7 +214,7 @@ func TestInspectWinPEISO_StandardAndAnhdvLayouts(t *testing.T) {
 
 		script := GenerateWinPEWimbootIPXE("192.168.50.1", 8080, "anhdv-boot-free-27.1.0.iso", "efi", plan, "", "")
 		for _, want := range []string{
-			"kernel http://192.168.50.1:8080/boot/assets/wimboot",
+			"kernel http://192.168.50.1:8080/boot/assets/pxe/wimboot",
 			"initrd --name BCD http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=efi%2Fmicrosoft%2Fboot%2Fbcd&uefi_bcd=1 BCD",
 			"initrd --name boot.sdi http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=boot%2Fboot.sdi boot.sdi",
 			"initrd --name wim_w11x64.wim http://192.168.50.1:8080/boot/winpe-iso/anhdv-boot-free-27.1.0.iso/file?path=wim%2Fw11x64.wim wim_w11x64.wim",
@@ -463,7 +463,7 @@ func TestInspectWinPEISO_NHVBootRenamedSDIByMagic(t *testing.T) {
 	for _, plat := range []string{"pcbios", "efi"} {
 		script := GenerateWinPEWimbootIPXE("192.168.1.200", 8080, "NHV-BOOT-2026-V2600-EXTREME.iso", plat, plan, "bootmgr.exe", "")
 		for _, want := range []string{
-			"kernel http://192.168.1.200:8080/boot/assets/wimboot",
+			"kernel http://192.168.1.200:8080/boot/assets/pxe/wimboot",
 			"initrd --name nhvboot http://192.168.1.200:8080/boot/winpe-iso/NHV-BOOT-2026-V2600-EXTREME.iso/file?path=boot%2Fnhvboot nhvboot || goto failed",
 			"initrd --name nhv_nhv-wpe.wim http://192.168.1.200:8080/boot/winpe-iso/NHV-BOOT-2026-V2600-EXTREME.iso/file?path=nhv%2Fnhv-wpe.wim nhv_nhv-wpe.wim || goto failed",
 		} {

@@ -182,7 +182,7 @@ func TestNetworkUnicastSmartConcurrencyThrottle(t *testing.T) {
 
 func TestNetworkMulticastKickAndRetryForceUnicast(t *testing.T) {
 	tmpDir := t.TempDir()
-	imgDir := filepath.Join(tmpDir, "images")
+	imgDir := filepath.Join(tmpDir, "data", "images")
 	if err := os.MkdirAll(imgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

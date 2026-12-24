@@ -228,10 +228,10 @@ func TestDownloadTeraByteImagelDual_AndCPUAVXFallback(t *testing.T) {
 	defer origin.Close()
 
 	rootDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(rootDir, "images"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(rootDir, "data", "images"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(rootDir, "images", "WIN10.TBI"), []byte("tbi"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(rootDir, "data", "images", "WIN10.TBI"), []byte("tbi"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

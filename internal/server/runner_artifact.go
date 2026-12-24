@@ -97,11 +97,13 @@ func (r *WindowsRunnerResolver) candidates() []runnerCandidate {
 		}
 	}
 	if r.rootDir != "" {
+		add(filepath.Join(r.rootDir, filepath.FromSlash(contract.AgentExeRel)), "bin")
 		add(filepath.Join(r.rootDir, "dist", contract.PostInstallWindowsExeName), "dist")
 		add(filepath.Join(r.rootDir, contract.PostInstallWindowsExeName), "workspace")
 	}
 
 	if exePath != "" {
+		add(filepath.Join(filepath.Dir(exePath), filepath.FromSlash(contract.AgentExeRel)), "bin")
 		add(filepath.Join(filepath.Dir(exePath), contract.PostInstallWindowsExeName), "sibling")
 	}
 

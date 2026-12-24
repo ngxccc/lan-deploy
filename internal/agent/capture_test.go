@@ -254,12 +254,36 @@ func TestCaptureLowRAMThreadCapAndStreamProgress(t *testing.T) {
 		t.Fatalf("expected auto threads when RAM unknown, got %d", got)
 	}
 
+	// zstd thread cap is decoupled from memory-heavy wimlib LZMS: 4 GiB gets -T2 even for max (-9).
+	if got := zstdCaptureWorkerThreads(2*gib, "max"); got != 1 {
+		t.Fatalf("expected 1 zstd thread on 2 GiB host, got %d", got)
+	}
+	if got := zstdCaptureWorkerThreads(4*gib, "max"); got != 2 {
+		t.Fatalf("expected 2 zstd threads for max on 4 GiB host, got %d", got)
+	}
+	if got := zstdCaptureWorkerThreads(4*gib, "lzx"); got != 2 {
+		t.Fatalf("expected 2 zstd threads for lzx on 4 GiB host, got %d", got)
+	}
+	if got := zstdCaptureWorkerThreads(4*gib, "xpress"); got != 0 {
+		t.Fatalf("expected auto zstd threads for xpress on 4 GiB host, got %d", got)
+	}
+	if got := zstdCaptureWorkerThreads(8*gib, "max"); got != 0 {
+		t.Fatalf("expected auto zstd threads on 8 GiB host, got %d", got)
+	}
+
 	specMid, err := BuildPartcloneCaptureCommand("/dev/sda1", "/mnt/captures/nec.img.zst", "lzx", 4*gib)
 	if err != nil {
 		t.Fatalf("BuildPartcloneCaptureCommand(4GiB lzx): %v", err)
 	}
 	if got := strings.Join(specMid.Args, " "); got != "-T2 -3 -f -o /mnt/captures/nec.img.zst" {
 		t.Fatalf("expected -T2 -3 on 4 GiB partclone lzx, got %q", got)
+	}
+	specMax, err := BuildPartcloneCaptureCommand("/dev/sda1", "/mnt/captures/nec.img.zst", "max", 4*gib)
+	if err != nil {
+		t.Fatalf("BuildPartcloneCaptureCommand(4GiB max): %v", err)
+	}
+	if got := strings.Join(specMax.Args, " "); got != "-T2 -9 -f -o /mnt/captures/nec.img.zst" {
+		t.Fatalf("expected -T2 -9 on 4 GiB partclone max, got %q", got)
 	}
 
 	// Default compression is XPRESS without forced --check.
@@ -468,4 +492,107 @@ func TestRunCaptureStreamPartcloneBitmapPhaseDoesNotPin99(t *testing.T) {
 	if last.ProgressPercent < 98.9 || last.ProgressPercent > 99.1 {
 		t.Errorf("final capture progress = %.1f%%, want 99.0%%", last.ProgressPercent)
 	}
+}
+
+type swapCleanMockHost struct {
+	streamCaptureMockHost
+	runFn func(ctx context.Context, spec deploy.CommandSpec) ([]byte, error)
+}
+
+func (m *swapCleanMockHost) Run(ctx context.Context, spec deploy.CommandSpec) ([]byte, error) {
+	if m.runFn != nil {
+		return m.runFn(ctx, spec)
+	}
+	return nil, nil
+}
+
+func TestCleanPartcloneSwapFiles(t *testing.T) {
+	t.Run("removes case-insensitive pagefile and swapfile without remove_hiberfile", func(t *testing.T) {
+		var cmds []string
+		var mountedDir string
+		host := &swapCleanMockHost{
+			runFn: func(_ context.Context, spec deploy.CommandSpec) ([]byte, error) {
+				cmds = append(cmds, spec.Name+" "+strings.Join(spec.Args, " "))
+				if spec.Name == "ntfs-3g" {
+					mountedDir = spec.Args[len(spec.Args)-1]
+					if err := os.WriteFile(filepath.Join(mountedDir, "Pagefile.sys"), []byte("page"), 0o600); err != nil {
+						return nil, err
+					}
+					if err := os.WriteFile(filepath.Join(mountedDir, "swapfile.SYS"), []byte("swap"), 0o600); err != nil {
+						return nil, err
+					}
+					if err := os.WriteFile(filepath.Join(mountedDir, "keep.txt"), []byte("keep"), 0o600); err != nil {
+						return nil, err
+					}
+				}
+				if spec.Name == "umount" {
+					for _, gone := range []string{"Pagefile.sys", "swapfile.SYS"} {
+						if _, err := os.Stat(filepath.Join(mountedDir, gone)); !os.IsNotExist(err) {
+							t.Errorf("expected %s to be deleted before umount", gone)
+						}
+					}
+					if _, err := os.Stat(filepath.Join(mountedDir, "keep.txt")); err != nil {
+						t.Errorf("expected keep.txt to remain untouched: %v", err)
+					}
+				}
+				return nil, nil
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{ServerURL: "http://127.0.0.1:8080", WorkDir: t.TempDir(), Mode: contract.AgentModeCapture}, host, nil)
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		if err := runner.cleanPartcloneSwapFiles(context.Background(), "/dev/sda3"); err != nil {
+			t.Fatalf("cleanPartcloneSwapFiles: %v", err)
+		}
+		if len(cmds) != 2 {
+			t.Fatalf("expected [ntfs-3g, umount], got %v", cmds)
+		}
+		if strings.Contains(cmds[0], "remove_hiberfile") {
+			t.Fatalf("must not pass remove_hiberfile: %s", cmds[0])
+		}
+		if !strings.HasPrefix(cmds[0], "ntfs-3g -o rw /dev/sda3 ") {
+			t.Fatalf("unexpected mount command: %s", cmds[0])
+		}
+		if !strings.HasPrefix(cmds[1], "umount ") {
+			t.Fatalf("unexpected umount command: %s", cmds[1])
+		}
+	})
+
+	t.Run("rw mount failure logs warning and skips without aborting", func(t *testing.T) {
+		host := &swapCleanMockHost{
+			runFn: func(_ context.Context, spec deploy.CommandSpec) ([]byte, error) {
+				if spec.Name == "ntfs-3g" {
+					return []byte("ntfs dirty"), os.ErrPermission
+				}
+				t.Fatalf("unexpected command after mount failure: %s", spec.Name)
+				return nil, nil
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{ServerURL: "http://127.0.0.1:8080", WorkDir: t.TempDir(), Mode: contract.AgentModeCapture}, host, nil)
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		if err := runner.cleanPartcloneSwapFiles(context.Background(), "/dev/sda3"); err != nil {
+			t.Fatalf("expected nil on mount failure, got %v", err)
+		}
+	})
+
+	t.Run("umount failure aborts capture", func(t *testing.T) {
+		host := &swapCleanMockHost{
+			runFn: func(_ context.Context, spec deploy.CommandSpec) ([]byte, error) {
+				if spec.Name == "umount" {
+					return []byte("target is busy"), os.ErrInvalid
+				}
+				return nil, nil
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{ServerURL: "http://127.0.0.1:8080", WorkDir: t.TempDir(), Mode: contract.AgentModeCapture}, host, nil)
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		if err := runner.cleanPartcloneSwapFiles(context.Background(), "/dev/sda3"); err == nil {
+			t.Fatal("expected error when umount fails")
+		}
+	})
 }

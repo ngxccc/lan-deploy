@@ -421,10 +421,9 @@ const (
 	midRAMThresholdBytes     uint64 = 4 * 1024 * 1024 * 1024
 )
 
-// captureWorkerThreads returns the compression worker thread cap for a given host RAM
-// size and codec (0 means auto/all CPUs). Only memory-heavy codecs (LZMS solid / zstd -9)
-// or <= 2 GiB hosts are capped to 1 thread; 4 GiB hosts get 2 threads for LZX/zstd -3
-// and full concurrency for lightweight XPRESS/zstd -1.
+// captureWorkerThreads returns the wimlib compression worker thread cap for a given host RAM
+// size and codec (0 means auto/all CPUs). Memory-heavy LZMS solid or <= 2 GiB hosts are capped
+// to 1 thread; 4 GiB hosts get 2 threads for LZX and full concurrency for lightweight XPRESS.
 func captureWorkerThreads(ramBytes uint64, compression string) int {
 	if ramBytes == 0 || ramBytes > midRAMThresholdBytes {
 		return 0
@@ -442,6 +441,79 @@ func captureWorkerThreads(ramBytes uint64, compression string) int {
 	}
 }
 
+// zstdCaptureWorkerThreads returns the zstd worker thread cap for a given host RAM size and
+// compression preset (0 means auto/all CPUs). Unlike wimlib LZMS --solid, zstd -9 uses much less
+// memory per thread (~15-25 MiB), so 4 GiB hosts can safely run 2 threads.
+func zstdCaptureWorkerThreads(ramBytes uint64, compression string) int {
+	if ramBytes == 0 || ramBytes > midRAMThresholdBytes {
+		return 0
+	}
+	if ramBytes <= veryLowRAMThresholdBytes {
+		return 1
+	}
+	switch strings.ToLower(strings.TrimSpace(compression)) {
+	case "max", "lzms", "lzx", "std":
+		return 2
+	default:
+		return 0
+	}
+}
+
+func buildZstdCaptureArgs(compression string, ramBytes uint64) []string {
+	zstdLevel := "-1"
+	switch strings.ToLower(strings.TrimSpace(compression)) {
+	case "lzx", "std":
+		zstdLevel = "-3"
+	case "max", "lzms":
+		zstdLevel = "-9"
+	}
+	threadsFlag := "-T0"
+	if capThreads := zstdCaptureWorkerThreads(ramBytes, compression); capThreads > 0 {
+		threadsFlag = fmt.Sprintf("-T%d", capThreads)
+	}
+	return []string{threadsFlag, zstdLevel}
+}
+
+// cleanPartcloneSwapFiles mounts an NTFS partition read-write (without remove_hiberfile, since
+// hiberfil.sys is already rejected by validateLinuxPartition) and removes root-level transient
+// pagefile.sys and swapfile.sys before block-level partclone capture. If mounting RW fails, it logs
+// a warning and returns nil so capture still proceeds; if umount fails, it returns an error to
+// prevent cloning a mounted RW filesystem.
+func (r *AgentRunner) cleanPartcloneSwapFiles(ctx context.Context, partPath string) error {
+	mntDir, err := os.MkdirTemp(r.workDir, "swapclean-*")
+	if err != nil {
+		r.log("[CAPTURE] WARN: skip swapfile cleanup for %s: mkdir temp mount failed: %v", partPath, err)
+		return nil
+	}
+	defer func() { _ = os.RemoveAll(mntDir) }()
+
+	if out, err := r.host.Run(ctx, deploy.CommandSpec{Name: "ntfs-3g", Args: []string{"-o", "rw", partPath, mntDir}}); err != nil {
+		r.log("[CAPTURE] WARN: skip swapfile cleanup for %s (rw mount failed): %v (%s)", partPath, err, strings.TrimSpace(string(out)))
+		return nil
+	}
+
+	var removed []string
+	for _, name := range []string{"pagefile.sys", "swapfile.sys"} {
+		resolved, exists, resErr := deploy.ResolvePathCaseInsensitive(mntDir, name)
+		if resErr != nil || !exists {
+			continue
+		}
+		if rmErr := os.Remove(resolved); rmErr != nil {
+			r.log("[CAPTURE] WARN: failed to remove %s on %s: %v", name, partPath, rmErr)
+			continue
+		}
+		removed = append(removed, name)
+	}
+
+	if out, err := r.host.Run(ctx, deploy.CommandSpec{Name: "umount", Args: []string{mntDir}}); err != nil {
+		return fmt.Errorf("unmount %s after swapfile cleanup failed (refusing to run partclone on mounted RW NTFS): %w (%s)", partPath, err, strings.TrimSpace(string(out)))
+	}
+	if len(removed) > 0 {
+		r.log("[CAPTURE] Removed transient swap file(s) from %s before partclone: %s", partPath, strings.Join(removed, ", "))
+	}
+	return nil
+}
+
 // BuildPartcloneCaptureCommand builds the block-level NTFS capture command via partclone.ntfs.
 // Outputs ending in .img.zst are streamed through zstd without creating an intermediate file.
 func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string, ramBytes uint64) (deploy.CommandSpec, error) {
@@ -454,20 +526,10 @@ func BuildPartcloneCaptureCommand(sourcePartPath, outputFile, compression string
 		return deploy.CommandSpec{}, fmt.Errorf("partclone capture: output file is required")
 	}
 	if strings.HasSuffix(strings.ToLower(out), ".img.zst") {
-		zstdLevel := "-1"
-		switch strings.ToLower(strings.TrimSpace(compression)) {
-		case "lzx", "std":
-			zstdLevel = "-3"
-		case "max", "lzms":
-			zstdLevel = "-9"
-		}
-		threadsFlag := "-T0"
-		if capThreads := captureWorkerThreads(ramBytes, compression); capThreads > 0 {
-			threadsFlag = fmt.Sprintf("-T%d", capThreads)
-		}
+		args := append(buildZstdCaptureArgs(compression, ramBytes), "-f", "-o", out)
 		return deploy.CommandSpec{
 			Name: "zstd",
-			Args: []string{threadsFlag, zstdLevel, "-f", "-o", out},
+			Args: args,
 			PipeFrom: &deploy.CommandSpec{
 				Name: "partclone.ntfs",
 				Args: []string{"-c", "-s", src, "-o", "-"},
@@ -495,20 +557,10 @@ func BuildPartcloneStreamCaptureCommand(sourcePartPath, outputName, compression 
 		return deploy.CommandSpec{}, fmt.Errorf("partclone stream capture: stdout writer is required")
 	}
 	if strings.HasSuffix(strings.ToLower(out), ".img.zst") {
-		zstdLevel := "-1"
-		switch strings.ToLower(strings.TrimSpace(compression)) {
-		case "lzx", "std":
-			zstdLevel = "-3"
-		case "max", "lzms":
-			zstdLevel = "-9"
-		}
-		threadsFlag := "-T0"
-		if capThreads := captureWorkerThreads(ramBytes, compression); capThreads > 0 {
-			threadsFlag = fmt.Sprintf("-T%d", capThreads)
-		}
+		args := append(buildZstdCaptureArgs(compression, ramBytes), "-c")
 		return deploy.CommandSpec{
 			Name:         "zstd",
-			Args:         []string{threadsFlag, zstdLevel, "-c"},
+			Args:         args,
 			StdoutWriter: stdoutWriter,
 			PipeFrom: &deploy.CommandSpec{
 				Name: "partclone.ntfs",
@@ -634,8 +686,12 @@ func (r *AgentRunner) ExecuteCapture(
 		restoreDirty := tuneCaptureDirtyWriteback(reg.RAMBytes)
 		defer restoreDirty()
 	}
-	if capThreads := captureWorkerThreads(reg.RAMBytes, task.Compression); capThreads > 0 {
-		r.log("[CAPTURE] RAM-aware thread cap (%d MiB, %s): limiting compression to %d thread(s)", reg.RAMBytes/(1024*1024), strings.ToUpper(task.Compression), capThreads)
+	threadCap := captureWorkerThreads(reg.RAMBytes, task.Compression)
+	if task.Engine == contract.EnginePartclone {
+		threadCap = zstdCaptureWorkerThreads(reg.RAMBytes, task.Compression)
+	}
+	if threadCap > 0 {
+		r.log("[CAPTURE] RAM-aware thread cap (%d MiB, %s): limiting compression to %d thread(s)", reg.RAMBytes/(1024*1024), strings.ToUpper(task.Compression), threadCap)
 	}
 
 	outFile := filepath.Join(smbMount, task.OutputName)
@@ -673,6 +729,11 @@ func (r *AgentRunner) ExecuteCapture(
 	}
 
 	if task.Engine == contract.EnginePartclone {
+		if !r.dryRun {
+			if err := r.cleanPartcloneSwapFiles(ctx, part.Path); err != nil {
+				return err
+			}
+		}
 		spec, err := BuildPartcloneCaptureCommand(part.Path, outFile, task.Compression, reg.RAMBytes)
 		if err != nil {
 			return err
@@ -882,8 +943,13 @@ func (r *AgentRunner) executePartcloneHTTPStream(
 	report func(pct float64, step string),
 ) error {
 	uploadURL := r.resolveURL(task.StreamUploadURL)
-	if capThreads := captureWorkerThreads(reg.RAMBytes, task.Compression); capThreads > 0 {
-		r.log("[CAPTURE] RAM-aware thread cap (%d MiB, %s): limiting compression to %d thread(s)", reg.RAMBytes/(1024*1024), strings.ToUpper(task.Compression), capThreads)
+	if capThreads := zstdCaptureWorkerThreads(reg.RAMBytes, task.Compression); capThreads > 0 {
+		r.log("[CAPTURE] RAM-aware zstd thread cap (%d MiB, %s): limiting compression to %d thread(s)", reg.RAMBytes/(1024*1024), strings.ToUpper(task.Compression), capThreads)
+	}
+	if !r.dryRun {
+		if err := r.cleanPartcloneSwapFiles(ctx, part.Path); err != nil {
+			return err
+		}
 	}
 	report(15, fmt.Sprintf("Đang stream HTTP capture %s -> %s (partclone)...", part.Path, task.OutputName))
 

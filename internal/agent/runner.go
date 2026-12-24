@@ -622,7 +622,9 @@ func (r *AgentRunner) ExecuteDeployment(
 	serverUnixTime int64,
 	pollReceivedAt time.Time,
 ) error {
-	stopHeartbeat := r.startDeployHeartbeat(ctx, clientID)
+	ctx, cancelTask := context.WithCancel(ctx)
+	defer cancelTask()
+	stopHeartbeat := r.startDeployHeartbeat(ctx, clientID, cancelTask)
 	defer stopHeartbeat()
 
 	fw := task.Firmware

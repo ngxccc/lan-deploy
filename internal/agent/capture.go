@@ -568,7 +568,9 @@ func (r *AgentRunner) ExecuteCapture(
 	if task == nil {
 		return fmt.Errorf("nil capture task")
 	}
-	stopHeartbeat := r.startDeployHeartbeat(ctx, clientID)
+	ctx, cancelTask := context.WithCancel(ctx)
+	defer cancelTask()
+	stopHeartbeat := r.startDeployHeartbeat(ctx, clientID, cancelTask)
 	defer stopHeartbeat()
 
 	report := func(pct float64, step string) {

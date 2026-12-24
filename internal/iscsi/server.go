@@ -167,6 +167,7 @@ type sessionState struct {
 	tsih              uint16
 	maxRecvDataSegLen int
 	readBuf           []byte
+	reqBuf            []byte
 }
 
 func (s *Server) serveConn(conn net.Conn) {
@@ -181,9 +182,10 @@ func (s *Server) serveConn(conn net.Conn) {
 		}
 	}()
 
+	var req pdu
 	for {
 		_ = conn.SetDeadline(time.Now().Add(connIdleTimeout))
-		req, err := readPDU(conn)
+		err := readPDUInto(conn, &req, &sess.reqBuf)
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 				var netErr net.Error
@@ -194,7 +196,7 @@ func (s *Server) serveConn(conn net.Conn) {
 			return
 		}
 
-		if err := sess.handlePDU(req); err != nil {
+		if err := sess.handlePDU(&req); err != nil {
 			if errors.Is(err, errSessionLogout) {
 				return
 			}
@@ -495,9 +497,14 @@ func (st *sessionState) handleSCSICmd(req *pdu) error {
 	binary.BigEndian.PutUint32(respBHS[28:32], st.expCmdSN)
 	binary.BigEndian.PutUint32(respBHS[32:36], st.expCmdSN+64)
 
+	var senseBuf [2 + 18]byte
 	var sensePayload []byte
 	if len(res.sense) > 0 {
-		sensePayload = make([]byte, 2+len(res.sense))
+		if 2+len(res.sense) <= len(senseBuf) {
+			sensePayload = senseBuf[:2+len(res.sense)]
+		} else {
+			sensePayload = make([]byte, 2+len(res.sense))
+		}
 		binary.BigEndian.PutUint16(sensePayload[0:2], uint16(len(res.sense)))
 		copy(sensePayload[2:], res.sense)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -220,7 +221,7 @@ func (r *AgentRunner) runEngineWithProgress(
 	progressEmit := r.startAsyncProgressEmitter(ctx)
 	defer progressEmit.Close()
 	err := r.host.RunStream(ctx, spec, func(line string) {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
+		if trimmed := sanitizeEngineOutputLine(line); trimmed != "" {
 			mu.Lock()
 			if len(tailLines) == 0 || tailLines[len(tailLines)-1] != trimmed {
 				tailLines = append(tailLines, trimmed)
@@ -334,4 +335,17 @@ func (e *asyncProgressEmitter) Emit(upd contract.ProgressUpdate) {
 func (e *asyncProgressEmitter) Close() {
 	close(e.ch)
 	<-e.done
+}
+
+var reANSIEscape = regexp.MustCompile(`(?:\[[0-9;?]*[ -/]*[@-~]|\][^]*(?:|\)|[@-Z\-_]|\([0-9A-Za-z])`)
+
+func sanitizeEngineOutputLine(line string) string {
+	cleaned := reANSIEscape.ReplaceAllString(line, "")
+	cleaned = strings.Map(func(r rune) rune {
+		if r < 0x20 && r != '	' {
+			return -1
+		}
+		return r
+	}, cleaned)
+	return strings.TrimSpace(cleaned)
 }

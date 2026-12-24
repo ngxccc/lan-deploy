@@ -100,7 +100,7 @@ func TestPrepareImagel32Runtime_UsesBuiltinGlibc(t *testing.T) {
 }
 
 func TestSanitizeEngineOutputLine_StripsANSI(t *testing.T) {
-	raw := ")0[1;24r[m[39;49mProgram exiting with error code 12[K"
+	raw := "\x1b)0\x1b[1;24r\x1b[m\x1b[39;49mProgram exiting with error code 12\x1b[K"
 	got := sanitizeEngineOutputLine(raw)
 	if got != "Program exiting with error code 12" {
 		t.Fatalf("unexpected sanitized output: %q", got)

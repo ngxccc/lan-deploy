@@ -27,7 +27,7 @@ INIT_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/init"
 UDHCPC_SCRIPT="${INITRAMFS_SCRIPTS_DIR}/udhcpc.script"
 HIVEXREGEDIT_SRC="${INITRAMFS_SCRIPTS_DIR}/hivexregedit.c"
 HIVEXGET_SRC="${INITRAMFS_SCRIPTS_DIR}/hivexget.c"
-OUT_DIR="${ROOT_DIR}/bootassets"
+OUT_DIR="${ROOT_DIR}/bootassets/linux"
 OUT_FILE="${OUT_DIR}/initramfs.cpio.zst"
 
 METHOD="auto"

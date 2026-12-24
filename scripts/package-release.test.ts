@@ -7,18 +7,18 @@ const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const SCRIPT_PATH = path.join(REPO_ROOT, "scripts", "package-release.sh");
 
 const REQUIRED_BUNDLE_FILES = [
-  "dist/lan-deploy.exe",
-  "dist/lan-deploy-agent.exe",
+  "lan-deploy.exe",
+  "bin/lan-deploy-agent.exe",
   "dist/lan-deploy",
-  "bootassets/initramfs.cpio.zst",
-  "bootassets/vmlinuz",
+  "bootassets/linux/initramfs.cpio.zst",
+  "bootassets/linux/vmlinuz",
   "bootassets/bcd/bcd_uefi.template",
   "bootassets/bcd/bcd_legacy.template",
-  "bootassets/shimx64.efi",
-  "bootassets/grubx64.efi",
-  "bootassets/undionly.kpxe",
-  "bootassets/ipxe.efi",
-  "bootassets/wimboot",
+  "bootassets/pxe/shimx64.efi",
+  "bootassets/pxe/grubx64.efi",
+  "bootassets/pxe/undionly.kpxe",
+  "bootassets/pxe/ipxe.efi",
+  "bootassets/pxe/wimboot",
 ];
 
 function createFixtureBundle(tmpDir: string): string {
@@ -138,8 +138,8 @@ esac
 
       const lines = fs.readFileSync(logFile, "utf8").trim().split("\n");
       const uploadLines = lines.filter((l) => l.startsWith("release upload "));
-      // 14 unique assets (13 in ASSETS + SHA256SUMS.txt) + 2 failed retries for lan-deploy.exe = 16
-      expect(uploadLines.length).toBe(16);
+      // 15 unique assets (13 in ASSETS + release-manifest.json + SHA256SUMS.txt) + 2 failed retries for lan-deploy.exe = 17
+      expect(uploadLines.length).toBe(17);
       expect(uploadLines[uploadLines.length - 1]).toContain(" SHA256SUMS.txt ");
       expect(lines[lines.length - 1]).toStartWith("release edit latest ");
     } finally {

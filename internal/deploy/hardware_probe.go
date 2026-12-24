@@ -504,4 +504,3 @@ func probeSingleNTFSHostname(parentCtx context.Context, ntfsBin, hivexBin, partP
 	}
 	return ""
 }
-

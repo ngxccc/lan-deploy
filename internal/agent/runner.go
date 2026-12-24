@@ -42,22 +42,22 @@ type RunnerConfig struct {
 
 // AgentRunner runs the client deploy and capture lifecycle over HostAdapter and ArtifactTransport.
 type AgentRunner struct {
-	serverURL         string
-	serverHost        string
-	workDir           string
-	imagel32LibDir    string
-	mode              contract.AgentMode
-	mockFirmware      string
-	dryRun            bool
-	pollInterval      time.Duration
-	retryInterval     time.Duration
-	heartbeatInterval time.Duration
-	http              *http.Client
-	host              HostAdapter
-	transport         ArtifactTransport
-	now               func() time.Time
-	logf              func(string, ...interface{})
-	console           *ConsoleLogger
+	serverURL          string
+	serverHost         string
+	workDir            string
+	imagel32LibDir     string
+	mode               contract.AgentMode
+	mockFirmware       string
+	dryRun             bool
+	pollInterval       time.Duration
+	retryInterval      time.Duration
+	heartbeatInterval  time.Duration
+	http               *http.Client
+	host               HostAdapter
+	transport          ArtifactTransport
+	now                func() time.Time
+	logf               func(string, ...interface{})
+	console            *ConsoleLogger
 	bootNICName        string
 	cachedCaptureParts []LinuxPartitionCandidate
 }

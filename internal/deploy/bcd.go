@@ -353,40 +353,58 @@ func InstallBootloader(
 				log("[WARN] efibootmgr not found in PATH; relying on EFI/Boot/bootx64.efi fallback")
 				return nil
 			}
-			log("[WARN] efibootmgr -v list failed (continuing to register entry): %v", listErr)
-		} else {
-			removed := 0
-			for _, entry := range parseEFIBootEntries(string(listOut)) {
-				if !isStaleWindowsBootEntry(entry, windowsBootLabel, windowsBootLoader) {
-					continue
-				}
-				if _, delErr := r.Run(ctx, CommandSpec{
-					Name: "efibootmgr",
-					Args: []string{"-b", entry.ID, "-B"},
-				}); delErr != nil {
-					log("[WARN] Failed to remove stale UEFI entry Boot%s (%s): %v", entry.ID, entry.Label, delErr)
-				} else {
-					removed++
-					log("[BOOT] Removed stale UEFI entry Boot%s: %s", entry.ID, entry.Label)
-				}
+			log("[WARN] efibootmgr -v list failed; skipping entry creation to avoid duplicates (fallback bootx64.efi is installed): %v", listErr)
+			return nil
+		}
+		removed := 0
+		for _, entry := range parseEFIBootEntries(string(listOut)) {
+			if !isStaleWindowsBootEntry(entry, windowsBootLabel, windowsBootLoader) {
+				continue
 			}
-			if removed == 0 {
-				log("[BOOT] No stale UEFI Windows Boot Manager entries found")
+			if _, delErr := r.Run(ctx, CommandSpec{
+				Name: "efibootmgr",
+				Args: []string{"-b", entry.ID, "-B"},
+			}); delErr != nil {
+				log("[WARN] Failed to remove stale UEFI entry Boot%s (%s): %v", entry.ID, entry.Label, delErr)
+			} else {
+				removed++
+				log("[BOOT] Removed stale UEFI entry Boot%s: %s", entry.ID, entry.Label)
 			}
+		}
+		if removed == 0 {
+			log("[BOOT] No stale UEFI Windows Boot Manager entries found")
 		}
 
 		espPartNum := extractPartitionNumber(plan.ESPPartPath)
-		efiSpec := CommandSpec{
-			Name: "efibootmgr",
-			Args: []string{
-				"-c",
-				"-d", plan.DiskPath,
-				"-p", espPartNum,
-				"-L", windowsBootLabel,
-				"-l", windowsBootLoader,
-			},
+		baseArgs := []string{
+			"-c",
+			"-d", plan.DiskPath,
+			"-p", espPartNum,
+			"-L", windowsBootLabel,
+			"-l", windowsBootLoader,
 		}
-		if createOut, err := r.Run(ctx, efiSpec); err != nil {
+		var (
+			optDataPath string
+			optCleanup  func()
+		)
+		if path, cleanup, tmpErr := writeWindowsBootMgrOptionalData(); tmpErr != nil {
+			log("[WARN] Failed to stage Windows Boot Manager OptionalData (creating bare entry): %v", tmpErr)
+		} else {
+			optDataPath = path
+			optCleanup = cleanup
+			defer optCleanup()
+		}
+
+		efiArgs := baseArgs
+		if optDataPath != "" {
+			efiArgs = append(append([]string(nil), baseArgs...), "-@", optDataPath)
+		}
+		createOut, err := r.Run(ctx, CommandSpec{Name: "efibootmgr", Args: efiArgs})
+		if err != nil && optDataPath != "" && !errors.Is(err, exec.ErrNotFound) {
+			log("[WARN] efibootmgr -@ registration failed (retrying without OptionalData): %v", err)
+			createOut, err = r.Run(ctx, CommandSpec{Name: "efibootmgr", Args: baseArgs})
+		}
+		if err != nil {
 			if errors.Is(err, exec.ErrNotFound) {
 				log("[WARN] efibootmgr not found in PATH; relying on EFI/Boot/bootx64.efi fallback")
 			} else {
@@ -610,6 +628,50 @@ func isStaleWindowsBootEntry(entry efiBootEntry, targetLabel, targetLoader strin
 		return strings.Contains(strings.ToLower(entry.DevicePath), strings.ToLower(targetLoader))
 	}
 	return false
+}
+
+const windowsBootMgrObjectGUID = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}"
+
+func windowsBootMgrOptionalData() []byte {
+	const totalLen = 0x88
+	const osLoadPathOffset = 0x78
+	buf := make([]byte, totalLen)
+	copy(buf[0x00:], "WINDOWS\x00")
+	binary.LittleEndian.PutUint32(buf[0x08:0x0c], 1)
+	binary.LittleEndian.PutUint32(buf[0x0c:0x10], totalLen)
+	binary.LittleEndian.PutUint32(buf[0x10:0x14], osLoadPathOffset)
+
+	opt := "BCDOBJECT=" + windowsBootMgrObjectGUID
+	pos := 0x14
+	for i := 0; i < len(opt); i++ {
+		binary.LittleEndian.PutUint16(buf[pos:pos+2], uint16(opt[i]))
+		pos += 2
+	}
+	// Null terminator (0x0000) and 2-byte alignment pad remain zeroed up to 0x78.
+	binary.LittleEndian.PutUint32(buf[0x78:0x7c], 1)
+	binary.LittleEndian.PutUint32(buf[0x7c:0x80], 0x10)
+	binary.LittleEndian.PutUint32(buf[0x80:0x84], 4)
+	copy(buf[0x84:0x88], []byte{0x7f, 0xff, 0x04, 0x00})
+	return buf
+}
+
+func writeWindowsBootMgrOptionalData() (string, func(), error) {
+	f, err := os.CreateTemp("", "lan-deploy-win-optdata-*.bin")
+	if err != nil {
+		return "", nil, err
+	}
+	path := f.Name()
+	cleanup := func() { _ = os.Remove(path) }
+	if _, err := f.Write(windowsBootMgrOptionalData()); err != nil {
+		_ = f.Close()
+		cleanup()
+		return "", nil, err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return path, cleanup, nil
 }
 
 func logEFIBootSummary(log func(string, ...any), output, targetLabel, targetLoader string) {

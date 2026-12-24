@@ -1529,10 +1529,16 @@ func TestInstallBootloaderUEFIDeduplicatesWindowsBootManager(t *testing.T) {
 		"Boot0003* UEFI PXEv4 (MAC:525400123457)",
 	}, "\n")
 
+	var capturedOptData []byte
 	runner := &stubCommandRunner{
 		runFunc: func(_ context.Context, spec CommandSpec) ([]byte, error) {
 			if spec.Name == "efibootmgr" && len(spec.Args) == 1 && spec.Args[0] == "-v" {
 				return []byte(efiListOutput), nil
+			}
+			if spec.Name == "efibootmgr" && len(spec.Args) >= 2 && spec.Args[len(spec.Args)-2] == "-@" {
+				if data, err := os.ReadFile(spec.Args[len(spec.Args)-1]); err == nil {
+					capturedOptData = data
+				}
 			}
 			return nil, nil
 		},
@@ -1547,15 +1553,92 @@ func TestInstallBootloaderUEFIDeduplicatesWindowsBootManager(t *testing.T) {
 		"efibootmgr -b 0001 -B",
 		"efibootmgr -b 0002 -B",
 		"efibootmgr -b 0004 -B",
-		`efibootmgr -c -d /dev/sda -p 1 -L Windows Boot Manager -l \EFI\Microsoft\Boot\bootmgfw.efi`,
 	}
-	if len(runner.runs) != len(wantCmds) {
-		t.Fatalf("got %d efibootmgr runs (%+v), want %d", len(runner.runs), runner.runs, len(wantCmds))
+	if len(runner.runs) != len(wantCmds)+1 {
+		t.Fatalf("got %d efibootmgr runs (%+v), want %d", len(runner.runs), runner.runs, len(wantCmds)+1)
 	}
 	for i, want := range wantCmds {
 		if runner.runs[i].String() != want {
 			t.Errorf("run[%d] = %q, want %q", i, runner.runs[i].String(), want)
 		}
+	}
+	createRun := runner.runs[len(wantCmds)]
+	wantPrefix := `efibootmgr -c -d /dev/sda -p 1 -L Windows Boot Manager -l \EFI\Microsoft\Boot\bootmgfw.efi -@ `
+	if !strings.HasPrefix(createRun.String(), wantPrefix) {
+		t.Errorf("create run = %q, want prefix %q", createRun.String(), wantPrefix)
+	}
+	if len(capturedOptData) != 0x88 {
+		t.Fatalf("captured OptionalData len = %d, want %d", len(capturedOptData), 0x88)
+	}
+	if string(capturedOptData[:8]) != "WINDOWS\x00" {
+		t.Errorf("OptionalData header = %q, want %q", capturedOptData[:8], "WINDOWS\x00")
+	}
+	if !bytes.Equal(capturedOptData[0x84:0x88], []byte{0x7f, 0xff, 0x04, 0x00}) {
+		t.Errorf("OptionalData trailing device path end = %x, want 7fff0400", capturedOptData[0x84:0x88])
+	}
+	if !bytes.Equal(capturedOptData, windowsBootMgrOptionalData()) {
+		t.Errorf("captured OptionalData bytes do not match windowsBootMgrOptionalData()")
+	}
+}
+
+func TestInstallBootloaderUEFISkipsCreateWhenListFails(t *testing.T) {
+	winDir := t.TempDir()
+	espDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(winDir, "Windows", "Boot", "EFI"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(winDir, "Windows", "Boot", "EFI", "bootmgfw.efi"), []byte("EFI"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &PartitionPlan{
+		DiskPath:    "/dev/sda",
+		Firmware:    contract.FirmwareUEFI,
+		ESPPartPath: "/dev/sda1",
+	}
+	runner := &stubCommandRunner{
+		runFunc: func(_ context.Context, spec CommandSpec) ([]byte, error) {
+			if spec.Name == "efibootmgr" && len(spec.Args) == 1 && spec.Args[0] == "-v" {
+				return nil, errors.New("efivars read failed")
+			}
+			return nil, nil
+		},
+	}
+	if err := InstallBootloader(context.Background(), runner, plan, winDir, espDir, buildSyntheticREGFHive(nil), nil); err != nil {
+		t.Fatalf("InstallBootloader: %v", err)
+	}
+	if len(runner.runs) != 1 || runner.runs[0].String() != "efibootmgr -v" {
+		t.Fatalf("expected only efibootmgr -v on list failure, got %+v", runner.runs)
+	}
+}
+
+func TestInstallBootloaderUEFIRetriesWithoutOptionalDataOnFlagFailure(t *testing.T) {
+	winDir := t.TempDir()
+	espDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(winDir, "Windows", "Boot", "EFI"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(winDir, "Windows", "Boot", "EFI", "bootmgfw.efi"), []byte("EFI"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &PartitionPlan{
+		DiskPath:    "/dev/sda",
+		Firmware:    contract.FirmwareUEFI,
+		ESPPartPath: "/dev/sda1",
+	}
+	runner := &stubCommandRunner{
+		runFunc: func(_ context.Context, spec CommandSpec) ([]byte, error) {
+			if spec.Name == "efibootmgr" && len(spec.Args) >= 2 && spec.Args[len(spec.Args)-2] == "-@" {
+				return nil, errors.New("unknown option -@")
+			}
+			return nil, nil
+		},
+	}
+	if err := InstallBootloader(context.Background(), runner, plan, winDir, espDir, buildSyntheticREGFHive(nil), nil); err != nil {
+		t.Fatalf("InstallBootloader: %v", err)
+	}
+	wantLast := `efibootmgr -c -d /dev/sda -p 1 -L Windows Boot Manager -l \EFI\Microsoft\Boot\bootmgfw.efi`
+	if len(runner.runs) != 3 || runner.runs[2].String() != wantLast {
+		t.Fatalf("expected fallback retry without -@ as run[2]=%q, got %+v", wantLast, runner.runs)
 	}
 }
 

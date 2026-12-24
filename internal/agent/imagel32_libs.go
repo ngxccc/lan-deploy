@@ -17,12 +17,32 @@ import (
 
 const maxImagel32LibFileBytes = 32 * 1024 * 1024
 
+var (
+	builtinImagel32LoaderPath = "/lib/ld-linux.so.2"
+	builtinImagel32LibDir     = "/lib/i386-linux-gnu"
+)
+
+func hasBuiltinImagel32Runtime() bool {
+	if _, err := os.Stat(builtinImagel32LoaderPath); err != nil {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(builtinImagel32LibDir, "libc.so.6")); err != nil {
+		return false
+	}
+	return true
+}
+
 // prepareImagel32Runtime downloads and extracts /plugins/imagel32-libs.tar.gz into
 // <workDir>/lib32 when executing the 32-bit imagel32 fallback binary on Alpine x86_64 (musl)
 // initramfs, and symlinks /lib/ld-linux.so.2 -> <workDir>/lib32/ld-linux.so.2 if absent.
 func (r *AgentRunner) prepareImagel32Runtime(ctx context.Context, pluginURL, binaryPath string) {
 	if !strings.EqualFold(filepath.Base(binaryPath), "imagel32") {
 		r.imagel32LibDir = ""
+		return
+	}
+	if hasBuiltinImagel32Runtime() {
+		r.imagel32LibDir = builtinImagel32LibDir
+		r.log("[AGENT] Using built-in 32-bit glibc runtime (%s)", builtinImagel32LibDir)
 		return
 	}
 	libsURL := deriveImagel32LibsURL(pluginURL)

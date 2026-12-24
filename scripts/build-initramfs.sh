@@ -306,6 +306,7 @@ inject_common_files() {
     fi
 
     inject_glibc_compat "${rootfs}"
+    inject_glibc_compat_32 "${rootfs}"
 
     # Strip caches, docs, and locales to keep initramfs compact
     rm -rf "${rootfs}/var/cache/apk/"* \
@@ -367,6 +368,95 @@ inject_glibc_compat() {
         assert_baseline_x86_64_elf "${dst}"
     done
     echo "==> Embedded isolated baseline x86-64 glibc runtime (${#required_libs[@]} libs) -> /lib/x86_64-linux-gnu"
+}
+
+# Embed an isolated 32-bit (i386) glibc runtime for legacy non-AVX TeraByte imagel32 fallback.
+# Keeping libs under /lib/i386-linux-gnu and the loader at /lib/ld-linux.so.2 avoids colliding
+# with Alpine musl (/lib/ld-musl-x86_64.so.1) and 64-bit glibc (/lib64/ld-linux-x86-64.so.2).
+inject_glibc_compat_32() {
+    local rootfs="$1"
+    local libdir="${rootfs}/lib/i386-linux-gnu"
+    local search_dirs=(
+        /lib/i386-linux-gnu
+        /usr/lib/i386-linux-gnu
+        /lib32
+        /usr/lib32
+    )
+    local required_libs=(
+        ld-linux.so.2
+        libc.so.6
+        libm.so.6
+        libpthread.so.0
+        libgcc_s.so.1
+        libstdc++.so.6
+        libncursesw.so.6
+        libtinfo.so.6
+        libzstd.so.1
+    )
+    local optional_libs=(
+        libdl.so.2
+        librt.so.1
+    )
+
+    local has_loader=""
+    local d
+    for d in "${search_dirs[@]}"; do
+        if [[ -e "${d}/ld-linux.so.2" ]]; then
+            has_loader="${d}/ld-linux.so.2"
+            break
+        fi
+    done
+    if [[ -z "${has_loader}" ]]; then
+        if [[ "${REQUIRE_GLIBC_32:-0}" == "1" ]]; then
+            echo "ERROR: 32-bit glibc loader ld-linux.so.2 not found on build host (install libc6:i386)" >&2
+            exit 1
+        fi
+        echo "NOTE: 32-bit glibc runtime (libc6:i386) not installed on build host; skipping embedded /lib/i386-linux-gnu"
+        return 0
+    fi
+
+    mkdir -p "${rootfs}/lib" "${libdir}"
+    local lib found src dst count=0
+    for lib in "${required_libs[@]}"; do
+        found=""
+        for d in "${search_dirs[@]}"; do
+            if [[ -e "${d}/${lib}" ]]; then
+                found="${d}/${lib}"
+                break
+            fi
+        done
+        if [[ -z "${found}" ]]; then
+            echo "ERROR: 32-bit glibc runtime library '${lib}' not found on build host (needed for TeraByte imagel32)" >&2
+            exit 1
+        fi
+        src="$(readlink -f "${found}")"
+        if [[ "${lib}" == "ld-linux.so.2" ]]; then
+            dst="${rootfs}/lib/${lib}"
+            rm -f "${dst}"
+        else
+            dst="${libdir}/${lib}"
+        fi
+        cp -f "${src}" "${dst}"
+        chmod 755 "${dst}"
+        count=$((count + 1))
+    done
+    for lib in "${optional_libs[@]}"; do
+        found=""
+        for d in "${search_dirs[@]}"; do
+            if [[ -e "${d}/${lib}" ]]; then
+                found="${d}/${lib}"
+                break
+            fi
+        done
+        if [[ -n "${found}" ]]; then
+            src="$(readlink -f "${found}")"
+            dst="${libdir}/${lib}"
+            cp -f "${src}" "${dst}"
+            chmod 755 "${dst}"
+            count=$((count + 1))
+        fi
+    done
+    echo "==> Embedded isolated 32-bit i386 glibc runtime (${count} libs) -> /lib/i386-linux-gnu"
 }
 
 pack_initramfs() {

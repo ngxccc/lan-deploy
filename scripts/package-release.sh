@@ -103,18 +103,18 @@ if [[ ! -d "${BUNDLE_DIR}" ]]; then
 fi
 
 for req in \
-    "${BUNDLE_DIR}/dist/lan-deploy.exe" \
-    "${BUNDLE_DIR}/dist/lan-deploy-agent.exe" \
+    "${BUNDLE_DIR}/lan-deploy.exe" \
+    "${BUNDLE_DIR}/bin/lan-deploy-agent.exe" \
     "${BUNDLE_DIR}/dist/lan-deploy" \
-    "${BUNDLE_DIR}/bootassets/initramfs.cpio.zst" \
-    "${BUNDLE_DIR}/bootassets/vmlinuz" \
+    "${BUNDLE_DIR}/bootassets/linux/initramfs.cpio.zst" \
+    "${BUNDLE_DIR}/bootassets/linux/vmlinuz" \
     "${BUNDLE_DIR}/bootassets/bcd/bcd_uefi.template" \
     "${BUNDLE_DIR}/bootassets/bcd/bcd_legacy.template" \
-    "${BUNDLE_DIR}/bootassets/shimx64.efi" \
-    "${BUNDLE_DIR}/bootassets/grubx64.efi" \
-    "${BUNDLE_DIR}/bootassets/undionly.kpxe" \
-    "${BUNDLE_DIR}/bootassets/ipxe.efi" \
-    "${BUNDLE_DIR}/bootassets/wimboot"; do
+    "${BUNDLE_DIR}/bootassets/pxe/shimx64.efi" \
+    "${BUNDLE_DIR}/bootassets/pxe/grubx64.efi" \
+    "${BUNDLE_DIR}/bootassets/pxe/undionly.kpxe" \
+    "${BUNDLE_DIR}/bootassets/pxe/ipxe.efi" \
+    "${BUNDLE_DIR}/bootassets/pxe/wimboot"; do
     if [[ ! -s "${req}" ]]; then
         echo "ERROR: Required bundle asset missing or empty: ${req}" >&2
         exit 1
@@ -131,32 +131,34 @@ BUNDLE_ABS="$(cd "${BUNDLE_DIR}" && pwd)"
 OUT_ABS="$(cd "${OUT_DIR}" && pwd)"
 
 mkdir -p \
-    "${BUNDLE_ABS}/images" \
-    "${BUNDLE_ABS}/captures" \
-    "${BUNDLE_ABS}/uploads" \
-    "${BUNDLE_ABS}/custom/plugins" \
-    "${BUNDLE_ABS}/custom/winpe" \
-    "${BUNDLE_ABS}/custom/postinstall/drivers" \
-    "${BUNDLE_ABS}/custom/postinstall/tools" \
-    "${BUNDLE_ABS}/custom/postinstall/scripts"
+    "${BUNDLE_ABS}/bin" \
+    "${BUNDLE_ABS}/state" \
+    "${BUNDLE_ABS}/data/images" \
+    "${BUNDLE_ABS}/data/captures" \
+    "${BUNDLE_ABS}/data/uploads" \
+    "${BUNDLE_ABS}/data/custom/plugins" \
+    "${BUNDLE_ABS}/data/custom/winpe" \
+    "${BUNDLE_ABS}/data/custom/postinstall/drivers" \
+    "${BUNDLE_ABS}/data/custom/postinstall/tools" \
+    "${BUNDLE_ABS}/data/custom/postinstall/scripts"
 
 rm -f "${OUT_ABS}/lan-deploy-bundle.zip"
 (
     cd "${BUNDLE_ABS}"
     zip -qr "${OUT_ABS}/lan-deploy-bundle.zip" .
 )
-cp -f "${BUNDLE_ABS}/dist/lan-deploy.exe" "${OUT_ABS}/lan-deploy.exe"
-cp -f "${BUNDLE_ABS}/dist/lan-deploy-agent.exe" "${OUT_ABS}/lan-deploy-agent.exe"
+cp -f "${BUNDLE_ABS}/lan-deploy.exe" "${OUT_ABS}/lan-deploy.exe"
+cp -f "${BUNDLE_ABS}/bin/lan-deploy-agent.exe" "${OUT_ABS}/lan-deploy-agent.exe"
 cp -f "${BUNDLE_ABS}/dist/lan-deploy" "${OUT_ABS}/lan-deploy"
-cp -f "${BUNDLE_ABS}/bootassets/initramfs.cpio.zst" "${OUT_ABS}/initramfs.cpio.zst"
-cp -f "${BUNDLE_ABS}/bootassets/vmlinuz" "${OUT_ABS}/vmlinuz"
+cp -f "${BUNDLE_ABS}/bootassets/linux/initramfs.cpio.zst" "${OUT_ABS}/initramfs.cpio.zst"
+cp -f "${BUNDLE_ABS}/bootassets/linux/vmlinuz" "${OUT_ABS}/vmlinuz"
 cp -f "${BUNDLE_ABS}/bootassets/bcd/bcd_uefi.template" "${OUT_ABS}/bcd_uefi.template"
 cp -f "${BUNDLE_ABS}/bootassets/bcd/bcd_legacy.template" "${OUT_ABS}/bcd_legacy.template"
-cp -f "${BUNDLE_ABS}/bootassets/shimx64.efi" "${OUT_ABS}/shimx64.efi"
-cp -f "${BUNDLE_ABS}/bootassets/grubx64.efi" "${OUT_ABS}/grubx64.efi"
-cp -f "${BUNDLE_ABS}/bootassets/undionly.kpxe" "${OUT_ABS}/undionly.kpxe"
-cp -f "${BUNDLE_ABS}/bootassets/ipxe.efi" "${OUT_ABS}/ipxe.efi"
-cp -f "${BUNDLE_ABS}/bootassets/wimboot" "${OUT_ABS}/wimboot"
+cp -f "${BUNDLE_ABS}/bootassets/pxe/shimx64.efi" "${OUT_ABS}/shimx64.efi"
+cp -f "${BUNDLE_ABS}/bootassets/pxe/grubx64.efi" "${OUT_ABS}/grubx64.efi"
+cp -f "${BUNDLE_ABS}/bootassets/pxe/undionly.kpxe" "${OUT_ABS}/undionly.kpxe"
+cp -f "${BUNDLE_ABS}/bootassets/pxe/ipxe.efi" "${OUT_ABS}/ipxe.efi"
+cp -f "${BUNDLE_ABS}/bootassets/pxe/wimboot" "${OUT_ABS}/wimboot"
 
 ASSETS=(
     lan-deploy.exe
@@ -174,9 +176,42 @@ ASSETS=(
     lan-deploy-bundle.zip
 )
 
+manifest_entry() {
+    local name="$1"
+    local rel="$2"
+    local role="$3"
+    local sum size
+    sum="$(sha256sum "${OUT_ABS}/${name}" | awk '{print $1}')"
+    size="$(wc -c < "${OUT_ABS}/${name}" | tr -d '[:space:]')"
+    printf '    {"name":"%s","target_rel_path":"%s","sha256":"%s","size_bytes":%s,"role":"%s"}' \
+        "${name}" "${rel}" "${sum}" "${size}" "${role}"
+}
+
+{
+    printf '{\n'
+    printf '  "version": "%s",\n' "${SHORT_SHA}"
+    printf '  "commit_sha": "%s",\n' "${COMMIT_SHA}"
+    printf '  "published_at": "%s",\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+    printf '  "assets": [\n'
+    manifest_entry "lan-deploy.exe"       "lan-deploy.exe"                    "server_windows"; printf ',\n'
+    manifest_entry "lan-deploy"           "lan-deploy"                        "server_linux";   printf ',\n'
+    manifest_entry "lan-deploy-agent.exe" "bin/lan-deploy-agent.exe"          "agent_windows";  printf ',\n'
+    manifest_entry "initramfs.cpio.zst"   "bootassets/linux/initramfs.cpio.zst" "linux";        printf ',\n'
+    manifest_entry "vmlinuz"              "bootassets/linux/vmlinuz"          "linux";          printf ',\n'
+    manifest_entry "bcd_uefi.template"    "bootassets/bcd/bcd_uefi.template"  "bcd";            printf ',\n'
+    manifest_entry "bcd_legacy.template"  "bootassets/bcd/bcd_legacy.template" "bcd";           printf ',\n'
+    manifest_entry "shimx64.efi"          "bootassets/pxe/shimx64.efi"        "pxe";            printf ',\n'
+    manifest_entry "grubx64.efi"          "bootassets/pxe/grubx64.efi"        "pxe";            printf ',\n'
+    manifest_entry "undionly.kpxe"        "bootassets/pxe/undionly.kpxe"      "pxe";            printf ',\n'
+    manifest_entry "ipxe.efi"             "bootassets/pxe/ipxe.efi"           "pxe";            printf ',\n'
+    manifest_entry "wimboot"              "bootassets/pxe/wimboot"            "pxe";            printf '\n'
+    printf '  ]\n'
+    printf '}\n'
+} > "${OUT_ABS}/release-manifest.json"
+
 (
     cd "${OUT_ABS}"
-    sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
+    sha256sum "${ASSETS[@]}" release-manifest.json > SHA256SUMS.txt
 )
 
 TMP_PREV_SUMS=""
@@ -247,7 +282,7 @@ if [[ "${PUBLISH}" -eq 1 ]]; then
                     --notes-file "${NOTES_FILE}"
         fi
 
-        for asset in "${ASSETS[@]}" SHA256SUMS.txt; do
+        for asset in "${ASSETS[@]}" release-manifest.json SHA256SUMS.txt; do
             retry_gh "upload asset '${asset}'" \
                 gh release upload "${TAG}" "${asset}" \
                     --repo "${REPO}" --clobber
@@ -256,7 +291,7 @@ if [[ "${PUBLISH}" -eq 1 ]]; then
         REMOTE_ASSETS="$(retry_gh "verify release '${TAG}' assets" \
             gh release view "${TAG}" --repo "${REPO}" --json assets --jq '.assets[].name')"
         MISSING_ASSETS=()
-        for asset in "${ASSETS[@]}" SHA256SUMS.txt; do
+        for asset in "${ASSETS[@]}" release-manifest.json SHA256SUMS.txt; do
             if ! printf '%s\n' "${REMOTE_ASSETS}" | grep -Fxq "${asset}"; then
                 MISSING_ASSETS+=("${asset}")
             fi

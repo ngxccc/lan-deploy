@@ -524,11 +524,43 @@ func TestCleanPartcloneSwapFiles(t *testing.T) {
 					if err := os.WriteFile(filepath.Join(mountedDir, "keep.txt"), []byte("keep"), 0o600); err != nil {
 						return nil, err
 					}
+					for _, dir := range []string{
+						"WiNdOwS/SoftwareDistribution/download/nested",
+						"WiNdOwS/temp/sub",
+						"WiNdOwS/Prefetch",
+						"WiNdOwS/Logs/WindowsUpdate",
+						"programdata/usoshared/logs",
+						"$Recycle.Bin",
+					} {
+						full := filepath.Join(mountedDir, filepath.FromSlash(dir))
+						if err := os.MkdirAll(full, 0o755); err != nil {
+							return nil, err
+						}
+						if err := os.WriteFile(filepath.Join(full, "junk.dat"), []byte("junk"), 0o600); err != nil {
+							return nil, err
+						}
+					}
 				}
 				if spec.Name == "umount" {
 					for _, gone := range []string{"Pagefile.sys", "swapfile.SYS"} {
 						if _, err := os.Stat(filepath.Join(mountedDir, gone)); !os.IsNotExist(err) {
 							t.Errorf("expected %s to be deleted before umount", gone)
+						}
+					}
+					for _, dir := range []string{
+						"WiNdOwS/SoftwareDistribution/download",
+						"WiNdOwS/temp",
+						"WiNdOwS/Prefetch",
+						"WiNdOwS/Logs/WindowsUpdate",
+						"programdata/usoshared/logs",
+						"$Recycle.Bin",
+					} {
+						full := filepath.Join(mountedDir, filepath.FromSlash(dir))
+						entries, err := os.ReadDir(full)
+						if err != nil {
+							t.Errorf("expected parent dir %s to remain intact: %v", dir, err)
+						} else if len(entries) != 0 {
+							t.Errorf("expected %s to be emptied, found %d entries", dir, len(entries))
 						}
 					}
 					if _, err := os.Stat(filepath.Join(mountedDir, "keep.txt")); err != nil {

@@ -474,11 +474,21 @@ func buildZstdCaptureArgs(compression string, ramBytes uint64) []string {
 	return []string{threadsFlag, zstdLevel}
 }
 
+var partcloneTransientDirs = []string{
+	"Windows/SoftwareDistribution/Download",
+	"Windows/Temp",
+	"Windows/Prefetch",
+	"Windows/Logs/WindowsUpdate",
+	"ProgramData/USOShared/Logs",
+	"$Recycle.Bin",
+}
+
 // cleanPartcloneSwapFiles mounts an NTFS partition read-write (without remove_hiberfile, since
 // hiberfil.sys is already rejected by validateLinuxPartition) and removes root-level transient
-// pagefile.sys and swapfile.sys before block-level partclone capture. If mounting RW fails, it logs
-// a warning and returns nil so capture still proceeds; if umount fails, it returns an error to
-// prevent cloning a mounted RW filesystem.
+// pagefile.sys and swapfile.sys plus the contents of safe OS cache/log directories (preserving
+// the parent directories themselves) before block-level partclone capture. If mounting RW fails,
+// it logs a warning and returns nil so capture still proceeds; if umount fails, it returns an
+// error to prevent cloning a mounted RW filesystem.
 func (r *AgentRunner) cleanPartcloneSwapFiles(ctx context.Context, partPath string) error {
 	mntDir, err := os.MkdirTemp(r.workDir, "swapclean-*")
 	if err != nil {
@@ -505,11 +515,38 @@ func (r *AgentRunner) cleanPartcloneSwapFiles(ctx context.Context, partPath stri
 		removed = append(removed, name)
 	}
 
+	var clearedDirs []string
+	for _, relDir := range partcloneTransientDirs {
+		resolved, exists, resErr := deploy.ResolvePathCaseInsensitive(mntDir, strings.Split(relDir, "/")...)
+		if resErr != nil || !exists {
+			continue
+		}
+		entries, readErr := os.ReadDir(resolved)
+		if readErr != nil {
+			r.log("[CAPTURE] WARN: failed to read %s on %s: %v", relDir, partPath, readErr)
+			continue
+		}
+		count := 0
+		for _, entry := range entries {
+			if rmErr := os.RemoveAll(filepath.Join(resolved, entry.Name())); rmErr != nil {
+				r.log("[CAPTURE] WARN: failed to remove %s/%s on %s: %v", relDir, entry.Name(), partPath, rmErr)
+				continue
+			}
+			count++
+		}
+		if count > 0 {
+			clearedDirs = append(clearedDirs, fmt.Sprintf("%s (%d)", relDir, count))
+		}
+	}
+
 	if out, err := r.host.Run(ctx, deploy.CommandSpec{Name: "umount", Args: []string{mntDir}}); err != nil {
 		return fmt.Errorf("unmount %s after swapfile cleanup failed (refusing to run partclone on mounted RW NTFS): %w (%s)", partPath, err, strings.TrimSpace(string(out)))
 	}
 	if len(removed) > 0 {
 		r.log("[CAPTURE] Removed transient swap file(s) from %s before partclone: %s", partPath, strings.Join(removed, ", "))
+	}
+	if len(clearedDirs) > 0 {
+		r.log("[CAPTURE] Cleared transient cache/log dir(s) from %s before partclone: %s", partPath, strings.Join(clearedDirs, ", "))
 	}
 	return nil
 }

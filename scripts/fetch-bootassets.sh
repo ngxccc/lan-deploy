@@ -79,9 +79,9 @@ download_and_extract_deb() {
 
 if [[ "${INSTALL_MODE}" -eq 1 ]]; then
     require_debian_tools
-    echo "==> Installing ipxe, shim-signed, grub-efi-amd64-signed via sudo apt-get..."
+    echo "==> Installing ipxe, grub-ipxe, shim-signed, grub-efi-amd64-signed via sudo apt-get..."
     sudo apt-get update
-    sudo apt-get install -y ipxe shim-signed grub-efi-amd64-signed
+    sudo apt-get install -y ipxe grub-ipxe shim-signed grub-efi-amd64-signed
 fi
 
 # 1. iPXE bootloaders: undionly.kpxe (Legacy BIOS) + ipxe.efi (UEFI x64 with native NIC drivers)
@@ -93,22 +93,29 @@ for candidate in /boot/ipxe.efi /usr/lib/ipxe/ipxe.efi; do
         break
     fi
 done
-if [[ -f /usr/lib/ipxe/undionly.kpxe && -n "${IPXE_EFI_SRC}" ]]; then
+if [[ -f /usr/lib/ipxe/undionly.kpxe ]]; then
     cp -f /usr/lib/ipxe/undionly.kpxe "${PXE_DIR}/undionly.kpxe"
-    cp -fL "${IPXE_EFI_SRC}" "${PXE_DIR}/ipxe.efi"
 else
     require_debian_tools
     download_and_extract_deb "ipxe" "${WORK_DIR}/ipxe"
     cp -f "${WORK_DIR}/ipxe/usr/lib/ipxe/undionly.kpxe" "${PXE_DIR}/undionly.kpxe"
-    if [[ -f "${WORK_DIR}/ipxe/boot/ipxe.efi" ]]; then
-        cp -fL "${WORK_DIR}/ipxe/boot/ipxe.efi" "${PXE_DIR}/ipxe.efi"
-    elif [[ -f "${WORK_DIR}/ipxe/usr/lib/ipxe/ipxe.efi" ]]; then
-        cp -fL "${WORK_DIR}/ipxe/usr/lib/ipxe/ipxe.efi" "${PXE_DIR}/ipxe.efi"
-    else
-        echo "ERROR: Could not locate ipxe.efi in ipxe package." >&2
-        exit 1
-    fi
 fi
+
+if [[ -z "${IPXE_EFI_SRC}" ]]; then
+    require_debian_tools
+    download_and_extract_deb "grub-ipxe" "${WORK_DIR}/grub-ipxe"
+    for candidate in "${WORK_DIR}/grub-ipxe/boot/ipxe.efi" "${WORK_DIR}/grub-ipxe/usr/lib/ipxe/ipxe.efi"; do
+        if [[ -f "${candidate}" ]]; then
+            IPXE_EFI_SRC="${candidate}"
+            break
+        fi
+    done
+fi
+if [[ -z "${IPXE_EFI_SRC}" ]]; then
+    echo "ERROR: Could not locate ipxe.efi in system or grub-ipxe package." >&2
+    exit 1
+fi
+cp -fL "${IPXE_EFI_SRC}" "${PXE_DIR}/ipxe.efi"
 
 # 1b. iPXE wimboot (dual BIOS + 64-bit UEFI WinPE loader)
 WIMBOOT_VER="v2.9.0"

@@ -201,6 +201,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		}
 		startupExePath = exePath
 		server.CleanupStaleOldBinary(exePath)
+		server.CleanupStaleOldBinary(filepath.Join(filepath.Dir(exePath), contract.PostInstallWindowsExeName))
 	}
 
 	var restartRequested atomic.Bool
@@ -218,7 +219,7 @@ func RunServer(ctx context.Context, version string, args []string, stdout, stder
 		AutoRestart: startupExePath != "",
 		OnChange: func() {
 			if httpHandler != nil {
-				httpHandler.BroadcastSnapshot()
+				httpHandler.NotifyStateChange()
 			}
 		},
 	})

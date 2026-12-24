@@ -616,11 +616,7 @@ func (u *ServerUpdater) Apply(ctx context.Context) (contract.ServerUpdateStatus,
 			updatedBinary = true
 			newBinSHA = gotSHA
 		} else {
-			if err := os.Chmod(tmpPath, 0o644); err != nil && !strings.EqualFold(u.goos, "windows") {
-				_ = os.Remove(tmpPath)
-				return u.recordError(fmt.Errorf("không thể đặt quyền tệp %s: %w", item.name, err))
-			}
-			if err := os.Rename(tmpPath, targetPath); err != nil {
+			if err := replaceAssetFile(targetPath, tmpPath, u.goos); err != nil {
 				_ = os.Remove(tmpPath)
 				return u.recordError(fmt.Errorf("không thể thay thế %s: %w", item.targetRelPath, err))
 			}
@@ -671,26 +667,103 @@ func (u *ServerUpdater) Apply(ctx context.Context) (contract.ServerUpdateStatus,
 	return st, nil
 }
 
+var windowsRenameRetryDelays = []time.Duration{
+	50 * time.Millisecond,
+	100 * time.Millisecond,
+	150 * time.Millisecond,
+	200 * time.Millisecond,
+	250 * time.Millisecond,
+	300 * time.Millisecond,
+}
+
+func renameWithRetry(src, dst string, retry bool) error {
+	err := os.Rename(src, dst)
+	if err == nil || !retry || os.IsNotExist(err) {
+		return err
+	}
+	for _, delay := range windowsRenameRetryDelays {
+		time.Sleep(delay)
+		err = os.Rename(src, dst)
+		if err == nil || os.IsNotExist(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func swapFileWindows(targetPath, tmpPath string) (string, error) {
+	// If the target does not exist yet (e.g. newly added lan-deploy-agent.exe or bootasset),
+	// move the downloaded temp file directly into place without an .old rename.
+	if _, err := os.Stat(targetPath); os.IsNotExist(err) {
+		if rErr := renameWithRetry(tmpPath, targetPath, true); rErr != nil {
+			return "", fmt.Errorf("đổi tên file mới sang %s thất bại: %w", filepath.Base(targetPath), rErr)
+		}
+		return "", nil
+	}
+
+	oldPath := targetPath + ".old"
+	if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+		oldPath = fmt.Sprintf("%s.old.%d", targetPath, time.Now().UnixNano())
+	}
+	if err := renameWithRetry(targetPath, oldPath, true); err != nil {
+		// If the default .old destination became locked or non-replaceable, retry once with a unique timestamped suffix.
+		if oldPath == targetPath+".old" {
+			oldPath = fmt.Sprintf("%s.old.%d", targetPath, time.Now().UnixNano())
+			err = renameWithRetry(targetPath, oldPath, true)
+		}
+		if err != nil {
+			return "", fmt.Errorf("đổi tên file cũ sang %s thất bại: %w", filepath.Base(oldPath), err)
+		}
+	}
+	if err := renameWithRetry(tmpPath, targetPath, true); err != nil {
+		// Roll back if final rename fails.
+		_ = renameWithRetry(oldPath, targetPath, true)
+		return "", fmt.Errorf("đổi tên file mới sang %s thất bại: %w", filepath.Base(targetPath), err)
+	}
+	return oldPath, nil
+}
+
 func swapExecutable(exePath, tmpPath, goos string) error {
 	if strings.EqualFold(goos, "windows") {
-		oldPath := exePath + ".old"
-		if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
-			oldPath = fmt.Sprintf("%s.old.%d", exePath, time.Now().UnixNano())
-		}
-		if err := os.Rename(exePath, oldPath); err != nil {
-			return fmt.Errorf("đổi tên file cũ sang %s thất bại: %w", filepath.Base(oldPath), err)
-		}
-		if err := os.Rename(tmpPath, exePath); err != nil {
-			// Roll back if final rename fails.
-			_ = os.Rename(oldPath, exePath)
-			return fmt.Errorf("đổi tên file mới sang %s thất bại: %w", filepath.Base(exePath), err)
-		}
-		return nil
+		_, err := swapFileWindows(exePath, tmpPath)
+		return err
 	}
 	if err := os.Chmod(tmpPath, 0o755); err != nil {
 		return err
 	}
 	return os.Rename(tmpPath, exePath)
+}
+
+func replaceAssetFile(targetPath, tmpPath, goos string) error {
+	if strings.EqualFold(goos, "windows") {
+		// Executables (such as lan-deploy-agent.exe) cannot be overwritten in-place on Windows
+		// if running, served over HTTP, or scanned by antivirus; use .old rename-swap and remove
+		// the backup immediately when unlocked (otherwise CleanupStaleOldBinary removes it on restart).
+		if strings.EqualFold(filepath.Ext(targetPath), ".exe") {
+			oldPath, err := swapFileWindows(targetPath, tmpPath)
+			if err != nil {
+				return err
+			}
+			if oldPath != "" {
+				_ = os.Remove(oldPath)
+			}
+			return nil
+		}
+		if err := renameWithRetry(tmpPath, targetPath, true); err != nil {
+			oldPath, swapErr := swapFileWindows(targetPath, tmpPath)
+			if swapErr != nil {
+				return swapErr
+			}
+			if oldPath != "" {
+				_ = os.Remove(oldPath)
+			}
+		}
+		return nil
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		return fmt.Errorf("không thể đặt quyền tệp %s: %w", filepath.Base(targetPath), err)
+	}
+	return os.Rename(tmpPath, targetPath)
 }
 
 func (u *ServerUpdater) recordError(err error) (contract.ServerUpdateStatus, error) {
@@ -793,7 +866,12 @@ func (u *ServerUpdater) downloadAndHash(ctx context.Context, rawURL, dstPath str
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = f.Close() }()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+	}()
 
 	h := sha256.New()
 	limited := io.LimitReader(resp.Body, maxReleaseBinaryBytes+1)
@@ -805,6 +883,10 @@ func (u *ServerUpdater) downloadAndHash(ctx context.Context, rawURL, dstPath str
 		return "", fmt.Errorf("tệp tải về vượt quá giới hạn %d bytes", maxReleaseBinaryBytes)
 	}
 	if err := f.Sync(); err != nil {
+		return "", err
+	}
+	closed = true
+	if err := f.Close(); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

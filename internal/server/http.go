@@ -502,9 +502,13 @@ func (h *HTTPHandler) currentStateRev() uint64 {
 	return rev
 }
 
-// notifyStateChange bumps globalRev (for non-queue mutations such as WinAgentManager,
+// NotifyStateChange bumps globalRev (for non-queue mutations such as WinAgentManager,
 // Office365Manager, LANScanManager, ServerUpdater, or network/plugin changes) and
 // schedules a coalesced SSE snapshot/delta broadcast.
+func (h *HTTPHandler) NotifyStateChange() {
+	h.notifyStateChange()
+}
+
 func (h *HTTPHandler) notifyStateChange() {
 	h.globalRev.Add(1)
 	h.BroadcastSnapshot()

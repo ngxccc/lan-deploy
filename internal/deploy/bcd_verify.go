@@ -544,3 +544,59 @@ func ReadBCDBootMgrDevice(hive []byte) ([]byte, error) {
 	}
 	return append([]byte(nil), el.Data...), nil
 }
+
+// patchBCDBootMgrGPTDevice locates Objects\{bootmgr}\Elements\11000001\Element inside a
+// REGF BCD hive and directly updates its 88-byte GPT partition descriptor to (newDisk, newESP).
+// This guarantees {bootmgr} always points to the EFI System Partition even if the template
+// lacked PlaceholderUEFIESPGUID and carried PlaceholderUEFIPartGUID on {bootmgr}.
+func patchBCDBootMgrGPTDevice(hive []byte, newDisk, newESP [16]byte) bool {
+	elemOff, found, err := resolveREGFPath(hive, "Objects", bcdBootMgrObjectGUID, "Elements", bcdElemAppDevice)
+	if err != nil || !found {
+		return false
+	}
+	nk, err := readREGFCell(hive, elemOff)
+	if err != nil || len(nk) < 76 || string(nk[0:2]) != "nk" {
+		return false
+	}
+	numVals := int(binary.LittleEndian.Uint32(nk[36:40]))
+	valListOff := binary.LittleEndian.Uint32(nk[40:44])
+	if numVals == 0 || valListOff == regfInvalidOffset {
+		return false
+	}
+	valList, err := readREGFCell(hive, valListOff)
+	if err != nil || numVals*4 > len(valList) {
+		return false
+	}
+	for i := 0; i < numVals; i++ {
+		vkOff := binary.LittleEndian.Uint32(valList[i*4 : i*4+4])
+		vk, err := readREGFCell(hive, vkOff)
+		if err != nil || len(vk) < 20 || string(vk[0:2]) != "vk" {
+			continue
+		}
+		nameLen := int(binary.LittleEndian.Uint16(vk[2:4]))
+		dataLenRaw := binary.LittleEndian.Uint32(vk[4:8])
+		dataOff := binary.LittleEndian.Uint32(vk[8:12])
+		vType := binary.LittleEndian.Uint32(vk[12:16])
+		vFlags := binary.LittleEndian.Uint16(vk[16:18])
+		if 20+nameLen > len(vk) || vType != regTypeBinary || dataLenRaw&0x80000000 != 0 || dataOff == regfInvalidOffset {
+			continue
+		}
+		name := decodeREGFName(vk[20:20+nameLen], vFlags&0x0001 != 0)
+		if !strings.EqualFold(name, "element") {
+			continue
+		}
+		cellData, err := readREGFCell(hive, dataOff)
+		if err != nil || uint64(dataLenRaw) > uint64(len(cellData)) || dataLenRaw != bcdPartitionElemSize {
+			return false
+		}
+		elem := cellData[:dataLenRaw]
+		if binary.LittleEndian.Uint32(elem[0x10:0x14]) != bcdDeviceTypePartition ||
+			binary.LittleEndian.Uint32(elem[0x34:0x38]) != bcdPartitionStyleGPT {
+			return false
+		}
+		copy(elem[0x20:0x30], newESP[:])
+		copy(elem[0x38:0x48], newDisk[:])
+		return true
+	}
+	return false
+}

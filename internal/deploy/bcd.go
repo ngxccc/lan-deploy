@@ -187,6 +187,9 @@ func PatchUEFIBCDWithESP(template []byte, diskGUID string, partGUID string, espP
 		return nil, fmt.Errorf("patch UEFI BCD: placeholder partition GUID %s not found in template", PlaceholderUEFIPartGUID)
 	}
 	_ = ReplaceAllFixed(out, oldESP[:], newESP[:])
+	// Always enforce {bootmgr}\Elements\11000001 -> ESP partition GUID in valid REGF hives
+	// so {bootmgr} never falls back to the Windows partition GUID on older templates.
+	patchBCDBootMgrGPTDevice(out, newDisk, newESP)
 
 	if err := UpdateREGFChecksum(out); err != nil {
 		return nil, fmt.Errorf("patch UEFI BCD: %w", err)
@@ -372,12 +375,13 @@ func InstallBootloader(
 			}
 		}
 
+		espPartNum := extractPartitionNumber(plan.ESPPartPath)
 		efiSpec := CommandSpec{
 			Name: "efibootmgr",
 			Args: []string{
 				"-c",
 				"-d", plan.DiskPath,
-				"-p", "1",
+				"-p", espPartNum,
 				"-L", windowsBootLabel,
 				"-l", windowsBootLoader,
 			},
@@ -581,6 +585,21 @@ func indexWordPrefixed(lower, prefix string) int {
 		}
 		offset = pos + len(prefix)
 	}
+}
+
+func extractPartitionNumber(partPath string) string {
+	s := strings.TrimSpace(partPath)
+	i := len(s)
+	for i > 0 && s[i-1] >= '0' && s[i-1] <= '9' {
+		i--
+	}
+	if i < len(s) {
+		num := strings.TrimLeft(s[i:], "0")
+		if num != "" {
+			return num
+		}
+	}
+	return "1"
 }
 
 func isStaleWindowsBootEntry(entry efiBootEntry, targetLabel, targetLoader string) bool {

@@ -1654,3 +1654,190 @@ func TestInstallBootloaderLogsBCDAndBootOrder(t *testing.T) {
 		}
 	})
 }
+
+func buildSyntheticBCDObjectsHive(t *testing.T, objects map[string]map[string][]byte) []byte {
+	t.Helper()
+	const hbinSize = 0x2000
+	hive := make([]byte, regfHbinsBaseOffset+hbinSize)
+	copy(hive[0:4], "regf")
+	copy(hive[regfHbinsBaseOffset:regfHbinsBaseOffset+4], "hbin")
+	binary.LittleEndian.PutUint32(hive[regfHbinsBaseOffset+4:regfHbinsBaseOffset+8], 0)
+	binary.LittleEndian.PutUint32(hive[regfHbinsBaseOffset+8:regfHbinsBaseOffset+12], hbinSize)
+
+	cursor := uint32(0x20)
+	allocCell := func(payload []byte) uint32 {
+		total := uint32(4 + len(payload))
+		if total%8 != 0 {
+			total += 8 - (total % 8)
+		}
+		if int(regfHbinsBaseOffset+cursor+total) > len(hive) {
+			t.Fatalf("synthetic BCD objects hive overflow")
+		}
+		off := cursor
+		abs := regfHbinsBaseOffset + off
+		binary.LittleEndian.PutUint32(hive[abs:abs+4], uint32(-int32(total)))
+		copy(hive[abs+4:abs+4+uint32(len(payload))], payload)
+		cursor += total
+		return off
+	}
+	makeNK := func(name string, subkeyOffsets []uint32, valOffsets []uint32) uint32 {
+		subListOff := uint32(regfInvalidOffset)
+		if len(subkeyOffsets) > 0 {
+			li := make([]byte, 4+4*len(subkeyOffsets))
+			copy(li[0:2], "li")
+			binary.LittleEndian.PutUint16(li[2:4], uint16(len(subkeyOffsets)))
+			for i, so := range subkeyOffsets {
+				binary.LittleEndian.PutUint32(li[4+i*4:8+i*4], so)
+			}
+			subListOff = allocCell(li)
+		}
+		valListOff := uint32(regfInvalidOffset)
+		if len(valOffsets) > 0 {
+			vl := make([]byte, 4*len(valOffsets))
+			for i, vo := range valOffsets {
+				binary.LittleEndian.PutUint32(vl[i*4:i*4+4], vo)
+			}
+			valListOff = allocCell(vl)
+		}
+		nk := make([]byte, 76+len(name))
+		copy(nk[0:2], "nk")
+		binary.LittleEndian.PutUint16(nk[2:4], 0x0020)
+		binary.LittleEndian.PutUint32(nk[20:24], uint32(len(subkeyOffsets)))
+		binary.LittleEndian.PutUint32(nk[28:32], subListOff)
+		binary.LittleEndian.PutUint32(nk[36:40], uint32(len(valOffsets)))
+		binary.LittleEndian.PutUint32(nk[40:44], valListOff)
+		binary.LittleEndian.PutUint16(nk[72:74], uint16(len(name)))
+		copy(nk[76:], name)
+		return allocCell(nk)
+	}
+	makeBinaryVK := func(name string, data []byte) uint32 {
+		dataOff := allocCell(data)
+		vk := make([]byte, 20+len(name))
+		copy(vk[0:2], "vk")
+		binary.LittleEndian.PutUint16(vk[2:4], uint16(len(name)))
+		binary.LittleEndian.PutUint32(vk[4:8], uint32(len(data)))
+		binary.LittleEndian.PutUint32(vk[8:12], dataOff)
+		binary.LittleEndian.PutUint32(vk[12:16], regTypeBinary)
+		binary.LittleEndian.PutUint16(vk[16:18], 0x0001)
+		copy(vk[20:], name)
+		return allocCell(vk)
+	}
+
+	var objOffsets []uint32
+	for objGUID, elems := range objects {
+		var elemOffsets []uint32
+		for elemID, data := range elems {
+			vkOff := makeBinaryVK("Element", data)
+			elemOffsets = append(elemOffsets, makeNK(elemID, nil, []uint32{vkOff}))
+		}
+		elemsKey := makeNK("Elements", elemOffsets, nil)
+		objOffsets = append(objOffsets, makeNK(objGUID, []uint32{elemsKey}, nil))
+	}
+	objsKey := makeNK("Objects", objOffsets, nil)
+	rootOff := makeNK("BCD00000000", []uint32{objsKey}, nil)
+	binary.LittleEndian.PutUint32(hive[0x24:0x28], rootOff)
+	if err := UpdateREGFChecksum(hive); err != nil {
+		t.Fatalf("UpdateREGFChecksum: %v", err)
+	}
+	return hive
+}
+
+func TestPatchUEFIBCDWithESPFixesBootMgrOnLegacyTemplate(t *testing.T) {
+	// Simulate an older bcd_uefi.template where BOTH {bootmgr} and {osloader}
+	// carried PlaceholderUEFIPartGUID instead of PlaceholderUEFIESPGUID.
+	payload, err := BuildPhysicalGPTDescriptor(PlaceholderUEFIDiskGUID, PlaceholderUEFIPartGUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeElem := func() []byte {
+		buf := make([]byte, bcdPartitionElemSize)
+		copy(buf[0x10:0x58], payload)
+		return buf
+	}
+	osLoaderGUID := "{11111111-1111-1111-1111-111111111111}"
+	hive := buildSyntheticBCDObjectsHive(t, map[string]map[string][]byte{
+		bcdBootMgrObjectGUID: {
+			bcdElemAppDevice: makeElem(),
+		},
+		osLoaderGUID: {
+			bcdElemAppDevice: makeElem(),
+			bcdElemOSDevice:  makeElem(),
+		},
+	})
+
+	diskGUID := "a91ce4d2-a1dc-4c62-bd3c-2da56143bfe0"
+	winGUID := "9dbde752-16c4-41d9-b63f-7ef3928f4a59"
+	espGUID := "4b6176a2-94d4-49e0-83a0-2f0f968961c6"
+
+	patched, err := PatchUEFIBCDWithESP(hive, diskGUID, winGUID, espGUID)
+	if err != nil {
+		t.Fatalf("PatchUEFIBCDWithESP: %v", err)
+	}
+	if err := VerifyBCDDeviceDescriptors(patched, contract.FirmwareUEFI); err != nil {
+		t.Fatalf("VerifyBCDDeviceDescriptors: %v", err)
+	}
+
+	wantESP, _ := EncodeWindowsGUID(espGUID)
+	wantWin, _ := EncodeWindowsGUID(winGUID)
+	wantDisk, _ := EncodeWindowsGUID(diskGUID)
+
+	bmDev, err := ReadBCDBootMgrDevice(patched)
+	if err != nil {
+		t.Fatalf("ReadBCDBootMgrDevice: %v", err)
+	}
+	if !bytes.Equal(bmDev[0x20:0x30], wantESP[:]) {
+		t.Fatalf("{bootmgr} partition GUID = %x, want ESP GUID %x (must not point to Windows partition)", bmDev[0x20:0x30], wantESP[:])
+	}
+	if !bytes.Equal(bmDev[0x38:0x48], wantDisk[:]) {
+		t.Fatalf("{bootmgr} disk GUID = %x, want %x", bmDev[0x38:0x48], wantDisk[:])
+	}
+	if !bytes.Contains(patched, wantWin[:]) {
+		t.Fatalf("expected {osloader} device to retain Windows partition GUID %x", wantWin[:])
+	}
+}
+
+func TestExtractPartitionNumberAndInstallBootloaderESPPartNum(t *testing.T) {
+	cases := map[string]string{
+		"/dev/sda1":      "1",
+		"/dev/nvme0n1p2": "2",
+		"/dev/mmcblk0p3": "3",
+		"":               "1",
+		"/dev/sda":       "1",
+	}
+	for in, want := range cases {
+		if got := extractPartitionNumber(in); got != want {
+			t.Errorf("extractPartitionNumber(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	winDir := t.TempDir()
+	espDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(winDir, "Windows", "Boot", "EFI"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(winDir, "Windows", "Boot", "EFI", "bootmgfw.efi"), []byte("EFI"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &PartitionPlan{
+		DiskPath:    "/dev/nvme0n1",
+		Firmware:    contract.FirmwareUEFI,
+		ESPPartPath: "/dev/nvme0n1p2",
+	}
+	runner := &stubCommandRunner{}
+	if err := InstallBootloader(context.Background(), runner, plan, winDir, espDir, buildSyntheticREGFHive(nil), nil); err != nil {
+		t.Fatalf("InstallBootloader: %v", err)
+	}
+	foundCreate := false
+	for _, run := range runner.runs {
+		if run.Name == "efibootmgr" && len(run.Args) > 0 && run.Args[0] == "-c" {
+			foundCreate = true
+			joined := strings.Join(run.Args, " ")
+			if !strings.Contains(joined, "-d /dev/nvme0n1 -p 2") {
+				t.Fatalf("efibootmgr -c args = %q, want -d /dev/nvme0n1 -p 2", joined)
+			}
+		}
+	}
+	if !foundCreate {
+		t.Fatalf("expected efibootmgr -c invocation, got %+v", runner.runs)
+	}
+}

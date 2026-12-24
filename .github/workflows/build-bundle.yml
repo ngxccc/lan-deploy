@@ -102,13 +102,9 @@ jobs:
             bootassets/pxe/grubx64.efi
           key: bootassets-v3-${{ runner.os }}-${{ steps.cache-meta.outputs.month }}-${{ hashFiles('scripts/fetch-bootassets.sh') }}
 
-      - name: Prepare APT cache & base tools
-        run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y -qq \
-            zstd binutils cpio \
-            libc6:i386 libstdc++6:i386 libgcc-s1:i386 libncursesw6:i386 libtinfo6:i386 libzstd1:i386
+      - name: Refresh APT index
+        if: steps.kernel-cache.outputs.cache-hit != 'true' || steps.bootassets-cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update -qq
 
       - name: Extract kernel & trim modules
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -177,6 +173,15 @@ jobs:
           path: bootassets/linux/initramfs.cpio.zst
           key: initramfs-v7-${{ runner.os }}-${{ steps.cache-meta.outputs.go_ver }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/clientutil/**', '!internal/clientutil/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
 
+      - name: Install initramfs build tools (incl. i386 glibc)
+        if: steps.initramfs-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y -qq \
+            zstd binutils cpio \
+            libc6:i386 libstdc++6:i386 libgcc-s1:i386 libncursesw6:i386 libtinfo6:i386 libzstd1:i386
+
       - name: Build initramfs
         if: steps.initramfs-cache.outputs.cache-hit != 'true'
         run: REQUIRE_GLIBC_32=1 ./scripts/build-initramfs.sh --modules-dir "${{ steps.kernel-ver.outputs.modules_dir }}"
@@ -184,6 +189,7 @@ jobs:
       - name: Verify no x86-64-v3 ISA requirement
         run: |
           set -euo pipefail
+          command -v zstd >/dev/null 2>&1 && command -v cpio >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install --no-install-recommends -y -qq zstd cpio)
           check_elf() {
             local f="$1"
             if readelf -n "$f" 2>/dev/null | grep -Eqi 'x86-64-v[34]'; then
@@ -256,12 +262,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
         with:
-          go-version: "1.27"
-          check-latest: true
-          cache: false
+          with-webui: "false"
 
       - name: Restore cache
         id: bcd-cache
@@ -342,12 +346,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
         with:
-          go-version: "1.27"
-          check-latest: true
-          cache: false
+          with-webui: "false"
 
       - name: Download Linux bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

@@ -42,11 +42,11 @@ func (h *HTTPHandler) handleSMBAutoShare(w http.ResponseWriter, r *http.Request)
 	cfg.SMBPassword = res.Password
 	cfg.ClearSMBPassword = false
 
+	h.queue.InvalidateSMBDetection()
 	if err := h.queue.UpdateConfig(cfg); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "đã share SMB nhưng lưu cấu hình thất bại: "+err.Error())
 		return
 	}
-	h.queue.InvalidateSMBDetection()
 	h.notifyStateChange()
 
 	cfgCopy := h.queue.MaskedConfig()
@@ -198,13 +198,13 @@ func (h *HTTPHandler) handleSMBAutoSharePostInstall(w http.ResponseWriter, r *ht
 		writeJSONError(w, status, err.Error())
 		return
 	}
+	h.queue.InvalidateSMBDetection()
 	if strings.TrimSpace(cfg.SMBUsername) == "" || cfg.SMBPassword == "" {
 		cfg.SMBUsername = res.Username
 		cfg.SMBPassword = res.Password
 		cfg.ClearSMBPassword = false
 		_ = h.queue.UpdateConfig(cfg)
 	}
-	h.queue.InvalidateSMBDetection()
 	h.notifyStateChange()
 	writeJSON(w, http.StatusOK, contract.AutoShareSMBResponse{
 		ShareURL:  res.ShareURL,

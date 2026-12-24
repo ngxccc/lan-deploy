@@ -169,3 +169,86 @@ func TestHTTPAutoSMBShareEndpoint(t *testing.T) {
 		t.Fatalf("expected persisted SMB config, got URL=%q User=%q PassLen=%d", saved.SMBShareURL, saved.SMBUsername, len(saved.SMBPassword))
 	}
 }
+
+func TestHandleSMBAutoShareCapturesRefreshesSnapshotCache(t *testing.T) {
+	workDir := t.TempDir()
+	capturesDir := filepath.Join(workDir, "captures")
+	scanner := NewScanner(workDir)
+
+	cfg := contract.DefaultDeployConfig()
+	cfg.SMBUsername = defaultAutoSMBUsername
+	cfg.SMBPassword = "Existing#Pass123"
+	store := NewConfigStore(contract.DHCPModeProxy, cfg, nil)
+
+	shared := false
+	det := &SMBDetector{
+		goos: "windows",
+		listSharesErrFn: func() ([]LocalSMBShare, error) {
+			if !shared {
+				return nil, nil
+			}
+			return []LocalSMBShare{{Name: "captures", Path: capturesDir}}, nil
+		},
+	}
+	queue := NewQueueManager(QueueOptions{
+		ConfigStore: store,
+		Scanner:     scanner,
+		SMBDetector: det,
+	})
+	handler := NewHTTPHandler(queue, scanner, HTTPOptions{
+		ServerIP: "192.168.20.121",
+		HTTPPort: 8080,
+	})
+	defer handler.Close()
+
+	handler.smbProvisioner = &AutoSMBProvisioner{
+		goos: "windows",
+		ensureUser: func(_, _, _ string) (bool, error) {
+			return true, nil
+		},
+		runCmd: func(_ context.Context, name string, args ...string) (string, error) {
+			if name == "net" && len(args) >= 2 && args[0] == "share" && strings.HasPrefix(args[1], "captures=") {
+				shared = true
+			}
+			return "OK", nil
+		},
+	}
+
+	// Warm up /api/snapshot cache before creating the captures share.
+	recBefore := httptest.NewRecorder()
+	handler.ServeHTTP(recBefore, newAdminTestRequest(http.MethodGet, "/api/snapshot", nil))
+	if recBefore.Code != http.StatusOK {
+		t.Fatalf("GET /api/snapshot before status=%d", recBefore.Code)
+	}
+	var snapBefore contract.ServerSnapshot
+	if err := json.Unmarshal(recBefore.Body.Bytes(), &snapBefore); err != nil {
+		t.Fatalf("decode snapshot before: %v", err)
+	}
+	if snapBefore.SMBDetection.CapturesDetectedURL != "" {
+		t.Fatalf("expected empty captures_detected_url before share, got %q", snapBefore.SMBDetection.CapturesDetectedURL)
+	}
+
+	// Provision captures share while SMB credentials already exist (no UpdateConfig call).
+	recShare := httptest.NewRecorder()
+	handler.ServeHTTP(recShare, newAdminTestRequest(http.MethodPost, "/api/smb/auto-share-captures", nil))
+	if recShare.Code != http.StatusOK {
+		t.Fatalf("POST /api/smb/auto-share-captures status=%d body=%s", recShare.Code, recShare.Body.String())
+	}
+
+	// Subsequent /api/snapshot must immediately reflect the newly created captures share.
+	recAfter := httptest.NewRecorder()
+	handler.ServeHTTP(recAfter, newAdminTestRequest(http.MethodGet, "/api/snapshot", nil))
+	if recAfter.Code != http.StatusOK {
+		t.Fatalf("GET /api/snapshot after status=%d", recAfter.Code)
+	}
+	var snapAfter contract.ServerSnapshot
+	if err := json.Unmarshal(recAfter.Body.Bytes(), &snapAfter); err != nil {
+		t.Fatalf("decode snapshot after: %v", err)
+	}
+	if snapAfter.Rev <= snapBefore.Rev {
+		t.Fatalf("expected snapshot rev to advance after auto-share-captures: before=%d after=%d", snapBefore.Rev, snapAfter.Rev)
+	}
+	if snapAfter.SMBDetection.CapturesDetectedURL != "//192.168.20.121/captures" {
+		t.Fatalf("expected captures_detected_url //192.168.20.121/captures, got %q", snapAfter.SMBDetection.CapturesDetectedURL)
+	}
+}

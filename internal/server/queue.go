@@ -181,11 +181,16 @@ func (q *QueueManager) MaskedConfig() contract.DeployConfig {
 	return q.configStore.Masked()
 }
 
-// InvalidateSMBDetection clears the cached SMB share discovery state on the queue manager.
+// InvalidateSMBDetection clears the cached SMB share discovery state on the queue manager
+// and advances stateRev so HTTP snapshot caches rebuild with the fresh share list.
 func (q *QueueManager) InvalidateSMBDetection() {
-	if q != nil && q.smbDetector != nil {
+	if q == nil {
+		return
+	}
+	if q.smbDetector != nil {
 		q.smbDetector.Invalidate()
 	}
+	q.stateRev.Add(1)
 }
 
 // UpdateConfig validates, atomically persists, and applies new deployment settings.

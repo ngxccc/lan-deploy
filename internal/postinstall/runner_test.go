@@ -1378,3 +1378,72 @@ func TestTaskbarCleanClutterHandlesUCPDAccessDenied(t *testing.T) {
 		t.Fatalf("expected UCPD skip note in log, got: %s", logs.String())
 	}
 }
+
+func TestOrderBuiltinTasksHighPerfBeforeNoSleep(t *testing.T) {
+	got := orderBuiltinTasks([]string{
+		contract.BuiltinTaskPowerLabNoSleep,
+		contract.BuiltinTaskDisableFastStartup,
+		contract.BuiltinTaskPowerHighPerformance,
+	})
+	want := []string{
+		contract.BuiltinTaskPowerHighPerformance,
+		contract.BuiltinTaskPowerLabNoSleep,
+		contract.BuiltinTaskDisableFastStartup,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d, want %d (%v)", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("orderBuiltinTasks[%d] = %q, want %q (full=%v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+func TestPowerLabNoSleepDisablesMonitorAndStandbyAfterHighPerformance(t *testing.T) {
+	var cmds []recordedCommand
+	r := &runnerState{
+		deps: RunnerDeps{
+			SystemRoot: `C:\Windows`,
+			Now:        time.Now,
+			RunCommand: func(_ context.Context, _ string, name string, args ...string) CommandResult {
+				cmds = append(cmds, recordedCommand{Name: name, Args: append([]string(nil), args...)})
+				return CommandResult{ExitCode: 0}
+			},
+		},
+	}
+
+	manifest := contract.PostInstallManifest{
+		BuiltinTasks: []string{
+			contract.BuiltinTaskPowerLabNoSleep,
+			contract.BuiltinTaskPowerHighPerformance,
+		},
+	}
+	r.runBuiltinTasks(context.Background(), manifest, false)
+	if len(r.errs) != 0 {
+		t.Fatalf("unexpected errors: %v", r.errs)
+	}
+
+	setActiveIdx, monitorACIdx, monitorDCIdx, standbyACIdx := -1, -1, -1, -1
+	for i, c := range cmds {
+		joined := strings.Join(c.Args, " ")
+		switch joined {
+		case "/setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c":
+			setActiveIdx = i
+		case "/change monitor-timeout-ac 0":
+			monitorACIdx = i
+		case "/change monitor-timeout-dc 0":
+			monitorDCIdx = i
+		case "/change standby-timeout-ac 0":
+			standbyACIdx = i
+		}
+	}
+	if setActiveIdx < 0 || monitorACIdx < 0 || monitorDCIdx < 0 || standbyACIdx < 0 {
+		t.Fatalf("missing expected powercfg calls: setActive=%d monitorAC=%d monitorDC=%d standbyAC=%d cmds=%+v",
+			setActiveIdx, monitorACIdx, monitorDCIdx, standbyACIdx, cmds)
+	}
+	if setActiveIdx > monitorACIdx || setActiveIdx > standbyACIdx {
+		t.Fatalf("expected /setactive (%d) to run before monitor-timeout (%d) and standby-timeout (%d)",
+			setActiveIdx, monitorACIdx, standbyACIdx)
+	}
+}

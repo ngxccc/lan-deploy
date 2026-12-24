@@ -64,6 +64,11 @@ jobs:
         with:
           bun-version: "1.4.5"
 
+      - name: Install TypeScript parser dependency for AST checks
+        run: |
+          cd webui
+          bun install --frozen-lockfile
+
       - name: Run fmt-check, architecture guardrails & check tests
         run: |
           make fmt-check

@@ -1629,3 +1629,86 @@ func TestStartDeployHeartbeat_CancelsOnHTTP409(t *testing.T) {
 		t.Fatal("expected HTTP 409 heartbeat response to cancel active task context")
 	}
 }
+
+type sgdiskStubHost struct {
+	*DryRunHost
+	handler func(spec deploy.CommandSpec) ([]byte, error)
+}
+
+func (h *sgdiskStubHost) Run(ctx context.Context, spec deploy.CommandSpec) ([]byte, error) {
+	if spec.Name == "sgdisk" && h.handler != nil {
+		return h.handler(spec)
+	}
+	return h.DryRunHost.Run(ctx, spec)
+}
+
+func TestResolveOnDiskUEFIGUIDs_IsolatesWindowsAndESPPartitions(t *testing.T) {
+	const (
+		planDisk = "11111111-1111-4111-8111-111111111111"
+		planWin  = "22222222-2222-4222-8222-222222222222"
+		planESP  = "33333333-3333-4333-8333-333333333333"
+		diskReal = "aaaa1111-2222-4333-8444-555555555555"
+		winReal  = "bbbb1111-2222-4333-8444-555555555555"
+		espReal  = "cccc1111-2222-4333-8444-555555555555"
+	)
+
+	plan := &deploy.PartitionPlan{
+		Firmware:         contract.FirmwareUEFI,
+		DiskPath:         "/dev/sda",
+		DiskGUID:         planDisk,
+		WindowsPartIndex: 3,
+		WindowsPartGUID:  planWin,
+		ESPPartPath:      "/dev/sda1",
+		ESPPartGUID:      planESP,
+	}
+
+	t.Run("distinct on-disk GUIDs queried per partition", func(t *testing.T) {
+		host := &sgdiskStubHost{
+			DryRunHost: &DryRunHost{},
+			handler: func(spec deploy.CommandSpec) ([]byte, error) {
+				joined := strings.Join(spec.Args, " ")
+				switch joined {
+				case "-p -i 3 /dev/sda":
+					return []byte("Disk identifier (GUID): " + diskReal + "\nPartition unique GUID: " + winReal + "\n"), nil
+				case "-i 1 /dev/sda":
+					return []byte("Partition unique GUID: " + espReal + "\n"), nil
+				default:
+					return nil, fmt.Errorf("unexpected sgdisk args: %s", joined)
+				}
+			},
+		}
+		r, err := NewRunner(RunnerConfig{ServerURL: "http://127.0.0.1:8080"}, host, nil)
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		gotDisk, gotWin, gotESP := r.resolveOnDiskUEFIGUIDs(context.Background(), plan)
+		if gotDisk != diskReal || gotWin != winReal || gotESP != espReal {
+			t.Fatalf("got (%s, %s, %s), want (%s, %s, %s)", gotDisk, gotWin, gotESP, diskReal, winReal, espReal)
+		}
+	})
+
+	t.Run("failed Windows partition read never overwrites winPartGUID with ESP GUID", func(t *testing.T) {
+		host := &sgdiskStubHost{
+			DryRunHost: &DryRunHost{},
+			handler: func(spec deploy.CommandSpec) ([]byte, error) {
+				joined := strings.Join(spec.Args, " ")
+				switch joined {
+				case "-p -i 3 /dev/sda":
+					return nil, fmt.Errorf("partition 3 missing")
+				case "-i 1 /dev/sda":
+					return []byte("Partition unique GUID: " + espReal + "\n"), nil
+				default:
+					return nil, fmt.Errorf("unexpected sgdisk args: %s", joined)
+				}
+			},
+		}
+		r, err := NewRunner(RunnerConfig{ServerURL: "http://127.0.0.1:8080"}, host, nil)
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		gotDisk, gotWin, gotESP := r.resolveOnDiskUEFIGUIDs(context.Background(), plan)
+		if gotDisk != planDisk || gotWin != planWin || gotESP != espReal {
+			t.Fatalf("got (%s, %s, %s), want (%s, %s, %s)", gotDisk, gotWin, gotESP, planDisk, planWin, espReal)
+		}
+	})
+}

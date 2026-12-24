@@ -149,6 +149,12 @@ func (r *AgentRunner) runRestoreStage(
 		return fmt.Errorf("image restore failed: %w", err)
 	}
 
+	if task.Engine == contract.EngineTeraByte && strings.EqualFold(selectedPartID, "all") && !r.dryRun && strings.TrimSpace(plan.DiskPath) != "" {
+		if _, ppErr := r.host.Run(ctx, deploy.CommandSpec{Name: "partprobe", Args: []string{plan.DiskPath}}); ppErr != nil {
+			r.log("[DEPLOY] WARN: partprobe after whole-disk TeraByte restore failed for %s: %v", plan.DiskPath, ppErr)
+		}
+	}
+
 	// Release staged image or SMB mount before post-deploy mounting and final sync.
 	releaseImage()
 	return nil

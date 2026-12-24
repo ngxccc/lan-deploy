@@ -129,8 +129,8 @@ func (r *runnerState) runOnlineDrivers(ctx context.Context, manifest contract.Po
 	// 2. If Windows Update was disabled (Start=4), temporarily set Start=3 and ALWAYS restore Start=4 on exit.
 	if regErr == nil && exists && origStart == wuServiceStartDisabled {
 		r.writeLog("Windows Update service (wuauserv) is disabled (Start=4); temporarily enabling (Start=3) for driver installation and will restore Start=4 afterward.")
-		if err := r.deps.SetRegistryDWORD("HKLM", wuauservRegKey, "Start", wuServiceStartManual); err != nil {
-			r.writeLog(fmt.Sprintf("Failed to temporarily enable wuauserv: %v", err))
+		if err := r.setWuauservStart(ctx, scExe, wuServiceStartManual); err != nil {
+			r.writeLog(fmt.Sprintf("Failed to temporarily enable wuauserv (check if locked by Windows Update Blocker/ACL): %v", err))
 			if hasLocalFallback {
 				r.writeLog("Falling back to local driver pack / SDIO.")
 			} else {
@@ -144,7 +144,7 @@ func (r *runnerState) runOnlineDrivers(ctx context.Context, manifest contract.Po
 			if strings.TrimSpace(stopRes.Output) != "" {
 				r.logLines("sc(stop wuauserv): ", stopRes.Output)
 			}
-			if restoreErr := r.deps.SetRegistryDWORD("HKLM", wuauservRegKey, "Start", wuServiceStartDisabled); restoreErr != nil {
+			if restoreErr := r.setWuauservStart(ctx, scExe, wuServiceStartDisabled); restoreErr != nil {
 				r.writeLog(fmt.Sprintf("Warning: failed to restore wuauserv Start=4: %v", restoreErr))
 			}
 		}()
@@ -194,6 +194,32 @@ func (r *runnerState) runOnlineDrivers(ctx context.Context, manifest contract.Po
 			r.errs = append(r.errs, fmt.Sprintf("online drivers exited with code %d", res.ExitCode))
 		}
 	}
+}
+
+// setWuauservStart updates wuauserv startup mode through Service Control Manager (sc.exe config),
+// which runs under NT AUTHORITY\SYSTEM and succeeds even when direct Registry writes to
+// HKLM\SYSTEM\CurrentControlSet\Services\wuauserv return Access Denied. Falls back to
+// SetRegistryDWORD if sc.exe config fails.
+func (r *runnerState) setWuauservStart(ctx context.Context, scExe string, startVal uint32) error {
+	mode := "demand"
+	if startVal == wuServiceStartDisabled {
+		mode = "disabled"
+	}
+	scRes := r.deps.RunCommand(ctx, "", scExe, "config", "wuauserv", "start=", mode)
+	if strings.TrimSpace(scRes.Output) != "" {
+		r.logLines(fmt.Sprintf("sc(config wuauserv %s): ", mode), scRes.Output)
+	}
+	if scRes.Err == nil && scRes.ExitCode == 0 {
+		return nil
+	}
+	regErr := r.deps.SetRegistryDWORD("HKLM", wuauservRegKey, "Start", startVal)
+	if regErr == nil {
+		return nil
+	}
+	if scRes.Err != nil {
+		return fmt.Errorf("sc config (%s) and registry (%w)", scRes.Err.Error(), regErr)
+	}
+	return fmt.Errorf("sc config exit=%d and registry (%w)", scRes.ExitCode, regErr)
 }
 
 func (r *runnerState) logWUPolicyDiagnostics() {

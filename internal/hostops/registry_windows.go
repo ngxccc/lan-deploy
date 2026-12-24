@@ -83,28 +83,27 @@ func GetRegistryDWORD(rootKey, subKey, valueName string) (uint32, bool, error) {
 	return binary.LittleEndian.Uint32(buf[:]), true, nil
 }
 
-// SetRegistryDWORD creates or opens rootKey\subKey in the 64-bit Windows registry view
-// and writes a REG_DWORD value natively via advapi32.dll with zero subprocesses.
-func SetRegistryDWORD(rootKey, subKey, valueName string, value uint32) error {
-	_, hRootPtr, err := resolveRegistryRoot(rootKey)
+func openOrCreateRegistryKeyForWrite(rootKey, subKey string) (syscall.Handle, error) {
+	hRoot, hRootPtr, err := resolveRegistryRoot(rootKey)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	subKey = strings.TrimSpace(subKey)
 	if subKey == "" {
-		return fmt.Errorf("registry subkey is required")
+		return 0, fmt.Errorf("registry subkey is required")
 	}
-
 	subPtr, err := syscall.UTF16PtrFromString(subKey)
 	if err != nil {
-		return fmt.Errorf("encode registry subkey %q: %w", subKey, err)
-	}
-	valPtr, err := syscall.UTF16PtrFromString(valueName)
-	if err != nil {
-		return fmt.Errorf("encode registry value name %q: %w", valueName, err)
+		return 0, fmt.Errorf("encode registry subkey %q: %w", subKey, err)
 	}
 
 	var hKey syscall.Handle
+	if openErr := syscall.RegOpenKeyEx(hRoot, subPtr, 0, regKeySetValue|regKeyWow6464Key, &hKey); openErr == nil {
+		return hKey, nil
+	} else if !errors.Is(openErr, syscall.ERROR_FILE_NOT_FOUND) && !errors.Is(openErr, syscall.ERROR_PATH_NOT_FOUND) {
+		return 0, fmt.Errorf("RegOpenKeyEx(%s\\%s): %w", rootKey, subKey, openErr)
+	}
+
 	r0, _, _ := procRegCreateKeyExW.Call(
 		hRootPtr,
 		uintptr(unsafe.Pointer(subPtr)),
@@ -117,12 +116,27 @@ func SetRegistryDWORD(rootKey, subKey, valueName string, value uint32) error {
 		0,
 	)
 	if r0 != 0 {
-		return fmt.Errorf("RegCreateKeyExW(%s\\%s): %w", rootKey, subKey, syscall.Errno(r0))
+		return 0, fmt.Errorf("RegCreateKeyExW(%s\\%s): %w", rootKey, subKey, syscall.Errno(r0))
+	}
+	return hKey, nil
+}
+
+// SetRegistryDWORD creates or opens rootKey\subKey in the 64-bit Windows registry view
+// and writes a REG_DWORD value natively via advapi32.dll with zero subprocesses.
+func SetRegistryDWORD(rootKey, subKey, valueName string, value uint32) error {
+	valPtr, err := syscall.UTF16PtrFromString(valueName)
+	if err != nil {
+		return fmt.Errorf("encode registry value name %q: %w", valueName, err)
+	}
+
+	hKey, err := openOrCreateRegistryKeyForWrite(rootKey, subKey)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = syscall.RegCloseKey(hKey) }()
 
 	v := value
-	r0, _, _ = procRegSetValueExW.Call(
+	r0, _, _ := procRegSetValueExW.Call(
 		uintptr(hKey),
 		uintptr(unsafe.Pointer(valPtr)),
 		0,
@@ -139,19 +153,6 @@ func SetRegistryDWORD(rootKey, subKey, valueName string, value uint32) error {
 // SetRegistryString creates or opens rootKey\subKey in the 64-bit Windows registry view
 // and writes a REG_SZ string value natively via advapi32.dll (empty valueName sets the key's default value).
 func SetRegistryString(rootKey, subKey, valueName, value string) error {
-	_, hRootPtr, err := resolveRegistryRoot(rootKey)
-	if err != nil {
-		return err
-	}
-	subKey = strings.TrimSpace(subKey)
-	if subKey == "" {
-		return fmt.Errorf("registry subkey is required")
-	}
-
-	subPtr, err := syscall.UTF16PtrFromString(subKey)
-	if err != nil {
-		return fmt.Errorf("encode registry subkey %q: %w", subKey, err)
-	}
 	valPtr, err := syscall.UTF16PtrFromString(valueName)
 	if err != nil {
 		return fmt.Errorf("encode registry value name %q: %w", valueName, err)
@@ -161,24 +162,13 @@ func SetRegistryString(rootKey, subKey, valueName, value string) error {
 		return fmt.Errorf("encode registry string value %q: %w", value, err)
 	}
 
-	var hKey syscall.Handle
-	r0, _, _ := procRegCreateKeyExW.Call(
-		hRootPtr,
-		uintptr(unsafe.Pointer(subPtr)),
-		0,
-		0,
-		regOptionNonVol,
-		regKeySetValue|regKeyCreateSub|regKeyWow6464Key,
-		0,
-		uintptr(unsafe.Pointer(&hKey)),
-		0,
-	)
-	if r0 != 0 {
-		return fmt.Errorf("RegCreateKeyExW(%s\\%s): %w", rootKey, subKey, syscall.Errno(r0))
+	hKey, err := openOrCreateRegistryKeyForWrite(rootKey, subKey)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = syscall.RegCloseKey(hKey) }()
 
-	r0, _, _ = procRegSetValueExW.Call(
+	r0, _, _ := procRegSetValueExW.Call(
 		uintptr(hKey),
 		uintptr(unsafe.Pointer(valPtr)),
 		0,

@@ -200,6 +200,8 @@ func runOneShot(ctx context.Context, version, serverURL, token, groups string, s
 	manifest.SkipPXEReporting = true
 	manifest.KeepStagedFiles = false
 	manifest.RebootAfter = false
+	manifest.InstallWinAgent = false
+	manifest.WinAgentToken = ""
 
 	workDir, err := os.MkdirTemp("", "landeploy-oneshot-*")
 	if err != nil {

@@ -1572,3 +1572,85 @@ func TestRunCommandStreamEmitsUpstreamStderrLines(t *testing.T) {
 		t.Fatalf("expected upstream stderr progress line to be streamed, got lines=%q", lines)
 	}
 }
+
+func TestInstallBootloaderLogsBCDAndBootOrder(t *testing.T) {
+	ctx := context.Background()
+	validHive := make([]byte, 4096)
+	copy(validHive, []byte("regf"))
+	binary.LittleEndian.PutUint32(validHive[0x1FC:0x200], 0x66676572)
+
+	t.Run("UEFI logs bootx64 + BCD bytes and BootOrder", func(t *testing.T) {
+		uefiWin := t.TempDir()
+		uefiESP := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(uefiWin, "Windows", "Boot", "EFI"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(uefiWin, "Windows", "Boot", "EFI", "bootmgfw.efi"), []byte("EFI"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		plan := &PartitionPlan{
+			DiskPath:        "/dev/sda",
+			Firmware:        contract.FirmwareUEFI,
+			WindowsPartPath: "/dev/sda3",
+			ESPPartPath:     "/dev/sda1",
+		}
+		createOut := strings.Join([]string{
+			"BootCurrent: 0003",
+			"BootOrder: 0005,0003",
+			"Boot0005* Windows Boot Manager\tHD(1,GPT,1111)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)",
+		}, "\n")
+		runner := &stubCommandRunner{
+			runFunc: func(_ context.Context, spec CommandSpec) ([]byte, error) {
+				if spec.Name == "efibootmgr" && len(spec.Args) > 0 && spec.Args[0] == "-c" {
+					return []byte(createOut), nil
+				}
+				return nil, nil
+			},
+		}
+		var logs []string
+		logf := func(format string, args ...any) {
+			logs = append(logs, fmt.Sprintf(format, args...))
+		}
+		if err := InstallBootloader(ctx, runner, plan, uefiWin, uefiESP, validHive, logf); err != nil {
+			t.Fatalf("InstallBootloader UEFI failed: %v", err)
+		}
+		joined := strings.Join(logs, "\n")
+		for _, want := range []string{
+			"[BOOT] Installed UEFI boot files (bootx64.efi + BCD bytes=4096)",
+			"[BOOT] UEFI BootOrder: 0005,0003",
+			"[BOOT] UEFI Windows entries after registration (1): Boot0005",
+		} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("expected UEFI logs to contain %q, got:\n%s", want, joined)
+			}
+		}
+	})
+
+	t.Run("Legacy logs bootmgr + BCD bytes", func(t *testing.T) {
+		legacyWin := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(legacyWin, "Windows", "Boot", "PCAT"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(legacyWin, "Windows", "Boot", "PCAT", "bootmgr"), []byte("BOOTMGR"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		plan := &PartitionPlan{
+			DiskPath:        "/dev/sda",
+			Firmware:        contract.FirmwareLegacy,
+			WindowsPartPath: "/dev/sda1",
+		}
+		runner := &stubCommandRunner{}
+		var logs []string
+		logf := func(format string, args ...any) {
+			logs = append(logs, fmt.Sprintf(format, args...))
+		}
+		if err := InstallBootloader(ctx, runner, plan, legacyWin, "", validHive, logf); err != nil {
+			t.Fatalf("InstallBootloader Legacy failed: %v", err)
+		}
+		joined := strings.Join(logs, "\n")
+		want := "[BOOT] Installed Legacy boot files (bootmgr + BCD bytes=4096)"
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected Legacy logs to contain %q, got:\n%s", want, joined)
+		}
+	})
+}

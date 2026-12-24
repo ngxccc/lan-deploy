@@ -238,6 +238,7 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		}()
 	}
 
+	sessionStart := r.deps.Now()
 	r.writeLog("=== LAN Deploy Windows Post-Install started ===")
 
 	rawManifest, err := os.ReadFile(r.manifestPath)
@@ -250,6 +251,16 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		r.writeLog(fmt.Sprintf("Invalid manifest at %s: %v", r.manifestPath, err))
 		return fmt.Errorf("parse manifest.json: %w", err)
 	}
+	r.writeLog(fmt.Sprintf(
+		"Config: client=%s server=%s online_drivers=%t install_win_agent=%t builtin_tasks=%d scripts=%d winget=%d",
+		manifest.ClientID,
+		manifest.ServerURL,
+		manifest.OnlineDrivers,
+		manifest.InstallWinAgent,
+		len(manifest.BuiltinTasks),
+		len(manifest.Scripts),
+		len(manifest.WingetPackages),
+	))
 
 	isAdmin, adminErr := r.deps.IsAdmin()
 	if adminErr != nil || !isAdmin {
@@ -366,7 +377,7 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 		if len(r.warnings) > 0 {
 			doneMsg += " (cảnh báo: " + strings.Join(r.warnings, "; ") + ")"
 		}
-		r.writeLog(doneMsg)
+		r.writeLog(fmt.Sprintf("%s (elapsed=%s)", doneMsg, r.deps.Now().Sub(sessionStart).Round(100*time.Millisecond)))
 		r.sendLog(ctx, manifest)
 		r.sendProgress(ctx, manifest, contract.StateCompleted, 100, doneMsg, "")
 		if shouldSelfClean && r.deps.ScheduleSelfCleanup != nil {
@@ -386,9 +397,21 @@ func RunWithDeps(ctx context.Context, baseDir string, deps RunnerDeps) error {
 	}
 
 	errSummary := strings.Join(r.errs, "; ")
-	r.writeLog("Post-install finished with errors: " + errSummary)
+	r.writeLog(fmt.Sprintf("Post-install finished with errors (elapsed=%s): %s",
+		r.deps.Now().Sub(sessionStart).Round(100*time.Millisecond), errSummary))
 	r.sendLog(ctx, manifest)
 	r.sendProgress(ctx, manifest, contract.StateFailed, 99, "Windows Post-Install failed", errSummary)
+	if !manifest.KeepStagedFiles && !manifest.InstallWinAgent {
+		r.writeLog("Cleaning up staged post-install payloads after error (install_win_agent=false)")
+		for _, item := range []string{"nic-drivers", "drivers", "tools", "scripts", "online-installers", "office365", "manifest.json"} {
+			_ = os.RemoveAll(filepath.Join(r.baseDir, item))
+		}
+		if r.deps.ScheduleSelfCleanup != nil {
+			if err := r.deps.ScheduleSelfCleanup(r.baseDir); err != nil {
+				r.writeLog(fmt.Sprintf("Self-cleanup scheduling warning: %v", err))
+			}
+		}
+	}
 	return fmt.Errorf("post-install failed: %s", errSummary)
 }
 
@@ -626,27 +649,29 @@ func (r *runnerState) invokePnpUtilDir(ctx context.Context, driverDir, label str
 	}
 
 	r.writeLog(fmt.Sprintf("Running pnputil for %s (%d .inf files)", label, infCount))
+	pnpStart := r.deps.Now()
 	pnpExe := filepath.Join(r.deps.SystemRoot, "System32", "pnputil.exe")
 	pattern := filepath.Join(driverDir, "*.inf")
 	res := r.deps.RunCommand(ctx, "", pnpExe, "/add-driver", pattern, "/subdirs", "/install")
+	pnpElapsed := r.deps.Now().Sub(pnpStart).Round(100 * time.Millisecond)
 	r.logLines("pnputil: ", res.Output)
 	if res.Err != nil {
-		r.writeLog(fmt.Sprintf("pnputil (%s) launch error: %v", label, res.Err))
+		r.writeLog(fmt.Sprintf("pnputil (%s) launch error (elapsed=%s): %v", label, pnpElapsed, res.Err))
 		return false
 	}
 	switch res.ExitCode {
 	case 0:
-		r.writeLog(fmt.Sprintf("pnputil (%s) succeeded (exit 0)", label))
+		r.writeLog(fmt.Sprintf("pnputil (%s) succeeded (exit 0, elapsed=%s)", label, pnpElapsed))
 		return true
 	case 259:
-		r.writeLog(fmt.Sprintf("pnputil (%s) completed with no additional drivers needed (exit 259)", label))
+		r.writeLog(fmt.Sprintf("pnputil (%s) completed with no additional drivers needed (exit 259, elapsed=%s)", label, pnpElapsed))
 		return true
 	case 3010:
-		r.writeLog(fmt.Sprintf("pnputil (%s) succeeded and requested reboot (exit 3010)", label))
+		r.writeLog(fmt.Sprintf("pnputil (%s) succeeded and requested reboot (exit 3010, elapsed=%s)", label, pnpElapsed))
 		r.rebootNeeded = true
 		return true
 	default:
-		r.writeLog(fmt.Sprintf("pnputil (%s) exited with code %d", label, res.ExitCode))
+		r.writeLog(fmt.Sprintf("pnputil (%s) exited with code %d (elapsed=%s)", label, res.ExitCode, pnpElapsed))
 		return false
 	}
 }
@@ -757,14 +782,16 @@ func (r *runnerState) runDriverTool(ctx context.Context, manifest contract.PostI
 	sdioName := filepath.Base(sdioPath)
 	r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: running "+sdioName, "")
 	r.writeLog("Launching SDIO: " + sdioPath)
+	sdioStart := r.deps.Now()
 	res := r.deps.RunCommand(ctx, filepath.Dir(sdioPath), sdioPath, "-autoinstall", "-autoclose", "-nologfile", "-license")
+	sdioElapsed := r.deps.Now().Sub(sdioStart).Round(100 * time.Millisecond)
 	r.logLines(sdioName+": ", res.Output)
 	if res.Err != nil {
-		r.writeLog(fmt.Sprintf("SDIO launch error: %v", res.Err))
+		r.writeLog(fmt.Sprintf("SDIO launch error (elapsed=%s): %v", sdioElapsed, res.Err))
 		r.errs = append(r.errs, fmt.Sprintf("driver tool %s: %v", sdioName, res.Err))
 		return
 	}
-	r.writeLog(fmt.Sprintf("SDIO exited with code %d", res.ExitCode))
+	r.writeLog(fmt.Sprintf("SDIO exited with code %d (elapsed=%s)", res.ExitCode, sdioElapsed))
 	if res.ExitCode == 3010 {
 		r.rebootNeeded = true
 	} else if res.ExitCode != 0 {

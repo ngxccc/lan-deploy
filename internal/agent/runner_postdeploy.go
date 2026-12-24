@@ -145,19 +145,23 @@ func (r *AgentRunner) runPostDeploy(
 	postInstallPending := false
 
 	if err := func() error {
+		r.log("[POST] Mounting NTFS Windows partition %s at %s", plan.WindowsPartPath, winMount)
 		unmountWin, err := r.host.MountNTFS(ctx, plan.WindowsPartPath, winMount)
 		if err != nil {
 			return fmt.Errorf("mount Windows partition %s: %w", plan.WindowsPartPath, err)
 		}
+		r.log("[POST] Mounted NTFS Windows partition %s", plan.WindowsPartPath)
 		if unmountWin != nil {
 			defer unmountWin()
 		}
 
 		if plan.Firmware == contract.FirmwareUEFI {
+			r.log("[POST] Mounting FAT ESP partition %s at %s", plan.ESPPartPath, espMount)
 			unmountESP, err := r.host.MountFAT(ctx, plan.ESPPartPath, espMount)
 			if err != nil {
 				return fmt.Errorf("mount ESP %s: %w", plan.ESPPartPath, err)
 			}
+			r.log("[POST] Mounted FAT ESP partition %s", plan.ESPPartPath)
 			if unmountESP != nil {
 				defer unmountESP()
 			}
@@ -175,6 +179,7 @@ func (r *AgentRunner) runPostDeploy(
 					r.log("[POST] Patching UEFI BCD (disk=%s win_p%d=%s esp_p1=%s)", diskGUID, plan.WindowsPartIndex, winPartGUID, espPartGUID)
 					patchedBCD, err = deploy.PatchUEFIBCDWithESP(templateBytes, diskGUID, winPartGUID, espPartGUID)
 				} else {
+					r.log("[POST] Patching Legacy BCD (diskSig=0x%08X winStart=%d)", plan.DiskSignature, plan.WindowsPartStartBytes)
 					patchedBCD, err = deploy.PatchLegacyBCD(templateBytes, plan.DiskSignature, plan.WindowsPartStartBytes)
 				}
 				if err != nil {

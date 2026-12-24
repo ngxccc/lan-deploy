@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"lan-deploy/internal/contract"
 	"lan-deploy/internal/wingetpkg"
@@ -105,6 +106,7 @@ try {
 //   - Stripped Windows Lite (wuauserv missing or COM unavailable): cannot reinstall Windows Update;
 //     logs clearly and degrades gracefully without failing if a local fallback (DriverPack/SDIO) is configured.
 func (r *runnerState) runOnlineDrivers(ctx context.Context, manifest contract.PostInstallManifest, reachable, hasLocalFallback bool) {
+	start := r.deps.Now()
 	if reachable {
 		r.sendProgress(ctx, manifest, contract.StatePostInstall, 99, "Windows Post-Install: scanning hardware drivers online (Windows Update)", "")
 	}
@@ -173,21 +175,22 @@ func (r *runnerState) runOnlineDrivers(ctx context.Context, manifest contract.Po
 		return
 	}
 
+	elapsed := r.deps.Now().Sub(start).Round(100 * time.Millisecond)
 	switch res.ExitCode {
 	case 0:
-		r.writeLog("Online Windows Update driver scan completed (exit 0)")
+		r.writeLog(fmt.Sprintf("Online Windows Update driver scan completed (exit 0, elapsed=%s)", elapsed))
 	case 3010:
-		r.writeLog("Online Windows Update driver install succeeded and requested reboot (exit 3010)")
+		r.writeLog(fmt.Sprintf("Online Windows Update driver install succeeded and requested reboot (exit 3010, elapsed=%s)", elapsed))
 		r.rebootNeeded = true
 	case wuExitCodeUnavailable:
-		r.writeLog("Windows Update COM / service is unavailable on this Windows image (stripped Lite build or blocked policy).")
+		r.writeLog(fmt.Sprintf("Windows Update COM / service is unavailable on this Windows image (stripped Lite build or blocked policy, elapsed=%s).", elapsed))
 		if hasLocalFallback {
 			r.writeLog("Falling back automatically to configured local driver pack / SDIO without aborting.")
 		} else {
 			r.errs = append(r.errs, "online drivers: Windows Update is stripped or blocked on this image and no fallback driver_pack/driver_tool (SDIO) is configured")
 		}
 	default:
-		r.writeLog(fmt.Sprintf("Online Windows Update driver scan exited with code %d", res.ExitCode))
+		r.writeLog(fmt.Sprintf("Online Windows Update driver scan exited with code %d (elapsed=%s)", res.ExitCode, elapsed))
 		if hasLocalFallback {
 			r.writeLog("Falling back to configured local driver pack / SDIO without aborting.")
 		} else {

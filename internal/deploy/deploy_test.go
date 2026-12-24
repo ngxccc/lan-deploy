@@ -939,21 +939,11 @@ func TestPlanRestoreTransportsAndPartitionOrder(t *testing.T) {
 			wantPartBefore: false,
 		},
 		{
-			name: "partclone prefers direct HTTP stream over SMB when both ImageURL and SMBShareURL are present",
+			name: "partclone prefers SMB zero-copy over HTTP stream when SMBShareURL is configured",
 			task: &contract.DeployTask{
 				Engine:      contract.EnginePartclone,
 				ImageName:   "win11.img.zst",
 				ImageURL:    "/images/win11.img.zst",
-				SMBShareURL: "//192.168.1.10/images",
-			},
-			wantTransport:  RestoreTransportHTTPStream,
-			wantPartBefore: false,
-		},
-		{
-			name: "partclone falls back to SMB when only SMBShareURL is set",
-			task: &contract.DeployTask{
-				Engine:      contract.EnginePartclone,
-				ImageName:   "win11.img.zst",
 				SMBShareURL: "//192.168.1.10/images",
 			},
 			wantTransport:  RestoreTransportSMB,

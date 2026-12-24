@@ -29,88 +29,90 @@ func (r *runnerState) runBuiltinTasks(ctx context.Context, manifest contract.Pos
 	}
 }
 
+type regDWORDTaskSpec struct {
+	root   string
+	subKey string
+	name   string
+	val    uint32
+	errCtx string
+	note   string
+}
+
+var builtinDWORDTasks = map[string]regDWORDTaskSpec{
+	contract.BuiltinTaskDisableFastStartup:             {"HKLM", `SYSTEM\CurrentControlSet\Control\Session Manager\Power`, "HiberbootEnabled", 0, "disable fast startup", ""},
+	contract.BuiltinTaskEnableLongPaths:                {"HKLM", `SYSTEM\CurrentControlSet\Control\FileSystem`, "LongPathsEnabled", 1, "enable long paths", ""},
+	contract.BuiltinTaskDisableAutoPlay:                {"HKCU", `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, "NoDriveTypeAutoRun", 0xFF, "disable AutoPlay", ""},
+	contract.BuiltinTaskExplorerShowFileExt:            {"HKCU", explorerAdvancedSubKey, "HideFileExt", 0, "show file extensions", ""},
+	contract.BuiltinTaskExplorerShowHiddenFiles:        {"HKCU", explorerAdvancedSubKey, "Hidden", 1, "show hidden files", ""},
+	contract.BuiltinTaskExplorerOpenThisPC:             {"HKCU", explorerAdvancedSubKey, "LaunchTo", 1, "open File Explorer to This PC", ""},
+	contract.BuiltinTaskExplorerCompactView:            {"HKCU", explorerAdvancedSubKey, "UseCompactMode", 1, "compact view", ""},
+	contract.BuiltinTaskExplorerIconsOnly:              {"HKCU", explorerAdvancedSubKey, "IconsOnly", 1, "explorer icons only", "Always show icons, never thumbnails"},
+	contract.BuiltinTaskExplorerShowTypeOverlay:        {"HKCU", explorerAdvancedSubKey, "ShowTypeOverlay", 1, "explorer show type overlay", "Display file icon on thumbnails"},
+	contract.BuiltinTaskExplorerFolderSizeTips:         {"HKCU", explorerAdvancedSubKey, "FolderContentsInfoTip", 1, "explorer folder size tips", "Display file size information in folder tips"},
+	contract.BuiltinTaskExplorerShowFullPath:           {"HKCU", `Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState`, "FullPath", 1, "explorer full path", "Display the full path in the title bar"},
+	contract.BuiltinTaskExplorerShowEmptyDrives:        {"HKCU", explorerAdvancedSubKey, "HideDrivesWithNoMedia", 0, "explorer show empty drives", "Show empty drives"},
+	contract.BuiltinTaskExplorerShowMergeConflicts:     {"HKCU", explorerAdvancedSubKey, "HideMergeConflicts", 0, "explorer show merge conflicts", "Show folder merge conflicts"},
+	contract.BuiltinTaskExplorerDisableSyncNotifications: {"HKCU", explorerAdvancedSubKey, "ShowSyncProviderNotifications", 0, "explorer disable sync notifications", ""},
+	contract.BuiltinTaskExplorerDisableSharingWizard:   {"HKCU", explorerAdvancedSubKey, "SharingWizardOn", 0, "explorer disable sharing wizard", ""},
+	contract.BuiltinTaskExplorerSeparateProcess:        {"HKCU", explorerAdvancedSubKey, "SeparateProcess", 1, "explorer separate process", ""},
+	contract.BuiltinTaskExplorerNavExpandCurrent:       {"HKCU", explorerAdvancedSubKey, "NavPaneExpandToCurrentFolder", 1, "explorer nav expand current folder", ""},
+	contract.BuiltinTaskExplorerNavShowAllFolders:      {"HKCU", explorerAdvancedSubKey, "NavPaneShowAllFolders", 1, "explorer nav show all folders", ""},
+	contract.BuiltinTaskExplorerShowProtectedOSFiles:   {"HKCU", explorerAdvancedSubKey, "ShowSuperHidden", 1, "explorer show protected OS files", ""},
+	contract.BuiltinTaskExplorerRestorePreviousFolders: {"HKCU", explorerAdvancedSubKey, "PersistBrowsers", 1, "explorer restore previous folders", ""},
+	contract.BuiltinTaskTaskbarAlignLeft:               {"HKCU", explorerAdvancedSubKey, "TaskbarAl", 0, "align taskbar left", ""},
+	contract.BuiltinTaskTaskbarEndTask:                 {"HKCU", explorerAdvancedSubKey + `\TaskbarDeveloperSettings`, "TaskbarEndTask", 1, "enable taskbar End Task", ""},
+	contract.BuiltinTaskTaskbarShowSeconds:             {"HKCU", explorerAdvancedSubKey, "ShowSecondsInSystemClock", 1, "show seconds in taskbar clock", ""},
+	contract.BuiltinTaskEnableClipboardHistory:         {"HKCU", `Software\Microsoft\Clipboard`, "EnableClipboardHistory", 1, "enable clipboard history", ""},
+	contract.BuiltinTaskDisableStartWebSearch:          {"HKCU", `Software\Policies\Microsoft\Windows\Explorer`, "DisableSearchBoxSuggestions", 1, "disable Start Menu Bing web search", ""},
+}
+
+func (r *runnerState) runRegDWORDTask(spec regDWORDTaskSpec) error {
+	if err := r.deps.SetRegistryDWORD(spec.root, spec.subKey, spec.name, spec.val); err != nil {
+		return fmt.Errorf("%s registry write: %w", spec.errCtx, err)
+	}
+	if spec.note != "" {
+		r.writeLog(fmt.Sprintf(`Set %s\%s\%s = %d (%s)`, spec.root, spec.subKey, spec.name, spec.val, spec.note))
+	} else {
+		r.writeLog(fmt.Sprintf(`Set %s\%s\%s = %d`, spec.root, spec.subKey, spec.name, spec.val))
+	}
+	return nil
+}
+
 func (r *runnerState) executeBuiltinTask(ctx context.Context, taskID string) error {
+	if spec, ok := builtinDWORDTasks[taskID]; ok {
+		return r.runRegDWORDTask(spec)
+	}
 	switch taskID {
 	case contract.BuiltinTaskPowerLabNoSleep:
 		return r.taskPowerLabNoSleep(ctx)
 	case contract.BuiltinTaskPowerHighPerformance:
 		return r.taskPowerHighPerformance(ctx)
-	case contract.BuiltinTaskDisableFastStartup:
-		return r.taskDisableFastStartup()
 	case contract.BuiltinTaskTimezoneVNNTP:
 		return r.taskTimezoneVNNTP(ctx)
 	case contract.BuiltinTaskEnableRDP:
 		return r.taskEnableRDP(ctx)
-	case contract.BuiltinTaskEnableLongPaths:
-		return r.taskEnableLongPaths()
 	case contract.BuiltinTaskEnableNumLockStartup:
 		return r.taskEnableNumLockStartup()
-	case contract.BuiltinTaskDisableAutoPlay:
-		return r.taskDisableAutoPlay()
 	case contract.BuiltinTaskCleanupTemp:
 		return r.taskCleanupTemp()
 	case contract.BuiltinTaskLANNetworkFix:
 		return r.taskLANNetworkFix(ctx)
-	case contract.BuiltinTaskExplorerShowFileExt:
-		return r.taskExplorerShowFileExt()
 	case contract.BuiltinTaskExplorerDisableGroupByDate:
 		return r.taskExplorerDisableGroupByDate(ctx)
-	case contract.BuiltinTaskExplorerShowHiddenFiles:
-		return r.taskExplorerShowHiddenFiles()
-	case contract.BuiltinTaskExplorerOpenThisPC:
-		return r.taskExplorerOpenThisPC()
 	case contract.BuiltinTaskExplorerClassicContextMenu:
 		return r.taskExplorerClassicContextMenu()
 	case contract.BuiltinTaskExplorerShowDesktopIcons:
 		return r.taskExplorerShowDesktopIcons()
-	case contract.BuiltinTaskExplorerCompactView:
-		return r.taskExplorerCompactView()
 	case contract.BuiltinTaskExplorerDisableRecentFiles:
 		return r.taskExplorerDisableRecentFiles()
-	case contract.BuiltinTaskExplorerIconsOnly:
-		return r.taskExplorerIconsOnly()
-	case contract.BuiltinTaskExplorerShowTypeOverlay:
-		return r.taskExplorerShowTypeOverlay()
-	case contract.BuiltinTaskExplorerFolderSizeTips:
-		return r.taskExplorerFolderSizeTips()
-	case contract.BuiltinTaskExplorerShowFullPath:
-		return r.taskExplorerShowFullPath()
-	case contract.BuiltinTaskExplorerShowEmptyDrives:
-		return r.taskExplorerShowEmptyDrives()
-	case contract.BuiltinTaskExplorerShowMergeConflicts:
-		return r.taskExplorerShowMergeConflicts()
-	case contract.BuiltinTaskExplorerDisableSyncNotifications:
-		return r.taskExplorerDisableSyncNotifications()
-	case contract.BuiltinTaskExplorerDisableSharingWizard:
-		return r.taskExplorerDisableSharingWizard()
-	case contract.BuiltinTaskExplorerSeparateProcess:
-		return r.taskExplorerSeparateProcess()
-	case contract.BuiltinTaskExplorerNavExpandCurrent:
-		return r.taskExplorerNavExpandCurrent()
-	case contract.BuiltinTaskExplorerNavShowAllFolders:
-		return r.taskExplorerNavShowAllFolders()
-	case contract.BuiltinTaskExplorerShowProtectedOSFiles:
-		return r.taskExplorerShowProtectedOSFiles()
-	case contract.BuiltinTaskExplorerRestorePreviousFolders:
-		return r.taskExplorerRestorePreviousFolders()
-	case contract.BuiltinTaskTaskbarAlignLeft:
-		return r.taskTaskbarAlignLeft()
 	case contract.BuiltinTaskTaskbarCleanClutter:
 		return r.taskTaskbarCleanClutter()
-	case contract.BuiltinTaskTaskbarEndTask:
-		return r.taskTaskbarEndTask()
-	case contract.BuiltinTaskTaskbarShowSeconds:
-		return r.taskTaskbarShowSeconds()
 	case contract.BuiltinTaskEnableDarkMode:
 		return r.taskEnableDarkMode()
-	case contract.BuiltinTaskEnableClipboardHistory:
-		return r.taskEnableClipboardHistory()
 	case contract.BuiltinTaskDisableMouseAcceleration:
 		return r.taskDisableMouseAcceleration()
 	case contract.BuiltinTaskDisableStickyKeys:
 		return r.taskDisableStickyKeys()
-	case contract.BuiltinTaskDisableStartWebSearch:
-		return r.taskDisableStartWebSearch()
 	case contract.BuiltinTaskDisableWindowsTelemetry:
 		return r.taskDisableWindowsTelemetry()
 	case contract.BuiltinTaskDisableWindowsAdsTips:
@@ -151,15 +153,6 @@ func (r *runnerState) taskPowerLabNoSleep(ctx context.Context) error {
 			return fmt.Errorf("powercfg %s exited with code %d", strings.Join(args, " "), res.ExitCode)
 		}
 	}
-	return nil
-}
-
-func (r *runnerState) taskDisableFastStartup() error {
-	const subKey = `SYSTEM\CurrentControlSet\Control\Session Manager\Power`
-	if err := r.deps.SetRegistryDWORD("HKLM", subKey, "HiberbootEnabled", 0); err != nil {
-		return fmt.Errorf("disable fast startup registry write: %w", err)
-	}
-	r.writeLog(`Set HKLM\` + subKey + `\HiberbootEnabled = 0`)
 	return nil
 }
 
@@ -250,14 +243,6 @@ func (r *runnerState) taskCleanupTemp() error {
 
 const explorerAdvancedSubKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
 
-func (r *runnerState) taskExplorerShowFileExt() error {
-	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "HideFileExt", 0); err != nil {
-		return fmt.Errorf("show file extensions registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\HideFileExt = 0`)
-	return nil
-}
-
 func (r *runnerState) taskExplorerDisableGroupByDate(ctx context.Context) error {
 	const downloadsTopViewKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\FolderTypes\{885a186e-a440-4ada-812b-db871b942259}\TopViews\{00000000-0000-0000-0000-000000000000}`
 	strVals := []struct{ name, val string }{
@@ -299,22 +284,6 @@ func (r *runnerState) taskExplorerDisableGroupByDate(ctx context.Context) error 
 	return nil
 }
 
-func (r *runnerState) taskExplorerShowHiddenFiles() error {
-	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "Hidden", 1); err != nil {
-		return fmt.Errorf("show hidden files registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\Hidden = 1`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerOpenThisPC() error {
-	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "LaunchTo", 1); err != nil {
-		return fmt.Errorf("open File Explorer to This PC registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\LaunchTo = 1`)
-	return nil
-}
-
 func (r *runnerState) taskExplorerClassicContextMenu() error {
 	const subKey = `Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32`
 	if err := r.deps.SetRegistryString("HKCU", subKey, "", ""); err != nil {
@@ -338,14 +307,6 @@ func (r *runnerState) taskExplorerShowDesktopIcons() error {
 		}
 	}
 	r.writeLog("Enabled Desktop icons (This PC, Network, Control Panel, User Files)")
-	return nil
-}
-
-func (r *runnerState) taskExplorerCompactView() error {
-	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "UseCompactMode", 1); err != nil {
-		return fmt.Errorf("compact view registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\UseCompactMode = 1`)
 	return nil
 }
 
@@ -394,30 +355,12 @@ func (r *runnerState) taskPowerHighPerformance(ctx context.Context) error {
 	return nil
 }
 
-func (r *runnerState) taskEnableLongPaths() error {
-	const subKey = `SYSTEM\CurrentControlSet\Control\FileSystem`
-	if err := r.deps.SetRegistryDWORD("HKLM", subKey, "LongPathsEnabled", 1); err != nil {
-		return fmt.Errorf("enable long paths registry write: %w", err)
-	}
-	r.writeLog(`Set HKLM\` + subKey + `\LongPathsEnabled = 1`)
-	return nil
-}
-
 func (r *runnerState) taskEnableNumLockStartup() error {
 	const subKey = `Control Panel\Keyboard`
 	if err := r.deps.SetRegistryString("HKCU", subKey, "InitialKeyboardIndicators", "2"); err != nil {
 		return fmt.Errorf("enable NumLock startup registry write: %w", err)
 	}
 	r.writeLog(`Set HKCU\` + subKey + `\InitialKeyboardIndicators = "2"`)
-	return nil
-}
-
-func (r *runnerState) taskDisableAutoPlay() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "NoDriveTypeAutoRun", 0xFF); err != nil {
-		return fmt.Errorf("disable AutoPlay registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\NoDriveTypeAutoRun = 0xFF`)
 	return nil
 }
 
@@ -429,14 +372,6 @@ func (r *runnerState) taskExplorerDisableRecentFiles() error {
 		}
 	}
 	r.writeLog(`Disabled Explorer Quick Access recent/frequent files (ShowRecent=0, ShowFrequent=0)`)
-	return nil
-}
-
-func (r *runnerState) taskTaskbarAlignLeft() error {
-	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "TaskbarAl", 0); err != nil {
-		return fmt.Errorf("align taskbar left registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\TaskbarAl = 0`)
 	return nil
 }
 
@@ -475,23 +410,6 @@ func (r *runnerState) taskTaskbarCleanClutter() error {
 	return nil
 }
 
-func (r *runnerState) taskTaskbarEndTask() error {
-	const subKey = explorerAdvancedSubKey + `\TaskbarDeveloperSettings`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "TaskbarEndTask", 1); err != nil {
-		return fmt.Errorf("enable taskbar End Task registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\TaskbarEndTask = 1`)
-	return nil
-}
-
-func (r *runnerState) taskTaskbarShowSeconds() error {
-	if err := r.deps.SetRegistryDWORD("HKCU", explorerAdvancedSubKey, "ShowSecondsInSystemClock", 1); err != nil {
-		return fmt.Errorf("show seconds in taskbar clock registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + explorerAdvancedSubKey + `\ShowSecondsInSystemClock = 1`)
-	return nil
-}
-
 func (r *runnerState) taskEnableDarkMode() error {
 	const subKey = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
 	for _, name := range []string{"AppsUseLightTheme", "SystemUsesLightTheme"} {
@@ -503,15 +421,6 @@ func (r *runnerState) taskEnableDarkMode() error {
 	return nil
 }
 
-func (r *runnerState) taskEnableClipboardHistory() error {
-	const subKey = `Software\Microsoft\Clipboard`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "EnableClipboardHistory", 1); err != nil {
-		return fmt.Errorf("enable clipboard history registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\EnableClipboardHistory = 1`)
-	return nil
-}
-
 func (r *runnerState) taskDisableMouseAcceleration() error {
 	const subKey = `Control Panel\Mouse`
 	for _, name := range []string{"MouseSpeed", "MouseThreshold1", "MouseThreshold2"} {
@@ -520,15 +429,6 @@ func (r *runnerState) taskDisableMouseAcceleration() error {
 		}
 	}
 	r.writeLog(`Disabled mouse acceleration (HKCU\Control Panel\Mouse: MouseSpeed=0, MouseThreshold1=0, MouseThreshold2=0)`)
-	return nil
-}
-
-func (r *runnerState) taskDisableStartWebSearch() error {
-	const subKey = `Software\Policies\Microsoft\Windows\Explorer`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "DisableSearchBoxSuggestions", 1); err != nil {
-		return fmt.Errorf("disable Start Menu Bing web search registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\DisableSearchBoxSuggestions = 1`)
 	return nil
 }
 
@@ -637,119 +537,3 @@ func (r *runnerState) taskLANNetworkFix(ctx context.Context) error {
 	return nil
 }
 
-func (r *runnerState) taskExplorerIconsOnly() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "IconsOnly", 1); err != nil {
-		return fmt.Errorf("explorer icons only registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\IconsOnly = 1 (Always show icons, never thumbnails)`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerShowTypeOverlay() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "ShowTypeOverlay", 1); err != nil {
-		return fmt.Errorf("explorer show type overlay registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\ShowTypeOverlay = 1 (Display file icon on thumbnails)`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerFolderSizeTips() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "FolderContentsInfoTip", 1); err != nil {
-		return fmt.Errorf("explorer folder size tips registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\FolderContentsInfoTip = 1 (Display file size information in folder tips)`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerShowFullPath() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "FullPath", 1); err != nil {
-		return fmt.Errorf("explorer full path registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\FullPath = 1 (Display the full path in the title bar)`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerShowEmptyDrives() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "HideDrivesWithNoMedia", 0); err != nil {
-		return fmt.Errorf("explorer show empty drives registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\HideDrivesWithNoMedia = 0 (Show empty drives)`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerShowMergeConflicts() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "HideMergeConflicts", 0); err != nil {
-		return fmt.Errorf("explorer show merge conflicts registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\HideMergeConflicts = 0 (Show folder merge conflicts)`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerDisableSyncNotifications() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "ShowSyncProviderNotifications", 0); err != nil {
-		return fmt.Errorf("explorer disable sync notifications registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\ShowSyncProviderNotifications = 0`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerDisableSharingWizard() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "SharingWizardOn", 0); err != nil {
-		return fmt.Errorf("explorer disable sharing wizard registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\SharingWizardOn = 0`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerSeparateProcess() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "SeparateProcess", 1); err != nil {
-		return fmt.Errorf("explorer separate process registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\SeparateProcess = 1`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerNavExpandCurrent() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "NavPaneExpandToCurrentFolder", 1); err != nil {
-		return fmt.Errorf("explorer nav expand current folder registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\NavPaneExpandToCurrentFolder = 1`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerNavShowAllFolders() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "NavPaneShowAllFolders", 1); err != nil {
-		return fmt.Errorf("explorer nav show all folders registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\NavPaneShowAllFolders = 1`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerShowProtectedOSFiles() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "ShowSuperHidden", 1); err != nil {
-		return fmt.Errorf("explorer show protected OS files registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\ShowSuperHidden = 1`)
-	return nil
-}
-
-func (r *runnerState) taskExplorerRestorePreviousFolders() error {
-	const subKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	if err := r.deps.SetRegistryDWORD("HKCU", subKey, "PersistBrowsers", 1); err != nil {
-		return fmt.Errorf("explorer restore previous folders registry write: %w", err)
-	}
-	r.writeLog(`Set HKCU\` + subKey + `\PersistBrowsers = 1`)
-	return nil
-}

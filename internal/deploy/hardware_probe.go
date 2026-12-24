@@ -303,25 +303,27 @@ func readDiskSerial(blockDir string) string {
 	return ""
 }
 
-type blkidEntry struct {
+// BlkidEntry holds the parsed filesystem type and label for a block device from `blkid -o export`.
+type BlkidEntry struct {
 	FSType string
 	Label  string
 }
 
-func parseBlkidExport(raw string) map[string]blkidEntry {
-	out := make(map[string]blkidEntry)
+// ParseBlkidExport parses `blkid -o export` output into a map keyed by device path (DEVNAME).
+func ParseBlkidExport(raw string) map[string]BlkidEntry {
+	out := make(map[string]BlkidEntry)
 	var curDev string
-	var cur blkidEntry
+	var cur BlkidEntry
 
 	flush := func() {
 		if curDev != "" {
 			out[curDev] = cur
 		}
 		curDev = ""
-		cur = blkidEntry{}
+		cur = BlkidEntry{}
 	}
 
-	for _, line := range strings.Split(raw, "\n") {
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			flush()
@@ -331,8 +333,8 @@ func parseBlkidExport(raw string) map[string]blkidEntry {
 		if eq <= 0 {
 			continue
 		}
-		k := line[:eq]
-		v := line[eq+1:]
+		k := strings.TrimSpace(line[:eq])
+		v := strings.TrimSpace(line[eq+1:])
 		switch k {
 		case "DEVNAME":
 			if curDev != "" {
@@ -340,16 +342,16 @@ func parseBlkidExport(raw string) map[string]blkidEntry {
 			}
 			curDev = v
 		case "TYPE":
-			cur.FSType = strings.ToLower(strings.TrimSpace(v))
+			cur.FSType = strings.ToLower(v)
 		case "LABEL":
-			cur.Label = strings.TrimSpace(v)
+			cur.Label = v
 		}
 	}
 	flush()
 	return out
 }
 
-func probeBlkid(ctx context.Context) map[string]blkidEntry {
+func probeBlkid(ctx context.Context) map[string]BlkidEntry {
 	bin, err := exec.LookPath("blkid")
 	if err != nil {
 		return nil
@@ -360,10 +362,10 @@ func probeBlkid(ctx context.Context) map[string]blkidEntry {
 	if err != nil && len(out) == 0 {
 		return nil
 	}
-	return parseBlkidExport(string(out))
+	return ParseBlkidExport(string(out))
 }
 
-func scanDiskPartitions(diskName, blockDir, devDir string, blkidMap map[string]blkidEntry) []contract.DiskPartitionInfo {
+func scanDiskPartitions(diskName, blockDir, devDir string, blkidMap map[string]BlkidEntry) []contract.DiskPartitionInfo {
 	entries, err := os.ReadDir(blockDir)
 	if err != nil {
 		return nil
@@ -484,8 +486,8 @@ func probeSingleNTFSHostname(parentCtx context.Context, ntfsBin, hivexBin, partP
 	}
 	mounted = true
 
-	hivePath := findCaseInsensitivePath(mntDir, []string{"Windows", "System32", "config", "SYSTEM"})
-	if hivePath == "" {
+	hivePath, exists, err := ResolvePathCaseInsensitive(mntDir, "Windows", "System32", "config", "SYSTEM")
+	if err != nil || !exists {
 		return ""
 	}
 
@@ -503,24 +505,3 @@ func probeSingleNTFSHostname(parentCtx context.Context, ntfsBin, hivexBin, partP
 	return ""
 }
 
-func findCaseInsensitivePath(base string, segments []string) string {
-	cur := base
-	for _, seg := range segments {
-		entries, err := os.ReadDir(cur)
-		if err != nil {
-			return ""
-		}
-		matched := ""
-		for _, e := range entries {
-			if strings.EqualFold(e.Name(), seg) {
-				matched = filepath.Join(cur, e.Name())
-				break
-			}
-		}
-		if matched == "" {
-			return ""
-		}
-		cur = matched
-	}
-	return cur
-}

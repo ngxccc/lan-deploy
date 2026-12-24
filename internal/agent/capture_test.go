@@ -73,7 +73,7 @@ UUID=0123456789ABCDEF
 LABEL=Win10
 TYPE=ntfs
 `
-	meta := ParseBlkidExport(raw)
+	meta := deploy.ParseBlkidExport(raw)
 	if meta["/dev/sda3"].FSType != "ntfs" || meta["/dev/sda3"].Label != "Win10" {
 		t.Fatalf("unexpected blkid parse result: %+v", meta["/dev/sda3"])
 	}

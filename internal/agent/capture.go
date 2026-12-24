@@ -168,61 +168,9 @@ func validateLinuxPartition(c LinuxPartitionCandidate) error {
 	return nil
 }
 
-// ParseBlkidExport parses `blkid -o export` output into a map keyed by device path (DEVNAME).
-func ParseBlkidExport(output string) map[string]struct{ FSType, Label string } {
-	res := make(map[string]struct{ FSType, Label string })
-	var dev, fsType, label string
-	flush := func() {
-		if dev != "" {
-			res[dev] = struct{ FSType, Label string }{FSType: fsType, Label: label}
-		}
-		dev, fsType, label = "", "", ""
-	}
-	for _, raw := range strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			flush()
-			continue
-		}
-		eq := strings.IndexByte(line, '=')
-		if eq <= 0 {
-			continue
-		}
-		key := strings.TrimSpace(line[:eq])
-		val := strings.TrimSpace(line[eq+1:])
-		switch key {
-		case "DEVNAME":
-			dev = val
-		case "TYPE":
-			fsType = val
-		case "LABEL":
-			label = val
-		}
-	}
-	flush()
-	return res
-}
-
 func hasPathCaseInsensitive(root string, segments ...string) bool {
-	cur := root
-	for _, seg := range segments {
-		entries, err := os.ReadDir(cur)
-		if err != nil {
-			return false
-		}
-		found := ""
-		for _, e := range entries {
-			if strings.EqualFold(e.Name(), seg) {
-				found = filepath.Join(cur, e.Name())
-				break
-			}
-		}
-		if found == "" {
-			return false
-		}
-		cur = found
-	}
-	return true
+	_, exists, err := deploy.ResolvePathCaseInsensitive(root, segments...)
+	return err == nil && exists
 }
 
 func toContractCapturePartitions(cands []LinuxPartitionCandidate) []contract.CapturePartition {
@@ -286,7 +234,7 @@ func (r *AgentRunner) probeCapturePartitions(ctx context.Context, explicitPart s
 		if blkidErr != nil {
 			r.log("[CAPTURE] blkid fallback failed: %v", blkidErr)
 		} else {
-			meta := ParseBlkidExport(string(blkidOut))
+			meta := deploy.ParseBlkidExport(string(blkidOut))
 			seen := make(map[string]bool, len(rawCands))
 			for i := range rawCands {
 				seen[rawCands[i].Path] = true
@@ -370,6 +318,11 @@ func (r *AgentRunner) probeCapturePartitions(ctx context.Context, explicitPart s
 }
 
 func (r *AgentRunner) discoverWindowsPartition(ctx context.Context, explicitPart string) (LinuxPartitionCandidate, error) {
+	if len(r.cachedCaptureParts) > 0 {
+		if cand, err := SelectLinuxWindowsPartition(r.cachedCaptureParts, explicitPart); err == nil {
+			return cand, nil
+		}
+	}
 	inspected, err := r.probeCapturePartitions(ctx, explicitPart)
 	if err != nil {
 		return LinuxPartitionCandidate{}, err

@@ -277,7 +277,7 @@ func shouldSkipBlockDevice(name string) bool {
 	return false
 }
 
-func scanBlockDevicesWithBlkid(sysBlockDir, devDir string, blkidMap map[string]blkidEntry) []contract.DiskInfo {
+func scanBlockDevicesWithBlkid(sysBlockDir, devDir string, blkidMap map[string]BlkidEntry) []contract.DiskInfo {
 	entries, err := os.ReadDir(sysBlockDir)
 	if err != nil {
 		return nil
@@ -872,9 +872,9 @@ func ExecutePlan(ctx context.Context, runner CommandRunner, plan *PartitionPlan,
 	return nil
 }
 
-// ParseSgdiskGUIDs extracts the GPT Disk identifier and Partition unique GUID
-// from `sgdisk -p -i <part> <disk>` output (lowercased RFC 4122 strings).
-func ParseSgdiskGUIDs(output string) (diskGUID, partGUID string) {
+// ParseSgdiskMultiGUIDs extracts the GPT Disk identifier and all Partition unique GUIDs
+// in emission order from `sgdisk -p -i <p1> [-i <p2> ...] <disk>` output (lowercased RFC 4122 strings).
+func ParseSgdiskMultiGUIDs(output string) (diskGUID string, partGUIDs []string) {
 	isUUID := func(s string) bool {
 		return len(s) == 36 && strings.Count(s, "-") == 4
 	}
@@ -888,9 +888,19 @@ func ParseSgdiskGUIDs(output string) (diskGUID, partGUID string) {
 		} else if strings.HasPrefix(trimmed, "Partition unique GUID:") {
 			v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "Partition unique GUID:")))
 			if isUUID(v) {
-				partGUID = v
+				partGUIDs = append(partGUIDs, v)
 			}
 		}
+	}
+	return diskGUID, partGUIDs
+}
+
+// ParseSgdiskGUIDs extracts the GPT Disk identifier and Partition unique GUID
+// from `sgdisk -p -i <part> <disk>` output (lowercased RFC 4122 strings).
+func ParseSgdiskGUIDs(output string) (diskGUID, partGUID string) {
+	diskGUID, parts := ParseSgdiskMultiGUIDs(output)
+	if len(parts) > 0 {
+		partGUID = parts[len(parts)-1]
 	}
 	return diskGUID, partGUID
 }

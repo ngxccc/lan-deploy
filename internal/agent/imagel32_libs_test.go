@@ -67,3 +67,33 @@ func TestExtractImagel32LibsTarGz_SafeAndSymlinks(t *testing.T) {
 	}
 	restore()
 }
+
+func TestPrepareImagel32Runtime_UsesBuiltinGlibc(t *testing.T) {
+	tmp := t.TempDir()
+	loader := filepath.Join(tmp, "ld-linux.so.2")
+	libDir := filepath.Join(tmp, "i386-linux-gnu")
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(loader, []byte("mock-ld32"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "libc.so.6"), []byte("mock-libc32"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origLoader, origDir := builtinImagel32LoaderPath, builtinImagel32LibDir
+	builtinImagel32LoaderPath = loader
+	builtinImagel32LibDir = libDir
+	t.Cleanup(func() {
+		builtinImagel32LoaderPath = origLoader
+		builtinImagel32LibDir = origDir
+	})
+
+	runner := &AgentRunner{workDir: tmp}
+	// transport is nil: if prepareImagel32Runtime attempted an HTTP download, this would panic.
+	runner.prepareImagel32Runtime(t.Context(), "http://127.0.0.1:8080/plugins/imagel32", "/tmp/bin/imagel32")
+	if runner.imagel32LibDir != libDir {
+		t.Fatalf("expected imagel32LibDir=%q, got %q", libDir, runner.imagel32LibDir)
+	}
+}

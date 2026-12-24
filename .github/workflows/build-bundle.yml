@@ -104,8 +104,11 @@ jobs:
 
       - name: Prepare APT cache & base tools
         run: |
+          sudo dpkg --add-architecture i386
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y -qq zstd binutils cpio
+          sudo apt-get install --no-install-recommends -y -qq \
+            zstd binutils cpio \
+            libc6:i386 libstdc++6:i386 libgcc-s1:i386 libncursesw6:i386 libtinfo6:i386 libzstd1:i386
 
       - name: Extract kernel & trim modules
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -172,11 +175,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: bootassets/initramfs.cpio.zst
-          key: initramfs-v5-${{ runner.os }}-${{ steps.cache-meta.outputs.go_ver }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/clientutil/**', '!internal/clientutil/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
+          key: initramfs-v6-${{ runner.os }}-${{ steps.cache-meta.outputs.go_ver }}-${{ steps.kernel-ver.outputs.kver }}-${{ hashFiles('scripts/build-initramfs.sh', 'scripts/trim-kernel-modules.sh', 'scripts/initramfs/**', 'cmd/lan-deploy/**', 'internal/app/**', 'internal/cli/**', '!internal/cli/*_test.go', 'internal/agent/**', '!internal/agent/*_test.go', 'internal/deploy/**', '!internal/deploy/*_test.go', 'internal/mcast/**', '!internal/mcast/*_test.go', 'internal/clientutil/**', '!internal/clientutil/*_test.go', 'internal/contract/**', '!internal/contract/*_test.go', 'internal/hostops/**', '!internal/hostops/*_test.go', 'internal/postinstall/**', '!internal/postinstall/*_test.go') }}
 
       - name: Build initramfs
         if: steps.initramfs-cache.outputs.cache-hit != 'true'
-        run: ./scripts/build-initramfs.sh --modules-dir "${{ steps.kernel-ver.outputs.modules_dir }}"
+        run: REQUIRE_GLIBC_32=1 ./scripts/build-initramfs.sh --modules-dir "${{ steps.kernel-ver.outputs.modules_dir }}"
 
       - name: Verify no x86-64-v3 ISA requirement
         run: |
@@ -197,7 +200,9 @@ jobs:
             'lib64/ld-linux-x86-64.so.2' './lib64/ld-linux-x86-64.so.2' \
             'lib/x86_64-linux-gnu/*' './lib/x86_64-linux-gnu/*' \
             'usr/bin/hivexregedit' './usr/bin/hivexregedit' \
-            'usr/bin/hivexget' './usr/bin/hivexget')
+            'usr/bin/hivexget' './usr/bin/hivexget' \
+            'lib/ld-linux.so.2' './lib/ld-linux.so.2' \
+            'lib/i386-linux-gnu/*' './lib/i386-linux-gnu/*')
           checked=0
           for bin in \
             "${INSPECT_DIR}/usr/local/bin/lan-deploy" \
@@ -215,7 +220,11 @@ jobs:
             find "${INSPECT_DIR}" -maxdepth 4 >&2 || true
             exit 1
           fi
-          echo "==> Verified ${checked} ELF binaries/libs via readelf -n (baseline x86-64, zero x86-64-v3/v4)"
+          if [[ ! -f "${INSPECT_DIR}/lib/ld-linux.so.2" || ! -f "${INSPECT_DIR}/lib/i386-linux-gnu/libc.so.6" ]]; then
+            echo "FATAL: embedded 32-bit glibc runtime (/lib/ld-linux.so.2 + /lib/i386-linux-gnu/libc.so.6) missing from initramfs" >&2
+            exit 1
+          fi
+          echo "==> Verified ${checked} ELF binaries/libs via readelf -n (baseline x86-64, zero x86-64-v3/v4) + 32-bit glibc runtime"
 
       - name: Verify outputs
         run: |

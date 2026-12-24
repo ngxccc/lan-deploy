@@ -56,3 +56,25 @@ func TestTeraByteAdapterImagePartIDModes(t *testing.T) {
 		t.Fatalf("expected whole-disk restore args without @part or --sp:, got %v", allSpec.Args)
 	}
 }
+
+func TestParseTeraByteImagePartitions_IgnoresMetadataLines(t *testing.T) {
+	realSingle := `BIOS Device: 0x80
+ID: 0x1
+Data Info: DO=4096, CS=23896682010, MO=23896686130, IF=0x2
+`
+	parts := ParseTeraByteImagePartitions(realSingle)
+	if len(parts) != 1 || parts[0].ID != "0x1" {
+		t.Fatalf("expected only 1 real partition (0x1), got %d: %+v", len(parts), parts)
+	}
+
+	realMulti := `BIOS Device: 0x80
+ID: 0x1
+Data Info: DO=4096, CS=100, MO=200, IF=0x2
+ID: 0x2
+Data Info: DO=8192, CS=300, MO=400, IF=0x3
+`
+	multi := ParseTeraByteImagePartitions(realMulti)
+	if len(multi) != 2 || multi[0].ID != "0x1" || multi[1].ID != "0x2" {
+		t.Fatalf("expected 2 real partitions (0x1, 0x2), got %d: %+v", len(multi), multi)
+	}
+}

@@ -369,9 +369,10 @@ func extractDualImagelFromZipReader(r io.ReaderAt, size int64) (bin64 *extracted
 		}
 	}
 
-	// Pass 3: nested iflnet.iso inside ifl_en_trial.zip (or combined zip) if either arch is still missing.
+	// Pass 3: nested iflnet.iso inside ifl_en_trial.zip (or combined zip) if either arch is still missing
+	// or if the 32-bit binary was found without its runtime libs archive.
 	for _, f := range zr.File {
-		if bin64 != nil && bin32 != nil {
+		if bin64 != nil && bin32 != nil && len(bin32.LibsTarGz) > 0 {
 			break
 		}
 		if f.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(path.Base(f.Name)), ".iso") {

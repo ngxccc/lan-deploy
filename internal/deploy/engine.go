@@ -53,12 +53,13 @@ func GetEngine(t contract.EngineType) (DeployEngine, error) {
 }
 
 var (
-	rePercent   = regexp.MustCompile(`(?i)(?:^|[^0-9.])(\d{1,3}(?:\.\d+)?)\s*%`)
-	reSpeedRate = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(GB|GiB|MB|MiB|KB|KiB)\s*/\s*(sec|s|min|m)\b`)
-	reNVMeDisk  = regexp.MustCompile(`^nvme(\d+)n(\d+)$`)
-	reMMCDisk   = regexp.MustCompile(`^mmcblk(\d+)$`)
-	reLetterDsk = regexp.MustCompile(`^(sd|hd|vd|xvd)([a-z])$`)
-	reTBIHexID  = regexp.MustCompile(`(?i)\b0x([0-9a-f]{1,2})\b`)
+	rePercent       = regexp.MustCompile(`(?i)(?:^|[^0-9.])(\d{1,3}(?:\.\d+)?)\s*%`)
+	reSpeedRate     = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(GB|GiB|MB|MiB|KB|KiB)\s*/\s*(sec|s|min|m)\b`)
+	reNVMeDisk      = regexp.MustCompile(`^nvme(\d+)n(\d+)$`)
+	reMMCDisk       = regexp.MustCompile(`^mmcblk(\d+)$`)
+	reLetterDsk     = regexp.MustCompile(`^(sd|hd|vd|xvd)([a-z])$`)
+	reTBIExplicitID = regexp.MustCompile(`(?i)^id\s*:\s*0x([0-9a-f]{1,2})\b`)
+	reTBILeadingID  = regexp.MustCompile(`(?i)^0x([0-9a-f]{1,2})(?:\s+|$)`)
 )
 
 type parsedBlockDev struct {
@@ -265,7 +266,10 @@ func ParseTeraByteImagePartitions(output string) []contract.TBIImagePartition {
 			strings.Contains(lower, "terabyteinc.com") {
 			continue
 		}
-		m := reTBIHexID.FindStringSubmatch(line)
+		m := reTBIExplicitID.FindStringSubmatch(line)
+		if len(m) < 2 {
+			m = reTBILeadingID.FindStringSubmatch(line)
+		}
 		if len(m) < 2 {
 			continue
 		}

@@ -48,19 +48,33 @@ func (e *dhcpEngine) handleProxyDHCP67(req *dhcpPacket) []byte {
 	if !req.isPXEClient() {
 		return nil
 	}
-	if req.messageType() != dhcpDiscover {
-		return nil
-	}
 
+	msgType := req.messageType()
+	serverIP := e.cfg.ServerIP.To4()
+	serverIPStr := serverIP.String()
 	arch := req.clientArch()
 	isIPXE := req.isIPXE()
-	serverIPStr := e.cfg.ServerIP.To4().String()
 	bootFile := SelectBootFile(arch, isIPXE, serverIPStr, e.cfg.HTTPPort)
 
-	e.log("ProxyDHCP DISCOVER from %s (arch=%s, ipxe=%v) -> OFFER %s",
-		req.macKey(), arch.String(), isIPXE, bootFile)
-
-	return e.buildProxyReply(req, dhcpOffer, bootFile)
+	switch msgType {
+	case dhcpDiscover:
+		e.log("ProxyDHCP DISCOVER from %s (arch=%s, ipxe=%v) -> OFFER %s",
+			req.macKey(), arch.String(), isIPXE, bootFile)
+		return e.buildProxyReply(req, dhcpOffer, bootFile)
+	case dhcpRequest:
+		// Only answer DHCPREQUEST on port 67 when Option 54 explicitly targets our ProxyDHCP
+		// ServerIP (some legacy Realtek/Broadcom PXE ROMs send ProxyDHCP REQUEST to port 67
+		// instead of port 4011). Never reply to requests targeting the LAN router DHCP server.
+		sid := req.serverID()
+		if sid == nil || !sid.Equal(serverIP) {
+			return nil
+		}
+		e.log("ProxyDHCP:67 REQUEST from %s (arch=%s, ipxe=%v) -> ACK %s",
+			req.macKey(), arch.String(), isIPXE, bootFile)
+		return e.buildProxyReply(req, dhcpAck, bootFile)
+	default:
+		return nil
+	}
 }
 
 // handleProxyPort4011 handles PXE-specific DHCPREQUEST/DHCPINFORM packets on UDP port 4011.

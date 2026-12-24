@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -1276,4 +1277,128 @@ func TestDHCPWireOption66And67FollowedByNULPad(t *testing.T) {
 			t.Fatalf("parsed Option 97 mismatch")
 		}
 	})
+}
+
+func TestTFTPCaseInsensitiveAssetLookupAndTraversalGuard(t *testing.T) {
+	assetsDir := t.TempDir()
+	wantPayload := []byte("UEFI-SHIM-BINARY")
+	if err := os.WriteFile(filepath.Join(assetsDir, "shimx64.efi"), wantPayload, 0o644); err != nil {
+		t.Fatalf("write shimx64.efi: %v", err)
+	}
+	subDir := filepath.Join(assetsDir, "efi", "boot")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir efi/boot: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "grubx64.efi"), []byte("GRUB"), 0o644); err != nil {
+		t.Fatalf("write grubx64.efi: %v", err)
+	}
+
+	svc := &Service{
+		cfg: Config{
+			ServerIP:      net.IPv4(127, 0, 0, 1).To4(),
+			HTTPPort:      8080,
+			BootAssetsDir: assetsDir,
+		},
+	}
+
+	// Uppercase filename on case-sensitive Linux filesystem must resolve cleanly.
+	rc, size, errCode, errMsg := svc.openTFTPTarget("SHIMX64.EFI")
+	if errCode != 0 || rc == nil {
+		t.Fatalf("openTFTPTarget(SHIMX64.EFI) failed: code=%d msg=%q", errCode, errMsg)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if int(size) != len(wantPayload) || !bytes.Equal(got, wantPayload) {
+		t.Fatalf("SHIMX64.EFI payload mismatch: got %q size=%d", string(got), size)
+	}
+
+	// Mixed-case nested path with backslashes must also resolve cleanly.
+	rc2, _, errCode2, errMsg2 := svc.openTFTPTarget(`\EFI\BOOT\GRUBX64.EFI`)
+	if errCode2 != 0 || rc2 == nil {
+		t.Fatalf("openTFTPTarget(EFI/BOOT/GRUBX64.EFI) failed: code=%d msg=%q", errCode2, errMsg2)
+	}
+	_ = rc2.Close()
+
+	// Traversal must still be rejected.
+	if _, _, code, _ := svc.openTFTPTarget("../SHIMX64.EFI"); code != tftpErrAccessViolation {
+		t.Fatalf("expected access violation for traversal, got %d", code)
+	}
+}
+
+func TestProxyDHCP67RequestAddressedToServerIPOnly(t *testing.T) {
+	srvIP := net.IPv4(192, 168, 20, 121).To4()
+	routerIP := net.IPv4(192, 168, 20, 1).To4()
+	mac := net.HardwareAddr{0xaa, 0xbb, 0xcc, 0x11, 0x22, 0x33}
+	eng := newDHCPEngine(Config{
+		Mode:     contract.DHCPModeProxy,
+		ServerIP: srvIP,
+		HTTPPort: 8080,
+	}, nil, nil)
+
+	// DHCPREQUEST targeting router DHCP server -> MUST be ignored (nil).
+	toRouter := &dhcpPacket{
+		Op:     bootpOpRequest,
+		HType:  1,
+		HLen:   6,
+		XID:    0x11223344,
+		CHAddr: mac,
+		Options: map[byte][]byte{
+			optMessageType: {dhcpRequest},
+			optServerID:    routerIP,
+			optVendorClass: []byte("PXEClient:Arch:00000:UNDI:002001"),
+			optClientArch:  {0x00, 0x00},
+		},
+	}
+	if reply := eng.handlePacket(toRouter, false); reply != nil {
+		t.Fatalf("expected nil reply for ProxyDHCP:67 REQUEST targeting router, got %d bytes", len(reply))
+	}
+
+	// DHCPREQUEST without Option 54 -> MUST be ignored (nil).
+	noSID := &dhcpPacket{
+		Op:     bootpOpRequest,
+		HType:  1,
+		HLen:   6,
+		XID:    0x11223345,
+		CHAddr: mac,
+		Options: map[byte][]byte{
+			optMessageType: {dhcpRequest},
+			optVendorClass: []byte("PXEClient:Arch:00000:UNDI:002001"),
+			optClientArch:  {0x00, 0x00},
+		},
+	}
+	if reply := eng.handlePacket(noSID, false); reply != nil {
+		t.Fatalf("expected nil reply for ProxyDHCP:67 REQUEST without ServerID, got %d bytes", len(reply))
+	}
+
+	// DHCPREQUEST explicitly targeting our ProxyDHCP ServerIP -> MUST return ProxyDHCP ACK (yiaddr=0.0.0.0).
+	toUs := &dhcpPacket{
+		Op:     bootpOpRequest,
+		HType:  1,
+		HLen:   6,
+		XID:    0x11223346,
+		CHAddr: mac,
+		Options: map[byte][]byte{
+			optMessageType: {dhcpRequest},
+			optServerID:    srvIP,
+			optVendorClass: []byte("PXEClient:Arch:00007:UNDI:003016"),
+			optClientArch:  {0x00, 0x07},
+		},
+	}
+	reply := eng.handlePacket(toUs, false)
+	if len(reply) == 0 {
+		t.Fatal("expected ProxyDHCP ACK for port-67 REQUEST targeting our ServerIP")
+	}
+	ack, err := parseDHCPPacket(reply)
+	if err != nil {
+		t.Fatalf("parseDHCPPacket: %v", err)
+	}
+	if ack.messageType() != dhcpAck {
+		t.Fatalf("messageType = %d, want DHCPACK (%d)", ack.messageType(), dhcpAck)
+	}
+	if !ack.YIAddr.Equal(net.IPv4zero.To4()) {
+		t.Fatalf("ProxyDHCP ACK YIAddr = %v, want 0.0.0.0", ack.YIAddr)
+	}
+	if ack.File != "shimx64.efi" {
+		t.Fatalf("ProxyDHCP ACK File = %q, want shimx64.efi", ack.File)
+	}
 }
